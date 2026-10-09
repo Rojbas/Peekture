@@ -37,6 +37,7 @@ pub struct Tab {
     /// Bumped on every change; drives re-rendering and thumbnails.
     pub version: u64,
     pub thumb: Option<(u64, TextureHandle)>,
+    pub thumb_updated: Option<Instant>,
     pub view: ViewState,
 }
 
@@ -49,6 +50,7 @@ impl Tab {
             dirty: false,
             version: 1,
             thumb: None,
+            thumb_updated: None,
             view: ViewState::default(),
         }
     }
@@ -97,6 +99,8 @@ pub struct CanvasCache {
     pub origin: Pt,
     pub size: [usize; 2],
     pub checker: Option<TextureHandle>,
+    /// Per-object layer cache so unchanged annotations are not re-rasterized.
+    pub renderer: snapcraft_render::RenderCache,
 }
 
 pub struct Editor {
@@ -134,7 +138,14 @@ impl Default for Editor {
             crop: None,
             cut_vertical: false,
             clipboard_object: None,
-            cache: CanvasCache { tex: None, key: None, origin: Pt::ZERO, size: [0, 0], checker: None },
+            cache: CanvasCache {
+                tex: None,
+                key: None,
+                origin: Pt::ZERO,
+                size: [0, 0],
+                checker: None,
+                renderer: Default::default(),
+            },
             style_edit_before: None,
             status: None,
             swatches: Default::default(),

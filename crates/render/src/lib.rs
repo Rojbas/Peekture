@@ -4,12 +4,14 @@
 //! the editor shows is exactly what gets saved. Shapes are rasterized with
 //! tiny-skia; text is shaped and rasterized with cosmic-text.
 
+mod cache;
 mod effects;
 mod icon;
 mod objects;
 mod pixels;
 mod text;
 
+pub use cache::{DisplayImage, RenderCache};
 pub use effects::apply_effects;
 pub use icon::{app_icon, app_icon_ico};
 pub use pixels::{box_blur_rgba, image_to_pixmap, pixmap_to_image};

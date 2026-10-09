@@ -135,6 +135,38 @@ fn main() -> Result<()> {
             std::fs::write(&out, snapcraft_render::app_icon_ico()?)?;
             println!("{}", out.display());
         }
+        "bench" => {
+            // Interactive-render benchmark: many callouts/arrows, one being dragged.
+            use snapcraft_doc::{ObjectKind as K, Pt, Rect};
+            use snapcraft_engine::Tool as T;
+            let mut doc = Document::new(image::RgbaImage::from_pixel(1920, 1080, image::Rgba([240, 240, 240, 255])));
+            for i in 0..30 {
+                let (x, y) = (40.0 + (i % 6) as f32 * 300.0, 40.0 + (i / 6) as f32 * 200.0);
+                doc.add(
+                    K::Callout { rect: Rect::from_xywh(x, y, 180.0, 70.0), tail: Pt::new(x + 20.0, y + 140.0), text: format!("Callout {i}") },
+                    T::Callout.default_style(),
+                );
+                doc.add(K::Arrow { a: Pt::new(x, y + 180.0), b: Pt::new(x + 200.0, y + 100.0) }, T::Arrow.default_style());
+            }
+            let moving = doc.objects[0].id;
+            let opts = snapcraft_render::RenderOptions::default();
+            let frames = 20;
+            let t = std::time::Instant::now();
+            for _ in 0..frames {
+                doc.get_mut(moving).unwrap().translate(Pt::new(1.0, 0.0));
+                let _ = snapcraft_render::render(&doc, &opts);
+            }
+            let uncached = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+            let mut cache = snapcraft_render::RenderCache::new();
+            let _ = cache.render_display(&doc, &opts); // warm-up
+            let t = std::time::Instant::now();
+            for _ in 0..frames {
+                doc.get_mut(moving).unwrap().translate(Pt::new(1.0, 0.0));
+                let _ = cache.render_display(&doc, &opts);
+            }
+            let cached = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+            println!("60 objects on 1920x1080, per frame: uncached {uncached:.1} ms, cached {cached:.1} ms");
+        }
         "demo" => {
             let doc = demo_document();
             let out = output()?;

@@ -24,23 +24,30 @@ pub(crate) fn draw_object(pm: &mut Pixmap, obj: &Object) {
     }
 }
 
-/// Draw a vector object on its own layer so shadow and opacity apply to
-/// the object as a whole.
-fn draw_layered(pm: &mut Pixmap, obj: &Object) {
-    let margin = obj.style.width * 2.0 + 16.0 + SHADOW_OFFSET + SHADOW_BLUR as f32 * 3.0;
-    let canvas = Rect::from_xywh(0.0, 0.0, pm.width() as f32, pm.height() as f32);
-    let b = obj.bounds().expand(margin).intersect(&canvas.expand(margin));
-    if b.is_empty() {
-        return;
-    }
-    let (ox, oy) = (b.min.x.floor(), b.min.y.floor());
-    let (w, h) = ((b.max.x - ox).ceil() as u32, (b.max.y - oy).ceil() as u32);
-    let Some(mut layer) = Pixmap::new(w.max(1), h.max(1)) else { return };
-    let mut local = obj.clone();
-    local.translate(Pt::new(-ox, -oy));
-    draw_vector(&mut layer, &local);
+/// Objects drawn on their own layer (vector annotations). The others are
+/// raster effects that read the pixels beneath them.
+pub(crate) fn is_layered(obj: &Object) -> bool {
+    !matches!(
+        obj.kind,
+        ObjectKind::Blur { .. } | ObjectKind::Spotlight { .. } | ObjectKind::Magnify { .. } | ObjectKind::Highlight { .. }
+    )
+}
 
-    if obj.style.shadow {
+/// Room around an object's bounds for stroke caps and the drop shadow.
+pub(crate) fn layer_margin(obj: &Object) -> f32 {
+    obj.style.width * 2.0 + 16.0 + SHADOW_OFFSET + SHADOW_BLUR as f32 * 3.0
+}
+
+/// Rasterize an object already translated so its layer starts at (0,0):
+/// object, drop shadow and opacity composited into one premultiplied pixmap.
+pub(crate) fn rasterize_layer(local: &Object) -> Option<Pixmap> {
+    let lb = local.bounds().expand(layer_margin(local));
+    let (w, h) = (lb.max.x.ceil().max(1.0) as u32, lb.max.y.ceil().max(1.0) as u32);
+    let mut layer = Pixmap::new(w, h)?;
+    draw_vector(&mut layer, local);
+    let opacity = PixmapPaint { opacity: local.style.opacity.clamp(0.0, 1.0), ..Default::default() };
+    let mut out = Pixmap::new(w, h)?;
+    if local.style.shadow {
         let mut shadow = layer.clone();
         for p in shadow.data_mut().chunks_exact_mut(4) {
             p[0] = 0;
@@ -50,23 +57,22 @@ fn draw_layered(pm: &mut Pixmap, obj: &Object) {
         }
         let (sw, sh) = (shadow.width(), shadow.height());
         box_blur_rgba(shadow.data_mut(), sw, (0, 0, sw, sh), SHADOW_BLUR);
-        pm.draw_pixmap(
-            (ox + SHADOW_OFFSET) as i32,
-            (oy + SHADOW_OFFSET) as i32,
-            shadow.as_ref(),
-            &PixmapPaint { opacity: obj.style.opacity.clamp(0.0, 1.0), ..Default::default() },
-            Transform::identity(),
-            None,
-        );
+        out.draw_pixmap(SHADOW_OFFSET as i32, SHADOW_OFFSET as i32, shadow.as_ref(), &opacity, Transform::identity(), None);
     }
-    pm.draw_pixmap(
-        ox as i32,
-        oy as i32,
-        layer.as_ref(),
-        &PixmapPaint { opacity: obj.style.opacity.clamp(0.0, 1.0), ..Default::default() },
-        Transform::identity(),
-        None,
-    );
+    out.draw_pixmap(0, 0, layer.as_ref(), &opacity, Transform::identity(), None);
+    Some(out)
+}
+
+/// Draw a vector object on its own layer so shadow and opacity apply to
+/// the object as a whole.
+fn draw_layered(pm: &mut Pixmap, obj: &Object) {
+    let b = obj.bounds().expand(layer_margin(obj));
+    let (ox, oy) = (b.min.x.floor(), b.min.y.floor());
+    let mut local = obj.clone();
+    local.translate(Pt::new(-ox, -oy));
+    if let Some(layer) = rasterize_layer(&local) {
+        pm.draw_pixmap(ox as i32, oy as i32, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
 }
 
 fn draw_vector(pm: &mut Pixmap, obj: &Object) {

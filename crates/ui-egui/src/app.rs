@@ -9,7 +9,7 @@ use crate::editor::{Editor, canvas};
 use crate::library_view::{LibraryAction, LibraryView};
 use crate::settings::{CaptureMode, Paths, Settings, ShareTarget};
 use crate::theme::{self, Palette, ThemeChoice};
-use egui::{Context, Key, KeyboardShortcut, Modifiers, RichText, ViewportCommand, vec2};
+use egui::{Context, Key, KeyboardShortcut, Modifiers, RichText, ViewportCommand};
 use snapcraft_doc::{Document, RgbaImage};
 use snapcraft_engine::{Tool, ops};
 use snapcraft_library::Library;
@@ -351,7 +351,7 @@ impl SnapCraftApp {
         let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
         let cmd = Modifiers::COMMAND;
         let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-        let mut pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
+        let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
 
         if pressed(sc(cmd, Key::O)) {
             self.open_dialog();

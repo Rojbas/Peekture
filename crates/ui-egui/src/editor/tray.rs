@@ -21,10 +21,15 @@ fn ensure_thumb(ctx: &egui::Context, ed: &mut Editor, i: usize) {
     if tab.thumb.as_ref().is_some_and(|(v, _)| *v == tab.version) {
         return;
     }
-    // Throttle: re-render thumbnails of the active tab only when idle.
-    if tab.thumb.is_some() && ctx.input(|i| i.pointer.any_down()) {
-        return;
+    // Throttle: thumbnails refresh at most once a second, and not mid-drag.
+    if tab.thumb.is_some() {
+        let recent = tab.thumb_updated.is_some_and(|t| t.elapsed().as_secs_f32() < 1.0);
+        if recent || ctx.input(|i| i.pointer.any_down()) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(1000));
+            return;
+        }
     }
+    tab.thumb_updated = Some(std::time::Instant::now());
     let img = snapcraft_render::render(&tab.doc, &Default::default()).image;
     let (w, h) = img.dimensions();
     let s = (THUMB * 2.0 / w.max(h) as f32).min(1.0);

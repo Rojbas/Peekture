@@ -10,7 +10,7 @@ use egui::{
 };
 use snapcraft_doc::{Handle, HandleId, ObjectKind, Pt, Rect, Style};
 use snapcraft_engine::{Tool, ops};
-use snapcraft_render::{RenderOptions, render};
+use snapcraft_render::RenderOptions;
 
 /// Screen ↔ document transform for the current frame.
 #[derive(Clone, Copy)]
@@ -62,18 +62,23 @@ fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
     if ed.cache.key == Some(key) && ed.cache.tex.is_some() {
         return;
     }
+    let renderer = &mut ed.cache.renderer;
     let out = if let Some(id) = editing {
         // Hide the text being edited; the live TextEdit shows it instead.
         let mut d = tab.doc.clone();
         if let Some(t) = d.get_mut(id).and_then(|o| o.text_mut()) {
             t.clear();
         }
-        render(&d, &RenderOptions::default())
+        renderer.render_display(&d, &RenderOptions::default())
     } else {
-        render(&tab.doc, &RenderOptions::default())
+        renderer.render_display(&tab.doc, &RenderOptions::default())
     };
-    let size = [out.image.width() as usize, out.image.height() as usize];
-    let ci = egui::ColorImage::from_rgba_unmultiplied(size, out.image.as_raw());
+    let size = [out.width as usize, out.height as usize];
+    let ci = if out.premultiplied {
+        egui::ColorImage::from_rgba_premultiplied(size, &out.data)
+    } else {
+        egui::ColorImage::from_rgba_unmultiplied(size, &out.data)
+    };
     match &mut ed.cache.tex {
         Some(tex) => tex.set(ci, canvas_texture_options()),
         None => ed.cache.tex = Some(ctx.load_texture("canvas", ci, canvas_texture_options())),
@@ -619,7 +624,9 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
             }
         }
         Drag::Move { id, last, moved, .. } => {
-            let d = p - *last;
+            // Whole-pixel steps keep the object's cached layer valid.
+            let raw = p - *last;
+            let d = Pt::new(raw.x.round(), raw.y.round());
             if d != Pt::ZERO {
                 // Drag the whole multi-selection when the grabbed object is part of it.
                 let ids = if group.contains(id) { group.clone() } else { vec![*id] };
@@ -630,16 +637,17 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
                     }
                 }
                 tab.version += 1;
-                *last = p;
+                *last = *last + d;
             }
         }
         Drag::BoxMove { id, last, .. } => {
-            let d = p - *last;
+            let raw = p - *last;
+            let d = Pt::new(raw.x.round(), raw.y.round());
             if let Some(ObjectKind::Callout { rect, .. }) = tab.doc.get_mut(*id).map(|o| &mut o.kind) {
                 *rect = rect.translate(d);
                 tab.version += 1;
             }
-            *last = p;
+            *last = *last + d;
         }
         Drag::Handle { id, handle, .. } => {
             if let Some(o) = tab.doc.get_mut(*id) {
@@ -753,12 +761,12 @@ fn on_release(ed: &mut Editor) {
         Drag::CutOut { start, cur } => {
             let vertical = ed.cut_vertical;
             let (a, b) = if vertical { (start.x, cur.x) } else { (start.y, cur.y) };
-            if (a - b).abs() >= 2.0 {
-                ed.clear_selection();
-                ed.edit("Cut Out", |d| {
-                    ops::cut_out(d, vertical, a, b);
-                });
-            }
+            // A plain click removes a single pixel row/column.
+            let (a, b) = if (a - b).abs() < 1.0 { (a.floor(), a.floor() + 1.0) } else { (a, b) };
+            ed.clear_selection();
+            ed.edit("Cut Out", |d| {
+                ops::cut_out(d, vertical, a, b);
+            });
         }
         Drag::Marquee { start, cur } => {
             let r = Rect::from_points(start, cur);
