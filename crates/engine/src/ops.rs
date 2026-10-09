@@ -86,6 +86,27 @@ pub fn flatten(doc: &mut Document) {
     doc.objects.clear();
 }
 
+/// Flatten only the objects in `ids` into the pixels (keeping their stacking
+/// order among themselves); all other objects stay editable.
+pub fn flatten_objects(doc: &mut Document, ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    let mut only = doc.clone();
+    only.objects.retain(|o| ids.contains(&o.id));
+    if only.objects.is_empty() {
+        return;
+    }
+    doc.base = Arc::new(snapcraft_render::flatten(&only));
+    doc.objects.retain(|o| !ids.contains(&o.id));
+}
+
+/// Ids of objects whose bounds overlap `r`.
+pub fn objects_overlapping(doc: &Document, r: Rect) -> Vec<u64> {
+    let r = r.normalized();
+    doc.objects.iter().filter(|o| !o.bounds().intersect(&r).is_empty()).map(|o| o.id).collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rotation {
     Cw90,
@@ -153,6 +174,14 @@ pub fn cut_out(doc: &mut Document, vertical: bool, from: f32, to: f32) -> bool {
     if band == 0 || band >= limit {
         return false;
     }
+    // Objects overlapping the band are cut too: flatten them first.
+    let band_rect = if vertical {
+        Rect::from_xywh(a as f32, 0.0, band as f32, h as f32)
+    } else {
+        Rect::from_xywh(0.0, a as f32, w as f32, band as f32)
+    };
+    let hit = objects_overlapping(doc, band_rect);
+    flatten_objects(doc, &hit);
     let src = &*doc.base;
     let img = if vertical {
         let mut out = RgbaImage::new(w - band, h);
@@ -249,6 +278,9 @@ fn nearest(p: Pt, a: Pt, b: Pt) -> Pt {
 /// The hole is filled with the canvas color.
 pub fn lift_selection(doc: &mut Document, rect: Rect) -> Option<u64> {
     let (x, y, w, h) = rect.to_pixel_bounds(doc.width(), doc.height())?;
+    // The selection takes everything visible inside it, objects included.
+    let hit = objects_overlapping(doc, rect);
+    flatten_objects(doc, &hit);
     let pixels = imageops::crop_imm(&*doc.base, x, y, w, h).to_image();
     let hole = RgbaImage::from_pixel(w, h, rgba(doc.canvas_color));
     imageops::replace(doc.base_mut(), &hole, x as i64, y as i64);
@@ -326,6 +358,19 @@ mod tests {
         assert_eq!((d.width(), d.height()), (20, 20));
         resize(&mut d, 40, 10);
         assert_eq!((d.width(), d.height()), (40, 10));
+    }
+
+    #[test]
+    fn cut_out_cuts_through_overlapping_objects_only() {
+        let mut d = doc(100, 100);
+        let plain = Style { shadow: false, fill: Color::RED, ..Style::default() };
+        let crossing = d.add(ObjectKind::Shape { rect: Rect::from_xywh(10.0, 10.0, 20.0, 50.0) }, plain.clone());
+        let below = d.add(ObjectKind::Shape { rect: Rect::from_xywh(10.0, 80.0, 10.0, 10.0) }, plain);
+        assert!(cut_out(&mut d, false, 30.0, 40.0));
+        assert!(d.get(crossing).is_none(), "crossing object was flattened");
+        assert_eq!(d.base.get_pixel(15, 15).0, Color::RED.to_array());
+        let b = d.get(below).expect("object outside the band stays editable").bounds();
+        assert_eq!(b.min.y, 70.0);
     }
 
     #[test]

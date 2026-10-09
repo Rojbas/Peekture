@@ -170,6 +170,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     // ---- input
     handle_keys(ui, ed);
     handle_pointer(ui, &resp, ed, settings, xf);
+    context_menu(&resp, ed, xf);
 
     // ---- overlays
     draw_overlays(&painter, ed, xf, &pal, ui);
@@ -222,10 +223,11 @@ fn handle_keys(ui: &Ui, ed: &mut Editor) {
                 } else if ed.crop.is_some() {
                     ed.crop = None;
                 } else {
-                    ed.selected = None;
+                    ed.clear_selection();
                 }
             }
             Key::Enter if ed.crop.is_some() => apply_crop(ed),
+            Key::A if mods.command => ed.select_all(),
             Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if ed.selected.is_some() => {
                 let step = if mods.shift { 10.0 } else { 1.0 };
                 let d = match key {
@@ -234,10 +236,12 @@ fn handle_keys(ui: &Ui, ed: &mut Editor) {
                     Key::ArrowUp => Pt::new(0.0, -step),
                     _ => Pt::new(0.0, step),
                 };
-                let id = ed.selected.unwrap_or_default();
+                let ids = ed.selection();
                 ed.edit("Nudge", |doc| {
-                    if let Some(o) = doc.get_mut(id) {
-                        o.translate(d);
+                    for id in ids {
+                        if let Some(o) = doc.get_mut(id) {
+                            o.translate(d);
+                        }
                     }
                 });
             }
@@ -267,7 +271,7 @@ pub fn select_tool(ed: &mut Editor, t: Tool) {
 
 pub fn apply_crop(ed: &mut Editor) {
     if let Some(r) = ed.crop.take() {
-        ed.selected = None;
+        ed.clear_selection();
         ed.edit("Crop", |d| {
             ops::crop(d, r);
         });
@@ -288,7 +292,7 @@ fn cancel_drag(ed: &mut Editor) {
                 t.doc = before;
                 t.version += 1;
             }
-            ed.selected = None;
+            ed.clear_selection();
         }
         _ => {}
     }
@@ -398,7 +402,7 @@ fn hover_cursor(ed: &Editor, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
     }
 }
 
-fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, _mods: Modifiers) {
+fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, mods: Modifiers) {
     // Clicking outside the text being edited commits it.
     if let Some(te) = &ed.text_edit {
         let inside = ed.doc().and_then(|d| d.get(te.id)).is_some_and(|o| o.bounds().contains(p));
@@ -427,7 +431,14 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
     let hit = before.hit_test(p, tol);
     let grabs_objects = !matches!(ed.tool, Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight);
     if let (true, Some(id)) = (grabs_objects, hit) {
-        ed.selected = Some(id);
+        if mods.shift || mods.command {
+            ed.toggle_select(id);
+            if !ed.is_selected(id) {
+                return;
+            }
+        } else if !ed.is_selected(id) {
+            ed.select_only(id);
+        }
         ed.drag = Drag::Move { before, id, last: p, moved: false };
         return;
     }
@@ -436,10 +447,13 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
     let style = settings.style_for(tool);
     match tool {
         Tool::Move => {
-            ed.selected = None;
+            if !(mods.shift || mods.command) {
+                ed.clear_selection();
+            }
+            ed.drag = Drag::SelectBox { start: p, cur: p };
         }
         Tool::Selection => {
-            ed.selected = None;
+            ed.clear_selection();
             ed.drag = Drag::Marquee { start: p, cur: p };
         }
         Tool::Arrow | Tool::Line => {
@@ -482,7 +496,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
                 new_id = t.doc.add(kind, style);
                 t.version += 1;
             }
-            ed.selected = None;
+            ed.clear_selection();
             ed.drag = Drag::Stroke { before, id: new_id };
         }
         Tool::Fill => {
@@ -535,6 +549,7 @@ fn square_from(start: Pt, p: Pt) -> Pt {
 
 fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
     let Some(i) = ed.active else { return };
+    let group = ed.selection();
     let tab = &mut ed.tabs[i];
     match &mut ed.drag {
         Drag::Create { id, start, .. } => {
@@ -566,11 +581,15 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
         Drag::Move { id, last, moved, .. } => {
             let d = p - *last;
             if d != Pt::ZERO {
-                if let Some(o) = tab.doc.get_mut(*id) {
-                    o.translate(d);
-                    tab.version += 1;
-                    *moved = true;
+                // Drag the whole multi-selection when the grabbed object is part of it.
+                let ids = if group.contains(id) { group.clone() } else { vec![*id] };
+                for oid in ids {
+                    if let Some(o) = tab.doc.get_mut(oid) {
+                        o.translate(d);
+                        *moved = true;
+                    }
                 }
+                tab.version += 1;
                 *last = p;
             }
         }
@@ -609,7 +628,7 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
                 ed.crop = Some(r.drag_handle(*handle, clamp_to(p, &tab.doc)).normalized());
             }
         }
-        Drag::CutOut { cur, .. } | Drag::Marquee { cur, .. } => *cur = p,
+        Drag::CutOut { cur, .. } | Drag::Marquee { cur, .. } | Drag::SelectBox { cur, .. } => *cur = p,
         Drag::Pan | Drag::None => {}
     }
 }
@@ -639,7 +658,7 @@ fn on_release(ed: &mut Editor) {
                     _ => {
                         tab.doc.remove(id);
                         tab.version += 1;
-                        ed.selected = None;
+                        ed.clear_selection();
                         return;
                     }
                 }
@@ -686,7 +705,7 @@ fn on_release(ed: &mut Editor) {
             let vertical = ed.cut_vertical;
             let (a, b) = if vertical { (start.x, cur.x) } else { (start.y, cur.y) };
             if (a - b).abs() >= 2.0 {
-                ed.selected = None;
+                ed.clear_selection();
                 ed.edit("Cut Out", |d| {
                     ops::cut_out(d, vertical, a, b);
                 });
@@ -698,6 +717,17 @@ fn on_release(ed: &mut Editor) {
                 let mut new_id = None;
                 ed.edit("Selection", |d| new_id = ops::lift_selection(d, r));
                 ed.selected = new_id;
+            }
+        }
+        Drag::SelectBox { start, cur } => {
+            let r = Rect::from_points(start, cur);
+            if r.width() >= 2.0 || r.height() >= 2.0 {
+                let hits = ed.doc().map(|d| ops::objects_overlapping(d, r)).unwrap_or_default();
+                for id in hits {
+                    if !ed.is_selected(id) {
+                        ed.toggle_select(id);
+                    }
+                }
             }
         }
         Drag::Pan | Drag::None => {}
@@ -749,6 +779,11 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
             let r = ERect::from_two_pos(xf.to_screen(*start), xf.to_screen(*cur));
             dashed_rect(painter, r, Color32::WHITE, Color32::BLACK);
         }
+        Drag::SelectBox { start, cur } => {
+            let r = ERect::from_two_pos(xf.to_screen(*start), xf.to_screen(*cur));
+            painter.rect_filled(r, 0, pal.accent.gamma_multiply(0.12));
+            dashed_rect(painter, r, pal.accent, Color32::WHITE);
+        }
         Drag::None if ed.tool == Tool::CutOut => {
             // Show where the cut would start before the mouse is pressed.
             if let (Some(dr), Some(hp)) = (doc_rect, ui.ctx().pointer_hover_pos()) {
@@ -770,6 +805,15 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
             }
         }
         _ => {}
+    }
+
+    // Secondary selected objects: outline only.
+    if let Some(doc) = ed.doc() {
+        for id in &ed.extra {
+            if let Some(o) = doc.get(*id) {
+                dashed_rect(painter, xf.rect_to_screen(o.bounds()).expand(2.0), accent, Color32::WHITE);
+            }
+        }
     }
 
     // Selection outline + handles.
@@ -862,4 +906,71 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
                 te.focus_requested = true;
             }
         });
+}
+
+// ------------------------------------------------------------- context menu
+
+fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
+    // Right-click selects what is under the cursor (unless it is already part
+    // of the selection, so a multi-selection survives).
+    if resp.secondary_clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            ed.commit_text_edit();
+            let p = xf.to_doc(pos);
+            match ed.doc().and_then(|d| d.hit_test(p, 4.0 / xf.scale)) {
+                Some(id) if !ed.is_selected(id) => ed.select_only(id),
+                Some(_) => {}
+                None => ed.clear_selection(),
+            }
+        }
+    }
+    resp.context_menu(|ui| {
+        ui.set_min_width(190.0);
+        let sel = ed.selection();
+        let n = sel.len();
+        let has_objects = ed.doc().is_some_and(|d| !d.objects.is_empty());
+        if n > 0 {
+            if n == 1 {
+                let id = sel[0];
+                if ed.doc().and_then(|d| d.get(id)).and_then(|o| o.text()).is_some() && ui.button("Edit Text").clicked() {
+                    ed.begin_text_edit(id);
+                }
+                if ui.button("Copy\tCtrl+C").clicked() {
+                    ed.copy_selected();
+                }
+                if ui.button("Duplicate\tCtrl+D").clicked() {
+                    ed.duplicate_selected();
+                }
+            }
+            let del = if n == 1 { "Delete\tDel".to_owned() } else { format!("Delete {n} Objects\tDel") };
+            if ui.button(del).clicked() {
+                ed.delete_selected();
+            }
+            ui.separator();
+            if ui.button("Bring to Front").clicked() {
+                ed.edit("Bring to Front", |d| sel.iter().for_each(|id| d.bring_to_front(*id)));
+            }
+            if ui.button("Send to Back").clicked() {
+                ed.edit("Send to Back", |d| sel.iter().rev().for_each(|id| d.send_to_back(*id)));
+            }
+            ui.separator();
+            let flat = if n == 1 { "Flatten".to_owned() } else { format!("Flatten {n} Objects") };
+            if ui.button(flat).on_hover_text("Merge the selection into the image").clicked() {
+                ed.flatten_selected();
+            }
+        }
+        if ui.add_enabled(has_objects, egui::Button::new("Flatten All")).on_hover_text("Merge every object into the image").clicked() {
+            ed.flatten_all();
+        }
+        if ed.clipboard_object.is_some() && ui.button("Paste\tCtrl+V").clicked() {
+            ed.paste_object();
+        }
+        ui.separator();
+        if ui.add_enabled(has_objects, egui::Button::new("Select All\tCtrl+A")).clicked() {
+            ed.select_all();
+        }
+        if n > 0 && ui.button("Deselect\tEsc").clicked() {
+            ed.clear_selection();
+        }
+    });
 }

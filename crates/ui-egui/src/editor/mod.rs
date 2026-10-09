@@ -75,6 +75,8 @@ pub enum Drag {
     CropHandle { handle: snapcraft_doc::Handle },
     CutOut { start: Pt, cur: Pt },
     Marquee { start: Pt, cur: Pt },
+    /// Rubber-band selection of objects (Move tool).
+    SelectBox { start: Pt, cur: Pt },
     Pan,
 }
 
@@ -100,6 +102,8 @@ pub struct Editor {
     pub active: Option<usize>,
     pub tool: Tool,
     pub selected: Option<u64>,
+    /// Additional selected objects (multi-select with Shift/Ctrl or a selection box).
+    pub extra: Vec<u64>,
     pub drag: Drag,
     pub text_edit: Option<TextEditState>,
     pub crop: Option<Rect>,
@@ -122,6 +126,7 @@ impl Default for Editor {
             active: None,
             tool: Tool::Arrow,
             selected: None,
+            extra: Vec::new(),
             drag: Drag::None,
             text_edit: None,
             crop: None,
@@ -160,7 +165,7 @@ impl Editor {
         self.tabs.push(Tab::new(doc, path));
         let i = self.tabs.len() - 1;
         self.active = Some(i);
-        self.selected = None;
+        self.clear_selection();
         self.crop = None;
         i
     }
@@ -169,7 +174,7 @@ impl Editor {
         if i < self.tabs.len() && self.active != Some(i) {
             self.finish_interactions();
             self.active = Some(i);
-            self.selected = None;
+            self.clear_selection();
             self.crop = None;
         }
     }
@@ -186,7 +191,7 @@ impl Editor {
         } else {
             Some(self.active.unwrap_or(0).min(self.tabs.len() - 1))
         };
-        self.selected = None;
+        self.clear_selection();
         self.cache.key = None;
         Some(tab)
     }
@@ -237,7 +242,7 @@ impl Editor {
             if let Some(l) = t.history.undo(&mut t.doc) {
                 t.version += 1;
                 t.dirty = true;
-                self.selected = None;
+                self.clear_selection();
                 self.set_status(format!("Undo {l}"));
             }
         }
@@ -249,7 +254,7 @@ impl Editor {
             if let Some(l) = t.history.redo(&mut t.doc) {
                 t.version += 1;
                 t.dirty = true;
-                self.selected = None;
+                self.clear_selection();
                 self.set_status(format!("Redo {l}"));
             }
         }
@@ -290,7 +295,7 @@ impl Editor {
         let empty = te.buffer.trim().is_empty();
         if empty && matches!(obj.kind, ObjectKind::Text { .. }) {
             tab.doc.remove(te.id);
-            self.selected = None;
+            self.clear_selection();
         }
         // The "Add Text" entry may already hold `before`; only record real changes.
         if changed || empty {
@@ -301,11 +306,78 @@ impl Editor {
     }
 
     pub fn delete_selected(&mut self) {
-        if let Some(id) = self.selected.take() {
-            self.edit("Delete", |d| {
-                d.remove(id);
-            });
+        let ids = self.selection();
+        if ids.is_empty() {
+            return;
         }
+        self.clear_selection();
+        self.edit("Delete", |d| {
+            for id in ids {
+                d.remove(id);
+            }
+        });
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+        self.extra.clear();
+    }
+
+    /// All selected object ids (primary first).
+    pub fn selection(&self) -> Vec<u64> {
+        let Some(doc) = self.doc() else { return Vec::new() };
+        self.selected
+            .iter()
+            .chain(self.extra.iter())
+            .copied()
+            .filter(|id| doc.get(*id).is_some())
+            .collect()
+    }
+
+    pub fn is_selected(&self, id: u64) -> bool {
+        self.selected == Some(id) || self.extra.contains(&id)
+    }
+
+    /// Select a single object (clears any multi-selection).
+    pub fn select_only(&mut self, id: u64) {
+        self.selected = Some(id);
+        self.extra.clear();
+    }
+
+    /// Shift/Ctrl+click: add or remove an object from the selection.
+    pub fn toggle_select(&mut self, id: u64) {
+        if self.selected == Some(id) {
+            self.selected = self.extra.pop();
+        } else if let Some(pos) = self.extra.iter().position(|x| *x == id) {
+            self.extra.remove(pos);
+        } else {
+            if let Some(old) = self.selected.replace(id) {
+                self.extra.push(old);
+            }
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        let ids: Vec<u64> = self.doc().map(|d| d.objects.iter().map(|o| o.id).collect()).unwrap_or_default();
+        self.extra = ids.iter().skip(1).copied().collect();
+        self.selected = ids.first().copied();
+    }
+
+    /// Merge the selected objects into the image.
+    pub fn flatten_selected(&mut self) {
+        let ids = self.selection();
+        if ids.is_empty() {
+            return;
+        }
+        self.finish_interactions();
+        self.clear_selection();
+        self.edit("Flatten", |d| snapcraft_engine::ops::flatten_objects(d, &ids));
+    }
+
+    pub fn flatten_all(&mut self) {
+        self.finish_interactions();
+        self.clear_selection();
+        self.edit("Flatten All", snapcraft_engine::ops::flatten);
     }
 
     pub fn selected_object(&self) -> Option<&Object> {

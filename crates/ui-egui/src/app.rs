@@ -557,23 +557,26 @@ impl SnapCraftApp {
                         ("Rotate 180°", ops::Rotation::Half),
                     ] {
                         if ui.button(label).clicked() {
-                            self.editor.selected = None;
+                            self.editor.clear_selection();
                             self.editor.edit(label, |d| ops::rotate(d, rot));
                             self.refit();
                         }
                     }
                     if ui.button("Flip Horizontal").clicked() {
-                        self.editor.selected = None;
+                        self.editor.clear_selection();
                         self.editor.edit("Flip Horizontal", |d| ops::flip(d, true));
                     }
                     if ui.button("Flip Vertical").clicked() {
-                        self.editor.selected = None;
+                        self.editor.clear_selection();
                         self.editor.edit("Flip Vertical", |d| ops::flip(d, false));
                     }
                     ui.separator();
-                    if ui.button("Flatten Annotations").clicked() {
-                        self.editor.selected = None;
-                        self.editor.edit("Flatten", ops::flatten);
+                    let n = self.editor.selection().len();
+                    if ui.add_enabled(n > 0, egui::Button::new(format!("Flatten Selected ({n})"))).clicked() {
+                        self.editor.flatten_selected();
+                    }
+                    if ui.button("Flatten All").clicked() {
+                        self.editor.flatten_all();
                     }
                     if ui.button("Effects…").clicked() {
                         self.right_tab = RightTab::Effects;
