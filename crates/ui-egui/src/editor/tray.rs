@@ -8,6 +8,8 @@ use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, TextureOpti
 pub enum TrayAction {
     Close(usize),
     Open,
+    NewImage,
+    FromClipboard,
     /// Paste capture `src` into the active capture as a layer.
     Combine(usize),
 }
@@ -92,9 +94,19 @@ pub fn show(ui: &mut Ui, ed: &mut Editor) -> Option<TrayAction> {
                 ui.painter().rect_filled(rect, 6, pal.hover);
             }
             crate::icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(22.0, 22.0)), crate::icons::Icon::Plus, pal.icon);
-            if resp.on_hover_text("Open image… (Ctrl+O)").clicked() {
-                action = Some(TrayAction::Open);
-            }
+            let resp = resp.on_hover_text("New image, open a file, or paste from the clipboard");
+            egui::Popup::menu(&resp).show(|ui| {
+                ui.set_min_width(200.0);
+                if ui.button("New Image…	Ctrl+Shift+N").clicked() {
+                    action = Some(TrayAction::NewImage);
+                }
+                if ui.button("Open File…	Ctrl+O").clicked() {
+                    action = Some(TrayAction::Open);
+                }
+                if ui.button("New from Clipboard	Ctrl+Shift+V").clicked() {
+                    action = Some(TrayAction::FromClipboard);
+                }
+            });
             if ed.tabs.is_empty() {
                 ui.painter().text(
                     rect.right_center() + vec2(12.0, 0.0),

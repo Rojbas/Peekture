@@ -111,6 +111,8 @@ pub struct Editor {
     pub status: Option<(String, Instant)>,
     pub swatches: std::collections::HashMap<Tool, (u64, Vec<TextureHandle>)>,
     pub font_families: Vec<String>,
+    /// Screen pixels per point, updated by the canvas each frame.
+    pub ppp: f32,
 }
 
 impl Default for Editor {
@@ -130,6 +132,7 @@ impl Default for Editor {
             status: None,
             swatches: Default::default(),
             font_families: Vec::new(),
+            ppp: 1.0,
         }
     }
 }
@@ -197,6 +200,7 @@ impl Editor {
             t.version += 1;
             t.dirty = true;
         }
+        self.auto_fit_canvas();
     }
 
     /// Record an edit whose changes were already applied live.
@@ -205,6 +209,18 @@ impl Editor {
             t.history.push(label, before);
             t.version += 1;
             t.dirty = true;
+        }
+        self.auto_fit_canvas();
+    }
+
+    /// Grow the canvas when annotations stick out of it, keeping the view steady.
+    fn auto_fit_canvas(&mut self) {
+        let ppp = self.ppp.max(0.1);
+        let Some(t) = self.tab_mut() else { return };
+        if let Some((l, top, r, b)) = snapcraft_engine::ops::fit_canvas_to_objects(&mut t.doc) {
+            let s = t.view.zoom / ppp;
+            t.view.pan += Vec2::new((r - l) as f32, (b - top) as f32) * 0.5 * s;
+            t.version += 1;
         }
     }
 

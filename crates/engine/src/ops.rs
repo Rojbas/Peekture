@@ -49,6 +49,33 @@ pub fn expand_canvas(doc: &mut Document, left: i32, top: i32, right: i32, bottom
     doc.translate_objects(Pt::new(left as f32, top as f32));
 }
 
+/// Grow the canvas so every annotation fits (reference-style auto-expand).
+/// Never shrinks. Returns the (left, top, right, bottom) growth if it changed.
+pub fn fit_canvas_to_objects(doc: &mut Document) -> Option<(i32, i32, i32, i32)> {
+    let Some(content) = doc
+        .objects
+        .iter()
+        .map(|o| {
+            // Leave room for drop shadows.
+            let margin = if o.style.shadow { 8.0 } else { 2.0 };
+            o.bounds().expand(margin)
+        })
+        .reduce(|a, b| a.union(&b))
+    else {
+        return None;
+    };
+    let b = doc.bounds();
+    let left = (b.min.x - content.min.x).ceil().max(0.0) as i32;
+    let top = (b.min.y - content.min.y).ceil().max(0.0) as i32;
+    let right = (content.max.x - b.max.x).ceil().max(0.0) as i32;
+    let bottom = (content.max.y - b.max.y).ceil().max(0.0) as i32;
+    if left + top + right + bottom == 0 {
+        return None;
+    }
+    expand_canvas(doc, left, top, right, bottom);
+    Some((left, top, right, bottom))
+}
+
 /// Flatten annotations into the pixels.
 pub fn flatten(doc: &mut Document) {
     if doc.objects.is_empty() {
@@ -299,6 +326,19 @@ mod tests {
         assert_eq!((d.width(), d.height()), (20, 20));
         resize(&mut d, 40, 10);
         assert_eq!((d.width(), d.height()), (40, 10));
+    }
+
+    #[test]
+    fn canvas_grows_to_fit_objects() {
+        let mut d = doc(100, 100);
+        let id = d.add(
+            ObjectKind::Shape { rect: Rect::from_xywh(-30.0, 50.0, 40.0, 80.0) },
+            Style { shadow: false, ..Style::default() },
+        );
+        assert!(fit_canvas_to_objects(&mut d).is_some());
+        let b = d.get(id).unwrap().bounds();
+        assert!(d.bounds().contains(b.min) && d.bounds().contains(b.max));
+        assert!(fit_canvas_to_objects(&mut d).is_none(), "second call is a no-op");
     }
 
     #[test]

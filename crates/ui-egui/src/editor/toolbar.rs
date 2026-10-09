@@ -63,6 +63,20 @@ pub fn big_button(ui: &mut Ui, icon: Icon, label: &str, selected: bool, enabled:
     resp
 }
 
+/// Radio list of capture delays (shared by the toolbar and the Capture menu).
+pub fn delay_menu(ui: &mut Ui, secs: &mut u32) {
+    for (v, name) in [(0, "No delay"), (3, "3 seconds"), (5, "5 seconds"), (10, "10 seconds"), (20, "20 seconds")] {
+        if ui.radio(*secs == v, name).clicked() {
+            *secs = v;
+            ui.close();
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.label("Custom:");
+        ui.add(egui::DragValue::new(secs).range(0..=60).suffix(" s"));
+    });
+}
+
 pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, view: &mut MainView) -> Option<ToolbarAction> {
     let pal = Palette::get(ui.ctx());
     let mut action = None;
@@ -88,6 +102,11 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, view: &mut Ma
         if cap.on_hover_text(format!("New capture ({})", settings.capture_hotkey)).clicked() {
             action = Some(ToolbarAction::Capture);
         }
+        // Capture delay (countdown before the screen is grabbed).
+        let delay = settings.capture.delay_secs;
+        let label = if delay == 0 { "Delay".to_owned() } else { format!("{delay} s") };
+        let dr = big_button(ui, Icon::Timer, &label, delay > 0, true, labels).on_hover_text("Delay the capture by a few seconds");
+        egui::Popup::menu(&dr).show(|ui| delay_menu(ui, &mut settings.capture.delay_secs));
         ui.add_space(4.0);
         ui.separator();
         ui.add_space(4.0);

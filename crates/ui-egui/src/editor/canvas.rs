@@ -116,6 +116,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     let ctx = ui.ctx().clone();
     ensure_render(&ctx, ed);
     let ppp = ctx.pixels_per_point();
+    ed.ppp = ppp;
     let [w, h] = ed.cache.size;
     let (w, h) = (w.max(1) as f32, h.max(1) as f32);
 
@@ -747,6 +748,26 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
         Drag::Marquee { start, cur } => {
             let r = ERect::from_two_pos(xf.to_screen(*start), xf.to_screen(*cur));
             dashed_rect(painter, r, Color32::WHITE, Color32::BLACK);
+        }
+        Drag::None if ed.tool == Tool::CutOut => {
+            // Show where the cut would start before the mouse is pressed.
+            if let (Some(dr), Some(hp)) = (doc_rect, ui.ctx().pointer_hover_pos()) {
+                if dr.contains(hp) {
+                    let line = if ed.cut_vertical {
+                        [pos2(hp.x, dr.min.y), pos2(hp.x, dr.max.y)]
+                    } else {
+                        [pos2(dr.min.x, hp.y), pos2(dr.max.x, hp.y)]
+                    };
+                    painter.line_segment(line, Stroke::new(3.0, Color32::from_white_alpha(200)));
+                    painter.extend(Shape::dashed_line(&line, Stroke::new(1.5, pal.capture_red), 8.0, 5.0));
+                    let hint = if ed.cut_vertical {
+                        "Drag left/right to cut out a vertical band"
+                    } else {
+                        "Drag up/down to cut out a horizontal band"
+                    };
+                    pill(painter, hp + vec2(0.0, -22.0), hint);
+                }
+            }
         }
         _ => {}
     }

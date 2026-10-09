@@ -34,6 +34,13 @@ enum Dialog {
     CustomizeToolbar,
     Preferences,
     Message(String),
+    NewImage { w: u32, h: u32, color: egui::Color32 },
+}
+
+impl Dialog {
+    fn new_image() -> Self {
+        Dialog::NewImage { w: 1280, h: 720, color: egui::Color32::WHITE }
+    }
 }
 
 pub struct SnapCraftApp {
@@ -49,6 +56,8 @@ pub struct SnapCraftApp {
     dialog: Option<Dialog>,
     applied_theme: Option<ThemeChoice>,
     quitting: bool,
+    /// Ctrl+V state last frame (image-only pastes never reach egui as events).
+    paste_chord_down: bool,
 }
 
 impl SnapCraftApp {
@@ -80,6 +89,7 @@ impl SnapCraftApp {
             dialog: None,
             applied_theme: None,
             quitting: false,
+            paste_chord_down: false,
         };
         app.editor.tool = Tool::Arrow;
         // Fill the tray with the most recent captures.
@@ -269,6 +279,19 @@ impl SnapCraftApp {
         }
     }
 
+    fn new_from_clipboard(&mut self) {
+        match Self::clipboard_image() {
+            Some(img) => self.new_from_image(img, Some("Clipboard".into())),
+            None => self.editor.set_status("There is no image on the clipboard"),
+        }
+    }
+
+    fn new_blank(&mut self, w: u32, h: u32, c: egui::Color32) {
+        let [r, g, b, a] = c.to_srgba_unmultiplied();
+        let img = RgbaImage::from_pixel(w.max(1), h.max(1), image::Rgba([r, g, b, a]));
+        self.new_from_image(img, Some("New Image".into()));
+    }
+
     fn new_from_image(&mut self, img: RgbaImage, source: Option<String>) {
         let mut doc = Document::new(img);
         doc.meta.captured_at = Some(chrono::Local::now().to_rfc3339());
@@ -333,6 +356,12 @@ impl SnapCraftApp {
         }
         if pressed(sc(cmd, Key::S)) {
             self.save();
+        }
+        if pressed(sc(cmd_shift, Key::N)) {
+            self.dialog = Some(Dialog::new_image());
+        }
+        if pressed(sc(cmd_shift, Key::V)) {
+            self.new_from_clipboard();
         }
         if pressed(sc(cmd, Key::N)) {
             self.start_capture(ctx, None);
@@ -401,6 +430,11 @@ impl SnapCraftApp {
                 self.copy_all();
             }
         }
+        // egui drops Ctrl+V entirely when the clipboard holds only an image,
+        // so also watch the physical key chord.
+        let chord = ctx.input(|i| i.focused) && snapcraft_capture::paste_chord_down();
+        let paste = paste || (chord && !self.paste_chord_down);
+        self.paste_chord_down = chord;
         if paste {
             self.paste();
         }
@@ -419,16 +453,16 @@ impl SnapCraftApp {
     fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         egui::MenuBar::new().ui(ui, |ui| {
             let has_doc = self.editor.active.is_some();
-            ui.menu_button("File", |ui| {
+            let mut bar: Vec<egui::Response> = Vec::new();
+            bar.push(ui.menu_button("File", |ui| {
                 if ui.button("New Capture\tCtrl+N").clicked() {
                     self.start_capture(ctx, None);
                 }
-                if ui.button("New from Clipboard").clicked() {
-                    if let Some(img) = Self::clipboard_image() {
-                        self.new_from_image(img, Some("Clipboard".into()));
-                    } else {
-                        self.editor.set_status("No image on the clipboard");
-                    }
+                if ui.button("New Image…	Ctrl+Shift+N").clicked() {
+                    self.dialog = Some(Dialog::new_image());
+                }
+                if ui.button("New from Clipboard	Ctrl+Shift+V").clicked() {
+                    self.new_from_clipboard();
                 }
                 if ui.button("Open…\tCtrl+O").clicked() {
                     self.open_dialog();
@@ -461,8 +495,8 @@ impl SnapCraftApp {
                     self.quitting = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
-            });
-            ui.menu_button("Edit", |ui| {
+            }).response);
+            bar.push(ui.menu_button("Edit", |ui| {
                 let (u, r) = self.editor.tab().map_or((None, None), |t| {
                     (t.history.undo_label().map(str::to_owned), t.history.redo_label().map(str::to_owned))
                 });
@@ -496,8 +530,8 @@ impl SnapCraftApp {
                 if ui.button("Preferences…").clicked() {
                     self.dialog = Some(Dialog::Preferences);
                 }
-            });
-            ui.menu_button("Image", |ui| {
+            }).response);
+            bar.push(ui.menu_button("Image", |ui| {
                 ui.add_enabled_ui(has_doc, |ui| {
                     if ui.button("Crop…").clicked() {
                         canvas::select_tool(&mut self.editor, Tool::Crop);
@@ -545,8 +579,8 @@ impl SnapCraftApp {
                         self.right_tab = RightTab::Effects;
                     }
                 });
-            });
-            ui.menu_button("Capture", |ui| {
+            }).response);
+            bar.push(ui.menu_button("Capture", |ui| {
                 if ui.button("All-in-One\tPrint Screen").clicked() {
                     self.start_capture(ctx, Some(CaptureMode::AllInOne));
                 }
@@ -559,12 +593,15 @@ impl SnapCraftApp {
                 if ui.button("Fullscreen").clicked() {
                     self.start_capture(ctx, Some(CaptureMode::Fullscreen));
                 }
+                ui.menu_button(format!("Delay: {}", if self.settings.capture.delay_secs == 0 { "Off".to_owned() } else { format!("{} s", self.settings.capture.delay_secs) }), |ui| {
+                    toolbar::delay_menu(ui, &mut self.settings.capture.delay_secs);
+                });
                 ui.separator();
                 if ui.button("Capture Window…").clicked() {
                     self.capture.window_open = true;
                 }
-            });
-            ui.menu_button("View", |ui| {
+            }).response);
+            bar.push(ui.menu_button("View", |ui| {
                 if ui.button("Zoom to Fit\tCtrl+0").clicked() {
                     self.refit();
                 }
@@ -586,8 +623,8 @@ impl SnapCraftApp {
                 if ui.button("Editor").clicked() {
                     self.view = MainView::Editor;
                 }
-            });
-            ui.menu_button("Share", |ui| {
+            }).response);
+            bar.push(ui.menu_button("Share", |ui| {
                 ui.add_enabled_ui(has_doc, |ui| {
                     if ui.button("Clipboard").clicked() {
                         self.copy_all();
@@ -596,15 +633,27 @@ impl SnapCraftApp {
                         self.save_as();
                     }
                 });
-            });
-            ui.menu_button("Help", |ui| {
+            }).response);
+            bar.push(ui.menu_button("Help", |ui| {
                 if ui.button("Keyboard Shortcuts").clicked() {
                     self.dialog = Some(Dialog::Shortcuts);
                 }
                 if ui.button("About SnapCraft").clicked() {
                     self.dialog = Some(Dialog::About);
                 }
-            });
+            }).response);
+            // Native menu-bar behaviour: while one menu is open, hovering
+            // another title switches to it without clicking.
+            let ids: Vec<egui::Id> = bar.iter().map(egui::Popup::default_response_id).collect();
+            if ids.iter().any(|id| egui::Popup::is_id_open(ctx, *id)) {
+                if let Some((_, id)) = bar
+                    .iter()
+                    .zip(&ids)
+                    .find(|(r, id)| r.hovered() && !egui::Popup::is_id_open(ctx, **id))
+                {
+                    egui::Popup::open_id(ctx, *id);
+                }
+            }
         });
     }
 
@@ -776,6 +825,48 @@ impl SnapCraftApp {
                         close = true;
                     }
                 }
+                Dialog::NewImage { w, h, color } => {
+                    ui.heading("New Image");
+                    ui.add_space(6.0);
+                    egui::Grid::new("new-image").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                        ui.label("Width");
+                        ui.add(egui::DragValue::new(w).range(1..=20000).suffix(" px"));
+                        ui.end_row();
+                        ui.label("Height");
+                        ui.add(egui::DragValue::new(h).range(1..=20000).suffix(" px"));
+                        ui.end_row();
+                        ui.label("Background");
+                        ui.horizontal(|ui| {
+                            egui::color_picker::color_edit_button_srgba(ui, color, egui::color_picker::Alpha::OnlyBlend);
+                            if ui.small_button("White").clicked() {
+                                *color = egui::Color32::WHITE;
+                            }
+                            if ui.small_button("Transparent").clicked() {
+                                *color = egui::Color32::TRANSPARENT;
+                            }
+                        });
+                        ui.end_row();
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Presets:");
+                        for (pw, ph) in [(800, 600), (1280, 720), (1920, 1080), (1080, 1080)] {
+                            if ui.small_button(format!("{pw}×{ph}")).clicked() {
+                                (*w, *h) = (pw, ph);
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Create").clicked() {
+                            let (w, h, c) = (*w, *h, *color);
+                            apply = Some(Box::new(move |app| app.new_blank(w, h, c)));
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                }
                 Dialog::Message(m) => {
                     ui.label(m.as_str());
                     if ui.button("OK").clicked() {
@@ -921,6 +1012,8 @@ impl eframe::App for SnapCraftApp {
                                 match a {
                                     TrayAction::Close(i) => self.close_tab(i),
                                     TrayAction::Open => self.open_dialog(),
+                                    TrayAction::NewImage => self.dialog = Some(Dialog::new_image()),
+                                    TrayAction::FromClipboard => self.new_from_clipboard(),
                                     TrayAction::Combine(src) => {
                                         if let Some(img) = self.editor.tabs.get(src).map(|t| snapcraft_render::render(&t.doc, &Default::default()).image) {
                                             let mut id = 0;

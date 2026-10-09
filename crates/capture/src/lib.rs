@@ -127,6 +127,18 @@ pub fn cursor_position() -> Option<(i32, i32)> {
     }
 }
 
+/// True while Ctrl+V (without Shift) is physically held down.
+pub fn paste_chord_down() -> bool {
+    #[cfg(windows)]
+    {
+        os::paste_chord_down()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 pub fn monitors() -> Result<Vec<MonitorInfo>> {
     let mut out = Vec::new();
     for m in xcap::Monitor::all()? {
@@ -215,6 +227,13 @@ mod os {
     pub fn init_dpi_awareness() {
         // SAFETY: plain Win32 call without pointers; failure (already set) is harmless.
         let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    }
+
+    pub fn paste_chord_down() -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
+        // SAFETY: GetAsyncKeyState only reads global key state; no pointers involved.
+        let down = |vk: i32| unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0;
+        down(VK_CONTROL.0 as i32) && down(b'V' as i32) && !down(VK_SHIFT.0 as i32)
     }
 
     pub fn cursor_position() -> Option<(i32, i32)> {
