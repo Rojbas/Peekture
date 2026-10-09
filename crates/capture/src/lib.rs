@@ -204,9 +204,122 @@ pub fn capture_desktop(exclude_prefix: Option<&str>) -> Result<DesktopShot> {
     })
 }
 
+/// Capture one virtual-desktop rectangle (live, not from a snapshot).
+/// Used for the repeated grabs of Scrolling / Panoramic capture.
+pub fn capture_region(r: PxRect) -> Result<RgbaImage> {
+    let mut out: Option<RgbaImage> = None;
+    let mut hit = false;
+    for m in xcap::Monitor::all()? {
+        let mr = PxRect { x: m.x()?, y: m.y()?, width: m.width()?, height: m.height()? };
+        let Some(part) = mr.intersect(&r) else { continue };
+        hit = true;
+        let img = m.capture_region((part.x - mr.x) as u32, (part.y - mr.y) as u32, part.width, part.height)?;
+        if part == r {
+            return Ok(img);
+        }
+        let canvas = out.get_or_insert_with(|| RgbaImage::from_pixel(r.width, r.height, image::Rgba([0, 0, 0, 255])));
+        imageops::replace(canvas, &img, (part.x - r.x) as i64, (part.y - r.y) as i64);
+    }
+    if !hit {
+        return Err(CaptureError::Backend("region is outside every monitor".into()));
+    }
+    out.ok_or(CaptureError::NoMonitors)
+}
+
+/// Scroll whatever is under the point `(x, y)` by `notches` mouse-wheel
+/// notches (positive = down / right). Moves the cursor there first, because
+/// wheel input goes to the window under the cursor.
+pub fn scroll_at(x: i32, y: i32, notches: i32, horizontal: bool) -> Result<()> {
+    #[cfg(windows)]
+    {
+        os::scroll_at(x, y, notches, horizontal)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y, notches, horizontal);
+        Err(CaptureError::Backend("automatic scrolling is only supported on Windows".into()))
+    }
+}
+
+/// Move the mouse cursor (used to put it back after automatic scrolling).
+pub fn set_cursor_position(x: i32, y: i32) {
+    #[cfg(windows)]
+    os::set_cursor_position(x, y);
+    #[cfg(not(windows))]
+    let _ = (x, y);
+}
+
+/// Exclude (or re-include) all visible top-level windows of this process
+/// from screen capture, so e.g. the Panoramic control panel never shows up
+/// in its own frames. Best effort; needs Windows 10 2004 or later.
+pub fn exclude_own_windows_from_capture(exclude: bool) {
+    #[cfg(windows)]
+    os::exclude_own_windows(exclude);
+    #[cfg(not(windows))]
+    let _ = exclude;
+}
+
 #[cfg(windows)]
 mod os {
-    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT};
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SetCursorPos, SetWindowDisplayAffinity,
+        WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WHEEL_DELTA,
+    };
+    use windows::core::BOOL;
+
+    pub fn set_cursor_position(x: i32, y: i32) {
+        // SAFETY: plain Win32 call without pointers.
+        let _ = unsafe { SetCursorPos(x, y) };
+    }
+
+    pub fn scroll_at(x: i32, y: i32, notches: i32, horizontal: bool) -> super::Result<()> {
+        set_cursor_position(x, y);
+        // Wheel down is a negative delta; horizontal wheel right is positive.
+        let delta = if horizontal { notches } else { -notches } * WHEEL_DELTA as i32;
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: delta as u32,
+                    dwFlags: if horizontal { MOUSEEVENTF_HWHEEL } else { MOUSEEVENTF_WHEEL },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        // SAFETY: the slice holds one fully initialised INPUT and `cbsize` is
+        // its exact size, as SendInput requires.
+        let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+        if sent == 1 { Ok(()) } else { Err(super::CaptureError::Backend("SendInput was blocked".into())) }
+    }
+
+    unsafe extern "system" fn set_affinity(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let mut pid = 0u32;
+        // SAFETY: `hwnd` comes from EnumWindows and `pid` is a valid out pointer.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        // SAFETY: plain Win32 call without pointers.
+        let me = unsafe { GetCurrentProcessId() };
+        // SAFETY: `hwnd` is a live top-level window handle from EnumWindows.
+        if pid == me && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            let aff = if lparam.0 != 0 { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+            // SAFETY: `hwnd` belongs to this process, as SetWindowDisplayAffinity requires.
+            let _ = unsafe { SetWindowDisplayAffinity(hwnd, aff) };
+        }
+        BOOL(1)
+    }
+
+    pub fn exclude_own_windows(exclude: bool) {
+        // SAFETY: the callback only uses the handles EnumWindows passes in and
+        // has the required `extern "system"` signature.
+        let _ = unsafe { EnumWindows(Some(set_affinity), LPARAM(exclude as isize)) };
+    }
     use windows::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
     };

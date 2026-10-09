@@ -1,12 +1,21 @@
 //! Capture: the Capture Window, the All-in-One selection overlay and the
-//! hide → grab → select → deliver flow.
+//! (countdown →) hide → grab → select → deliver flow, including Scrolling and
+//! Panoramic capture.
+//!
+//! While a capture runs the root window is borrowed: it becomes the delay
+//! countdown widget, the full-desktop selection overlay or the Panoramic
+//! control panel, and is restored afterwards. The app calls
+//! [`CaptureController::overlay_ui`] instead of its normal UI whenever
+//! [`CaptureController::overlay_active`] is true.
 
-use crate::icons::{self, Icon};
+use crate::capture_stitch::{self, Job, PanelAction};
+use crate::editor::toolbar;
+use crate::icons::Icon;
 use crate::settings::{CaptureMode, CaptureOptions, Preset, Settings, ShareTarget};
 use crate::theme::Palette;
 use egui::{
-    Align2, Color32, Context, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind,
-    TextureHandle, TextureOptions, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
+    Align2, Color32, Context, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle,
+    TextureOptions, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
 use image::RgbaImage;
 use snapcraft_capture::{DesktopShot, PxRect};
@@ -25,9 +34,16 @@ pub struct Captured {
 
 enum State {
     Idle,
+    /// Time-delay countdown; the root window is a small countdown widget.
+    Countdown { until: Instant },
     /// Our windows are hiding; grab when the delay has passed.
     Waiting { until: Instant, started: Instant, rx: Option<Receiver<Result<DesktopShot, String>>> },
     Selecting(Box<Overlay>),
+    /// Automatic scrolling capture; the root window is hidden.
+    Scrolling { job: Job, source: Option<String> },
+    /// Manual panoramic capture; the root window is the control panel.
+    /// `job` is `None` until Start is pressed.
+    Panoramic { rect: PxRect, source: Option<String>, job: Option<Job>, stopping: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -37,7 +53,7 @@ pub enum CaptureTab {
     Image,
 }
 
-/// Root-window geometry saved while it doubles as the selection overlay.
+/// Root-window geometry saved while it is borrowed by the capture flow.
 #[derive(Clone, Copy)]
 struct SavedWindow {
     outer: Option<egui::Rect>,
@@ -53,6 +69,10 @@ pub struct CaptureController {
     /// The Capture Window was open when the capture started.
     reopen_window: bool,
     saved: Option<SavedWindow>,
+    /// The root window was made borderless / moved / resized.
+    reshaped: bool,
+    /// Our windows are currently excluded from screen capture.
+    excluded: bool,
     pub error: Option<String>,
 }
 
@@ -65,22 +85,35 @@ impl Default for CaptureController {
             tab: CaptureTab::default(),
             reopen_window: false,
             saved: None,
+            reshaped: false,
+            excluded: false,
             error: None,
         }
     }
 }
+
+/// Countdown widget size (points).
+const COUNTDOWN_SIZE: Vec2 = vec2(200.0, 84.0);
+/// Panoramic control panel size (points).
+const PANEL_SIZE: Vec2 = vec2(280.0, 104.0);
 
 impl CaptureController {
     pub fn is_busy(&self) -> bool {
         !matches!(self.state, State::Idle)
     }
 
-    /// True while the root window is showing the selection overlay.
+    /// True while the root window belongs to the capture flow (countdown,
+    /// selection overlay, scrolling, panoramic panel): the app must call
+    /// [`overlay_ui`](Self::overlay_ui) instead of drawing its own UI.
     pub fn overlay_active(&self) -> bool {
-        matches!(self.state, State::Selecting(_))
+        matches!(
+            self.state,
+            State::Countdown { .. } | State::Selecting(_) | State::Scrolling { .. } | State::Panoramic { .. }
+        )
     }
 
-    /// Begin a capture: hide our windows, wait for the delay, grab the screen.
+    /// Begin a capture: count down (if there is a delay), hide our windows,
+    /// grab the screen.
     pub fn start(&mut self, ctx: &Context, options: CaptureOptions) {
         if self.is_busy() {
             return;
@@ -92,18 +125,30 @@ impl CaptureController {
             let v = i.viewport();
             SavedWindow { outer: v.outer_rect, inner: v.inner_rect, maximized: v.maximized.unwrap_or(false) }
         }));
-        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-        let delay = Duration::from_secs(options.delay_secs as u64) + Duration::from_millis(350);
-        self.state = State::Waiting { until: Instant::now() + delay, started: Instant::now(), rx: None };
+        if options.delay_secs > 0 {
+            self.become_countdown(ctx);
+            self.state = State::Countdown { until: Instant::now() + Duration::from_secs(options.delay_secs as u64) };
+        } else {
+            self.hide_and_wait(ctx);
+        }
         ctx.request_repaint_after(Duration::from_millis(50));
+    }
+
+    fn hide_and_wait(&mut self, ctx: &Context) {
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        let now = Instant::now();
+        self.state = State::Waiting { until: now + Duration::from_millis(350), started: now, rx: None };
     }
 
     /// Put the root window back the way it was before the capture.
     fn finish(&mut self, ctx: &Context) {
-        let was_overlay = self.overlay_active();
         self.state = State::Idle;
         self.window_open = self.reopen_window && !self.options.preview_in_editor;
-        if was_overlay {
+        if self.excluded {
+            snapcraft_capture::exclude_own_windows_from_capture(false);
+            self.excluded = false;
+        }
+        if std::mem::take(&mut self.reshaped) {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
             ctx.send_viewport_cmd(ViewportCommand::Decorations(true));
             if let Some(s) = self.saved {
@@ -122,24 +167,95 @@ impl CaptureController {
         ctx.request_repaint();
     }
 
-    /// Turn the (hidden) root window into a borderless overlay over the desktop.
-    fn become_overlay(&mut self, ctx: &Context, shot: &DesktopShot) {
-        let b = shot.bounds;
-        let scale = shot.primary_monitor().map_or(1.0, |m| m.scale).max(0.5);
+    /// Turn the root window into a borderless, always-on-top window at
+    /// `pos` (virtual-desktop pixels) with `size` (points).
+    fn reshape(&mut self, ctx: &Context, pos: (i32, i32), size: Vec2, scale: f32) {
         if self.saved.is_some_and(|s| s.maximized) {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
         ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
-        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(b.x as f32 / scale, b.y as f32 / scale)));
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(b.width as f32 / scale, b.height as f32 / scale)));
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(pos.0 as f32 / scale, pos.1 as f32 / scale)));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.reshaped = true;
     }
 
-    /// Drive the hide → grab part of the flow. Runs even while the window is
-    /// hidden (called from `eframe::App::logic`).
+    /// Turn the (hidden) root window into a borderless overlay over the desktop.
+    fn become_overlay(&mut self, ctx: &Context, shot: &DesktopShot) {
+        let b = shot.bounds;
+        let scale = shot.primary_monitor().map_or(1.0, |m| m.scale).max(0.5);
+        self.reshape(ctx, (b.x, b.y), vec2(b.width as f32 / scale, b.height as f32 / scale), scale);
+    }
+
+    /// Show the countdown widget in the bottom-right corner of the primary monitor.
+    fn become_countdown(&mut self, ctx: &Context) {
+        let monitors = snapcraft_capture::monitors().unwrap_or_default();
+        let m = monitors.iter().find(|m| m.primary).or(monitors.first());
+        let (rect, scale) = m.map_or((PxRect { x: 0, y: 0, width: 1280, height: 720 }, 1.0), |m| (m.rect, m.scale.max(0.5)));
+        let (w, h) = ((COUNTDOWN_SIZE.x * scale) as i32, (COUNTDOWN_SIZE.y * scale) as i32);
+        let margin = (24.0 * scale) as i32;
+        let pos = (rect.x + rect.width as i32 - w - margin, rect.y + rect.height as i32 - h - margin * 3);
+        self.reshape(ctx, pos, COUNTDOWN_SIZE, scale);
+    }
+
+    /// Turn the overlay into the Panoramic control panel, next to `region`.
+    fn become_panel(&mut self, ctx: &Context, shot: &DesktopShot, region: PxRect) {
+        let scale = shot.primary_monitor().map_or(1.0, |m| m.scale).max(0.5);
+        let (cx, cy) = (region.x + region.width as i32 / 2, region.y + region.height as i32 / 2);
+        let monitor = shot.monitor_at(cx, cy).or(shot.primary_monitor()).map_or(shot.bounds, |m| m.rect);
+        let size_px = ((PANEL_SIZE.x * scale) as u32, (PANEL_SIZE.y * scale) as u32);
+        let pos = capture_stitch::panel_position(region, monitor, size_px);
+        self.reshape(ctx, pos, PANEL_SIZE, scale);
+    }
+
+    /// Drive the parts of the flow that run while the window is hidden or
+    /// waiting on a worker (called from `eframe::App::logic`).
     pub fn logic(&mut self, ctx: &Context) -> Option<Captured> {
+        match &mut self.state {
+            State::Countdown { until } => {
+                if Instant::now() >= *until {
+                    self.hide_and_wait(ctx);
+                }
+                ctx.request_repaint_after(Duration::from_millis(100));
+                None
+            }
+            State::Waiting { .. } => self.logic_grab(ctx),
+            State::Scrolling { job, source } => {
+                let result = job.poll();
+                let source = source.clone();
+                match result {
+                    None => {
+                        ctx.request_repaint_after(Duration::from_millis(100));
+                        None
+                    }
+                    Some(r) => self.deliver(ctx, r, source),
+                }
+            }
+            State::Panoramic { job: Some(job), source, .. } => {
+                let result = job.poll();
+                let source = source.clone();
+                result.and_then(|r| self.deliver(ctx, r, source))
+            }
+            _ => None,
+        }
+    }
+
+    /// Hand a Scrolling / Panoramic result back through the `Captured` path.
+    fn deliver(&mut self, ctx: &Context, r: capture_stitch::JobResult, source: Option<String>) -> Option<Captured> {
+        self.finish(ctx);
+        match r {
+            Ok(Some(image)) => Some(Captured { image, source, options: self.options }),
+            Ok(None) => None,
+            Err(e) => {
+                self.error = Some(e);
+                None
+            }
+        }
+    }
+
+    fn logic_grab(&mut self, ctx: &Context) -> Option<Captured> {
         let State::Waiting { until, started, rx } = &mut self.state else { return None };
         if rx.is_none() && Instant::now() >= *until {
             let (tx, r) = channel();
@@ -152,7 +268,7 @@ impl CaptureController {
             *rx = Some(r);
         }
         let mut next = rx.as_ref().and_then(|r| r.try_recv().ok());
-        if started.elapsed() > Duration::from_secs(30 + self.options.delay_secs as u64) {
+        if started.elapsed() > Duration::from_secs(30) {
             next = Some(Err("capture timed out".into()));
         }
         match next {
@@ -165,7 +281,7 @@ impl CaptureController {
                     return img.map(|image| Captured { image, source, options });
                 }
                 self.become_overlay(ctx, &shot);
-                let ov = Overlay::new(ctx, shot, self.options.mode, self.options.magnifier);
+                let ov = Overlay::new(ctx, shot, self.options.magnifier);
                 self.state = State::Selecting(Box::new(ov));
             }
             Some(Err(e)) => {
@@ -177,25 +293,91 @@ impl CaptureController {
         None
     }
 
-    /// Draw the selection overlay into the root window.
+    /// Draw whatever the root window currently is during a capture: the
+    /// countdown, the selection overlay or the Panoramic control panel.
     pub fn overlay_ui(&mut self, ui: &mut egui::Ui) -> Option<Captured> {
-        let State::Selecting(ov) = &mut self.state else { return None };
-        let mut outcome = None;
-        egui::CentralPanel::no_frame().show(ui, |ui| outcome = ov.ui(ui));
-        match outcome? {
-            OverlayOutcome::Done { rect, source, copy_only } => {
-                let img = ov.shot.crop(rect);
-                let mut options = self.options;
-                if copy_only {
-                    options.copy_to_clipboard = true;
-                    options.preview_in_editor = false;
+        let ctx = ui.ctx().clone();
+        match &mut self.state {
+            State::Countdown { until } => {
+                let left = until.saturating_duration_since(Instant::now());
+                if countdown_ui(ui, left.as_secs_f32().ceil() as u32) {
+                    self.finish(&ctx);
                 }
-                self.finish(ui.ctx());
-                img.map(|image| Captured { image, source, options })
-            }
-            OverlayOutcome::Cancel => {
-                self.finish(ui.ctx());
                 None
+            }
+            State::Selecting(ov) => {
+                let mut outcome = None;
+                egui::CentralPanel::no_frame().show(ui, |ui| outcome = ov.ui(ui));
+                match outcome? {
+                    OverlayOutcome::Done { rect, source } => self.selected(&ctx, rect, source),
+                    OverlayOutcome::Cancel => {
+                        self.finish(&ctx);
+                        None
+                    }
+                }
+            }
+            State::Panoramic { rect, job, stopping, .. } => {
+                match capture_stitch::panoramic_panel(ui, job.as_ref(), *stopping)? {
+                    PanelAction::Start => {
+                        if !self.excluded {
+                            // Keep the panel out of its own frames.
+                            snapcraft_capture::exclude_own_windows_from_capture(true);
+                            self.excluded = true;
+                        }
+                        *job = Some(capture_stitch::start_panoramic(&ctx, *rect));
+                    }
+                    PanelAction::Stop => {
+                        if let Some(j) = job {
+                            j.stop();
+                            *stopping = true;
+                        }
+                    }
+                    PanelAction::Cancel => {
+                        if let Some(j) = job {
+                            j.cancel();
+                        }
+                        self.finish(&ctx);
+                    }
+                }
+                None
+            }
+            State::Scrolling { .. } => {
+                // The window is hidden; nothing to draw.
+                egui::CentralPanel::no_frame().show(ui, |_| {});
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// A region / window was picked in the overlay.
+    fn selected(&mut self, ctx: &Context, rect: PxRect, source: Option<String>) -> Option<Captured> {
+        let State::Selecting(ov) = &self.state else { return None };
+        match self.options.mode {
+            CaptureMode::Scrolling => {
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                let job = capture_stitch::start_scrolling(ctx, rect);
+                self.state = State::Scrolling { job, source };
+                None
+            }
+            CaptureMode::Panoramic => {
+                let Some(rect) = rect.intersect(&ov.shot.bounds) else {
+                    self.finish(ctx);
+                    return None;
+                };
+                let shot = match std::mem::replace(&mut self.state, State::Idle) {
+                    State::Selecting(ov) => ov.shot,
+                    _ => return None,
+                };
+                self.become_panel(ctx, &shot, rect);
+                self.state = State::Panoramic { rect, source, job: None, stopping: false };
+                None
+            }
+            _ => {
+                let img = ov.shot.crop(rect);
+                self.finish(ctx);
+                let options = self.options;
+                img.map(|image| Captured { image, source, options })
             }
         }
     }
@@ -226,7 +408,7 @@ impl CaptureController {
                         (CaptureTab::Image, "Image", Icon::Image),
                     ] {
                         let sel = self.tab == t;
-                        if crate::editor::toolbar::big_button(ui, icon, label, sel, true, true).clicked() {
+                        if toolbar::big_button(ui, icon, label, sel, true, true).clicked() {
                             self.tab = t;
                         }
                     }
@@ -274,7 +456,14 @@ impl CaptureController {
                 egui::Grid::new("cw-grid").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
                     ui.label("Selection");
                     egui::ComboBox::from_id_salt("cw-sel").selected_text(o.mode.name()).show_ui(ui, |ui| {
-                        for m in [CaptureMode::AllInOne, CaptureMode::Region, CaptureMode::Window, CaptureMode::Fullscreen] {
+                        for m in [
+                            CaptureMode::AllInOne,
+                            CaptureMode::Region,
+                            CaptureMode::Window,
+                            CaptureMode::Fullscreen,
+                            CaptureMode::Scrolling,
+                            CaptureMode::Panoramic,
+                        ] {
                             ui.selectable_value(&mut o.mode, m, m.name());
                         }
                     });
@@ -298,6 +487,14 @@ impl CaptureController {
                     });
                     ui.end_row();
                 });
+                let hint = match o.mode {
+                    CaptureMode::Scrolling => Some("Pick a window or region; it is scrolled to the end automatically. Move the mouse to stop early."),
+                    CaptureMode::Panoramic => Some("Pick a region, press Start, then scroll or pan it yourself. Press Stop when done."),
+                    _ => None,
+                };
+                if let Some(h) = hint {
+                    ui.label(egui::RichText::new(h).small().color(pal.text_dim));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::BOTTOM), |ui| {
                     let (rect, resp) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::click());
                     let c = if resp.hovered() { pal.capture_red.gamma_multiply(0.85) } else { pal.capture_red };
@@ -319,33 +516,53 @@ impl CaptureController {
     }
 }
 
+/// The delay countdown widget. Returns true when cancelled.
+fn countdown_ui(ui: &mut egui::Ui, secs: u32) -> bool {
+    let mut cancel = false;
+    let frame = egui::Frame::new().fill(Color32::from_rgb(40, 42, 46)).inner_margin(10);
+    egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new(format!("Capturing in {secs}…")).size(20.0).color(Color32::WHITE));
+            ui.add_space(4.0);
+            let b = egui::Button::new(egui::RichText::new("Cancel").color(Color32::WHITE)).fill(Color32::from_rgb(70, 72, 78));
+            if ui.add(b).clicked() {
+                cancel = true;
+            }
+        });
+    });
+    if ui.ctx().input(|i| i.key_pressed(Key::Escape)) {
+        cancel = true;
+    }
+    ui.ctx().request_repaint_after(Duration::from_millis(200));
+    cancel
+}
+
 // -------------------------------------------------------------------- overlay
 
 enum OverlayOutcome {
-    Done { rect: PxRect, source: Option<String>, copy_only: bool },
+    Done { rect: PxRect, source: Option<String> },
     Cancel,
 }
 
 struct Overlay {
     shot: DesktopShot,
     tex: TextureHandle,
-    mode: CaptureMode,
     magnifier: bool,
     drag_start: Option<(i32, i32)>,
-    selection: Option<(PxRect, Option<String>)>,
-    focused: bool,
 }
 
 impl Overlay {
-    fn new(ctx: &Context, shot: DesktopShot, mode: CaptureMode, magnifier: bool) -> Self {
+    fn new(ctx: &Context, shot: DesktopShot, magnifier: bool) -> Self {
         let ci = egui::ColorImage::from_rgba_unmultiplied(
             [shot.image.width() as usize, shot.image.height() as usize],
             shot.image.as_raw(),
         );
         let tex = ctx.load_texture("capture-overlay", ci, TextureOptions::NEAREST);
-        Self { shot, tex, mode, magnifier, drag_start: None, selection: None, focused: false }
+        Self { shot, tex, magnifier, drag_start: None }
     }
 
+    /// Selection captures immediately: a drag selects a region on release, a
+    /// click takes the hovered window (or monitor).
     fn ui(&mut self, ui: &mut egui::Ui) -> Option<OverlayOutcome> {
         let ctx = ui.ctx().clone();
         let full = ui.max_rect();
@@ -366,21 +583,19 @@ impl Overlay {
         let hover = ctx.pointer_hover_pos();
         let hover_px = hover.map(to_px);
 
-        // Selection in progress or done.
-        let mut current: Option<(PxRect, Option<String>)> = self.selection.clone();
-        if self.selection.is_none() {
-            if let (Some(start), Some(h)) = (self.drag_start, hover_px) {
-                let (x0, y0) = (start.0.min(h.0), start.1.min(h.1));
-                let (x1, y1) = (start.0.max(h.0), start.1.max(h.1));
-                current = Some((PxRect { x: x0, y: y0, width: (x1 - x0).max(1) as u32, height: (y1 - y0).max(1) as u32 }, None));
-            } else if let Some((x, y)) = hover_px {
-                // Auto-detect the window (or monitor) under the cursor.
-                current = match self.shot.window_at(x, y) {
-                    Some(w) => w.rect.intersect(&b).map(|r| (r, Some(w.title.clone()))),
-                    None => self.shot.monitor_at(x, y).map(|m| (m.rect, Some(m.name.clone()))),
-                };
+        let current: Option<(PxRect, Option<String>)> = if let (Some(start), Some(h)) = (self.drag_start, hover_px) {
+            let (x0, y0) = (start.0.min(h.0), start.1.min(h.1));
+            let (x1, y1) = (start.0.max(h.0), start.1.max(h.1));
+            Some((PxRect { x: x0, y: y0, width: (x1 - x0).max(1) as u32, height: (y1 - y0).max(1) as u32 }, None))
+        } else if let Some((x, y)) = hover_px {
+            // Auto-detect the window (or monitor) under the cursor.
+            match self.shot.window_at(x, y) {
+                Some(w) => w.rect.intersect(&b).map(|r| (r, Some(w.title.clone()))),
+                None => self.shot.monitor_at(x, y).map(|m| (m.rect, Some(m.name.clone()))),
             }
-        }
+        } else {
+            None
+        };
 
         // Dim everything except the selection.
         let dim = Color32::from_black_alpha(110);
@@ -412,90 +627,32 @@ impl Overlay {
         }
 
         // Crosshair + magnifier while choosing.
-        if self.selection.is_none() {
-            if let (Some(h), Some((px, py))) = (hover, hover_px) {
-                let cross = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 160, 0, 200));
-                painter.line_segment([pos2(full.min.x, h.y), pos2(full.max.x, h.y)], cross);
-                painter.line_segment([pos2(h.x, full.min.y), pos2(h.x, full.max.y)], cross);
-                if self.magnifier {
-                    self.loupe(painter, full, h, (px, py));
-                }
-                ctx.set_cursor_icon(CursorIcon::Crosshair);
+        if let (Some(h), Some((px, py))) = (hover, hover_px) {
+            let cross = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 160, 0, 200));
+            painter.line_segment([pos2(full.min.x, h.y), pos2(full.max.x, h.y)], cross);
+            painter.line_segment([pos2(h.x, full.min.y), pos2(h.x, full.max.y)], cross);
+            if self.magnifier {
+                self.loupe(painter, full, h, (px, py));
             }
+            ctx.set_cursor_icon(CursorIcon::Crosshair);
         }
 
-        // Pointer handling.
-        if self.selection.is_none() {
-            if resp.drag_started() {
-                if let Some(pp) = ctx.input(|i| i.pointer.press_origin()) {
-                    self.drag_start = Some(to_px(pp));
-                }
-            }
-            if resp.drag_stopped() {
-                if let Some(sel) = current.clone().filter(|(r, _)| r.width > 3 && r.height > 3) {
-                    self.drag_start = None;
-                    return self.accept(sel);
-                }
-                self.drag_start = None;
-            } else if resp.clicked() {
-                if let Some(sel) = current.clone() {
-                    return self.accept(sel);
-                }
-            }
-        } else if let Some((r, src)) = self.selection.clone() {
-            // All-in-One toolbar.
-            let sr = px_rect_to_pt(r);
-            let tb_size = vec2(300.0, 44.0);
-            let mut pos = pos2(sr.center().x - tb_size.x / 2.0, sr.max.y + 10.0);
-            if pos.y + tb_size.y > full.max.y {
-                pos.y = sr.max.y - tb_size.y - 10.0;
-            }
-            pos.x = pos.x.clamp(full.min.x + 4.0, full.max.x - tb_size.x - 4.0);
-            let tb = Rect::from_min_size(pos, tb_size);
-            let mut outcome = None;
-            ui.scope_builder(egui::UiBuilder::new().max_rect(tb), |ui| {
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(40, 42, 46))
-                    .corner_radius(8)
-                    .inner_margin(6)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let white = |t: &str| egui::RichText::new(t).color(Color32::WHITE);
-                            if ui.add(egui::Button::new(white("📷 Capture Image")).fill(Color32::from_rgb(226, 54, 45))).clicked() {
-                                outcome = Some(OverlayOutcome::Done { rect: r, source: src.clone(), copy_only: false });
-                            }
-                            if ui.add(egui::Button::new(white("Copy")).fill(Color32::from_rgb(70, 72, 78))).clicked() {
-                                outcome = Some(OverlayOutcome::Done { rect: r, source: src.clone(), copy_only: true });
-                            }
-                            if ui.add(egui::Button::new(white("Redo")).fill(Color32::from_rgb(70, 72, 78))).clicked() {
-                                self.selection = None;
-                            }
-                            if ui.add(egui::Button::new(white("✕")).fill(Color32::from_rgb(70, 72, 78))).clicked() {
-                                outcome = Some(OverlayOutcome::Cancel);
-                            }
-                        });
-                    });
-            });
-            if outcome.is_some() {
-                return outcome;
-            }
-            if ctx.input(|i| i.key_pressed(Key::Enter)) {
-                return Some(OverlayOutcome::Done { rect: r, source: src, copy_only: false });
-            }
+        // Pointer handling: capture right away on release / click.
+        if resp.drag_started()
+            && let Some(pp) = ctx.input(|i| i.pointer.press_origin())
+        {
+            self.drag_start = Some(to_px(pp));
         }
-        let _ = icons::Icon::Capture;
-        let _ = Align2::CENTER_CENTER;
+        if resp.drag_stopped() {
+            self.drag_start = None;
+            return current
+                .filter(|(r, _)| r.width > 3 && r.height > 3)
+                .map(|(rect, source)| OverlayOutcome::Done { rect, source });
+        }
+        if resp.clicked() {
+            return current.map(|(rect, source)| OverlayOutcome::Done { rect, source });
+        }
         None
-    }
-
-    fn accept(&mut self, sel: (PxRect, Option<String>)) -> Option<OverlayOutcome> {
-        match self.mode {
-            CaptureMode::AllInOne => {
-                self.selection = Some(sel);
-                None
-            }
-            _ => Some(OverlayOutcome::Done { rect: sel.0, source: sel.1, copy_only: false }),
-        }
     }
 
     fn loupe(&self, painter: &egui::Painter, full: Rect, at: Pos2, (px, py): (i32, i32)) {

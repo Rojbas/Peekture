@@ -4,6 +4,7 @@
 
 pub mod history;
 pub mod ops;
+pub mod stitch;
 pub mod tools;
 
 pub use history::History;

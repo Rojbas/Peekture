@@ -6,6 +6,7 @@
 
 mod app;
 pub mod capture;
+mod capture_stitch;
 pub mod editor;
 pub mod icons;
 mod library_view;

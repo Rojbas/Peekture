@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! snapcraft-cli capture [--fullscreen|--monitor N|--region X,Y,W,H] [--delay SECS] -o out.png|out.snapcraft
+//! snapcraft-cli scroll  [--region X,Y,W,H] [--horizontal] [--max PX] [--delay SECS] -o out.png
 //! snapcraft-cli render  in.snapcraft -o out.png
 //! snapcraft-cli info    in.snapcraft
 //! snapcraft-cli monitors | windows
@@ -15,6 +16,7 @@ use std::path::PathBuf;
 fn usage() -> ! {
     eprintln!(
         "usage:\n  snapcraft-cli capture [--fullscreen|--monitor N|--region X,Y,W,H] [--delay SECS] -o FILE\n  \
+         snapcraft-cli scroll [--region X,Y,W,H] [--horizontal] [--max PX] [--delay SECS] -o FILE\n  \
          snapcraft-cli render IN.snapcraft -o OUT.png\n  snapcraft-cli info IN.snapcraft\n  \
          snapcraft-cli monitors\n  snapcraft-cli windows"
     );
@@ -60,6 +62,56 @@ fn main() -> Result<()> {
                 snapcraft_io::write_image(&img, &out)?;
             }
             println!("{}", out.display());
+        }
+        "scroll" => {
+            // Automatic scrolling capture of a region (default: the window
+            // under the cursor). The cursor is moved to the region centre.
+            if let Some(d) = opt("--delay") {
+                let secs: f64 = d.parse().context("--delay expects seconds")?;
+                std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+            }
+            let rect = if let Some(r) = opt("--region") {
+                let v: Vec<i64> = r.split(',').map(|s| s.trim().parse()).collect::<Result<_, _>>()?;
+                let [x, y, w, h] = v[..] else { bail!("--region expects X,Y,W,H") };
+                PxRect { x: x as i32, y: y as i32, width: w as u32, height: h as u32 }
+            } else {
+                let (cx, cy) = snapcraft_capture::cursor_position().context("no cursor position")?;
+                let w = snapcraft_capture::windows(None).into_iter().find(|w| w.rect.contains(cx, cy));
+                let w = w.context("no window under the cursor")?;
+                eprintln!("window: {}", w.title);
+                w.rect
+            };
+            let horizontal = args.iter().any(|a| a == "--horizontal");
+            let mut opts = snapcraft_engine::stitch::AutoScrollOptions::default();
+            if horizontal {
+                opts.stitch.direction = snapcraft_engine::stitch::Direction::Horizontal;
+            }
+            if let Some(m) = opt("--max") {
+                opts.stitch.max_length = m.parse().context("--max expects pixels")?;
+            }
+            let (cx, cy) = (rect.x + rect.width as i32 / 2, rect.y + rect.height as i32 / 2);
+            let restore = snapcraft_capture::cursor_position();
+            let result = snapcraft_engine::stitch::auto_scroll(
+                || snapcraft_capture::capture_region(rect),
+                |n| {
+                    if let Err(e) = snapcraft_capture::scroll_at(cx, cy, n, horizontal) {
+                        eprintln!("scroll failed: {e}");
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(220));
+                },
+                |p| {
+                    eprintln!("frames {} -> {}x{}", p.frames, p.width, p.height);
+                    snapcraft_engine::stitch::Control::Continue
+                },
+                opts,
+            );
+            if let Some((x, y)) = restore {
+                snapcraft_capture::set_cursor_position(x, y);
+            }
+            let img = result?.context("cancelled")?;
+            let out = output()?;
+            snapcraft_io::write_image(&img, &out)?;
+            println!("{} ({}x{})", out.display(), img.width(), img.height());
         }
         "render" => {
             let input = args.get(1).map(PathBuf::from).unwrap_or_else(|| usage());

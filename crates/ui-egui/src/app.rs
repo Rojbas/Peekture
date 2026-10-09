@@ -559,6 +559,12 @@ impl SnapCraftApp {
                 if ui.button("Fullscreen").clicked() {
                     self.start_capture(ctx, Some(CaptureMode::Fullscreen));
                 }
+                if ui.button("Scrolling").on_hover_text("Select a window or region; it is scrolled and stitched automatically").clicked() {
+                    self.start_capture(ctx, Some(CaptureMode::Scrolling));
+                }
+                if ui.button("Panoramic").on_hover_text("Select a region, then scroll or pan it yourself while frames are stitched").clicked() {
+                    self.start_capture(ctx, Some(CaptureMode::Panoramic));
+                }
                 ui.separator();
                 if ui.button("Capture Window…").clicked() {
                     self.capture.window_open = true;
