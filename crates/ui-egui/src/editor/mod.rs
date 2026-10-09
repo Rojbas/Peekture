@@ -69,6 +69,8 @@ pub enum Drag {
     Create { before: Document, id: u64, start: Pt },
     Move { before: Document, id: u64, last: Pt, moved: bool },
     Handle { before: Document, id: u64, handle: HandleId },
+    /// Moving only a callout's box (its tail tip stays).
+    BoxMove { before: Document, id: u64, last: Pt },
     Stroke { before: Document, id: u64 },
     Erase { before: Document, last: Pt },
     Crop { start: Pt },
@@ -267,7 +269,8 @@ impl Editor {
         | Drag::Move { before, .. }
         | Drag::Handle { before, .. }
         | Drag::Stroke { before, .. }
-        | Drag::Erase { before, .. } = std::mem::replace(&mut self.drag, Drag::None)
+        | Drag::Erase { before, .. }
+        | Drag::BoxMove { before, .. } = std::mem::replace(&mut self.drag, Drag::None)
         {
             self.commit("Edit", before);
         }
@@ -287,7 +290,7 @@ impl Editor {
         let Some(te) = self.text_edit.take() else { return };
         let Some(tab) = self.tab_mut() else { return };
         let Some(obj) = tab.doc.get_mut(te.id) else { return };
-        let changed = obj.text() != Some(te.buffer.as_str());
+        let changed = te.before.get(te.id).and_then(|o| o.text()) != Some(te.buffer.as_str());
         if let Some(t) = obj.text_mut() {
             *t = te.buffer.clone();
         }
@@ -449,6 +452,15 @@ pub fn grow_text_box(obj: &mut Object) {
         let (_, h) = snapcraft_render::measure_text(text, &style, Some((r.width() - 8.0).max(10.0)));
         if h + 8.0 > r.height() {
             *rect = Rect::new(r.min, Pt::new(r.max.x, r.min.y + h + 10.0));
+        }
+    }
+    if let ObjectKind::Callout { rect, text, .. } = &mut obj.kind {
+        // Same padding as the renderer uses for callout text.
+        let pad = 8.0 + style.width * 0.5;
+        let r = rect.normalized();
+        let (_, h) = snapcraft_render::measure_text(text, &style, Some((r.width() - pad * 2.0).max(10.0)));
+        if h + pad * 2.0 > r.height() {
+            *rect = Rect::new(r.min, Pt::new(r.max.x, r.min.y + h + pad * 2.0 + 4.0));
         }
     }
 }

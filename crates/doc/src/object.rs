@@ -41,6 +41,8 @@ pub enum HandleId {
     Start,
     End,
     Tail,
+    /// Moves a callout's box while its tail tip stays put.
+    MoveBox,
 }
 
 impl ObjectKind {
@@ -64,6 +66,12 @@ impl ObjectKind {
 }
 
 impl Object {
+    /// Where the move-box handle of a callout sits (centered above the box).
+    pub fn move_box_handle(rect: &Rect) -> Pt {
+        let r = rect.normalized();
+        Pt::new(r.center().x, r.min.y - 16.0)
+    }
+
     /// Radius of a Step badge for a given style.
     pub fn step_radius(style: &Style) -> f32 {
         (style.font_size * 0.9).max(8.0)
@@ -180,6 +188,7 @@ impl Object {
                 let mut v: Vec<_> =
                     rect.normalized().handles().iter().map(|(h, p)| (HandleId::Rect(*h), *p)).collect();
                 v.push((HandleId::Tail, *tail));
+                v.push((HandleId::MoveBox, Object::move_box_handle(rect)));
                 v
             }
             ObjectKind::Step { .. } => Vec::new(),
@@ -193,6 +202,10 @@ impl Object {
             (ObjectKind::Arrow { a, .. } | ObjectKind::Line { a, .. }, HandleId::Start) => *a = p,
             (ObjectKind::Arrow { b, .. } | ObjectKind::Line { b, .. }, HandleId::End) => *b = p,
             (ObjectKind::Callout { tail, .. }, HandleId::Tail) => *tail = p,
+            (ObjectKind::Callout { rect, .. }, HandleId::MoveBox) => {
+                let r = rect.normalized();
+                *rect = r.translate(p - Object::move_box_handle(&r));
+            }
             (ObjectKind::Callout { rect, .. }, HandleId::Rect(h)) => {
                 *rect = rect.normalized().drag_handle(h, p);
             }

@@ -284,6 +284,7 @@ pub fn apply_crop(ed: &mut Editor) {
 fn cancel_drag(ed: &mut Editor) {
     match std::mem::replace(&mut ed.drag, Drag::None) {
         Drag::Create { before, .. }
+        | Drag::BoxMove { before, .. }
         | Drag::Move { before, .. }
         | Drag::Handle { before, .. }
         | Drag::Stroke { before, .. }
@@ -355,11 +356,26 @@ fn handle_pointer(ui: &Ui, resp: &egui::Response, ed: &mut Editor, settings: &mu
     }
 }
 
+/// Screen position of a handle. The callout move handle sits a fixed
+/// distance above the box on screen, independent of zoom.
+fn handle_screen_pos(obj: &snapcraft_doc::Object, h: HandleId, hp: Pt, xf: Xf) -> Pos2 {
+    match (&obj.kind, h) {
+        (ObjectKind::Callout { rect, .. }, HandleId::MoveBox) => {
+            let r = rect.normalized();
+            xf.to_screen(Pt::new(r.center().x, r.min.y)) - vec2(0.0, 22.0)
+        }
+        _ => xf.to_screen(hp),
+    }
+}
+
 fn handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(u64, HandleId)> {
     let obj = ed.selected_object()?;
     obj.handles()
         .into_iter()
-        .find(|(_, hp)| xf.to_screen(*hp).distance(pos) <= HANDLE_RADIUS + 3.0)
+        .find(|(h, hp)| {
+            let r = if *h == HandleId::MoveBox { HANDLE_RADIUS + 7.0 } else { HANDLE_RADIUS + 3.0 };
+            handle_screen_pos(obj, *h, *hp, xf).distance(pos) <= r
+        })
         .map(|(h, _)| (obj.id, h))
 }
 
@@ -370,6 +386,7 @@ fn crop_handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<Handle> {
 
 fn resize_cursor(h: HandleId) -> CursorIcon {
     match h {
+        HandleId::MoveBox => CursorIcon::Move,
         HandleId::Rect(Handle::TopLeft | Handle::BottomRight) => CursorIcon::ResizeNwSe,
         HandleId::Rect(Handle::TopRight | Handle::BottomLeft) => CursorIcon::ResizeNeSw,
         HandleId::Rect(Handle::Left | Handle::Right) => CursorIcon::ResizeHorizontal,
@@ -416,7 +433,11 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
     let tol = 4.0 / xf.scale;
 
     if let Some((id, handle)) = handle_at(ed, pos, xf) {
-        ed.drag = Drag::Handle { before, id, handle };
+        ed.drag = if handle == HandleId::MoveBox {
+            Drag::BoxMove { before, id, last: p }
+        } else {
+            Drag::Handle { before, id, handle }
+        };
         return;
     }
     if ed.tool == Tool::Crop {
@@ -566,11 +587,21 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
                         if p.distance(start) < 8.0 {
                             *rect = Rect::new(start, start); // treated as a click on release
                         } else {
+                            // The box spans the far half of the drag, so it grows as
+                            // the drag gets longer; keep a usable minimum size.
                             let k = (o.style.font_size / 22.0).clamp(0.6, 4.0);
-                            let (w, h) = (200.0 * k, 80.0 * k);
-                            let dir = (p - start).normalized();
-                            let c = p + Pt::new(dir.x * w * 0.5, dir.y * h * 0.5);
-                            *rect = Rect::from_center(c, w * 0.5, h * 0.5);
+                            let (min_w, min_h) = (120.0 * k, 56.0 * k);
+                            let near = start.lerp(p, 0.5);
+                            let mut r = Rect::from_points(near, p);
+                            let dx = if p.x >= start.x { 1.0 } else { -1.0 };
+                            let dy = if p.y >= start.y { 1.0 } else { -1.0 };
+                            if r.width() < min_w {
+                                if dx > 0.0 { r.max.x = r.min.x + min_w } else { r.min.x = r.max.x - min_w }
+                            }
+                            if r.height() < min_h {
+                                if dy > 0.0 { r.max.y = r.min.y + min_h } else { r.min.y = r.max.y - min_h }
+                            }
+                            *rect = r;
                         }
                     }
                     ObjectKind::Stamp { rect } => *rect = Rect::from_points(start, square_from(start, p)),
@@ -601,6 +632,14 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
                 tab.version += 1;
                 *last = p;
             }
+        }
+        Drag::BoxMove { id, last, .. } => {
+            let d = p - *last;
+            if let Some(ObjectKind::Callout { rect, .. }) = tab.doc.get_mut(*id).map(|o| &mut o.kind) {
+                *rect = rect.translate(d);
+                tab.version += 1;
+            }
+            *last = p;
         }
         Drag::Handle { id, handle, .. } => {
             if let Some(o) = tab.doc.get_mut(*id) {
@@ -705,6 +744,7 @@ fn on_release(ed: &mut Editor) {
             }
         }
         Drag::Erase { before, .. } => ed.commit("Erase", before),
+        Drag::BoxMove { before, .. } => ed.commit("Move Callout Box", before),
         Drag::Crop { .. } | Drag::CropHandle { .. } => {
             if ed.crop.is_some_and(|r| r.width() < 2.0 || r.height() < 2.0) {
                 ed.crop = None;
@@ -829,15 +869,20 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
     // Selection outline + handles.
     if let Some(o) = ed.selected_object() {
         if ed.text_edit.is_none() || !matches!(o.kind, ObjectKind::Text { .. }) {
-            let is_line = matches!(o.kind, ObjectKind::Arrow { .. } | ObjectKind::Line { .. });
+            // Lines and callouts show only their handles, no selection border.
+            let is_line = matches!(o.kind, ObjectKind::Arrow { .. } | ObjectKind::Line { .. } | ObjectKind::Callout { .. });
             if !is_line {
                 let b = xf.rect_to_screen(o.bounds()).expand(2.0);
                 dashed_rect(painter, b, accent, Color32::WHITE);
             }
             for (h, hp) in o.handles() {
-                let sp = xf.to_screen(hp);
+                let sp = handle_screen_pos(o, h, hp, xf);
                 if h == HandleId::Tail {
                     painter.circle(sp, HANDLE_RADIUS, Color32::from_rgb(255, 200, 0), Stroke::new(1.0, Color32::BLACK));
+                } else if h == HandleId::MoveBox {
+                    painter.circle(sp, HANDLE_RADIUS + 5.0, Color32::WHITE, Stroke::new(1.5, accent));
+                    let ir = ERect::from_center_size(sp, vec2(14.0, 14.0));
+                    crate::icons::paint(painter, ir, crate::icons::Icon::Tool(Tool::Move), accent);
                 } else {
                     handle_square(painter, sp, accent);
                 }
@@ -894,6 +939,7 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
     let c = obj.style.text_color;
     let color = Color32::from_rgb(c.r, c.g, c.b);
     let te = ed.text_edit.as_mut().expect("checked above");
+    let mut changed = false;
     let ctx = ui.ctx().clone();
     egui::Area::new(Id::new(("snapcraft-text-edit", id)))
         .order(Order::Foreground)
@@ -910,12 +956,24 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
                 edit = edit.horizontal_align(egui::Align::Center);
             }
             let out = ui.add(edit);
+            changed = out.changed();
             dashed_rect(ui.painter(), sr.expand(3.0), Color32::from_rgb(0, 112, 224), Color32::WHITE);
             if !te.focus_requested {
                 out.request_focus();
                 te.focus_requested = true;
             }
         });
+    // Grow the box live while typing (the renderer hides the edited text).
+    if changed {
+        let buffer = te.buffer.clone();
+        if let Some(obj) = ed.tab_mut().and_then(|t| t.doc.get_mut(id)) {
+            if let Some(t) = obj.text_mut() {
+                *t = buffer;
+            }
+            super::grow_text_box(obj);
+        }
+        ed.touch();
+    }
 }
 
 // ------------------------------------------------------------- context menu
