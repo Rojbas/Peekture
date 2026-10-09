@@ -599,6 +599,12 @@ impl SnapCraftApp {
                 ui.menu_button(format!("Delay: {}", if self.settings.capture.delay_secs == 0 { "Off".to_owned() } else { format!("{} s", self.settings.capture.delay_secs) }), |ui| {
                     toolbar::delay_menu(ui, &mut self.settings.capture.delay_secs);
                 });
+                if ui.button("Scrolling").on_hover_text("Select a window or region; it is scrolled and stitched automatically").clicked() {
+                    self.start_capture(ctx, Some(CaptureMode::Scrolling));
+                }
+                if ui.button("Panoramic").on_hover_text("Select a region, then scroll or pan it yourself while frames are stitched").clicked() {
+                    self.start_capture(ctx, Some(CaptureMode::Panoramic));
+                }
                 ui.separator();
                 if ui.button("Capture Window…").clicked() {
                     self.capture.window_open = true;

@@ -45,6 +45,10 @@ pub enum CaptureMode {
     Region,
     Window,
     Fullscreen,
+    /// Select a region, then scroll it automatically and stitch the frames.
+    Scrolling,
+    /// Select a region, then stitch frames while the user scrolls or pans.
+    Panoramic,
 }
 
 impl CaptureMode {
@@ -54,6 +58,8 @@ impl CaptureMode {
             CaptureMode::Region => "Region",
             CaptureMode::Window => "Window",
             CaptureMode::Fullscreen => "Fullscreen",
+            CaptureMode::Scrolling => "Scrolling",
+            CaptureMode::Panoramic => "Panoramic",
         }
     }
 }
@@ -152,6 +158,8 @@ impl Default for Settings {
                 preset("Region to Clipboard", CaptureMode::Region),
                 preset("Window", CaptureMode::Window),
                 preset("Fullscreen", CaptureMode::Fullscreen),
+                preset("Scrolling Window", CaptureMode::Scrolling),
+                preset("Panoramic", CaptureMode::Panoramic),
                 Preset { delay_secs: 3, ..preset("Menu with Time Delay", CaptureMode::AllInOne) },
             ],
             capture_hotkey: "PrintScreen".into(),
