@@ -1,0 +1,592 @@
+//! Rasterization of individual annotation objects.
+
+use crate::pixels::{box_blur_rgba, image_to_pixmap, pixelate_rgba};
+use crate::text::{TextAlign, draw_text, draw_text_color};
+use snapcraft_doc::{
+    ArrowCap, BlurMode, CalloutShape, Color, Object, ObjectKind, Pt, Rect, ShapeKind, StampKind,
+    Style,
+};
+use tiny_skia::{
+    BlendMode, FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap,
+    PixmapPaint, Stroke, StrokeDash, Transform,
+};
+
+const SHADOW_OFFSET: f32 = 3.0;
+const SHADOW_BLUR: u32 = 4;
+
+pub(crate) fn draw_object(pm: &mut Pixmap, obj: &Object) {
+    match &obj.kind {
+        ObjectKind::Blur { rect } => draw_blur(pm, *rect, &obj.style),
+        ObjectKind::Spotlight { rect } => draw_spotlight(pm, *rect, &obj.style),
+        ObjectKind::Magnify { rect } => draw_magnify(pm, *rect, &obj.style),
+        ObjectKind::Highlight { points } => draw_highlight(pm, points, &obj.style),
+        _ => draw_layered(pm, obj),
+    }
+}
+
+/// Draw a vector object on its own layer so shadow and opacity apply to
+/// the object as a whole.
+fn draw_layered(pm: &mut Pixmap, obj: &Object) {
+    let margin = obj.style.width * 2.0 + 16.0 + SHADOW_OFFSET + SHADOW_BLUR as f32 * 3.0;
+    let canvas = Rect::from_xywh(0.0, 0.0, pm.width() as f32, pm.height() as f32);
+    let b = obj.bounds().expand(margin).intersect(&canvas.expand(margin));
+    if b.is_empty() {
+        return;
+    }
+    let (ox, oy) = (b.min.x.floor(), b.min.y.floor());
+    let (w, h) = ((b.max.x - ox).ceil() as u32, (b.max.y - oy).ceil() as u32);
+    let Some(mut layer) = Pixmap::new(w.max(1), h.max(1)) else { return };
+    let mut local = obj.clone();
+    local.translate(Pt::new(-ox, -oy));
+    draw_vector(&mut layer, &local);
+
+    if obj.style.shadow {
+        let mut shadow = layer.clone();
+        for p in shadow.data_mut().chunks_exact_mut(4) {
+            p[0] = 0;
+            p[1] = 0;
+            p[2] = 0;
+            p[3] = (p[3] as u32 * 110 / 255) as u8;
+        }
+        let (sw, sh) = (shadow.width(), shadow.height());
+        box_blur_rgba(shadow.data_mut(), sw, (0, 0, sw, sh), SHADOW_BLUR);
+        pm.draw_pixmap(
+            (ox + SHADOW_OFFSET) as i32,
+            (oy + SHADOW_OFFSET) as i32,
+            shadow.as_ref(),
+            &PixmapPaint { opacity: obj.style.opacity.clamp(0.0, 1.0), ..Default::default() },
+            Transform::identity(),
+            None,
+        );
+    }
+    pm.draw_pixmap(
+        ox as i32,
+        oy as i32,
+        layer.as_ref(),
+        &PixmapPaint { opacity: obj.style.opacity.clamp(0.0, 1.0), ..Default::default() },
+        Transform::identity(),
+        None,
+    );
+}
+
+fn draw_vector(pm: &mut Pixmap, obj: &Object) {
+    let s = &obj.style;
+    match &obj.kind {
+        ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => draw_arrow(pm, *a, *b, s),
+        ObjectKind::Shape { rect } => {
+            if let Some(path) = shape_path(*rect, s.shape) {
+                fill_and_stroke(pm, &path, s);
+            }
+        }
+        ObjectKind::Text { rect, text } => {
+            let r = rect.normalized();
+            if let Some(path) = rect_path(r) {
+                fill_and_stroke(pm, &path, s);
+            }
+            let pad = 4.0 + if s.stroke.a > 0 { s.width * 0.5 } else { 0.0 };
+            draw_text(pm, text, r.expand(-pad), s, TextAlign::TopLeft);
+        }
+        ObjectKind::Callout { rect, tail, text } => draw_callout(pm, *rect, *tail, text, s),
+        ObjectKind::Step { center, number } => draw_step(pm, *center, *number, s),
+        ObjectKind::Stamp { rect } => draw_stamp(pm, rect.normalized(), s),
+        ObjectKind::Pen { points } => {
+            if let Some(path) = smooth_polyline(points) {
+                let st = Stroke {
+                    width: s.width.max(0.5),
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                };
+                pm.stroke_path(&path, &paint(s.stroke), &st, Transform::identity(), None);
+            }
+        }
+        ObjectKind::Image { rect, pixels } => draw_image(pm, *rect, pixels),
+        // Raster-effect kinds are handled in `draw_object`.
+        ObjectKind::Highlight { .. }
+        | ObjectKind::Blur { .. }
+        | ObjectKind::Spotlight { .. }
+        | ObjectKind::Magnify { .. } => {}
+    }
+}
+
+// ---------------------------------------------------------------- helpers
+
+pub(crate) fn paint(c: Color) -> Paint<'static> {
+    let mut p = Paint { anti_alias: true, ..Default::default() };
+    p.set_color_rgba8(c.r, c.g, c.b, c.a);
+    p
+}
+
+fn stroke_for(s: &Style) -> Stroke {
+    let mut st = Stroke {
+        width: s.width.max(0.5),
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    };
+    if s.dashed {
+        st.line_cap = LineCap::Butt;
+        st.dash = StrokeDash::new(vec![s.width * 2.5, s.width * 1.5], 0.0);
+    }
+    st
+}
+
+fn fill_and_stroke(pm: &mut Pixmap, path: &Path, s: &Style) {
+    if s.fill.a > 0 {
+        pm.fill_path(path, &paint(s.fill), FillRule::Winding, Transform::identity(), None);
+    }
+    if s.stroke.a > 0 && s.width > 0.0 {
+        pm.stroke_path(path, &paint(s.stroke), &stroke_for(s), Transform::identity(), None);
+    }
+}
+
+fn sk_rect(r: Rect) -> Option<tiny_skia::Rect> {
+    let r = r.normalized();
+    tiny_skia::Rect::from_ltrb(r.min.x, r.min.y, r.max.x.max(r.min.x + 0.5), r.max.y.max(r.min.y + 0.5))
+}
+
+fn rect_path(r: Rect) -> Option<Path> {
+    Some(PathBuilder::from_rect(sk_rect(r)?))
+}
+
+fn ellipse_path(r: Rect) -> Option<Path> {
+    PathBuilder::from_oval(sk_rect(r)?)
+}
+
+pub(crate) fn rounded_rect_path(r: Rect, radius: f32) -> Option<Path> {
+    let r = r.normalized();
+    let rad = radius.min(r.width() * 0.5).min(r.height() * 0.5).max(0.0);
+    if rad < 0.5 {
+        return rect_path(r);
+    }
+    // Cubic approximation of a quarter circle.
+    let k = rad * 0.552_284_8;
+    let (l, t, rr, b) = (r.min.x, r.min.y, r.max.x, r.max.y);
+    let mut pb = PathBuilder::new();
+    pb.move_to(l + rad, t);
+    pb.line_to(rr - rad, t);
+    pb.cubic_to(rr - rad + k, t, rr, t + rad - k, rr, t + rad);
+    pb.line_to(rr, b - rad);
+    pb.cubic_to(rr, b - rad + k, rr - rad + k, b, rr - rad, b);
+    pb.line_to(l + rad, b);
+    pb.cubic_to(l + rad - k, b, l, b - rad + k, l, b - rad);
+    pb.line_to(l, t + rad);
+    pb.cubic_to(l, t + rad - k, l + rad - k, t, l + rad, t);
+    pb.close();
+    pb.finish()
+}
+
+fn shape_path(r: Rect, kind: ShapeKind) -> Option<Path> {
+    let r = r.normalized();
+    match kind {
+        ShapeKind::Rectangle => rect_path(r),
+        ShapeKind::RoundedRectangle => {
+            rounded_rect_path(r, (r.width().min(r.height()) * 0.15).clamp(4.0, 24.0))
+        }
+        ShapeKind::Ellipse => ellipse_path(r),
+        ShapeKind::Triangle => polygon(&[
+            Pt::new(r.center().x, r.min.y),
+            Pt::new(r.max.x, r.max.y),
+            Pt::new(r.min.x, r.max.y),
+        ]),
+    }
+}
+
+fn polygon(pts: &[Pt]) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    let (first, rest) = pts.split_first()?;
+    pb.move_to(first.x, first.y);
+    for p in rest {
+        pb.line_to(p.x, p.y);
+    }
+    pb.close();
+    pb.finish()
+}
+
+fn circle(c: Pt, r: f32) -> Option<Path> {
+    PathBuilder::from_circle(c.x, c.y, r.max(0.5))
+}
+
+/// Polyline smoothed with quadratic curves through segment midpoints.
+fn smooth_polyline(points: &[Pt]) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    match points {
+        [] => return None,
+        [p] => {
+            pb.move_to(p.x, p.y);
+            pb.line_to(p.x + 0.01, p.y + 0.01);
+        }
+        [a, b] => {
+            pb.move_to(a.x, a.y);
+            pb.line_to(b.x, b.y);
+        }
+        _ => {
+            pb.move_to(points[0].x, points[0].y);
+            for w in points.windows(2).skip(1) {
+                let mid = w[0].lerp(w[1], 0.5);
+                pb.quad_to(w[0].x, w[0].y, mid.x, mid.y);
+            }
+            let last = points[points.len() - 1];
+            pb.line_to(last.x, last.y);
+        }
+    }
+    pb.finish()
+}
+
+// ---------------------------------------------------------------- arrows
+
+fn draw_arrow(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style) {
+    let dir = (b - a).normalized();
+    if dir == Pt::ZERO {
+        return;
+    }
+    let w = s.width.max(1.0);
+    let head_len = (w * 3.2).max(12.0);
+    let head_half = (w * 1.8).max(6.0);
+    let len = a.distance(b);
+    let fill = paint(s.stroke);
+
+    let trim = |cap: ArrowCap| match cap {
+        ArrowCap::Arrow => (head_len * 0.8).min(len * 0.5),
+        _ => 0.0,
+    };
+    let la = a + dir * trim(s.start_cap);
+    let lb = b - dir * trim(s.end_cap);
+
+    let mut pb = PathBuilder::new();
+    pb.move_to(la.x, la.y);
+    pb.line_to(lb.x, lb.y);
+    if let Some(path) = pb.finish() {
+        let mut st = stroke_for(s);
+        if s.start_cap == ArrowCap::Arrow || s.end_cap == ArrowCap::Arrow {
+            st.line_cap = if s.dashed { LineCap::Butt } else { LineCap::Round };
+        }
+        pm.stroke_path(&path, &fill, &st, Transform::identity(), None);
+    }
+
+    let mut cap = |tip: Pt, d: Pt, kind: ArrowCap| {
+        let path = match kind {
+            ArrowCap::None => None,
+            ArrowCap::Arrow => {
+                let hl = head_len.min(len * 0.6);
+                let base = tip - d * hl;
+                let n = d.perp() * head_half;
+                polygon(&[tip, base + n, tip - d * (hl * 0.8), base - n])
+            }
+            ArrowCap::Circle => circle(tip, w * 1.6),
+            ArrowCap::Square => {
+                let hs = w * 1.6;
+                rect_path(Rect::from_center(tip, hs, hs))
+            }
+        };
+        if let Some(path) = path {
+            pm.fill_path(&path, &fill, FillRule::Winding, Transform::identity(), None);
+        }
+    };
+    cap(b, dir, s.end_cap);
+    cap(a, dir * -1.0, s.start_cap);
+}
+
+// ---------------------------------------------------------------- callout
+
+fn draw_callout(pm: &mut Pixmap, rect: Rect, tail: Pt, text: &str, s: &Style) {
+    let r = rect.normalized();
+    let body = match s.callout {
+        CalloutShape::Rounded => rounded_rect_path(r, (r.width().min(r.height()) * 0.2).min(18.0)),
+        CalloutShape::Rectangle => rect_path(r),
+        CalloutShape::Oval => ellipse_path(r),
+    };
+    let c = r.center();
+    let tail_path = if r.contains(tail) {
+        None
+    } else {
+        let d = (tail - c).normalized();
+        let half = (r.width().min(r.height()) * 0.18).max(6.0);
+        let n = d.perp() * half;
+        polygon(&[c + n, tail, c - n])
+    };
+    let opaque_fill = s.fill.a == 255;
+    let stroke_w = if opaque_fill { s.width * 2.0 } else { s.width };
+    let st = Stroke { width: stroke_w.max(0.5), ..stroke_for(s) };
+    let has_stroke = s.stroke.a > 0 && s.width > 0.0;
+    for path in [&body, &tail_path].into_iter().flatten() {
+        if has_stroke {
+            pm.stroke_path(path, &paint(s.stroke), &st, Transform::identity(), None);
+        }
+    }
+    if s.fill.a > 0 {
+        for path in [&body, &tail_path].into_iter().flatten() {
+            pm.fill_path(path, &paint(s.fill), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+    let pad = 8.0 + s.width * 0.5;
+    let inner = if s.callout == CalloutShape::Oval {
+        Rect::from_center(c, r.width() * 0.35, r.height() * 0.35)
+    } else {
+        r.expand(-pad)
+    };
+    draw_text(pm, text, inner, s, TextAlign::Center);
+}
+
+// ---------------------------------------------------------------- step
+
+fn draw_step(pm: &mut Pixmap, center: Pt, number: u32, s: &Style) {
+    let r = Object::step_radius(s);
+    let bg = if s.fill.a > 0 { s.fill } else { s.stroke };
+    if let Some(path) = circle(center, r) {
+        pm.fill_path(&path, &paint(bg), FillRule::Winding, Transform::identity(), None);
+        if s.stroke.a > 0 && s.fill.a > 0 && s.width > 0.0 {
+            let st = Stroke { width: (s.width * 0.5).max(1.0), ..Default::default() };
+            pm.stroke_path(&path, &paint(s.stroke), &st, Transform::identity(), None);
+        }
+    }
+    let ts = Style { bold: true, opacity: 1.0, ..s.clone() };
+    draw_text(
+        pm,
+        &number.to_string(),
+        Rect::from_center(center, r * 1.5, r),
+        &ts,
+        TextAlign::Center,
+    );
+}
+
+// ---------------------------------------------------------------- stamps
+
+fn draw_stamp(pm: &mut Pixmap, r: Rect, s: &Style) {
+    let c = r.center();
+    let rad = r.width().min(r.height()) * 0.5;
+    let fill = |pm: &mut Pixmap, path: Option<Path>, col: Color| {
+        if let Some(p) = path {
+            pm.fill_path(&p, &paint(col), FillRule::Winding, Transform::identity(), None);
+        }
+    };
+    let line = |pm: &mut Pixmap, pts: &[Pt], w: f32, col: Color| {
+        let mut pb = PathBuilder::new();
+        if let Some((f, rest)) = pts.split_first() {
+            pb.move_to(f.x, f.y);
+            rest.iter().for_each(|p| pb.line_to(p.x, p.y));
+        }
+        if let Some(path) = pb.finish() {
+            let st = Stroke {
+                width: w,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Default::default()
+            };
+            pm.stroke_path(&path, &paint(col), &st, Transform::identity(), None);
+        }
+    };
+    let at = |x: f32, y: f32| Pt::new(c.x + x * rad, c.y + y * rad);
+    let glyph = |pm: &mut Pixmap, g: &str, col: Color| {
+        let ts = Style {
+            font_size: rad * 1.3,
+            bold: true,
+            opacity: 1.0,
+            font_family: "Segoe UI".into(),
+            ..s.clone()
+        };
+        draw_text_color(pm, g, Rect::from_center(c, rad, rad), &ts, TextAlign::Center, col);
+    };
+    match s.stamp {
+        StampKind::Check => {
+            fill(pm, circle(c, rad), Color::GREEN);
+            line(pm, &[at(-0.45, 0.0), at(-0.12, 0.35), at(0.48, -0.3)], rad * 0.22, Color::WHITE);
+        }
+        StampKind::Cross => {
+            fill(pm, circle(c, rad), Color::RED);
+            line(pm, &[at(-0.38, -0.38), at(0.38, 0.38)], rad * 0.22, Color::WHITE);
+            line(pm, &[at(0.38, -0.38), at(-0.38, 0.38)], rad * 0.22, Color::WHITE);
+        }
+        StampKind::Star => {
+            let pts: Vec<Pt> = (0..10)
+                .map(|i| {
+                    let ang = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+                    let rr = if i % 2 == 0 { 1.0 } else { 0.45 };
+                    at(ang.cos() * rr, ang.sin() * rr)
+                })
+                .collect();
+            fill(pm, polygon(&pts), Color::YELLOW);
+            if let Some(p) = polygon(&pts) {
+                let st = Stroke { width: rad * 0.06, line_join: LineJoin::Round, ..Default::default() };
+                pm.stroke_path(&p, &paint(Color::ORANGE), &st, Transform::identity(), None);
+            }
+        }
+        StampKind::Warning => {
+            let tri = [at(0.0, -0.95), at(0.95, 0.8), at(-0.95, 0.8)];
+            if let Some(p) = polygon(&tri) {
+                pm.fill_path(&p, &paint(Color::YELLOW), FillRule::Winding, Transform::identity(), None);
+                let st = Stroke { width: rad * 0.12, line_join: LineJoin::Round, ..Default::default() };
+                pm.stroke_path(&p, &paint(Color::YELLOW), &st, Transform::identity(), None);
+            }
+            line(pm, &[at(0.0, -0.4), at(0.0, 0.25)], rad * 0.16, Color::BLACK);
+            fill(pm, circle(at(0.0, 0.55), rad * 0.1), Color::BLACK);
+        }
+        StampKind::Info => {
+            fill(pm, circle(c, rad), Color::BLUE);
+            fill(pm, circle(at(0.0, -0.45), rad * 0.12), Color::WHITE);
+            line(pm, &[at(0.0, -0.15), at(0.0, 0.5)], rad * 0.2, Color::WHITE);
+        }
+        StampKind::Question => {
+            fill(pm, circle(c, rad), Color::PURPLE);
+            glyph(pm, "?", Color::WHITE);
+        }
+        StampKind::Heart => {
+            let mut pb = PathBuilder::new();
+            let p = |x: f32, y: f32| at(x, y);
+            let (s0, e) = (p(0.0, 0.85), p(0.0, -0.45));
+            pb.move_to(s0.x, s0.y);
+            let (c1, c2, m) = (p(-1.1, 0.1), p(-1.0, -1.0), e);
+            pb.cubic_to(c1.x, c1.y, c2.x, c2.y, m.x, m.y);
+            let (c3, c4) = (p(1.0, -1.0), p(1.1, 0.1));
+            pb.cubic_to(c3.x, c3.y, c4.x, c4.y, s0.x, s0.y);
+            pb.close();
+            fill(pm, pb.finish(), Color::RED);
+        }
+        StampKind::Pin => {
+            let mut pb = PathBuilder::new();
+            let tip = at(0.0, 0.95);
+            let head = at(0.0, -0.3);
+            let hr = rad * 0.6;
+            pb.move_to(tip.x, tip.y);
+            pb.line_to(head.x - hr * 0.9, head.y + hr * 0.45);
+            pb.cubic_to(head.x - hr * 1.6, head.y - hr * 0.6, head.x - hr * 0.5, head.y - hr * 1.3, head.x, head.y - hr * 1.2);
+            pb.cubic_to(head.x + hr * 0.5, head.y - hr * 1.3, head.x + hr * 1.6, head.y - hr * 0.6, head.x + hr * 0.9, head.y + hr * 0.45);
+            pb.close();
+            fill(pm, pb.finish(), Color::RED);
+            fill(pm, circle(Pt::new(head.x, head.y - hr * 0.3), hr * 0.4), Color::WHITE);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- images
+
+fn draw_image(pm: &mut Pixmap, rect: Rect, pixels: &image::RgbaImage) {
+    if pixels.width() == 0 || pixels.height() == 0 {
+        return;
+    }
+    let r = rect.normalized();
+    let src = image_to_pixmap(pixels);
+    let sx = r.width() / pixels.width() as f32;
+    let sy = r.height() / pixels.height() as f32;
+    pm.draw_pixmap(
+        0,
+        0,
+        src.as_ref(),
+        &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() },
+        Transform::from_row(sx, 0.0, 0.0, sy, r.min.x, r.min.y),
+        None,
+    );
+}
+
+// ---------------------------------------------------------------- raster effects
+
+fn draw_highlight(pm: &mut Pixmap, points: &[Pt], s: &Style) {
+    let Some(path) = smooth_polyline(points) else { return };
+    let mut p = paint(s.stroke);
+    p.blend_mode = BlendMode::Multiply;
+    let st = Stroke {
+        width: s.width.max(1.0),
+        line_cap: LineCap::Square,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    };
+    // Multiply on a transparent layer would vanish, so draw straight onto the canvas
+    // via a mask to avoid double-darkening where the stroke overlaps itself.
+    let Some(mut mask) = Mask::new(pm.width(), pm.height()) else { return };
+    let Some(stroked) = path.stroke(&st, 1.0) else { return };
+    mask.fill_path(&stroked, FillRule::Winding, true, Transform::identity());
+    let Some(full) = rect_path(Rect::from_xywh(0.0, 0.0, pm.width() as f32, pm.height() as f32))
+    else {
+        return;
+    };
+    let mut c = s.stroke;
+    c.a = (c.a as f32 * s.opacity.clamp(0.0, 1.0)) as u8;
+    p.set_color_rgba8(c.r, c.g, c.b, c.a);
+    pm.fill_path(&full, &p, FillRule::Winding, Transform::identity(), Some(&mask));
+}
+
+fn draw_blur(pm: &mut Pixmap, rect: Rect, s: &Style) {
+    let (w, h) = (pm.width(), pm.height());
+    let Some(bounds) = rect.to_pixel_bounds(w, h) else { return };
+    match s.blur {
+        BlurMode::Gaussian => {
+            box_blur_rgba(pm.data_mut(), w, bounds, s.intensity.max(1.0) as u32);
+        }
+        BlurMode::Pixelate => {
+            pixelate_rgba(pm.data_mut(), w, bounds, s.intensity.max(2.0) as u32);
+        }
+        BlurMode::Solid => {
+            let col = if s.fill.a > 0 { s.fill } else { Color::BLACK };
+            if let Some(path) = rect_path(rect) {
+                let mut p = paint(col);
+                p.anti_alias = false;
+                pm.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+    }
+}
+
+fn draw_spotlight(pm: &mut Pixmap, rect: Rect, s: &Style) {
+    let r = rect.normalized();
+    let full = Rect::from_xywh(0.0, 0.0, pm.width() as f32, pm.height() as f32);
+    let mut pb = PathBuilder::new();
+    if let Some(fr) = sk_rect(full) {
+        pb.push_rect(fr);
+    }
+    if let Some(ir) = sk_rect(r) {
+        match s.shape {
+            ShapeKind::Ellipse => pb.push_oval(ir),
+            _ => pb.push_rect(ir),
+        }
+    }
+    if let Some(path) = pb.finish() {
+        let dim = Color::rgba(0, 0, 0, (s.dim.clamp(0.0, 1.0) * 255.0) as u8);
+        pm.fill_path(&path, &paint(dim), FillRule::EvenOdd, Transform::identity(), None);
+    }
+    if s.stroke.a > 0 && s.width > 0.0 {
+        let outline = if s.shape == ShapeKind::Ellipse { ellipse_path(r) } else { rect_path(r) };
+        if let Some(path) = outline {
+            pm.stroke_path(&path, &paint(s.stroke), &stroke_for(s), Transform::identity(), None);
+        }
+    }
+}
+
+fn draw_magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
+    let r = rect.normalized();
+    let zoom = s.zoom.clamp(1.0, 8.0);
+    let (sw, sh) = (r.width() / zoom, r.height() / zoom);
+    let c = r.center();
+    let (sx, sy) = (c.x - sw * 0.5, c.y - sh * 0.5);
+    let Some(mut src) = Pixmap::new(sw.ceil().max(1.0) as u32 + 2, sh.ceil().max(1.0) as u32 + 2)
+    else {
+        return;
+    };
+    src.draw_pixmap(
+        -(sx.floor() as i32),
+        -(sy.floor() as i32),
+        pm.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    let lens = if s.shape == ShapeKind::Rectangle { rect_path(r) } else { ellipse_path(r) };
+    let Some(lens) = lens else { return };
+    let Some(mut mask) = Mask::new(pm.width(), pm.height()) else { return };
+    mask.fill_path(&lens, FillRule::Winding, true, Transform::identity());
+    // src pixel (0,0) is document pixel (floor(sx), floor(sy)), which must
+    // land at r.min - (sx - floor(sx)) * zoom.
+    let tx = r.min.x - (sx - sx.floor()) * zoom;
+    let ty = r.min.y - (sy - sy.floor()) * zoom;
+    pm.draw_pixmap(
+        0,
+        0,
+        src.as_ref(),
+        &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() },
+        Transform::from_row(zoom, 0.0, 0.0, zoom, tx, ty),
+        Some(&mask),
+    );
+    if s.stroke.a > 0 && s.width > 0.0 {
+        let st = Stroke { width: s.width.max(1.0), ..Default::default() };
+        pm.stroke_path(&lens, &paint(s.stroke), &st, Transform::identity(), None);
+    }
+}

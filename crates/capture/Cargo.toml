@@ -1,0 +1,29 @@
+[package]
+name = "snapcraft-capture"
+description = "Screen, window and cursor capture for SnapCraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+image.workspace = true
+thiserror.workspace = true
+log.workspace = true
+xcap.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
+] }
+
+# This crate is the only place that talks to the OS directly, so it is the
+# only crate allowed to use `unsafe` (FFI calls only, each one commented).
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

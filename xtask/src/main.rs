@@ -1,0 +1,143 @@
+//! `cargo xtask <task>`
+//!
+//! * `dist` — release build, then `target/dist/`:
+//!   * `SnapCraft-<ver>-windows-x64-portable.zip` (exe + `portable.txt`)
+//!   * `SnapCraft-<ver>-windows-x64.msi` (per-user install, no admin needed)
+//!     when the WiX v4+ CLI (`wix`) is available
+//!     (`dotnet tool install --global wix`).
+//! * `icon` — regenerate `assets/snapcraft.ico` from the procedural app icon.
+
+use anyhow::{Context, Result, bail};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn main() -> Result<()> {
+    let task = std::env::args().nth(1).unwrap_or_default();
+    match task.as_str() {
+        "dist" => dist(),
+        "icon" => icon(),
+        _ => {
+            eprintln!("usage: cargo xtask <dist|icon>");
+            std::process::exit(2)
+        }
+    }
+}
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("workspace root").to_path_buf()
+}
+
+fn cargo() -> Command {
+    Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+}
+
+fn run(cmd: &mut Command) -> Result<()> {
+    eprintln!("> {cmd:?}");
+    let st = cmd.status().with_context(|| format!("failed to run {cmd:?}"))?;
+    if !st.success() {
+        bail!("{cmd:?} failed with {st}");
+    }
+    Ok(())
+}
+
+fn version() -> Result<String> {
+    let toml = std::fs::read_to_string(root().join("Cargo.toml"))?;
+    let in_ws_pkg = toml.split("[workspace.package]").nth(1).context("no [workspace.package]")?;
+    let line = in_ws_pkg.lines().find(|l| l.trim_start().starts_with("version")).context("no version")?;
+    Ok(line.split('"').nth(1).context("bad version line")?.to_owned())
+}
+
+fn exe(name: &str) -> String {
+    if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() }
+}
+
+fn icon() -> Result<()> {
+    let out = root().join("assets").join("snapcraft.ico");
+    run(cargo().current_dir(root()).args(["run", "--release", "-p", "snapcraft-cli", "--", "icon", "-o"]).arg(&out))?;
+    Ok(())
+}
+
+fn dist() -> Result<()> {
+    let root = root();
+    let ver = version()?;
+    run(cargo().current_dir(&root).args(["build", "--release", "-p", "snapcraft", "-p", "snapcraft-cli"]))?;
+
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
+    let bin = target_dir.join("release");
+    let dist = target_dir.join("dist");
+    let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
+    let name = format!("SnapCraft-{ver}-{os}-x64-portable");
+    let stage = dist.join(&name);
+    if stage.exists() {
+        std::fs::remove_dir_all(&stage)?;
+    }
+    std::fs::create_dir_all(&stage)?;
+
+    for f in [exe("snapcraft"), exe("snapcraft-cli")] {
+        std::fs::copy(bin.join(&f), stage.join(&f)).with_context(|| format!("copy {f}"))?;
+    }
+    for f in ["LICENSE-MIT", "LICENSE-APACHE", "README.md"] {
+        std::fs::copy(root.join(f), stage.join(f)).with_context(|| format!("copy {f}"))?;
+    }
+    std::fs::write(
+        stage.join("portable.txt"),
+        "This file switches SnapCraft to portable mode:\r\n\
+         settings and the capture library are stored in the 'data' folder next to snapcraft.exe.\r\n\
+         Delete this file to use the per-user application data folder instead.\r\n",
+    )?;
+
+    let zip = dist.join(format!("{name}.zip"));
+    if zip.exists() {
+        std::fs::remove_file(&zip)?;
+    }
+    if cfg!(windows) {
+        // bsdtar ships with Windows 10+ and writes zip archives.
+        run(Command::new("tar").current_dir(&dist).args(["-a", "-c", "-f"]).arg(&zip).arg(&name))?;
+    } else {
+        run(Command::new("zip").current_dir(&dist).args(["-r", "-q"]).arg(&zip).arg(&name))?;
+    }
+    eprintln!("portable: {}", zip.display());
+
+    if cfg!(windows) {
+        match msi(&root, &bin, &dist, &ver) {
+            Ok(p) => eprintln!("installer: {}", p.display()),
+            Err(e) => eprintln!("installer skipped: {e:#}\n  (install WiX with `dotnet tool install --global wix`)"),
+        }
+    }
+    Ok(())
+}
+
+fn msi(root: &Path, bin: &Path, dist: &Path, ver: &str) -> Result<PathBuf> {
+    let wix = which("wix").context("WiX CLI `wix` not found on PATH")?;
+    let out = dist.join(format!("SnapCraft-{ver}-windows-x64.msi"));
+    run(Command::new(wix)
+        .arg("build")
+        .arg(root.join("packaging/windows/snapcraft.wxs"))
+        .args(["-arch", "x64"])
+        .arg("-d")
+        .arg(format!("Version={ver}"))
+        .arg("-d")
+        .arg(format!("BinDir={}", bin.display()))
+        .arg("-d")
+        .arg(format!("RootDir={}", root.display()))
+        .arg("-o")
+        .arg(&out))?;
+    Ok(out)
+}
+
+fn which(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let exts = if cfg!(windows) { vec![".exe", ".cmd", ".bat", ""] } else { vec![""] };
+    for dir in std::env::split_paths(&path) {
+        for ext in &exts {
+            let p = dir.join(format!("{name}{ext}"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    // dotnet global tools location.
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    let p = PathBuf::from(home).join(".dotnet").join("tools").join(exe(name));
+    p.is_file().then_some(p)
+}

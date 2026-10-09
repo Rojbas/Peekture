@@ -1,0 +1,17 @@
+[package]
+name = "snapcraft-render"
+description = "CPU renderer for SnapCraft documents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+snapcraft-geom.workspace=true
+snapcraft-doc.workspace=true
+tiny-skia.workspace=true
+cosmic-text.workspace=true
+image.workspace=true
+rayon.workspace=true
+
+[lints]
+workspace = true

@@ -1,0 +1,195 @@
+//! Persistent settings and data locations (installed vs. portable mode).
+
+use crate::theme::ThemeChoice;
+use serde::{Deserialize, Serialize};
+use snapcraft_doc::Style;
+use snapcraft_engine::Tool;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// Where SnapCraft keeps its data.
+///
+/// If a file named `portable.txt` sits next to the executable, everything
+/// lives in `./data` beside it (USB-stick friendly). Otherwise the per-user
+/// application data directory is used.
+#[derive(Clone, Debug)]
+pub struct Paths {
+    pub root: PathBuf,
+    pub portable: bool,
+}
+
+impl Paths {
+    pub fn detect() -> Self {
+        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+        if let Some(dir) = exe_dir.filter(|d| d.join("portable.txt").exists()) {
+            return Self { root: dir.join("data"), portable: true };
+        }
+        let root = directories::ProjectDirs::from("app", "SnapCraft", "SnapCraft")
+            .map(|d| d.data_dir().to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("snapcraft-data"));
+        Self { root, portable: false }
+    }
+
+    pub fn settings_file(&self) -> PathBuf {
+        self.root.join("settings.json")
+    }
+
+    pub fn library_dir(&self) -> PathBuf {
+        self.root.join("Library")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CaptureMode {
+    AllInOne,
+    Region,
+    Window,
+    Fullscreen,
+}
+
+impl CaptureMode {
+    pub fn name(&self) -> &'static str {
+        match self {
+            CaptureMode::AllInOne => "All-in-One",
+            CaptureMode::Region => "Region",
+            CaptureMode::Window => "Window",
+            CaptureMode::Fullscreen => "Fullscreen",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShareTarget {
+    None,
+    Clipboard,
+    File,
+}
+
+impl ShareTarget {
+    pub fn name(&self) -> &'static str {
+        match self {
+            ShareTarget::None => "None",
+            ShareTarget::Clipboard => "Clipboard",
+            ShareTarget::File => "File",
+        }
+    }
+}
+
+/// A saved capture configuration (Capture Window ▸ Presets).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Preset {
+    pub name: String,
+    pub mode: CaptureMode,
+    pub delay_secs: u32,
+    pub share: ShareTarget,
+    pub preview_in_editor: bool,
+    pub copy_to_clipboard: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptureOptions {
+    pub mode: CaptureMode,
+    pub delay_secs: u32,
+    pub share: ShareTarget,
+    pub preview_in_editor: bool,
+    pub copy_to_clipboard: bool,
+    pub capture_cursor: bool,
+    pub magnifier: bool,
+}
+
+impl Default for CaptureOptions {
+    fn default() -> Self {
+        Self {
+            mode: CaptureMode::AllInOne,
+            delay_secs: 0,
+            share: ShareTarget::None,
+            preview_in_editor: true,
+            copy_to_clipboard: false,
+            capture_cursor: false,
+            magnifier: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: ThemeChoice,
+    pub toolbar: Vec<Tool>,
+    pub show_tool_labels: bool,
+    pub show_tray: bool,
+    pub tool_styles: HashMap<Tool, Style>,
+    pub custom_quick_styles: HashMap<Tool, Vec<Style>>,
+    pub capture: CaptureOptions,
+    pub presets: Vec<Preset>,
+    pub capture_hotkey: String,
+    pub auto_save_to_library: bool,
+    pub recent_files: Vec<PathBuf>,
+    pub last_export_dir: Option<PathBuf>,
+    pub show_capture_window_on_start: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let preset = |name: &str, mode| Preset {
+            name: name.into(),
+            mode,
+            delay_secs: 0,
+            share: ShareTarget::None,
+            preview_in_editor: true,
+            copy_to_clipboard: false,
+        };
+        Self {
+            theme: ThemeChoice::Light,
+            toolbar: Tool::DEFAULT_TOOLBAR.to_vec(),
+            show_tool_labels: true,
+            show_tray: true,
+            tool_styles: HashMap::new(),
+            custom_quick_styles: HashMap::new(),
+            capture: CaptureOptions::default(),
+            presets: vec![
+                preset("Region to Clipboard", CaptureMode::Region),
+                preset("Window", CaptureMode::Window),
+                preset("Fullscreen", CaptureMode::Fullscreen),
+                Preset { delay_secs: 3, ..preset("Menu with Time Delay", CaptureMode::AllInOne) },
+            ],
+            capture_hotkey: "PrintScreen".into(),
+            auto_save_to_library: true,
+            recent_files: Vec::new(),
+            last_export_dir: None,
+            show_capture_window_on_start: false,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(paths: &Paths) -> Self {
+        std::fs::read(paths.settings_file())
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, paths: &Paths) {
+        let _ = std::fs::create_dir_all(&paths.root);
+        match serde_json::to_vec_pretty(self) {
+            Ok(b) => {
+                if let Err(e) = std::fs::write(paths.settings_file(), b) {
+                    log::warn!("saving settings failed: {e}");
+                }
+            }
+            Err(e) => log::warn!("serializing settings failed: {e}"),
+        }
+    }
+
+    pub fn style_for(&self, tool: Tool) -> Style {
+        self.tool_styles.get(&tool).cloned().unwrap_or_else(|| tool.default_style())
+    }
+
+    pub fn push_recent(&mut self, p: PathBuf) {
+        self.recent_files.retain(|r| r != &p);
+        self.recent_files.insert(0, p);
+        self.recent_files.truncate(10);
+    }
+}

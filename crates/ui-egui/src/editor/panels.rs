@@ -1,0 +1,660 @@
+//! Right-hand panel: Quick Styles, Tool Properties and Effects.
+
+use super::canvas::{ERASER_WIDTH, apply_crop};
+use super::{Editor, to_texture};
+use crate::settings::Settings;
+use crate::theme::Palette;
+use egui::{Color32, ComboBox, RichText, Slider, TextureOptions, Ui, vec2};
+use snapcraft_doc::{
+    ArrowCap, BlurMode, CalloutShape, Color, Effect, Object, ObjectKind, Pt, Rect, ShapeKind,
+    StampKind, Style,
+};
+use snapcraft_engine::Tool;
+use std::hash::{Hash, Hasher};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum RightTab {
+    #[default]
+    Properties,
+    Effects,
+}
+
+pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tab: &mut RightTab) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.selectable_value(tab, RightTab::Properties, "Properties");
+        ui.selectable_value(tab, RightTab::Effects, "Effects");
+    });
+    ui.separator();
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match tab {
+        RightTab::Properties => properties(ui, ed, settings),
+        RightTab::Effects => effects(ui, ed),
+    });
+    // Close a coalesced style edit once the mouse is released.
+    if ed.style_edit_before.is_some() && !ui.input(|i| i.pointer.any_down()) {
+        if let Some(before) = ed.style_edit_before.take() {
+            ed.commit("Change Style", before);
+        }
+    }
+}
+
+// ----------------------------------------------------------- properties
+
+fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
+    let tool = ed.target_tool();
+    let pal = Palette::get(ui.ctx());
+    ui.label(RichText::new(tool.name()).heading());
+    ui.label(RichText::new(tool.description()).small().color(pal.text_dim));
+    ui.add_space(4.0);
+
+    if !tool.implemented() {
+        ui.label("This tool is planned for a later SnapCraft release.");
+        return;
+    }
+
+    match tool {
+        Tool::Crop => {
+            crop_controls(ui, ed);
+            return;
+        }
+        Tool::CutOut => {
+            ui.label("Drag across the image to remove a band and join the rest.");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut ed.cut_vertical, false, "Horizontal band");
+                ui.selectable_value(&mut ed.cut_vertical, true, "Vertical band");
+            });
+            return;
+        }
+        Tool::Selection | Tool::Move if ed.selected.is_none() => {
+            ui.label(if tool == Tool::Selection {
+                "Drag to select part of the image. The selection becomes a movable layer; press Delete to remove it, Ctrl+C to copy."
+            } else {
+                "Click an object to select it. Drag to move, drag handles to resize."
+            });
+            return;
+        }
+        _ => {}
+    }
+
+    if ed.selected.is_some() {
+        arrange_controls(ui, ed);
+        ui.separator();
+    }
+
+    let has_style = tool.has_style() || ed.selected.is_some();
+    if !has_style {
+        return;
+    }
+    let mut style = match ed.selected_object() {
+        Some(o) => o.style.clone(),
+        None => settings.style_for(tool),
+    };
+    let orig = style.clone();
+
+    collapsing(ui, "Quick Styles", true, |ui| quick_styles(ui, ed, settings, tool, &mut style));
+    collapsing(ui, "Tool Properties", true, |ui| tool_properties(ui, ed, tool, &mut style));
+
+    if style != orig {
+        settings.tool_styles.insert(tool, style.clone());
+        if let (Some(id), Some(i)) = (ed.selected, ed.active) {
+            {
+                let t = &mut ed.tabs[i];
+                if ed.style_edit_before.is_none() {
+                    ed.style_edit_before = Some(t.doc.clone());
+                }
+                if let Some(o) = t.doc.get_mut(id) {
+                    o.style = style;
+                }
+                t.version += 1;
+                t.dirty = true;
+            }
+        }
+    }
+}
+
+fn collapsing(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
+    egui::CollapsingHeader::new(RichText::new(title).strong()).default_open(open).show(ui, add);
+}
+
+fn crop_controls(ui: &mut Ui, ed: &mut Editor) {
+    ui.label("Drag on the image to choose the area to keep, then press Enter or Apply.");
+    match ed.crop {
+        Some(r) => {
+            ui.label(format!(
+                "Selection: {} × {} at {}, {}",
+                r.width().round(),
+                r.height().round(),
+                r.min.x.round(),
+                r.min.y.round()
+            ));
+            ui.horizontal(|ui| {
+                if ui.button("Apply crop").clicked() {
+                    apply_crop(ed);
+                }
+                if ui.button("Cancel").clicked() {
+                    ed.crop = None;
+                }
+            });
+        }
+        None => {
+            if ui.button("Auto-trim borders").clicked() {
+                ed.edit("Trim", |d| {
+                    snapcraft_engine::ops::trim(d);
+                });
+                if let Some(t) = ed.tab_mut() {
+                    t.view.fit_pending = true;
+                }
+            }
+        }
+    }
+}
+
+fn arrange_controls(ui: &mut Ui, ed: &mut Editor) {
+    let Some(id) = ed.selected else { return };
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Bring to front").clicked() {
+            ed.edit("Bring to Front", |d| d.bring_to_front(id));
+        }
+        if ui.button("Send to back").clicked() {
+            ed.edit("Send to Back", |d| d.send_to_back(id));
+        }
+        if ui.button("Duplicate").clicked() {
+            ed.duplicate_selected();
+        }
+        if ui.button("Delete").clicked() {
+            ed.delete_selected();
+        }
+    });
+    let is_text = ed.selected_object().and_then(|o| o.text()).is_some();
+    if is_text && ed.text_edit.is_none() && ui.button("Edit text").clicked() {
+        ed.begin_text_edit(id);
+    }
+}
+
+// ----------------------------------------------------------- quick styles
+
+fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
+    let mut s = style.clone();
+    s.width = s.width.min(6.0);
+    s.font_size = s.font_size.clamp(10.0, 15.0);
+    let pad = 6.0;
+    let r = Rect::from_xywh(pad, pad, w - pad * 2.0, h - pad * 2.0);
+    let kind = match tool {
+        Tool::Arrow => ObjectKind::Arrow { a: Pt::new(pad, h - pad), b: Pt::new(w - pad, pad) },
+        Tool::Line => ObjectKind::Line { a: Pt::new(pad, h - pad), b: Pt::new(w - pad, pad) },
+        Tool::Shape => ObjectKind::Shape { rect: r },
+        Tool::Text => ObjectKind::Text { rect: Rect::from_xywh(4.0, 8.0, w - 8.0, h - 12.0), text: "Aa".into() },
+        Tool::Callout => ObjectKind::Callout {
+            rect: Rect::from_xywh(4.0, 3.0, w - 8.0, h * 0.62),
+            tail: Pt::new(w * 0.25, h - 2.0),
+            text: "Aa".into(),
+        },
+        Tool::Step => {
+            s.font_size = 13.0;
+            ObjectKind::Step { center: Pt::new(w * 0.5, h * 0.5), number: 1 }
+        }
+        Tool::Stamp => {
+            let side = h - 8.0;
+            ObjectKind::Stamp { rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), side * 0.5, side * 0.5) }
+        }
+        Tool::Pen => ObjectKind::Pen {
+            points: (0..12)
+                .map(|i| Pt::new(pad + i as f32 * (w - 2.0 * pad) / 11.0, h * 0.5 + (i as f32 * 0.9).sin() * h * 0.25))
+                .collect(),
+        },
+        Tool::Highlight => {
+            s.width = style.width.min(h - 10.0);
+            ObjectKind::Highlight { points: vec![Pt::new(pad, h * 0.5), Pt::new(w - pad, h * 0.5)] }
+        }
+        Tool::Fill => {
+            s.stroke = Color::TRANSPARENT;
+            ObjectKind::Shape { rect: r }
+        }
+        _ => return None,
+    };
+    s.shadow = false;
+    Some(Object { id: 0, kind, style: s })
+}
+
+fn style_label(tool: Tool, s: &Style) -> String {
+    match tool {
+        Tool::Blur => match s.blur {
+            BlurMode::Gaussian => format!("Blur {}", s.intensity as i32),
+            BlurMode::Pixelate => format!("Pixel {}", s.intensity as i32),
+            BlurMode::Solid => "Solid".into(),
+        },
+        Tool::Spotlight => {
+            let shape = if s.shape == ShapeKind::Ellipse { "◯" } else { "▭" };
+            format!("{shape} {}%", (s.dim * 100.0) as i32)
+        }
+        Tool::Magnify => format!("{}× {}", s.zoom, if s.shape == ShapeKind::Rectangle { "▭" } else { "◯" }),
+        Tool::Eraser => format!("{} px", s.width as i32),
+        _ => String::new(),
+    }
+}
+
+fn hash_styles(v: &[Style]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(v).unwrap_or_default().hash(&mut h);
+    h.finish()
+}
+
+fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Tool, style: &mut Style) {
+    let builtin = tool.quick_styles();
+    let custom = settings.custom_quick_styles.get(&tool).cloned().unwrap_or_default();
+    let all: Vec<Style> = builtin.iter().chain(custom.iter()).cloned().collect();
+    let (w, h) = (52.0_f32, 40.0_f32);
+    let key = hash_styles(&all);
+    let ctx = ui.ctx().clone();
+    let needs = ed.swatches.get(&tool).is_none_or(|(k, _)| *k != key);
+    if needs {
+        let ppp = ctx.pixels_per_point();
+        let tex: Vec<_> = all
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let o = sample_object(tool, s, w * ppp, h * ppp)?;
+                let img = snapcraft_render::render_style_swatch(&o, (w * ppp) as u32, (h * ppp) as u32);
+                Some(to_texture(&ctx, &format!("swatch-{tool:?}-{i}"), &img, TextureOptions::LINEAR))
+            })
+            .collect();
+        ed.swatches.insert(tool, (key, tex));
+    }
+    let textures = ed.swatches.get(&tool).map(|(_, t)| t.clone()).unwrap_or_default();
+    let pal = Palette::get(ui.ctx());
+    let mut remove_custom = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        for (i, s) in all.iter().enumerate() {
+            let selected = s == style;
+            let (rect, resp) = ui.allocate_exact_size(vec2(w, h), egui::Sense::click());
+            let bg = if selected { pal.accent_soft } else if resp.hovered() { pal.hover } else { Color32::WHITE };
+            ui.painter().rect_filled(rect, 4, bg);
+            let stroke_c = if selected { pal.accent } else { pal.border };
+            ui.painter().rect_stroke(rect, 4, egui::Stroke::new(1.0, stroke_c), egui::StrokeKind::Inside);
+            if let Some(t) = textures.get(i) {
+                ui.painter().image(t.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            } else {
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, style_label(tool, s), egui::FontId::proportional(11.0), Color32::from_gray(50));
+            }
+            let is_custom = i >= builtin.len();
+            let resp = resp.on_hover_text(if is_custom { "Custom style — right-click to remove" } else { "Quick Style" });
+            if resp.clicked() {
+                *style = s.clone();
+            }
+            if is_custom && resp.secondary_clicked() {
+                remove_custom = Some(i - builtin.len());
+            }
+        }
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, h), egui::Sense::click());
+        ui.painter().rect_stroke(rect, 4, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        crate::icons::paint(ui.painter(), rect.shrink(12.0), crate::icons::Icon::Plus, pal.icon);
+        if resp.on_hover_text("Add current style to Quick Styles").clicked() {
+            settings.custom_quick_styles.entry(tool).or_default().push(style.clone());
+        }
+    });
+    if let Some(i) = remove_custom {
+        if let Some(v) = settings.custom_quick_styles.get_mut(&tool) {
+            if i < v.len() {
+                v.remove(i);
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------- tool props
+
+fn to32(c: Color) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+}
+
+fn from32(c: Color32) -> Color {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    Color::rgba(r, g, b, a)
+}
+
+const SWATCHES: [Color; 10] = [
+    Color::RED,
+    Color::ORANGE,
+    Color::YELLOW,
+    Color::GREEN,
+    Color::BLUE,
+    Color::PURPLE,
+    Color::BLACK,
+    Color::GRAY,
+    Color::WHITE,
+    Color::TRANSPARENT,
+];
+
+fn color_row(ui: &mut Ui, label: &str, c: &mut Color) {
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(70.0, 20.0), egui::Label::new(label));
+        let mut c32 = to32(*c);
+        if egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::OnlyBlend).changed() {
+            *c = from32(c32);
+        }
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for s in SWATCHES {
+            let (r, resp) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::click());
+            if s.is_transparent() {
+                ui.painter().rect_filled(r, 2, Color32::WHITE);
+                ui.painter().line_segment([r.left_bottom(), r.right_top()], egui::Stroke::new(1.5, Color32::RED));
+            } else {
+                ui.painter().rect_filled(r, 2, to32(s));
+            }
+            ui.painter().rect_stroke(r, 2, egui::Stroke::new(1.0, Color32::from_gray(150)), egui::StrokeKind::Inside);
+            if resp.on_hover_text(if s.is_transparent() { "None".to_owned() } else { s.to_hex() }).clicked() {
+                *c = s;
+            }
+        }
+    });
+}
+
+fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) {
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(70.0, 20.0), egui::Label::new(label));
+        ui.add(Slider::new(v, range).suffix(suffix));
+    });
+}
+
+fn cap_combo(ui: &mut Ui, label: &str, cap: &mut ArrowCap) {
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(70.0, 20.0), egui::Label::new(label));
+        ComboBox::from_id_salt(label).selected_text(format!("{cap:?}")).show_ui(ui, |ui| {
+            for c in [ArrowCap::None, ArrowCap::Arrow, ArrowCap::Circle, ArrowCap::Square] {
+                ui.selectable_value(cap, c, format!("{c:?}"));
+            }
+        });
+    });
+}
+
+fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
+    if ed.font_families.is_empty() {
+        let mut eng = snapcraft_render::TextEngine::global().lock().unwrap_or_else(|e| e.into_inner());
+        ed.font_families = eng.families();
+    }
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Font"));
+        ComboBox::from_id_salt("font-family").width(150.0).selected_text(&s.font_family).show_ui(ui, |ui| {
+            for f in &ed.font_families {
+                ui.selectable_value(&mut s.font_family, f.clone(), f);
+            }
+        });
+    });
+    slider(ui, "Size", &mut s.font_size, 6.0..=160.0, " pt");
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(70.0, 20.0), egui::Label::new(""));
+        ui.toggle_value(&mut s.bold, RichText::new("B").strong());
+        ui.toggle_value(&mut s.italic, RichText::new("I").italics());
+    });
+    color_row(ui, "Text", &mut s.text_color);
+}
+
+fn common_tail(ui: &mut Ui, s: &mut Style, shadow: bool) {
+    let mut pct = s.opacity * 100.0;
+    slider(ui, "Opacity", &mut pct, 5.0..=100.0, "%");
+    s.opacity = pct / 100.0;
+    if shadow {
+        ui.horizontal(|ui| {
+            ui.add_sized(vec2(70.0, 20.0), egui::Label::new(""));
+            ui.checkbox(&mut s.shadow, "Shadow");
+        });
+    }
+}
+
+fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
+    match tool {
+        Tool::Arrow | Tool::Line => {
+            color_row(ui, "Color", &mut s.stroke);
+            slider(ui, "Width", &mut s.width, 1.0..=40.0, " px");
+            cap_combo(ui, "Start", &mut s.start_cap);
+            cap_combo(ui, "End", &mut s.end_cap);
+            ui.horizontal(|ui| {
+                ui.add_sized(vec2(70.0, 20.0), egui::Label::new(""));
+                ui.checkbox(&mut s.dashed, "Dashed");
+            });
+            common_tail(ui, s, true);
+        }
+        Tool::Shape => {
+            ui.horizontal(|ui| {
+                ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Shape"));
+                for (k, n) in [
+                    (ShapeKind::Rectangle, "▭"),
+                    (ShapeKind::RoundedRectangle, "▢"),
+                    (ShapeKind::Ellipse, "◯"),
+                    (ShapeKind::Triangle, "△"),
+                ] {
+                    ui.selectable_value(&mut s.shape, k, n).on_hover_text(format!("{k:?}"));
+                }
+            });
+            color_row(ui, "Outline", &mut s.stroke);
+            color_row(ui, "Fill", &mut s.fill);
+            slider(ui, "Width", &mut s.width, 0.0..=40.0, " px");
+            ui.horizontal(|ui| {
+                ui.add_sized(vec2(70.0, 20.0), egui::Label::new(""));
+                ui.checkbox(&mut s.dashed, "Dashed");
+            });
+            common_tail(ui, s, true);
+        }
+        Tool::Text => {
+            font_controls(ui, ed, s);
+            color_row(ui, "Background", &mut s.fill);
+            color_row(ui, "Outline", &mut s.stroke);
+            slider(ui, "Outline w.", &mut s.width, 0.0..=20.0, " px");
+            common_tail(ui, s, true);
+        }
+        Tool::Callout => {
+            ui.horizontal(|ui| {
+                ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Shape"));
+                for (k, n) in [(CalloutShape::Rounded, "Rounded"), (CalloutShape::Rectangle, "Rect"), (CalloutShape::Oval, "Oval")] {
+                    ui.selectable_value(&mut s.callout, k, n);
+                }
+            });
+            color_row(ui, "Fill", &mut s.fill);
+            color_row(ui, "Outline", &mut s.stroke);
+            slider(ui, "Outline w.", &mut s.width, 0.0..=20.0, " px");
+            font_controls(ui, ed, s);
+            common_tail(ui, s, true);
+        }
+        Tool::Step => {
+            color_row(ui, "Fill", &mut s.fill);
+            color_row(ui, "Outline", &mut s.stroke);
+            color_row(ui, "Number", &mut s.text_color);
+            slider(ui, "Size", &mut s.font_size, 8.0..=96.0, "");
+            step_number(ui, ed);
+            common_tail(ui, s, true);
+        }
+        Tool::Stamp => {
+            ui.label("Stamp");
+            ui.horizontal_wrapped(|ui| {
+                for k in StampKind::ALL {
+                    ui.selectable_value(&mut s.stamp, k, k.name());
+                }
+            });
+            common_tail(ui, s, true);
+        }
+        Tool::Pen => {
+            color_row(ui, "Color", &mut s.stroke);
+            slider(ui, "Width", &mut s.width, 1.0..=40.0, " px");
+            common_tail(ui, s, true);
+        }
+        Tool::Highlight => {
+            color_row(ui, "Color", &mut s.stroke);
+            slider(ui, "Width", &mut s.width, 4.0..=80.0, " px");
+            common_tail(ui, s, false);
+        }
+        Tool::Blur => {
+            ui.horizontal(|ui| {
+                ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Type"));
+                for (k, n) in [(BlurMode::Gaussian, "Blur"), (BlurMode::Pixelate, "Pixelate"), (BlurMode::Solid, "Solid")] {
+                    ui.selectable_value(&mut s.blur, k, n);
+                }
+            });
+            if s.blur == BlurMode::Solid {
+                color_row(ui, "Color", &mut s.fill);
+            } else {
+                slider(ui, "Intensity", &mut s.intensity, 2.0..=60.0, "");
+            }
+        }
+        Tool::Spotlight => {
+            ui.horizontal(|ui| {
+                ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Shape"));
+                ui.selectable_value(&mut s.shape, ShapeKind::Rectangle, "Rectangle");
+                ui.selectable_value(&mut s.shape, ShapeKind::Ellipse, "Ellipse");
+            });
+            let mut dim = s.dim * 100.0;
+            slider(ui, "Dim", &mut dim, 0.0..=100.0, "%");
+            s.dim = dim / 100.0;
+            color_row(ui, "Outline", &mut s.stroke);
+            slider(ui, "Outline w.", &mut s.width, 0.0..=20.0, " px");
+        }
+        Tool::Magnify => {
+            ui.horizontal(|ui| {
+                ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Shape"));
+                ui.selectable_value(&mut s.shape, ShapeKind::Ellipse, "Circle");
+                ui.selectable_value(&mut s.shape, ShapeKind::Rectangle, "Rectangle");
+            });
+            slider(ui, "Zoom", &mut s.zoom, 1.0..=8.0, "×");
+            color_row(ui, "Outline", &mut s.stroke);
+            slider(ui, "Outline w.", &mut s.width, 0.0..=20.0, " px");
+        }
+        Tool::Fill => {
+            color_row(ui, "Color", &mut s.fill);
+            slider(ui, "Tolerance", &mut s.intensity, 0.0..=128.0, "");
+        }
+        Tool::Eraser => {
+            slider(ui, "Size", &mut s.width, 2.0..=200.0, " px");
+            ui.label(RichText::new("Erased pixels take the canvas color (Effects ▸ Canvas).").small());
+        }
+        _ => {
+            // Image layers (moved selections, pastes).
+            common_tail(ui, s, true);
+        }
+    }
+    if tool == Tool::Eraser {
+        ERASER_WIDTH.with(|c| c.set(s.width));
+    }
+}
+
+fn step_number(ui: &mut Ui, ed: &mut Editor) {
+    let Some(id) = ed.selected else { return };
+    let Some(ObjectKind::Step { number, .. }) = ed.selected_object().map(|o| o.kind.clone()) else { return };
+    let mut n = number;
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Number"));
+        if ui.add(egui::DragValue::new(&mut n).range(0..=999)).changed() {
+            ed.edit("Step Number", |d| {
+                if let Some(ObjectKind::Step { number, .. }) = d.get_mut(id).map(|o| &mut o.kind) {
+                    *number = n;
+                }
+            });
+        }
+    });
+}
+
+// ----------------------------------------------------------- effects
+
+fn effects(ui: &mut Ui, ed: &mut Editor) {
+    let Some(doc) = ed.doc() else {
+        ui.label("Open a capture to apply effects.");
+        return;
+    };
+    let mut fx = doc.effects.clone();
+    let mut radius = doc.corner_radius;
+    let mut canvas = doc.canvas_color;
+    let (fx0, r0, c0) = (fx.clone(), radius, canvas);
+
+    collapsing(ui, "Canvas", true, |ui| {
+        slider(ui, "Corners", &mut radius, 0.0..=120.0, " px");
+        color_row(ui, "Canvas", &mut canvas);
+    });
+
+    type Make = fn() -> Effect;
+    let catalog: [(&str, Make); 9] = [
+        ("Border", || Effect::Border { width: 6.0, color: Color::rgb(64, 64, 64) }),
+        ("Shadow", || Effect::Shadow { offset: 8.0, blur: 16.0, color: Color::rgba(0, 0, 0, 140) }),
+        ("Edges", || Effect::TornEdge { size: 14.0, top: false, right: false, bottom: true, left: false }),
+        ("Grayscale", || Effect::Grayscale),
+        ("Sepia", || Effect::Sepia),
+        ("Invert", || Effect::Invert),
+        ("Color Adjustments", || Effect::ColorAdjust { brightness: 0.0, contrast: 0.0, saturation: 0.0 }),
+        ("Capture Info", || Effect::CaptureInfo { text: String::new() }),
+        ("Watermark", || Effect::Watermark { text: "CONFIDENTIAL".into(), opacity: 0.25 }),
+    ];
+    let source = doc.meta.source.clone();
+    let captured = doc.meta.captured_at.clone();
+    for (name, make) in catalog {
+        let idx = fx.iter().position(|e| e.name() == name);
+        let mut on = idx.is_some();
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut on, RichText::new(name).strong()).changed() {
+                match (on, idx) {
+                    (true, None) => {
+                        let mut e = make();
+                        if let Effect::CaptureInfo { text } = &mut e {
+                            *text = [captured.clone(), source.clone()].into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
+                            if text.is_empty() {
+                                *text = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+                            }
+                        }
+                        fx.push(e);
+                    }
+                    (false, Some(i)) => {
+                        fx.remove(i);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let Some(i) = fx.iter().position(|e| e.name() == name) else { continue };
+        ui.indent(name, |ui| match &mut fx[i] {
+            Effect::Border { width, color } => {
+                slider(ui, "Width", width, 1.0..=60.0, " px");
+                color_row(ui, "Color", color);
+            }
+            Effect::Shadow { offset, blur, color } => {
+                slider(ui, "Offset", offset, 0.0..=60.0, " px");
+                slider(ui, "Blur", blur, 0.0..=60.0, " px");
+                color_row(ui, "Color", color);
+            }
+            Effect::TornEdge { size, top, right, bottom, left } => {
+                slider(ui, "Size", size, 4.0..=60.0, " px");
+                ui.horizontal(|ui| {
+                    ui.checkbox(top, "Top");
+                    ui.checkbox(right, "Right");
+                    ui.checkbox(bottom, "Bottom");
+                    ui.checkbox(left, "Left");
+                });
+            }
+            Effect::ColorAdjust { brightness, contrast, saturation } => {
+                slider(ui, "Brightness", brightness, -1.0..=1.0, "");
+                slider(ui, "Contrast", contrast, -1.0..=1.0, "");
+                slider(ui, "Saturation", saturation, -1.0..=1.0, "");
+            }
+            Effect::CaptureInfo { text } => {
+                ui.text_edit_singleline(text);
+            }
+            Effect::Watermark { text, opacity } => {
+                ui.text_edit_singleline(text);
+                let mut pct = *opacity * 100.0;
+                slider(ui, "Opacity", &mut pct, 5.0..=100.0, "%");
+                *opacity = pct / 100.0;
+            }
+            _ => {}
+        });
+    }
+
+    if fx != fx0 || radius != r0 || canvas != c0 {
+        if let Some(i) = ed.active {
+            let t = &mut ed.tabs[i];
+            if ed.style_edit_before.is_none() {
+                ed.style_edit_before = Some(t.doc.clone());
+            }
+            t.doc.effects = fx;
+            t.doc.corner_radius = radius;
+            t.doc.canvas_color = canvas;
+            t.version += 1;
+            t.dirty = true;
+        }
+    }
+}

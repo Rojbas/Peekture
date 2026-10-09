@@ -1,0 +1,71 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*", "xtask"]
+default-members = ["apps/snapcraft", "apps/snapcraft-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT OR Apache-2.0"
+authors = ["SnapCraft contributors"]
+repository = "https://github.com/snapcraft-app/snapcraft"
+
+[workspace.dependencies]
+snapcraft-geom = { path = "crates/geom" }
+snapcraft-doc = { path = "crates/doc" }
+snapcraft-engine = { path = "crates/engine" }
+snapcraft-render = { path = "crates/render" }
+snapcraft-io = { path = "crates/io" }
+snapcraft-capture = { path = "crates/capture" }
+snapcraft-library = { path = "crates/library" }
+snapcraft-ui = { path = "crates/ui-egui" }
+
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff", "ico", "rayon"] }
+tiny-skia = "0.11"
+cosmic-text = "0.19"
+rayon = "1"
+eframe = { version = "0.36", default-features = false, features = ["default_fonts", "wgpu", "accesskit", "persistence"] }
+egui = "0.36"
+rfd = "0.17"
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
+xcap = "0.9"
+global-hotkey = "0.8"
+tray-icon = "0.26"
+directories = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+log = "0.4"
+env_logger = "0.11"
+anyhow = "1"
+proptest = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.dev]
+opt-level = 1
+# Backtraces with line numbers, but far less to generate and link.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+# Pixel loops are unusable unoptimized; keep them fast in dev builds too.
+[profile.dev.package.snapcraft-render]
+opt-level = 3
+
+[profile.dev.package.snapcraft-engine]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

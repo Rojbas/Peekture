@@ -1,0 +1,233 @@
+//! The SnapCraft document model.
+//!
+//! A [`Document`] is a base raster (the capture) plus a stack of editable
+//! annotation [`Object`]s and a list of whole-image [`Effect`]s. It is plain
+//! data: no rendering, no UI. Cloning is cheap because pixel buffers are
+//! shared behind `Arc`, which is what the undo history relies on.
+
+mod object;
+mod style;
+
+pub use object::{HandleId, Object, ObjectKind};
+pub use style::{ArrowCap, BlurMode, CalloutShape, Color, ShapeKind, StampKind, Style};
+
+pub use image::RgbaImage;
+pub use snapcraft_geom::{Handle, Pt, Rect};
+
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+/// Whole-image effects, applied after annotations are composited.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Effect {
+    Border { width: f32, color: Color },
+    Shadow { offset: f32, blur: f32, color: Color },
+    TornEdge { size: f32, top: bool, right: bool, bottom: bool, left: bool },
+    Grayscale,
+    Sepia,
+    Invert,
+    ColorAdjust { brightness: f32, contrast: f32, saturation: f32 },
+    CaptureInfo { text: String },
+    Watermark { text: String, opacity: f32 },
+}
+
+impl Effect {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Effect::Border { .. } => "Border",
+            Effect::Shadow { .. } => "Shadow",
+            Effect::TornEdge { .. } => "Edges",
+            Effect::Grayscale => "Grayscale",
+            Effect::Sepia => "Sepia",
+            Effect::Invert => "Invert",
+            Effect::ColorAdjust { .. } => "Color Adjustments",
+            Effect::CaptureInfo { .. } => "Capture Info",
+            Effect::Watermark { .. } => "Watermark",
+        }
+    }
+
+    /// Effects that operate on colors only (applied before geometric effects).
+    pub fn is_color_filter(&self) -> bool {
+        matches!(
+            self,
+            Effect::Grayscale | Effect::Sepia | Effect::Invert | Effect::ColorAdjust { .. }
+        )
+    }
+}
+
+/// Information about where a capture came from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CaptureMeta {
+    /// RFC 3339 timestamp.
+    pub captured_at: Option<String>,
+    /// Window title or application the capture was taken from.
+    pub source: Option<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Document {
+    /// The capture pixels (straight / non-premultiplied RGBA). The canvas size
+    /// is always the size of this image.
+    #[serde(skip, default = "empty_image")]
+    pub base: Arc<RgbaImage>,
+    pub objects: Vec<Object>,
+    pub effects: Vec<Effect>,
+    /// Rounded corners applied to the whole image, in pixels.
+    pub corner_radius: f32,
+    /// Color used when the canvas grows or pixels are removed.
+    pub canvas_color: Color,
+    pub meta: CaptureMeta,
+    next_id: u64,
+}
+
+fn empty_image() -> Arc<RgbaImage> {
+    Arc::new(RgbaImage::new(1, 1))
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new(RgbaImage::from_pixel(800, 600, image::Rgba([255, 255, 255, 255])))
+    }
+}
+
+impl Document {
+    pub fn new(base: RgbaImage) -> Self {
+        Self {
+            base: Arc::new(base),
+            objects: Vec::new(),
+            effects: Vec::new(),
+            corner_radius: 0.0,
+            canvas_color: Color::TRANSPARENT,
+            meta: CaptureMeta::default(),
+            next_id: 1,
+        }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.base.width()
+    }
+
+    pub fn height(&self) -> u32 {
+        self.base.height()
+    }
+
+    pub fn bounds(&self) -> Rect {
+        Rect::from_xywh(0.0, 0.0, self.width() as f32, self.height() as f32)
+    }
+
+    /// Adds an object on top of the stack and returns its id.
+    pub fn add(&mut self, kind: ObjectKind, style: Style) -> u64 {
+        let id = self.alloc_id();
+        self.objects.push(Object { id, kind, style });
+        id
+    }
+
+    pub fn alloc_id(&mut self) -> u64 {
+        // Ids may have been assigned by a loaded file; never hand out a duplicate.
+        let max = self.objects.iter().map(|o| o.id).max().unwrap_or(0);
+        self.next_id = self.next_id.max(max + 1);
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Object> {
+        self.objects.iter().find(|o| o.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut Object> {
+        self.objects.iter_mut().find(|o| o.id == id)
+    }
+
+    pub fn remove(&mut self, id: u64) -> Option<Object> {
+        let idx = self.objects.iter().position(|o| o.id == id)?;
+        Some(self.objects.remove(idx))
+    }
+
+    /// Topmost object under `p`, with hit tolerance `tol` (document pixels).
+    pub fn hit_test(&self, p: Pt, tol: f32) -> Option<u64> {
+        self.objects.iter().rev().find(|o| o.hit_test(p, tol)).map(|o| o.id)
+    }
+
+    /// Next number for the Step tool.
+    pub fn next_step_number(&self) -> u32 {
+        self.objects
+            .iter()
+            .filter_map(|o| match o.kind {
+                ObjectKind::Step { number, .. } => Some(number),
+                _ => None,
+            })
+            .max()
+            .map_or(1, |n| n + 1)
+    }
+
+    pub fn bring_to_front(&mut self, id: u64) {
+        if let Some(o) = self.remove(id) {
+            self.objects.push(o);
+        }
+    }
+
+    pub fn send_to_back(&mut self, id: u64) {
+        if let Some(o) = self.remove(id) {
+            self.objects.insert(0, o);
+        }
+    }
+
+    /// Mutable access to the base pixels (copy-on-write).
+    pub fn base_mut(&mut self) -> &mut RgbaImage {
+        Arc::make_mut(&mut self.base)
+    }
+
+    pub fn translate_objects(&mut self, d: Pt) {
+        for o in &mut self.objects {
+            o.translate(d);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_unique_and_hit_test_finds_topmost() {
+        let mut doc = Document::default();
+        let a = doc.add(
+            ObjectKind::Shape { rect: Rect::from_xywh(0.0, 0.0, 100.0, 100.0) },
+            Style::default_for_fill(),
+        );
+        let b = doc.add(
+            ObjectKind::Shape { rect: Rect::from_xywh(50.0, 50.0, 100.0, 100.0) },
+            Style::default_for_fill(),
+        );
+        assert_ne!(a, b);
+        assert_eq!(doc.hit_test(Pt::new(75.0, 75.0), 2.0), Some(b));
+        assert_eq!(doc.hit_test(Pt::new(10.0, 10.0), 2.0), Some(a));
+        doc.bring_to_front(a);
+        assert_eq!(doc.hit_test(Pt::new(75.0, 75.0), 2.0), Some(a));
+    }
+
+    #[test]
+    fn step_numbers_increment() {
+        let mut doc = Document::default();
+        assert_eq!(doc.next_step_number(), 1);
+        doc.add(ObjectKind::Step { center: Pt::ZERO, number: 1 }, Style::default());
+        doc.add(ObjectKind::Step { center: Pt::ZERO, number: 2 }, Style::default());
+        assert_eq!(doc.next_step_number(), 3);
+    }
+
+    #[test]
+    fn serde_round_trip() {
+        let mut doc = Document::default();
+        doc.add(
+            ObjectKind::Arrow { a: Pt::new(1.0, 2.0), b: Pt::new(3.0, 4.0) },
+            Style::default(),
+        );
+        doc.effects.push(Effect::Border { width: 4.0, color: Color::BLACK });
+        let json = serde_json::to_string(&doc).unwrap();
+        let back: Document = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.objects, doc.objects);
+        assert_eq!(back.effects, doc.effects);
+    }
+}

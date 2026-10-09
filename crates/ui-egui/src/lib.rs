@@ -1,0 +1,21 @@
+//! SnapCraft's egui user interface.
+//!
+//! A thin layer over the engine crates: everything that changes a document
+//! goes through `snapcraft-engine`, everything that draws one goes through
+//! `snapcraft-render`.
+
+mod app;
+pub mod capture;
+pub mod editor;
+pub mod icons;
+mod library_view;
+pub mod settings;
+pub mod theme;
+
+pub use app::{AppEvent, SnapCraftApp};
+pub use settings::{CaptureMode, Paths, Settings};
+
+/// Application icon pixels (RGBA, `size`×`size`).
+pub fn app_icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
+    (snapcraft_render::app_icon(size).into_raw(), size, size)
+}

@@ -1,0 +1,28 @@
+[package]
+name = "snapcraft-ui"
+description = "egui user interface for SnapCraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+snapcraft-geom.workspace = true
+snapcraft-doc.workspace = true
+snapcraft-engine.workspace = true
+snapcraft-render.workspace = true
+snapcraft-io.workspace = true
+snapcraft-capture.workspace = true
+snapcraft-library.workspace = true
+egui.workspace = true
+eframe.workspace = true
+image.workspace = true
+rfd.workspace = true
+arboard.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+directories.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "snapcraft-engine"
+description = "Edit history and image operations for SnapCraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+snapcraft-geom.workspace=true
+snapcraft-doc.workspace=true
+snapcraft-render.workspace=true
+image.workspace=true
+serde.workspace=true
+
+[lints]
+workspace = true

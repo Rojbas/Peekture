@@ -1,0 +1,23 @@
+[package]
+name = "snapcraft"
+description = "SnapCraft — screen capture and image annotation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "snapcraft"
+path = "src/main.rs"
+
+[dependencies]
+snapcraft-ui.workspace = true
+eframe.workspace = true
+egui.workspace = true
+image.workspace = true
+global-hotkey.workspace = true
+tray-icon.workspace = true
+log.workspace = true
+env_logger.workspace = true
+
+[lints]
+workspace = true

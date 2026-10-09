@@ -1,0 +1,844 @@
+//! The editing canvas: displays the rendered document and turns pointer
+//! input into tool actions.
+
+use super::{Drag, Editor, default_rect, grow_text_box};
+use crate::settings::Settings;
+use crate::theme::Palette;
+use egui::{
+    Align2, Color32, CursorIcon, FontId, Id, Key, Modifiers, Order, Pos2, Rect as ERect, Sense,
+    Shape, Stroke, StrokeKind, TextureOptions, Ui, Vec2, pos2, vec2,
+};
+use snapcraft_doc::{Handle, HandleId, ObjectKind, Pt, Rect, Style};
+use snapcraft_engine::{Tool, ops};
+use snapcraft_render::{RenderOptions, render};
+
+/// Screen ↔ document transform for the current frame.
+#[derive(Clone, Copy)]
+pub struct Xf {
+    /// Screen position of rendered-image pixel (0,0).
+    pub img_min: Pos2,
+    /// Screen points per document pixel.
+    pub scale: f32,
+    /// Document origin inside the rendered image.
+    pub origin: Pt,
+}
+
+impl Xf {
+    pub fn to_doc(&self, p: Pos2) -> Pt {
+        Pt::new(
+            (p.x - self.img_min.x) / self.scale - self.origin.x,
+            (p.y - self.img_min.y) / self.scale - self.origin.y,
+        )
+    }
+
+    pub fn to_screen(&self, p: Pt) -> Pos2 {
+        pos2(
+            self.img_min.x + (p.x + self.origin.x) * self.scale,
+            self.img_min.y + (p.y + self.origin.y) * self.scale,
+        )
+    }
+
+    pub fn rect_to_screen(&self, r: Rect) -> ERect {
+        ERect::from_two_pos(self.to_screen(r.min), self.to_screen(r.max))
+    }
+}
+
+const HANDLE_RADIUS: f32 = 5.0;
+
+fn canvas_texture_options() -> TextureOptions {
+    TextureOptions {
+        magnification: egui::TextureFilter::Nearest,
+        minification: egui::TextureFilter::Linear,
+        ..TextureOptions::LINEAR
+    }
+}
+
+/// Re-render the active document if it changed since the last frame.
+fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
+    let Some(i) = ed.active else { return };
+    let tab = &ed.tabs[i];
+    let editing = ed.text_edit.as_ref().map(|t| t.id);
+    let key = (i, tab.version, editing);
+    if ed.cache.key == Some(key) && ed.cache.tex.is_some() {
+        return;
+    }
+    let out = if let Some(id) = editing {
+        // Hide the text being edited; the live TextEdit shows it instead.
+        let mut d = tab.doc.clone();
+        if let Some(t) = d.get_mut(id).and_then(|o| o.text_mut()) {
+            t.clear();
+        }
+        render(&d, &RenderOptions::default())
+    } else {
+        render(&tab.doc, &RenderOptions::default())
+    };
+    let size = [out.image.width() as usize, out.image.height() as usize];
+    let ci = egui::ColorImage::from_rgba_unmultiplied(size, out.image.as_raw());
+    match &mut ed.cache.tex {
+        Some(tex) => tex.set(ci, canvas_texture_options()),
+        None => ed.cache.tex = Some(ctx.load_texture("canvas", ci, canvas_texture_options())),
+    }
+    ed.cache.key = Some(key);
+    ed.cache.origin = out.origin;
+    ed.cache.size = size;
+}
+
+fn checker_texture(ctx: &egui::Context, ed: &mut Editor) -> egui::TextureId {
+    ed.cache
+        .checker
+        .get_or_insert_with(|| {
+            let (a, b) = (Color32::from_gray(255), Color32::from_gray(228));
+            let ci = egui::ColorImage::new([2, 2], vec![a, b, b, a]);
+            ctx.load_texture(
+                "checker",
+                ci,
+                TextureOptions {
+                    magnification: egui::TextureFilter::Nearest,
+                    minification: egui::TextureFilter::Nearest,
+                    wrap_mode: egui::TextureWrapMode::Repeat,
+                    ..TextureOptions::NEAREST
+                },
+            )
+        })
+        .id()
+}
+
+pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
+    let pal = Palette::get(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0, pal.canvas_bg);
+
+    if ed.active.is_none() {
+        empty_state(&painter, rect, &pal);
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    ensure_render(&ctx, ed);
+    let ppp = ctx.pixels_per_point();
+    let [w, h] = ed.cache.size;
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+
+    // ---- zoom & pan
+    {
+        let tab = ed.tab_mut().expect("active tab");
+        if tab.view.fit_pending {
+            let avail = (rect.size() - vec2(48.0, 48.0)).max(vec2(32.0, 32.0));
+            tab.view.zoom = (avail.x * ppp / w).min(avail.y * ppp / h).min(1.0);
+            tab.view.pan = Vec2::ZERO;
+            tab.view.fit_pending = false;
+        }
+        if resp.hovered() {
+            let (scroll, zoom_delta, mods, hover) = ctx.input(|i| {
+                (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers, i.pointer.hover_pos())
+            });
+            if zoom_delta != 1.0 || (mods.command && scroll.y != 0.0) {
+                let factor = if zoom_delta != 1.0 { zoom_delta } else { (scroll.y / 200.0).exp() };
+                let old = tab.view.zoom;
+                let new = (old * factor).clamp(0.05, 16.0);
+                if let Some(hp) = hover {
+                    // Keep the point under the cursor fixed.
+                    let c = rect.center() + tab.view.pan;
+                    let d = hp - c;
+                    tab.view.pan += d - d * (new / old);
+                }
+                tab.view.zoom = new;
+            } else if scroll != Vec2::ZERO {
+                tab.view.pan += scroll;
+            }
+        }
+    }
+    let view = ed.tab().expect("active tab").view;
+    let scale = view.zoom / ppp;
+    let img_rect = ERect::from_center_size(rect.center() + view.pan, vec2(w, h) * scale);
+    let xf = Xf { img_min: img_rect.min, scale, origin: ed.cache.origin };
+
+    // ---- image
+    let checker = checker_texture(&ctx, ed);
+    let tiles = img_rect.size() / 8.0;
+    painter.image(
+        checker,
+        img_rect,
+        ERect::from_min_max(Pos2::ZERO, pos2(tiles.x / 2.0, tiles.y / 2.0)),
+        Color32::WHITE,
+    );
+    if let Some(tex) = &ed.cache.tex {
+        painter.image(tex.id(), img_rect, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+
+    // ---- input
+    handle_keys(ui, ed);
+    handle_pointer(ui, &resp, ed, settings, xf);
+
+    // ---- overlays
+    draw_overlays(&painter, ed, xf, &pal, ui);
+    text_edit_area(ui, ed, xf);
+}
+
+fn empty_state(painter: &egui::Painter, rect: ERect, pal: &Palette) {
+    let c = rect.center();
+    crate::icons::paint(painter, ERect::from_center_size(c - vec2(0.0, 56.0), vec2(64.0, 64.0)), crate::icons::Icon::Capture, pal.capture_red);
+    painter.text(c, Align2::CENTER_CENTER, "No capture open", FontId::proportional(20.0), pal.text);
+    painter.text(
+        c + vec2(0.0, 28.0),
+        Align2::CENTER_CENTER,
+        "Click Capture (or press Print Screen), open an image with Ctrl+O, or paste with Ctrl+V",
+        FontId::proportional(13.0),
+        pal.text_dim,
+    );
+}
+
+// --------------------------------------------------------------------- keys
+
+fn handle_keys(ui: &Ui, ed: &mut Editor) {
+    let ctx = ui.ctx();
+    if ed.text_edit.is_some() {
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            ed.commit_text_edit();
+        }
+        return;
+    }
+    if ctx.egui_wants_keyboard_input() {
+        return;
+    }
+    let (keys, mods) = ctx.input(|i| {
+        let keys: Vec<Key> = i
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Key { key, pressed: true, .. } => Some(*key),
+                _ => None,
+            })
+            .collect();
+        (keys, i.modifiers)
+    });
+    for key in keys {
+        match key {
+            Key::Delete | Key::Backspace if ed.selected.is_some() => ed.delete_selected(),
+            Key::Escape => {
+                if !matches!(ed.drag, Drag::None) {
+                    cancel_drag(ed);
+                } else if ed.crop.is_some() {
+                    ed.crop = None;
+                } else {
+                    ed.selected = None;
+                }
+            }
+            Key::Enter if ed.crop.is_some() => apply_crop(ed),
+            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if ed.selected.is_some() => {
+                let step = if mods.shift { 10.0 } else { 1.0 };
+                let d = match key {
+                    Key::ArrowLeft => Pt::new(-step, 0.0),
+                    Key::ArrowRight => Pt::new(step, 0.0),
+                    Key::ArrowUp => Pt::new(0.0, -step),
+                    _ => Pt::new(0.0, step),
+                };
+                let id = ed.selected.unwrap_or_default();
+                ed.edit("Nudge", |doc| {
+                    if let Some(o) = doc.get_mut(id) {
+                        o.translate(d);
+                    }
+                });
+            }
+            _ if mods.is_none() => {
+                if let Some(t) = Tool::ALL.iter().find(|t| {
+                    t.shortcut().is_some_and(|c| key.name().eq_ignore_ascii_case(&c.to_string()))
+                }) {
+                    if t.implemented() {
+                        select_tool(ed, *t);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn select_tool(ed: &mut Editor, t: Tool) {
+    ed.commit_text_edit();
+    if ed.tool != t {
+        ed.tool = t;
+        if t != Tool::Crop {
+            ed.crop = None;
+        }
+    }
+}
+
+pub fn apply_crop(ed: &mut Editor) {
+    if let Some(r) = ed.crop.take() {
+        ed.selected = None;
+        ed.edit("Crop", |d| {
+            ops::crop(d, r);
+        });
+        if let Some(t) = ed.tab_mut() {
+            t.view.fit_pending = true;
+        }
+    }
+}
+
+fn cancel_drag(ed: &mut Editor) {
+    match std::mem::replace(&mut ed.drag, Drag::None) {
+        Drag::Create { before, .. }
+        | Drag::Move { before, .. }
+        | Drag::Handle { before, .. }
+        | Drag::Stroke { before, .. }
+        | Drag::Erase { before, .. } => {
+            if let Some(t) = ed.tab_mut() {
+                t.doc = before;
+                t.version += 1;
+            }
+            ed.selected = None;
+        }
+        _ => {}
+    }
+}
+
+// ------------------------------------------------------------------ pointer
+
+fn handle_pointer(ui: &Ui, resp: &egui::Response, ed: &mut Editor, settings: &mut Settings, xf: Xf) {
+    let ctx = ui.ctx();
+    let (pressed, down, released, pos, mods, double, middle_down, space) = ctx.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.primary_released(),
+            i.pointer.interact_pos().or(i.pointer.hover_pos()),
+            i.modifiers,
+            i.pointer.button_double_clicked(egui::PointerButton::Primary),
+            i.pointer.middle_down(),
+            i.key_down(Key::Space) && !ctx.egui_wants_keyboard_input(),
+        )
+    });
+    let Some(pos) = pos else { return };
+    let p = xf.to_doc(pos);
+
+    // Middle mouse or Space+drag pans.
+    if (middle_down || (space && down)) && resp.hovered() || matches!(ed.drag, Drag::Pan) {
+        if middle_down || (space && down) {
+            ed.drag = Drag::Pan;
+            let delta = ctx.input(|i| i.pointer.delta());
+            if let Some(t) = ed.tab_mut() {
+                t.view.pan += delta;
+            }
+            ctx.set_cursor_icon(CursorIcon::Grabbing);
+            return;
+        }
+        ed.drag = Drag::None;
+    }
+
+    if resp.hovered() && matches!(ed.drag, Drag::None) {
+        ctx.set_cursor_icon(hover_cursor(ed, p, pos, xf));
+    }
+
+    if double && resp.hovered() {
+        if let Some(id) = ed.doc().and_then(|d| d.hit_test(p, 4.0 / xf.scale)) {
+            if ed.doc().and_then(|d| d.get(id)).and_then(|o| o.text()).is_some() {
+                cancel_drag(ed);
+                ed.begin_text_edit(id);
+                return;
+            }
+        }
+    }
+
+    if pressed && resp.hovered() {
+        on_press(ed, settings, p, pos, xf, mods);
+    } else if down && !matches!(ed.drag, Drag::None) {
+        on_drag(ed, p, mods);
+    }
+    if released && !matches!(ed.drag, Drag::None) {
+        on_release(ed);
+    }
+}
+
+fn handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(u64, HandleId)> {
+    let obj = ed.selected_object()?;
+    obj.handles()
+        .into_iter()
+        .find(|(_, hp)| xf.to_screen(*hp).distance(pos) <= HANDLE_RADIUS + 3.0)
+        .map(|(h, _)| (obj.id, h))
+}
+
+fn crop_handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<Handle> {
+    let r = ed.crop?;
+    r.handles().into_iter().find(|(_, hp)| xf.to_screen(*hp).distance(pos) <= HANDLE_RADIUS + 4.0).map(|(h, _)| h)
+}
+
+fn resize_cursor(h: HandleId) -> CursorIcon {
+    match h {
+        HandleId::Rect(Handle::TopLeft | Handle::BottomRight) => CursorIcon::ResizeNwSe,
+        HandleId::Rect(Handle::TopRight | Handle::BottomLeft) => CursorIcon::ResizeNeSw,
+        HandleId::Rect(Handle::Left | Handle::Right) => CursorIcon::ResizeHorizontal,
+        HandleId::Rect(Handle::Top | Handle::Bottom) => CursorIcon::ResizeVertical,
+        _ => CursorIcon::Crosshair,
+    }
+}
+
+fn hover_cursor(ed: &Editor, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
+    if let Some((_, h)) = handle_at(ed, pos, xf) {
+        return resize_cursor(h);
+    }
+    if ed.tool == Tool::Crop {
+        if let Some(h) = crop_handle_at(ed, pos, xf) {
+            return resize_cursor(HandleId::Rect(h));
+        }
+        return CursorIcon::Crosshair;
+    }
+    let grabs_objects = !matches!(ed.tool, Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight);
+    if grabs_objects && ed.doc().and_then(|d| d.hit_test(p, 4.0 / xf.scale)).is_some() {
+        return CursorIcon::Move;
+    }
+    match ed.tool {
+        Tool::Move => CursorIcon::Default,
+        Tool::Text => CursorIcon::Text,
+        Tool::CutOut => {
+            if ed.cut_vertical { CursorIcon::ResizeColumn } else { CursorIcon::ResizeRow }
+        }
+        _ => CursorIcon::Crosshair,
+    }
+}
+
+fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, _mods: Modifiers) {
+    // Clicking outside the text being edited commits it.
+    if let Some(te) = &ed.text_edit {
+        let inside = ed.doc().and_then(|d| d.get(te.id)).is_some_and(|o| o.bounds().contains(p));
+        if inside {
+            return;
+        }
+        ed.commit_text_edit();
+    }
+    let Some(doc) = ed.doc() else { return };
+    let before = doc.clone();
+    let tol = 4.0 / xf.scale;
+
+    if let Some((id, handle)) = handle_at(ed, pos, xf) {
+        ed.drag = Drag::Handle { before, id, handle };
+        return;
+    }
+    if ed.tool == Tool::Crop {
+        if let Some(h) = crop_handle_at(ed, pos, xf) {
+            ed.drag = Drag::CropHandle { handle: h };
+        } else {
+            ed.drag = Drag::Crop { start: clamp_to(p, &before) };
+        }
+        return;
+    }
+
+    let hit = before.hit_test(p, tol);
+    let grabs_objects = !matches!(ed.tool, Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight);
+    if let (true, Some(id)) = (grabs_objects, hit) {
+        ed.selected = Some(id);
+        ed.drag = Drag::Move { before, id, last: p, moved: false };
+        return;
+    }
+
+    let tool = ed.tool;
+    let style = settings.style_for(tool);
+    match tool {
+        Tool::Move => {
+            ed.selected = None;
+        }
+        Tool::Selection => {
+            ed.selected = None;
+            ed.drag = Drag::Marquee { start: p, cur: p };
+        }
+        Tool::Arrow | Tool::Line => {
+            let kind = if tool == Tool::Arrow { ObjectKind::Arrow { a: p, b: p } } else { ObjectKind::Line { a: p, b: p } };
+            create(ed, before, kind, style, p);
+        }
+        Tool::Shape | Tool::Blur | Tool::Spotlight | Tool::Magnify | Tool::Stamp | Tool::Text => {
+            let r = Rect::new(p, p);
+            let kind = match tool {
+                Tool::Shape => ObjectKind::Shape { rect: r },
+                Tool::Blur => ObjectKind::Blur { rect: r },
+                Tool::Spotlight => ObjectKind::Spotlight { rect: r },
+                Tool::Magnify => ObjectKind::Magnify { rect: r },
+                Tool::Stamp => ObjectKind::Stamp { rect: r },
+                _ => ObjectKind::Text { rect: r, text: String::new() },
+            };
+            create(ed, before, kind, style, p);
+        }
+        Tool::Callout => {
+            create(ed, before, ObjectKind::Callout { rect: Rect::new(p, p), tail: p, text: String::new() }, style, p);
+        }
+        Tool::Step => {
+            let number = before.next_step_number();
+            let mut new_id = 0;
+            if let Some(t) = ed.tab_mut() {
+                new_id = t.doc.add(ObjectKind::Step { center: p, number }, style);
+                t.version += 1;
+            }
+            ed.selected = Some(new_id);
+            ed.drag = Drag::Move { before, id: new_id, last: p, moved: true };
+        }
+        Tool::Pen | Tool::Highlight => {
+            let kind = if tool == Tool::Pen {
+                ObjectKind::Pen { points: vec![p] }
+            } else {
+                ObjectKind::Highlight { points: vec![p] }
+            };
+            let mut new_id = 0;
+            if let Some(t) = ed.tab_mut() {
+                new_id = t.doc.add(kind, style);
+                t.version += 1;
+            }
+            ed.selected = None;
+            ed.drag = Drag::Stroke { before, id: new_id };
+        }
+        Tool::Fill => {
+            let color = style.fill;
+            let tol = style.intensity as i32;
+            ed.edit("Fill", |d| {
+                ops::flood_fill(d, p, color, tol);
+            });
+        }
+        Tool::Eraser => {
+            if let Some(t) = ed.tab_mut() {
+                ops::erase_segment(&mut t.doc, p, p, style.width * 0.5);
+                t.version += 1;
+            }
+            ed.drag = Drag::Erase { before, last: p };
+        }
+        Tool::CutOut => ed.drag = Drag::CutOut { start: p, cur: p },
+        Tool::Crop | Tool::MagicWand | Tool::GrabText | Tool::Simplify | Tool::SmartMove => {}
+    }
+}
+
+fn clamp_to(p: Pt, d: &snapcraft_doc::Document) -> Pt {
+    Pt::new(p.x.clamp(0.0, d.width() as f32), p.y.clamp(0.0, d.height() as f32))
+}
+
+fn create(ed: &mut Editor, before: snapcraft_doc::Document, kind: ObjectKind, style: Style, start: Pt) {
+    let mut id = 0;
+    if let Some(t) = ed.tab_mut() {
+        id = t.doc.add(kind, style);
+        t.version += 1;
+    }
+    ed.selected = Some(id);
+    ed.drag = Drag::Create { before, id, start };
+}
+
+fn snap45(a: Pt, b: Pt) -> Pt {
+    let d = b - a;
+    let len = d.length();
+    let ang = d.y.atan2(d.x);
+    let step = std::f32::consts::FRAC_PI_4;
+    let snapped = (ang / step).round() * step;
+    a + Pt::new(snapped.cos(), snapped.sin()) * len
+}
+
+fn square_from(start: Pt, p: Pt) -> Pt {
+    let d = p - start;
+    let s = d.x.abs().max(d.y.abs());
+    start + Pt::new(s * d.x.signum(), s * d.y.signum())
+}
+
+fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
+    let Some(i) = ed.active else { return };
+    let tab = &mut ed.tabs[i];
+    match &mut ed.drag {
+        Drag::Create { id, start, .. } => {
+            let start = *start;
+            if let Some(o) = tab.doc.get_mut(*id) {
+                match &mut o.kind {
+                    ObjectKind::Arrow { b, .. } | ObjectKind::Line { b, .. } => {
+                        *b = if mods.shift { snap45(start, p) } else { p };
+                    }
+                    ObjectKind::Callout { rect, tail, .. } => {
+                        *rect = Rect::from_points(start, p);
+                        let r = rect.normalized();
+                        *tail = Pt::new(r.min.x - r.width() * 0.15, r.max.y + r.height() * 0.6);
+                    }
+                    ObjectKind::Stamp { rect } => *rect = Rect::from_points(start, square_from(start, p)),
+                    ObjectKind::Shape { rect }
+                    | ObjectKind::Text { rect, .. }
+                    | ObjectKind::Blur { rect }
+                    | ObjectKind::Spotlight { rect }
+                    | ObjectKind::Magnify { rect } => {
+                        let q = if mods.shift { square_from(start, p) } else { p };
+                        *rect = Rect::from_points(start, q);
+                    }
+                    _ => {}
+                }
+                tab.version += 1;
+            }
+        }
+        Drag::Move { id, last, moved, .. } => {
+            let d = p - *last;
+            if d != Pt::ZERO {
+                if let Some(o) = tab.doc.get_mut(*id) {
+                    o.translate(d);
+                    tab.version += 1;
+                    *moved = true;
+                }
+                *last = p;
+            }
+        }
+        Drag::Handle { id, handle, .. } => {
+            if let Some(o) = tab.doc.get_mut(*id) {
+                o.drag_handle(*handle, p);
+                tab.version += 1;
+            }
+        }
+        Drag::Stroke { id, .. } => {
+            if let Some(o) = tab.doc.get_mut(*id) {
+                if let ObjectKind::Pen { points } | ObjectKind::Highlight { points } = &mut o.kind {
+                    if points.last().is_none_or(|l| l.distance(p) > 1.5) {
+                        if mods.shift && !points.is_empty() {
+                            // Shift draws a straight segment from the start.
+                            points.truncate(1);
+                        }
+                        points.push(p);
+                        tab.version += 1;
+                    }
+                }
+            }
+        }
+        Drag::Erase { last, .. } => {
+            let w = ERASER_WIDTH.with(|c| c.get());
+            ops::erase_segment(&mut tab.doc, *last, p, w * 0.5);
+            *last = p;
+            tab.version += 1;
+        }
+        Drag::Crop { start } => {
+            let q = clamp_to(p, &tab.doc);
+            ed.crop = Some(Rect::from_points(*start, q));
+        }
+        Drag::CropHandle { handle } => {
+            if let Some(r) = ed.crop {
+                ed.crop = Some(r.drag_handle(*handle, clamp_to(p, &tab.doc)).normalized());
+            }
+        }
+        Drag::CutOut { cur, .. } | Drag::Marquee { cur, .. } => *cur = p,
+        Drag::Pan | Drag::None => {}
+    }
+}
+
+thread_local! {
+    /// Eraser brush width, set by the properties panel each frame.
+    pub static ERASER_WIDTH: std::cell::Cell<f32> = const { std::cell::Cell::new(20.0) };
+}
+
+fn on_release(ed: &mut Editor) {
+    match std::mem::replace(&mut ed.drag, Drag::None) {
+        Drag::Create { before, id, start } => {
+            let tool = ed.tool;
+            let Some(tab) = ed.tab_mut() else { return };
+            let Some(o) = tab.doc.get_mut(id) else { return };
+            o.normalize();
+            let mut needs_text = false;
+            if o.is_degenerate() || (matches!(o.kind, ObjectKind::Text { .. } | ObjectKind::Callout { .. }) && o.bounds().width() < 12.0) {
+                let style = o.style.clone();
+                match &mut o.kind {
+                    ObjectKind::Text { rect, .. } => *rect = default_rect(Tool::Text, start, &style),
+                    ObjectKind::Callout { rect, tail, .. } => {
+                        *rect = default_rect(Tool::Callout, start, &style);
+                        *tail = start;
+                    }
+                    ObjectKind::Stamp { rect } => *rect = default_rect(Tool::Stamp, start, &style),
+                    _ => {
+                        tab.doc.remove(id);
+                        tab.version += 1;
+                        ed.selected = None;
+                        return;
+                    }
+                }
+            }
+            if let Some(o) = tab.doc.get(id) {
+                needs_text = o.text().is_some();
+            }
+            tab.version += 1;
+            ed.commit(&format!("Add {}", tool.name()), before);
+            if needs_text {
+                ed.begin_text_edit(id);
+            }
+        }
+        Drag::Move { before, moved, .. } => {
+            if moved {
+                ed.commit("Move", before);
+            }
+        }
+        Drag::Handle { before, id, .. } => {
+            if let Some(o) = ed.tab_mut().and_then(|t| t.doc.get_mut(id)) {
+                o.normalize();
+                grow_text_box(o);
+            }
+            ed.commit("Resize", before);
+        }
+        Drag::Stroke { before, id } => {
+            let degenerate = ed.doc().and_then(|d| d.get(id)).is_none_or(|o| o.is_degenerate());
+            if degenerate {
+                if let Some(t) = ed.tab_mut() {
+                    t.doc.remove(id);
+                    t.version += 1;
+                }
+            } else {
+                ed.commit(&format!("Draw {}", ed.tool.name()), before);
+            }
+        }
+        Drag::Erase { before, .. } => ed.commit("Erase", before),
+        Drag::Crop { .. } | Drag::CropHandle { .. } => {
+            if ed.crop.is_some_and(|r| r.width() < 2.0 || r.height() < 2.0) {
+                ed.crop = None;
+            }
+        }
+        Drag::CutOut { start, cur } => {
+            let vertical = ed.cut_vertical;
+            let (a, b) = if vertical { (start.x, cur.x) } else { (start.y, cur.y) };
+            if (a - b).abs() >= 2.0 {
+                ed.selected = None;
+                ed.edit("Cut Out", |d| {
+                    ops::cut_out(d, vertical, a, b);
+                });
+            }
+        }
+        Drag::Marquee { start, cur } => {
+            let r = Rect::from_points(start, cur);
+            if r.width() >= 2.0 && r.height() >= 2.0 {
+                let mut new_id = None;
+                ed.edit("Selection", |d| new_id = ops::lift_selection(d, r));
+                ed.selected = new_id;
+            }
+        }
+        Drag::Pan | Drag::None => {}
+    }
+}
+
+// ------------------------------------------------------------------ overlays
+
+fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui: &Ui) {
+    let accent = pal.accent;
+    let doc_rect = ed.doc().map(|d| xf.rect_to_screen(d.bounds()));
+
+    // Crop: dim everything outside the crop rect.
+    if let (Some(r), Some(dr)) = (ed.crop, doc_rect) {
+        let cr = xf.rect_to_screen(r);
+        let dim = Color32::from_black_alpha(130);
+        for band in [
+            ERect::from_min_max(dr.min, pos2(dr.max.x, cr.min.y)),
+            ERect::from_min_max(pos2(dr.min.x, cr.max.y), dr.max),
+            ERect::from_min_max(pos2(dr.min.x, cr.min.y), pos2(cr.min.x, cr.max.y)),
+            ERect::from_min_max(pos2(cr.max.x, cr.min.y), pos2(dr.max.x, cr.max.y)),
+        ] {
+            if band.is_positive() {
+                painter.rect_filled(band, 0, dim);
+            }
+        }
+        painter.rect_stroke(cr, 0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
+        for (_, hp) in r.handles() {
+            handle_square(painter, xf.to_screen(hp), accent);
+        }
+        let label = format!("{} × {}", r.width().round(), r.height().round());
+        pill(painter, cr.center_top() - vec2(0.0, 14.0), &label);
+    }
+
+    match &ed.drag {
+        Drag::CutOut { start, cur } => {
+            if let Some(dr) = doc_rect {
+                let (a, b) = (xf.to_screen(*start), xf.to_screen(*cur));
+                let band = if ed.cut_vertical {
+                    ERect::from_min_max(pos2(a.x.min(b.x), dr.min.y), pos2(a.x.max(b.x), dr.max.y))
+                } else {
+                    ERect::from_min_max(pos2(dr.min.x, a.y.min(b.y)), pos2(dr.max.x, a.y.max(b.y)))
+                };
+                painter.rect_filled(band, 0, Color32::from_rgba_unmultiplied(226, 54, 45, 90));
+                painter.rect_stroke(band, 0, Stroke::new(1.0, pal.capture_red), StrokeKind::Inside);
+            }
+        }
+        Drag::Marquee { start, cur } => {
+            let r = ERect::from_two_pos(xf.to_screen(*start), xf.to_screen(*cur));
+            dashed_rect(painter, r, Color32::WHITE, Color32::BLACK);
+        }
+        _ => {}
+    }
+
+    // Selection outline + handles.
+    if let Some(o) = ed.selected_object() {
+        if ed.text_edit.is_none() || !matches!(o.kind, ObjectKind::Text { .. }) {
+            let is_line = matches!(o.kind, ObjectKind::Arrow { .. } | ObjectKind::Line { .. });
+            if !is_line {
+                let b = xf.rect_to_screen(o.bounds()).expand(2.0);
+                dashed_rect(painter, b, accent, Color32::WHITE);
+            }
+            for (h, hp) in o.handles() {
+                let sp = xf.to_screen(hp);
+                if h == HandleId::Tail {
+                    painter.circle(sp, HANDLE_RADIUS, Color32::from_rgb(255, 200, 0), Stroke::new(1.0, Color32::BLACK));
+                } else {
+                    handle_square(painter, sp, accent);
+                }
+            }
+        }
+    }
+
+    // Eraser brush preview.
+    if ed.tool == Tool::Eraser {
+        if let Some(hp) = ui.ctx().pointer_hover_pos() {
+            let r = ERASER_WIDTH.with(|c| c.get()) * 0.5 * xf.scale;
+            painter.circle_stroke(hp, r, Stroke::new(1.0, Color32::BLACK));
+            painter.circle_stroke(hp, r + 1.0, Stroke::new(1.0, Color32::WHITE));
+        }
+    }
+}
+
+fn handle_square(painter: &egui::Painter, c: Pos2, accent: Color32) {
+    let r = ERect::from_center_size(c, vec2(HANDLE_RADIUS * 2.0, HANDLE_RADIUS * 2.0));
+    painter.rect_filled(r, 2, Color32::WHITE);
+    painter.rect_stroke(r, 2, Stroke::new(1.5, accent), StrokeKind::Inside);
+}
+
+fn dashed_rect(painter: &egui::Painter, r: ERect, a: Color32, b: Color32) {
+    let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    painter.add(Shape::line(pts.to_vec(), Stroke::new(1.0, b)));
+    for w in pts.windows(2) {
+        painter.extend(Shape::dashed_line(&[w[0], w[1]], Stroke::new(1.0, a), 5.0, 4.0));
+    }
+}
+
+fn pill(painter: &egui::Painter, at: Pos2, text: &str) {
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(12.0), Color32::WHITE);
+    let r = ERect::from_center_size(at, galley.size() + vec2(12.0, 6.0));
+    painter.rect_filled(r, 8, Color32::from_black_alpha(190));
+    painter.galley(r.min + vec2(6.0, 3.0), galley, Color32::WHITE);
+}
+
+// ---------------------------------------------------------------- text edit
+
+fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
+    let Some(id) = ed.text_edit.as_ref().map(|t| t.id) else { return };
+    let Some(obj) = ed.doc().and_then(|d| d.get(id)).cloned() else {
+        ed.text_edit = None;
+        return;
+    };
+    let (r, centered) = match &obj.kind {
+        ObjectKind::Text { rect, .. } => (rect.normalized().expand(-4.0), false),
+        ObjectKind::Callout { rect, .. } => (rect.normalized().expand(-(8.0 + obj.style.width * 0.5)), true),
+        _ => return,
+    };
+    let sr = xf.rect_to_screen(r);
+    let font = FontId::proportional((obj.style.font_size * xf.scale).max(6.0));
+    let c = obj.style.text_color;
+    let color = Color32::from_rgb(c.r, c.g, c.b);
+    let te = ed.text_edit.as_mut().expect("checked above");
+    let ctx = ui.ctx().clone();
+    egui::Area::new(Id::new(("snapcraft-text-edit", id)))
+        .order(Order::Foreground)
+        .fixed_pos(sr.min)
+        .show(&ctx, |ui| {
+            ui.set_min_size(sr.size());
+            let mut edit = egui::TextEdit::multiline(&mut te.buffer)
+                .font(font)
+                .text_color(color)
+                .desired_width(sr.width())
+                .desired_rows(1)
+                .frame(egui::Frame::NONE);
+            if centered {
+                edit = edit.horizontal_align(egui::Align::Center);
+            }
+            let out = ui.add(edit);
+            dashed_rect(ui.painter(), sr.expand(3.0), Color32::from_rgb(0, 112, 224), Color32::WHITE);
+            if !te.focus_requested {
+                out.request_focus();
+                te.focus_requested = true;
+            }
+        });
+}

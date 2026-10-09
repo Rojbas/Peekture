@@ -1,0 +1,174 @@
+//! SnapCraft desktop application entry point: window, tray icon and the
+//! global capture hotkey.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use snapcraft_ui::{AppEvent, CaptureMode, SnapCraftApp};
+use std::path::PathBuf;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{MouseButton, TrayIconBuilder, TrayIconEvent};
+
+/// Lets OS callbacks (hotkey, tray) wake the UI.
+static EGUI_CTX: OnceLock<egui::Context> = OnceLock::new();
+
+fn wake() {
+    if let Some(ctx) = EGUI_CTX.get() {
+        ctx.request_repaint();
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let open: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
+
+    let (tx, rx) = channel::<AppEvent>();
+
+    // Global hotkeys: Print Screen = capture, Ctrl+Shift+C as an alternative.
+    let hotkeys = GlobalHotKeyManager::new().ok();
+    let capture_keys = [HotKey::new(None, Code::PrintScreen), HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyC)];
+    let fullscreen_key = HotKey::new(Some(Modifiers::SHIFT), Code::PrintScreen);
+    if let Some(m) = &hotkeys {
+        for k in capture_keys.iter().chain([&fullscreen_key]) {
+            if let Err(e) = m.register(*k) {
+                log::warn!("could not register hotkey {k:?}: {e}");
+            }
+        }
+    }
+    let capture_ids: Vec<u32> = capture_keys.iter().map(|k| k.id()).collect();
+    let fullscreen_id = fullscreen_key.id();
+    let hk_tx = Mutex::new(tx.clone());
+    GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+        if e.state == HotKeyState::Pressed {
+            let ev = if e.id == fullscreen_id {
+                Some(AppEvent::CaptureMode(CaptureMode::Fullscreen))
+            } else if capture_ids.contains(&e.id) {
+                Some(AppEvent::Capture)
+            } else {
+                None
+            };
+            if let (Some(ev), Ok(tx)) = (ev, hk_tx.lock()) {
+                let _ = tx.send(ev);
+                wake();
+            }
+        }
+    }));
+
+    let (icon_rgba, iw, ih) = snapcraft_ui::app_icon_rgba(64);
+    let window_icon = egui::IconData { rgba: icon_rgba.clone(), width: iw, height: ih };
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("SnapCraft Editor")
+            .with_app_id("snapcraft")
+            .with_inner_size([1360.0, 860.0])
+            .with_min_inner_size([900.0, 560.0])
+            .with_icon(Arc::new(window_icon))
+            .with_drag_and_drop(true),
+        wgpu_options: wgpu_config(),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "SnapCraft",
+        options,
+        Box::new(move |cc| {
+            let _ = EGUI_CTX.set(cc.egui_ctx.clone());
+            // The tray icon must be created on the event-loop thread.
+            let tray = build_tray(&tx, icon_rgba, iw, ih);
+            let app = SnapCraftApp::new(cc, Some(rx), open);
+            Ok(Box::new(AppWithTray { app, _tray: tray, _hotkeys: hotkeys }))
+        }),
+    )
+}
+
+/// Prefer DX12 (then OpenGL) on Windows: some Intel Vulkan drivers crash
+/// during surface setup. `WGPU_BACKEND` still overrides this.
+fn wgpu_config() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, wgpu};
+    let mut cfg = WgpuConfiguration::default();
+    if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+        if let WgpuSetup::CreateNew(c) = &mut cfg.wgpu_setup {
+            c.instance_descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::GL;
+        }
+    }
+    cfg
+}
+
+struct AppWithTray {
+    app: SnapCraftApp,
+    _tray: Option<tray_icon::TrayIcon>,
+    _hotkeys: Option<GlobalHotKeyManager>,
+}
+
+impl eframe::App for AppWithTray {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.app.logic(ctx, frame);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.app.ui(ui, frame);
+    }
+}
+
+fn build_tray(tx: &Sender<AppEvent>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tray_icon::TrayIcon> {
+    let menu = Menu::new();
+    let capture = MenuItem::new("New Capture", true, None);
+    let region = MenuItem::new("Capture Region", true, None);
+    let full = MenuItem::new("Capture Fullscreen", true, None);
+    let window = MenuItem::new("Capture Window…", true, None);
+    let editor = MenuItem::new("Open Editor", true, None);
+    let quit = MenuItem::new("Exit SnapCraft", true, None);
+    let _ = menu.append_items(&[
+        &capture,
+        &region,
+        &full,
+        &PredefinedMenuItem::separator(),
+        &window,
+        &editor,
+        &PredefinedMenuItem::separator(),
+        &quit,
+    ]);
+    let ids = [
+        (capture.id().clone(), AppEvent::Capture),
+        (region.id().clone(), AppEvent::CaptureMode(CaptureMode::Region)),
+        (full.id().clone(), AppEvent::CaptureMode(CaptureMode::Fullscreen)),
+        (window.id().clone(), AppEvent::ShowCaptureWindow),
+        (editor.id().clone(), AppEvent::ShowEditor),
+        (quit.id().clone(), AppEvent::Quit),
+    ];
+    let menu_tx = Mutex::new(tx.clone());
+    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+        if let Some((_, ev)) = ids.iter().find(|(id, _)| *id == e.id) {
+            if let Ok(tx) = menu_tx.lock() {
+                let _ = tx.send(*ev);
+            }
+            wake();
+        }
+    }));
+    let click_tx = Mutex::new(tx.clone());
+    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+        if let TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } = e {
+            if let Ok(tx) = click_tx.lock() {
+                let _ = tx.send(AppEvent::ShowEditor);
+            }
+            wake();
+        }
+    }));
+    let icon = tray_icon::Icon::from_rgba(rgba, w, h).ok()?;
+    match TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip("SnapCraft — Print Screen to capture")
+        .with_icon(icon)
+        .build()
+    {
+        Ok(t) => Some(t),
+        Err(e) => {
+            log::warn!("tray icon unavailable: {e}");
+            None
+        }
+    }
+}

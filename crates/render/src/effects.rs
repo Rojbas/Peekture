@@ -1,0 +1,238 @@
+//! Whole-image effects: color filters, rounded corners, torn edges,
+//! capture info, watermark, border and drop shadow.
+
+use crate::objects::{paint, rounded_rect_path};
+use crate::pixels::{box_blur_rgba, image_to_pixmap, pixmap_to_image};
+use crate::text::{TextAlign, draw_text_color};
+use image::RgbaImage;
+use rayon::prelude::*;
+use snapcraft_doc::{Color, Effect, Pt, Rect, Style};
+use tiny_skia::{FillRule, Mask, Pixmap, PixmapPaint, Transform};
+
+/// Apply `effects` to a flattened canvas. Returns the new image and where
+/// the original canvas origin ended up.
+pub fn apply_effects(mut img: RgbaImage, corner_radius: f32, effects: &[Effect]) -> (RgbaImage, Pt) {
+    let mut origin = Pt::ZERO;
+
+    for e in effects.iter().filter(|e| e.is_color_filter()) {
+        color_filter(&mut img, e);
+    }
+    if corner_radius > 0.5 {
+        img = round_corners(img, corner_radius);
+    }
+    for e in effects {
+        match e {
+            Effect::TornEdge { size, top, right, bottom, left } => {
+                torn_edge(&mut img, *size, [*top, *right, *bottom, *left]);
+            }
+            Effect::Watermark { text, opacity } => img = watermark(img, text, *opacity),
+            Effect::CaptureInfo { text } => img = capture_info(img, text),
+            _ => {}
+        }
+    }
+    for e in effects {
+        match e {
+            Effect::Border { width, color } => {
+                let b = width.max(0.0).round();
+                img = border(img, b, *color, corner_radius);
+                origin = origin + Pt::new(b, b);
+            }
+            Effect::Shadow { offset, blur, color } => {
+                let (out, d) = shadow(img, *offset, *blur, *color);
+                img = out;
+                origin = origin + d;
+            }
+            _ => {}
+        }
+    }
+    (img, origin)
+}
+
+fn color_filter(img: &mut RgbaImage, e: &Effect) {
+    let f: Box<dyn Fn([f32; 3]) -> [f32; 3] + Sync> = match *e {
+        Effect::Grayscale => Box::new(|[r, g, b]| {
+            let l = 0.299 * r + 0.587 * g + 0.114 * b;
+            [l, l, l]
+        }),
+        Effect::Sepia => Box::new(|[r, g, b]| {
+            [
+                0.393 * r + 0.769 * g + 0.189 * b,
+                0.349 * r + 0.686 * g + 0.168 * b,
+                0.272 * r + 0.534 * g + 0.131 * b,
+            ]
+        }),
+        Effect::Invert => Box::new(|[r, g, b]| [255.0 - r, 255.0 - g, 255.0 - b]),
+        Effect::ColorAdjust { brightness, contrast, saturation } => {
+            Box::new(move |[r, g, b]| {
+                let l = 0.299 * r + 0.587 * g + 0.114 * b;
+                let s = 1.0 + saturation;
+                let c = 1.0 + contrast;
+                let adj = |v: f32| {
+                    let v = l + (v - l) * s;
+                    (v - 128.0) * c + 128.0 + brightness * 255.0
+                };
+                [adj(r), adj(g), adj(b)]
+            })
+        }
+        _ => return,
+    };
+    img.as_mut().par_chunks_exact_mut(4).for_each(|p| {
+        let o = f([p[0] as f32, p[1] as f32, p[2] as f32]);
+        for c in 0..3 {
+            p[c] = o[c].clamp(0.0, 255.0) as u8;
+        }
+    });
+}
+
+fn round_corners(img: RgbaImage, radius: f32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let Some(mut mask) = Mask::new(w, h) else { return img };
+    let Some(path) = rounded_rect_path(Rect::from_xywh(0.0, 0.0, w as f32, h as f32), radius) else {
+        return img;
+    };
+    mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+    let Some(mut out) = Pixmap::new(w, h) else { return img };
+    let src = image_to_pixmap(&img);
+    out.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint::default(), Transform::identity(), Some(&mask));
+    pixmap_to_image(&out)
+}
+
+/// Deterministic pseudo-random sequence so edges don't flicker between renders.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) as f32) / (u32::MAX >> 1) as f32
+    }
+}
+
+/// Offsets (0..=size) along an edge of `len` pixels, linearly interpolated
+/// between random teeth.
+fn jagged(len: u32, size: f32, seed: u64) -> Vec<f32> {
+    let mut rng = Lcg(seed);
+    let step = (size * 0.8).max(3.0);
+    let n = (len as f32 / step).ceil() as usize + 2;
+    let teeth: Vec<f32> = (0..n).map(|_| size * (0.15 + 0.85 * rng.next())).collect();
+    (0..len)
+        .map(|i| {
+            let t = i as f32 / step;
+            let k = t.floor() as usize;
+            let f = t - k as f32;
+            teeth[k] * (1.0 - f) + teeth[k + 1] * f
+        })
+        .collect()
+}
+
+fn torn_edge(img: &mut RgbaImage, size: f32, sides: [bool; 4]) {
+    let (w, h) = img.dimensions();
+    let size = size.clamp(2.0, (w.min(h) as f32) * 0.25);
+    let [top, right, bottom, left] = sides;
+    let cut = |img: &mut RgbaImage, x: u32, y: u32, depth: f32, dist: f32| {
+        // Soft 1px anti-aliased transition.
+        let a = (dist - depth + 1.0).clamp(0.0, 1.0);
+        let p = img.get_pixel_mut(x, y);
+        p.0[3] = (p.0[3] as f32 * a) as u8;
+    };
+    if top || bottom {
+        let jt = jagged(w, size, 11);
+        let jb = jagged(w, size, 23);
+        for x in 0..w {
+            for y in 0..h {
+                if top && (y as f32) < jt[x as usize] + 1.0 {
+                    cut(img, x, y, jt[x as usize], y as f32);
+                }
+                let from_bottom = (h - 1 - y) as f32;
+                if bottom && from_bottom < jb[x as usize] + 1.0 {
+                    cut(img, x, y, jb[x as usize], from_bottom);
+                }
+            }
+        }
+    }
+    if left || right {
+        let jl = jagged(h, size, 37);
+        let jr = jagged(h, size, 41);
+        for y in 0..h {
+            for x in 0..w {
+                if left && (x as f32) < jl[y as usize] + 1.0 {
+                    cut(img, x, y, jl[y as usize], x as f32);
+                }
+                let from_right = (w - 1 - x) as f32;
+                if right && from_right < jr[y as usize] + 1.0 {
+                    cut(img, x, y, jr[y as usize], from_right);
+                }
+            }
+        }
+    }
+}
+
+fn border(img: RgbaImage, b: f32, color: Color, radius: f32) -> RgbaImage {
+    if b < 0.5 {
+        return img;
+    }
+    let (w, h) = img.dimensions();
+    let bi = b as u32;
+    let Some(mut out) = Pixmap::new(w + 2 * bi, h + 2 * bi) else { return img };
+    let outer = Rect::from_xywh(0.0, 0.0, out.width() as f32, out.height() as f32);
+    let r = if radius > 0.5 { radius + b } else { 0.0 };
+    if let Some(path) = rounded_rect_path(outer, r) {
+        out.fill_path(&path, &paint(color), FillRule::Winding, Transform::identity(), None);
+    }
+    // The inner image replaces the border pixels underneath it (including
+    // transparent pixels, so torn edges show the border color only outside).
+    let src = image_to_pixmap(&img);
+    out.draw_pixmap(bi as i32, bi as i32, src.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    pixmap_to_image(&out)
+}
+
+fn shadow(img: RgbaImage, offset: f32, blur: f32, color: Color) -> (RgbaImage, Pt) {
+    let (w, h) = img.dimensions();
+    let blur = blur.clamp(0.0, 200.0);
+    let pad = (blur * 2.0).ceil() as u32;
+    let off = offset.max(0.0).round() as u32;
+    let (ow, oh) = (w + pad * 2 + off, h + pad * 2 + off);
+    let Some(mut out) = Pixmap::new(ow, oh) else { return (img, Pt::ZERO) };
+    // Shadow silhouette from the image alpha.
+    let mut sh = vec![0u8; (ow * oh * 4) as usize];
+    for (x, y, p) in img.enumerate_pixels() {
+        let a = p.0[3] as u32 * color.a as u32 / 255;
+        let i = (((y + pad + off) * ow + x + pad + off) * 4) as usize;
+        sh[i] = (color.r as u32 * a / 255) as u8;
+        sh[i + 1] = (color.g as u32 * a / 255) as u8;
+        sh[i + 2] = (color.b as u32 * a / 255) as u8;
+        sh[i + 3] = a as u8;
+    }
+    box_blur_rgba(&mut sh, ow, (0, 0, ow, oh), (blur * 0.5).round() as u32);
+    out.data_mut().copy_from_slice(&sh);
+    let src = image_to_pixmap(&img);
+    out.draw_pixmap(pad as i32, pad as i32, src.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    (pixmap_to_image(&out), Pt::new(pad as f32, pad as f32))
+}
+
+fn capture_info(img: RgbaImage, text: &str) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let fs = 14.0_f32.max(w.min(h) as f32 / 60.0);
+    let strip = (fs * 2.2).ceil() as u32;
+    let Some(mut out) = Pixmap::new(w, h + strip) else { return img };
+    out.fill(tiny_skia::Color::from_rgba8(245, 245, 245, 255));
+    let src = image_to_pixmap(&img);
+    out.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    let style = Style { font_size: fs, opacity: 1.0, ..Style::default() };
+    let r = Rect::from_xywh(fs * 0.6, h as f32, w as f32 - fs * 1.2, strip as f32);
+    draw_text_color(&mut out, text, r, &style, TextAlign::Center, Color::rgb(60, 60, 60));
+    pixmap_to_image(&out)
+}
+
+fn watermark(img: RgbaImage, text: &str, opacity: f32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let mut pm = image_to_pixmap(&img);
+    let style = Style {
+        font_size: (w.min(h) as f32 / 7.0).max(12.0),
+        bold: true,
+        opacity: opacity.clamp(0.0, 1.0),
+        ..Style::default()
+    };
+    let r = Rect::from_xywh(0.0, 0.0, w as f32, h as f32);
+    draw_text_color(&mut pm, text, r, &style, TextAlign::Center, Color::rgb(128, 128, 128));
+    pixmap_to_image(&pm)
+}

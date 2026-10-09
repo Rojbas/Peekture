@@ -1,0 +1,145 @@
+//! CPU renderer for SnapCraft documents.
+//!
+//! One code path serves both the on-screen canvas and file export, so what
+//! the editor shows is exactly what gets saved. Shapes are rasterized with
+//! tiny-skia; text is shaped and rasterized with cosmic-text.
+
+mod effects;
+mod icon;
+mod objects;
+mod pixels;
+mod text;
+
+pub use effects::apply_effects;
+pub use icon::{app_icon, app_icon_ico};
+pub use pixels::{box_blur_rgba, image_to_pixmap, pixmap_to_image};
+pub use text::{TextEngine, measure_text};
+
+use snapcraft_doc::{Document, Pt, RgbaImage};
+use tiny_skia::Pixmap;
+
+/// Options for a render pass.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RenderOptions {
+    /// Object to leave out (e.g. while its text is being edited in place).
+    pub skip_object: Option<u64>,
+    /// Skip whole-image effects and rounded corners (used for flattening).
+    pub canvas_only: bool,
+}
+
+/// Result of a full render.
+pub struct Rendered {
+    pub image: RgbaImage,
+    /// Where document pixel (0,0) lands inside `image` (effects such as
+    /// borders and shadows grow the output).
+    pub origin: Pt,
+}
+
+/// Composite base + annotations into a pixmap the size of the canvas.
+pub fn render_canvas(doc: &Document, opts: &RenderOptions) -> Pixmap {
+    let mut pm = image_to_pixmap(&doc.base);
+    for obj in &doc.objects {
+        if Some(obj.id) == opts.skip_object {
+            continue;
+        }
+        objects::draw_object(&mut pm, obj);
+    }
+    pm
+}
+
+/// Render the document as it would be exported.
+pub fn render(doc: &Document, opts: &RenderOptions) -> Rendered {
+    let pm = render_canvas(doc, opts);
+    if opts.canvas_only {
+        return Rendered { image: pixmap_to_image(&pm), origin: Pt::ZERO };
+    }
+    let (image, origin) = apply_effects(pixmap_to_image(&pm), doc.corner_radius, &doc.effects);
+    Rendered { image, origin }
+}
+
+/// Flatten annotations into the pixels (no effects).
+pub fn flatten(doc: &Document) -> RgbaImage {
+    render(doc, &RenderOptions { canvas_only: true, ..Default::default() }).image
+}
+
+/// Render a small preview of a single style for Quick Styles thumbnails.
+pub fn render_style_swatch(obj: &snapcraft_doc::Object, w: u32, h: u32) -> RgbaImage {
+    let mut pm = Pixmap::new(w.max(1), h.max(1)).expect("non-zero swatch");
+    objects::draw_object(&mut pm, obj);
+    pixmap_to_image(&pm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snapcraft_doc::{Color, Effect, ObjectKind, Rect, Style};
+
+    fn white(w: u32, h: u32) -> Document {
+        Document::new(RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255])))
+    }
+
+    #[test]
+    fn filled_shape_paints_pixels() {
+        let mut doc = white(100, 100);
+        doc.add(
+            ObjectKind::Shape { rect: Rect::from_xywh(10.0, 10.0, 50.0, 50.0) },
+            Style { fill: Color::BLUE, shadow: false, ..Style::default() },
+        );
+        let img = flatten(&doc);
+        let p = img.get_pixel(35, 35).0;
+        assert_eq!(p, [Color::BLUE.r, Color::BLUE.g, Color::BLUE.b, 255]);
+        assert_eq!(img.get_pixel(90, 90).0, [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn border_grows_output() {
+        let mut doc = white(40, 30);
+        doc.effects.push(Effect::Border { width: 5.0, color: Color::BLACK });
+        let r = render(&doc, &RenderOptions::default());
+        assert_eq!(r.image.dimensions(), (50, 40));
+        assert_eq!(r.origin, Pt::new(5.0, 5.0));
+        assert_eq!(r.image.get_pixel(1, 1).0, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn pixelate_changes_region_only() {
+        let mut base = RgbaImage::new(64, 64);
+        for (x, y, p) in base.enumerate_pixels_mut() {
+            *p = image::Rgba([(x * 4) as u8, (y * 4) as u8, 0, 255]);
+        }
+        let mut doc = Document::new(base.clone());
+        doc.add(
+            ObjectKind::Blur { rect: Rect::from_xywh(0.0, 0.0, 32.0, 32.0) },
+            Style { blur: snapcraft_doc::BlurMode::Pixelate, intensity: 8.0, ..Style::default() },
+        );
+        let img = flatten(&doc);
+        assert_eq!(img.get_pixel(0, 0), img.get_pixel(7, 7));
+        assert_eq!(img.get_pixel(50, 50), base.get_pixel(50, 50));
+    }
+
+    #[test]
+    fn every_object_kind_renders() {
+        use snapcraft_doc::Pt as P;
+        let mut doc = white(200, 200);
+        let r = Rect::from_xywh(20.0, 20.0, 80.0, 60.0);
+        let kinds = vec![
+            ObjectKind::Arrow { a: P::new(10.0, 10.0), b: P::new(150.0, 150.0) },
+            ObjectKind::Line { a: P::new(10.0, 150.0), b: P::new(150.0, 10.0) },
+            ObjectKind::Shape { rect: r },
+            ObjectKind::Text { rect: r, text: "Hello".into() },
+            ObjectKind::Callout { rect: r, tail: P::new(180.0, 180.0), text: "Hi".into() },
+            ObjectKind::Step { center: P::new(100.0, 100.0), number: 3 },
+            ObjectKind::Stamp { rect: r },
+            ObjectKind::Pen { points: vec![P::new(0.0, 0.0), P::new(50.0, 80.0)] },
+            ObjectKind::Highlight { points: vec![P::new(0.0, 100.0), P::new(150.0, 100.0)] },
+            ObjectKind::Blur { rect: r },
+            ObjectKind::Spotlight { rect: r },
+            ObjectKind::Magnify { rect: r },
+        ];
+        for k in kinds {
+            doc.add(k, Style::default());
+        }
+        let out = render(&doc, &RenderOptions::default());
+        assert_eq!(out.image.dimensions(), (200, 200));
+    }
+}

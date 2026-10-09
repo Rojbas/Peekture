@@ -1,0 +1,311 @@
+//! Image operations on a [`Document`]. Each function mutates the document in
+//! place; callers record history before calling.
+
+use image::{Rgba, RgbaImage, imageops};
+use snapcraft_doc::{Color, Document, ObjectKind, Pt, Rect, Style};
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+fn rgba(c: Color) -> Rgba<u8> {
+    Rgba(c.to_array())
+}
+
+/// Crop the canvas to `rect`; annotations keep their place on the image.
+pub fn crop(doc: &mut Document, rect: Rect) -> bool {
+    let Some((x, y, w, h)) = rect.to_pixel_bounds(doc.width(), doc.height()) else {
+        return false;
+    };
+    let cropped = imageops::crop_imm(&*doc.base, x, y, w, h).to_image();
+    doc.base = Arc::new(cropped);
+    doc.translate_objects(Pt::new(-(x as f32), -(y as f32)));
+    true
+}
+
+/// Resample the image to `w`×`h`, scaling annotations to match.
+pub fn resize(doc: &mut Document, w: u32, h: u32) {
+    if w == 0 || h == 0 || (w, h) == (doc.width(), doc.height()) {
+        return;
+    }
+    let sx = w as f32 / doc.width() as f32;
+    let sy = h as f32 / doc.height() as f32;
+    let img = imageops::resize(&*doc.base, w, h, imageops::FilterType::Lanczos3);
+    doc.base = Arc::new(img);
+    for o in &mut doc.objects {
+        o.scale(sx, sy);
+    }
+}
+
+/// Grow (positive) or shrink (negative) each canvas side, filling new area
+/// with the canvas color.
+pub fn expand_canvas(doc: &mut Document, left: i32, top: i32, right: i32, bottom: i32) {
+    let nw = doc.width() as i32 + left + right;
+    let nh = doc.height() as i32 + top + bottom;
+    if nw <= 0 || nh <= 0 {
+        return;
+    }
+    let mut img = RgbaImage::from_pixel(nw as u32, nh as u32, rgba(doc.canvas_color));
+    imageops::replace(&mut img, &*doc.base, left as i64, top as i64);
+    doc.base = Arc::new(img);
+    doc.translate_objects(Pt::new(left as f32, top as f32));
+}
+
+/// Flatten annotations into the pixels.
+pub fn flatten(doc: &mut Document) {
+    if doc.objects.is_empty() {
+        return;
+    }
+    let img = snapcraft_render::flatten(doc);
+    doc.base = Arc::new(img);
+    doc.objects.clear();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rotation {
+    Cw90,
+    Ccw90,
+    Half,
+}
+
+pub fn rotate(doc: &mut Document, r: Rotation) {
+    flatten(doc);
+    let img = match r {
+        Rotation::Cw90 => imageops::rotate90(&*doc.base),
+        Rotation::Ccw90 => imageops::rotate270(&*doc.base),
+        Rotation::Half => imageops::rotate180(&*doc.base),
+    };
+    doc.base = Arc::new(img);
+}
+
+pub fn flip(doc: &mut Document, horizontal: bool) {
+    flatten(doc);
+    let img = if horizontal {
+        imageops::flip_horizontal(&*doc.base)
+    } else {
+        imageops::flip_vertical(&*doc.base)
+    };
+    doc.base = Arc::new(img);
+}
+
+fn close(a: Rgba<u8>, b: Rgba<u8>, tol: i32) -> bool {
+    (0..4).all(|i| (a.0[i] as i32 - b.0[i] as i32).abs() <= tol)
+}
+
+/// Bounding box of pixels that differ from the top-left corner color.
+pub fn content_bounds(img: &RgbaImage, tol: i32) -> Option<Rect> {
+    let bg = *img.get_pixel(0, 0);
+    let (w, h) = img.dimensions();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for (x, y, p) in img.enumerate_pixels() {
+        if !close(*p, bg, tol) {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x + 1);
+            y1 = y1.max(y + 1);
+        }
+    }
+    (x1 > x0 && y1 > y0)
+        .then(|| Rect::from_xywh(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32))
+}
+
+/// Remove uniform borders around the content (Image ▸ Trim).
+pub fn trim(doc: &mut Document) -> bool {
+    match content_bounds(&doc.base, 8) {
+        Some(r) if r != doc.bounds() => crop(doc, r),
+        _ => false,
+    }
+}
+
+/// Cut Out: remove the horizontal (`vertical == false`) or vertical band
+/// `[from, to)` and join the remaining parts.
+pub fn cut_out(doc: &mut Document, vertical: bool, from: f32, to: f32) -> bool {
+    let (w, h) = (doc.width(), doc.height());
+    let limit = if vertical { w } else { h };
+    let a = from.min(to).round().clamp(0.0, limit as f32) as u32;
+    let b = from.max(to).round().clamp(0.0, limit as f32) as u32;
+    let band = b - a;
+    if band == 0 || band >= limit {
+        return false;
+    }
+    let src = &*doc.base;
+    let img = if vertical {
+        let mut out = RgbaImage::new(w - band, h);
+        imageops::replace(&mut out, &imageops::crop_imm(src, 0, 0, a, h).to_image(), 0, 0);
+        imageops::replace(&mut out, &imageops::crop_imm(src, b, 0, w - b, h).to_image(), a as i64, 0);
+        out
+    } else {
+        let mut out = RgbaImage::new(w, h - band);
+        imageops::replace(&mut out, &imageops::crop_imm(src, 0, 0, w, a).to_image(), 0, 0);
+        imageops::replace(&mut out, &imageops::crop_imm(src, 0, b, w, h - b).to_image(), 0, a as i64);
+        out
+    };
+    doc.base = Arc::new(img);
+    let shift = if vertical { Pt::new(-(band as f32), 0.0) } else { Pt::new(0.0, -(band as f32)) };
+    for o in &mut doc.objects {
+        let c = o.bounds().center();
+        let pos = if vertical { c.x } else { c.y };
+        if pos >= b as f32 {
+            o.translate(shift);
+        }
+    }
+    true
+}
+
+/// Flood fill on the base pixels starting at `p` (Fill tool).
+pub fn flood_fill(doc: &mut Document, p: Pt, color: Color, tolerance: i32) -> bool {
+    let (w, h) = (doc.width(), doc.height());
+    if p.x < 0.0 || p.y < 0.0 || p.x >= w as f32 || p.y >= h as f32 {
+        return false;
+    }
+    let (sx, sy) = (p.x as u32, p.y as u32);
+    let target = *doc.base.get_pixel(sx, sy);
+    let fill = rgba(color);
+    if close(target, fill, 0) {
+        return false;
+    }
+    let img = doc.base_mut();
+    let mut seen = vec![false; (w * h) as usize];
+    let mut q = VecDeque::from([(sx, sy)]);
+    seen[(sy * w + sx) as usize] = true;
+    while let Some((x, y)) = q.pop_front() {
+        img.put_pixel(x, y, fill);
+        let neighbors = [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ];
+        for (nx, ny) in neighbors {
+            if nx < w && ny < h {
+                let i = (ny * w + nx) as usize;
+                if !seen[i] && close(*img.get_pixel(nx, ny), target, tolerance) {
+                    seen[i] = true;
+                    q.push_back((nx, ny));
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Eraser: paint the canvas color along a segment with a round brush.
+pub fn erase_segment(doc: &mut Document, a: Pt, b: Pt, radius: f32) {
+    let color = rgba(doc.canvas_color);
+    let (w, h) = (doc.width() as i32, doc.height() as i32);
+    let img = doc.base_mut();
+    let r = radius.max(1.0);
+    let bb = Rect::from_points(a, b).expand(r + 1.0);
+    let x0 = (bb.min.x.floor() as i32).max(0);
+    let y0 = (bb.min.y.floor() as i32).max(0);
+    let x1 = (bb.max.x.ceil() as i32).min(w);
+    let y1 = (bb.max.y.ceil() as i32).min(h);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = Pt::new(x as f32 + 0.5, y as f32 + 0.5);
+            if snapcraft_doc::Pt::distance(p, nearest(p, a, b)) <= r {
+                img.put_pixel(x as u32, y as u32, color);
+            }
+        }
+    }
+}
+
+fn nearest(p: Pt, a: Pt, b: Pt) -> Pt {
+    let ab = b - a;
+    let len2 = ab.x * ab.x + ab.y * ab.y;
+    if len2 <= f32::EPSILON {
+        return a;
+    }
+    let t = (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len2).clamp(0.0, 1.0);
+    a + ab * t
+}
+
+/// Lift the pixels under `rect` into a movable Image object (Selection tool).
+/// The hole is filled with the canvas color.
+pub fn lift_selection(doc: &mut Document, rect: Rect) -> Option<u64> {
+    let (x, y, w, h) = rect.to_pixel_bounds(doc.width(), doc.height())?;
+    let pixels = imageops::crop_imm(&*doc.base, x, y, w, h).to_image();
+    let hole = RgbaImage::from_pixel(w, h, rgba(doc.canvas_color));
+    imageops::replace(doc.base_mut(), &hole, x as i64, y as i64);
+    let r = Rect::from_xywh(x as f32, y as f32, w as f32, h as f32);
+    let style = Style { shadow: false, ..Style::default() };
+    Some(doc.add(ObjectKind::Image { rect: r, pixels: Arc::new(pixels) }, style))
+}
+
+/// Copy the flattened pixels under `rect`.
+pub fn copy_region(doc: &Document, rect: Rect) -> Option<RgbaImage> {
+    let flat = snapcraft_render::flatten(doc);
+    let (x, y, w, h) = rect.to_pixel_bounds(flat.width(), flat.height())?;
+    Some(imageops::crop_imm(&flat, x, y, w, h).to_image())
+}
+
+/// Paste an image as a floating object, centered at `at` (or the canvas).
+pub fn paste_image(doc: &mut Document, img: RgbaImage, at: Option<Pt>) -> u64 {
+    let c = at.unwrap_or_else(|| doc.bounds().center());
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    let r = Rect::from_center(c, w * 0.5, h * 0.5);
+    let style = Style { shadow: false, ..Style::default() };
+    doc.add(ObjectKind::Image { rect: r, pixels: Arc::new(img) }, style)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(w: u32, h: u32) -> Document {
+        Document::new(RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 255])))
+    }
+
+    #[test]
+    fn crop_moves_objects() {
+        let mut d = doc(100, 100);
+        let id = d.add(ObjectKind::Step { center: Pt::new(50.0, 50.0), number: 1 }, Style::default());
+        assert!(crop(&mut d, Rect::from_xywh(10.0, 20.0, 50.0, 50.0)));
+        assert_eq!((d.width(), d.height()), (50, 50));
+        let ObjectKind::Step { center, .. } = d.get(id).unwrap().kind else { unreachable!() };
+        assert_eq!(center, Pt::new(40.0, 30.0));
+    }
+
+    #[test]
+    fn cut_out_removes_band() {
+        let mut d = doc(100, 80);
+        assert!(cut_out(&mut d, false, 10.0, 30.0));
+        assert_eq!((d.width(), d.height()), (100, 60));
+        assert!(cut_out(&mut d, true, 0.0, 50.0));
+        assert_eq!((d.width(), d.height()), (50, 60));
+    }
+
+    #[test]
+    fn trim_finds_content() {
+        let mut d = doc(50, 50);
+        d.base_mut().put_pixel(20, 30, Rgba([0, 0, 0, 255]));
+        assert!(trim(&mut d));
+        assert_eq!((d.width(), d.height()), (1, 1));
+    }
+
+    #[test]
+    fn flood_fill_bounded() {
+        let mut d = doc(10, 10);
+        for y in 0..10 {
+            d.base_mut().put_pixel(5, y, Rgba([0, 0, 0, 255]));
+        }
+        assert!(flood_fill(&mut d, Pt::new(1.0, 1.0), Color::RED, 10));
+        assert_eq!(d.base.get_pixel(0, 9).0, Color::RED.to_array());
+        assert_eq!(d.base.get_pixel(8, 8).0, [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn expand_and_resize() {
+        let mut d = doc(10, 10);
+        expand_canvas(&mut d, 5, 5, 5, 5);
+        assert_eq!((d.width(), d.height()), (20, 20));
+        resize(&mut d, 40, 10);
+        assert_eq!((d.width(), d.height()), (40, 10));
+    }
+
+    #[test]
+    fn lift_selection_creates_image_object() {
+        let mut d = doc(20, 20);
+        let id = lift_selection(&mut d, Rect::from_xywh(5.0, 5.0, 5.0, 5.0)).unwrap();
+        assert!(matches!(d.get(id).unwrap().kind, ObjectKind::Image { .. }));
+        assert_eq!(d.base.get_pixel(6, 6).0, [0, 0, 0, 0]);
+    }
+}

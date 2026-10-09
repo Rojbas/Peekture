@@ -1,0 +1,151 @@
+//! The Editor's top toolbar: Capture button, view switch, tool strip,
+//! "More" overflow and the Copy All / Share buttons.
+
+use super::Editor;
+use super::canvas::select_tool;
+use crate::icons::{self, Icon};
+use crate::settings::Settings;
+use crate::theme::Palette;
+use egui::{Align, Align2, FontId, Layout, Response, Sense, Ui, vec2};
+use snapcraft_engine::Tool;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainView {
+    Library,
+    Editor,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolbarAction {
+    Capture,
+    CopyAll,
+    ShareFile,
+    ShareClipboard,
+    ShareLibraryFolder,
+    CustomizeToolbar,
+}
+
+/// A big icon-over-label toolbar button.
+pub fn big_button(ui: &mut Ui, icon: Icon, label: &str, selected: bool, enabled: bool, show_label: bool) -> Response {
+    let pal = Palette::get(ui.ctx());
+    let size = if show_label { vec2(56.0, 54.0) } else { vec2(40.0, 40.0) };
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, 6, pal.accent_soft);
+        p.rect_stroke(rect, 6, egui::Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
+    } else if resp.hovered() && enabled {
+        p.rect_filled(rect, 6, pal.hover);
+    }
+    let color = if !enabled {
+        pal.text_dim.gamma_multiply(0.6)
+    } else if selected {
+        pal.accent
+    } else {
+        pal.icon
+    };
+    let icon_rect = if show_label {
+        egui::Rect::from_center_size(rect.center_top() + vec2(0.0, 18.0), vec2(24.0, 24.0))
+    } else {
+        egui::Rect::from_center_size(rect.center(), vec2(24.0, 24.0))
+    };
+    icons::paint(p, icon_rect, icon, color);
+    if show_label {
+        p.text(
+            rect.center_bottom() - vec2(0.0, 9.0),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(11.0),
+            if enabled { pal.text } else { pal.text_dim },
+        );
+    }
+    resp
+}
+
+pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, view: &mut MainView) -> Option<ToolbarAction> {
+    let pal = Palette::get(ui.ctx());
+    let mut action = None;
+    let labels = settings.show_tool_labels;
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        // Library / Editor switch.
+        if big_button(ui, Icon::Library, "Library", *view == MainView::Library, true, labels)
+            .on_hover_text("Library — browse all your captures")
+            .clicked()
+        {
+            *view = MainView::Library;
+        }
+        if big_button(ui, Icon::Image, "Editor", *view == MainView::Editor, true, labels)
+            .on_hover_text("Editor")
+            .clicked()
+        {
+            *view = MainView::Editor;
+        }
+        ui.add_space(4.0);
+        // Capture button (red).
+        let cap = big_button(ui, Icon::Capture, "Capture", false, true, labels);
+        if cap.on_hover_text(format!("New capture ({})", settings.capture_hotkey)).clicked() {
+            action = Some(ToolbarAction::Capture);
+        }
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        let editing = *view == MainView::Editor && ed.active.is_some();
+        for t in settings.toolbar.clone() {
+            let tip = match t.shortcut() {
+                Some(c) => format!("{} ({c}) — {}", t.name(), t.description()),
+                None => format!("{} — {}", t.name(), t.description()),
+            };
+            if big_button(ui, Icon::Tool(t), t.name(), ed.tool == t && editing, editing && t.implemented(), labels)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                select_tool(ed, t);
+            }
+        }
+        // More ▾
+        let more_selected = editing && !settings.toolbar.contains(&ed.tool);
+        let more = big_button(ui, Icon::More, "More", more_selected, editing, labels).on_hover_text("More tools");
+        egui::Popup::menu(&more).show(|ui| {
+            ui.set_min_width(200.0);
+            for t in Tool::ALL.iter().filter(|t| !settings.toolbar.contains(t)) {
+                let label = if t.implemented() { t.name().to_owned() } else { format!("{} (coming soon)", t.name()) };
+                let r = ui.add_enabled(t.implemented(), egui::Button::new(label).selected(ed.tool == *t));
+                if r.on_hover_text(t.description()).clicked() {
+                    select_tool(ed, *t);
+                }
+            }
+            ui.separator();
+            if ui.button("Customize Toolbar…").clicked() {
+                action = Some(ToolbarAction::CustomizeToolbar);
+            }
+        });
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(6.0);
+            let share = egui::Button::new(egui::RichText::new("  Share  ").color(egui::Color32::WHITE).strong())
+                .fill(pal.accent)
+                .min_size(vec2(84.0, 32.0));
+            let sr = ui.add_enabled(ed.active.is_some(), share);
+            egui::Popup::menu(&sr).show(|ui| {
+                ui.set_min_width(190.0);
+                if ui.button("Save to File…").clicked() {
+                    action = Some(ToolbarAction::ShareFile);
+                }
+                if ui.button("Copy to Clipboard").clicked() {
+                    action = Some(ToolbarAction::ShareClipboard);
+                }
+                if ui.button("Show in Library Folder").clicked() {
+                    action = Some(ToolbarAction::ShareLibraryFolder);
+                }
+            });
+            let copy = egui::Button::new("Copy All").min_size(vec2(76.0, 32.0));
+            if ui.add_enabled(ed.active.is_some(), copy).on_hover_text("Copy the image with all annotations (Ctrl+Shift+C)").clicked() {
+                action = Some(ToolbarAction::CopyAll);
+            }
+        });
+    });
+    action
+}

@@ -1,0 +1,22 @@
+[package]
+name = "snapcraft-cli"
+description = "Headless SnapCraft: capture and render from the command line"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "snapcraft-cli"
+path = "src/main.rs"
+
+[dependencies]
+snapcraft-doc.workspace = true
+snapcraft-render.workspace = true
+snapcraft-io.workspace = true
+snapcraft-capture.workspace = true
+snapcraft-engine.workspace = true
+image.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true

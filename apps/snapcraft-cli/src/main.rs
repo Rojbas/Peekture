@@ -1,0 +1,165 @@
+//! Headless SnapCraft.
+//!
+//! ```text
+//! snapcraft-cli capture [--fullscreen|--monitor N|--region X,Y,W,H] [--delay SECS] -o out.png|out.snapcraft
+//! snapcraft-cli render  in.snapcraft -o out.png
+//! snapcraft-cli info    in.snapcraft
+//! snapcraft-cli monitors | windows
+//! ```
+
+use anyhow::{Context, Result, bail};
+use snapcraft_capture::PxRect;
+use snapcraft_doc::Document;
+use std::path::PathBuf;
+
+fn usage() -> ! {
+    eprintln!(
+        "usage:\n  snapcraft-cli capture [--fullscreen|--monitor N|--region X,Y,W,H] [--delay SECS] -o FILE\n  \
+         snapcraft-cli render IN.snapcraft -o OUT.png\n  snapcraft-cli info IN.snapcraft\n  \
+         snapcraft-cli monitors\n  snapcraft-cli windows"
+    );
+    std::process::exit(2)
+}
+
+fn main() -> Result<()> {
+    snapcraft_capture::init_dpi_awareness();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cmd) = args.first() else { usage() };
+    let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
+    let output = || opt("-o").map(PathBuf::from).context("missing -o FILE");
+
+    match cmd.as_str() {
+        "capture" => {
+            if let Some(d) = opt("--delay") {
+                let secs: f64 = d.parse().context("--delay expects seconds")?;
+                std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+            }
+            let shot = snapcraft_capture::capture_desktop(None)?;
+            let img = if let Some(r) = opt("--region") {
+                let v: Vec<i64> = r.split(',').map(|s| s.trim().parse()).collect::<Result<_, _>>()?;
+                let [x, y, w, h] = v[..] else { bail!("--region expects X,Y,W,H") };
+                shot.crop(PxRect { x: x as i32, y: y as i32, width: w as u32, height: h as u32 })
+                    .context("region is outside the desktop")?
+            } else if let Some(n) = opt("--monitor") {
+                let n: usize = n.parse()?;
+                let m = shot.monitors.get(n).context("no such monitor")?;
+                shot.crop(m.rect).context("monitor outside desktop")?
+            } else if args.iter().any(|a| a == "--all") {
+                shot.image.clone()
+            } else {
+                // --fullscreen (default): the monitor under the cursor.
+                let m = shot.active_monitor().context("no monitor")?;
+                shot.crop(m.rect).context("monitor outside desktop")?
+            };
+            let out = output()?;
+            if snapcraft_io::is_snapcraft(&out) {
+                let mut doc = Document::new(img);
+                doc.meta.captured_at = None;
+                snapcraft_io::save(&doc, &out)?;
+            } else {
+                snapcraft_io::write_image(&img, &out)?;
+            }
+            println!("{}", out.display());
+        }
+        "render" => {
+            let input = args.get(1).map(PathBuf::from).unwrap_or_else(|| usage());
+            let doc = snapcraft_io::open(&input)?;
+            let out = output()?;
+            snapcraft_io::export(&doc, &out)?;
+            println!("{}", out.display());
+        }
+        "info" => {
+            let input = args.get(1).map(PathBuf::from).unwrap_or_else(|| usage());
+            let doc = snapcraft_io::open(&input)?;
+            println!("size: {}x{}", doc.width(), doc.height());
+            println!("objects: {}", doc.objects.len());
+            for o in &doc.objects {
+                println!("  #{} {}", o.id, o.kind.name());
+            }
+            println!("effects: {:?}", doc.effects.iter().map(|e| e.name()).collect::<Vec<_>>());
+        }
+        "icon" => {
+            let out = output()?;
+            std::fs::write(&out, snapcraft_render::app_icon_ico()?)?;
+            println!("{}", out.display());
+        }
+        "demo" => {
+            let doc = demo_document();
+            let out = output()?;
+            if snapcraft_io::is_snapcraft(&out) {
+                snapcraft_io::save(&doc, &out)?;
+            } else {
+                snapcraft_io::export(&doc, &out)?;
+            }
+            println!("{}", out.display());
+        }
+        "monitors" => {
+            for (i, m) in snapcraft_capture::monitors()?.iter().enumerate() {
+                println!(
+                    "{i}: {} {}x{} at {},{} scale {}{}",
+                    m.name,
+                    m.rect.width,
+                    m.rect.height,
+                    m.rect.x,
+                    m.rect.y,
+                    m.scale,
+                    if m.primary { " (primary)" } else { "" }
+                );
+            }
+        }
+        "windows" => {
+            for w in snapcraft_capture::windows(None) {
+                println!("{:>5},{:<5} {:>5}x{:<5} [{}] {}", w.rect.x, w.rect.y, w.rect.width, w.rect.height, w.app, w.title);
+            }
+        }
+        _ => usage(),
+    }
+    Ok(())
+}
+
+/// A document exercising every annotation type and a few effects
+/// (used for visual regression checks).
+fn demo_document() -> Document {
+    use snapcraft_doc::{BlurMode, Color, Effect, ObjectKind as K, Pt, Rect, ShapeKind, StampKind, Style};
+    let base = image::RgbaImage::from_fn(900, 600, |x, y| {
+        let stripe = ((x / 40 + y / 40) % 2) as u8;
+        image::Rgba([230 - stripe * 30, 236 - stripe * 20, 245 - stripe * 10, 255])
+    });
+    let mut d = Document::new(base);
+    let tool = snapcraft_engine::Tool::default_style;
+    use snapcraft_engine::Tool as T;
+    d.add(K::Arrow { a: Pt::new(40.0, 40.0), b: Pt::new(260.0, 160.0) }, tool(&T::Arrow));
+    d.add(K::Line { a: Pt::new(40.0, 200.0), b: Pt::new(260.0, 200.0) }, Style { dashed: true, ..tool(&T::Line) });
+    d.add(K::Shape { rect: Rect::from_xywh(300.0, 30.0, 180.0, 110.0) }, tool(&T::Shape));
+    d.add(
+        K::Shape { rect: Rect::from_xywh(520.0, 30.0, 150.0, 110.0) },
+        Style { shape: ShapeKind::Ellipse, fill: Color::BLUE.with_alpha(90), stroke: Color::BLUE, ..tool(&T::Shape) },
+    );
+    d.add(
+        K::Text { rect: Rect::from_xywh(40.0, 230.0, 260.0, 80.0), text: "Hello SnapCraft".into() },
+        tool(&T::Text),
+    );
+    d.add(
+        K::Callout { rect: Rect::from_xywh(330.0, 200.0, 220.0, 90.0), tail: Pt::new(300.0, 340.0), text: "Click here".into() },
+        tool(&T::Callout),
+    );
+    for (i, x) in [600.0, 660.0, 720.0].iter().enumerate() {
+        d.add(K::Step { center: Pt::new(*x, 230.0), number: i as u32 + 1 }, tool(&T::Step));
+    }
+    for (i, k) in StampKind::ALL.iter().enumerate() {
+        let r = Rect::from_xywh(40.0 + i as f32 * 70.0, 360.0, 56.0, 56.0);
+        d.add(K::Stamp { rect: r }, Style { stamp: *k, ..tool(&T::Stamp) });
+    }
+    d.add(
+        K::Pen { points: (0..30).map(|i| Pt::new(600.0 + i as f32 * 8.0, 330.0 + (i as f32 * 0.6).sin() * 30.0)).collect() },
+        tool(&T::Pen),
+    );
+    d.add(K::Highlight { points: vec![Pt::new(40.0, 460.0), Pt::new(400.0, 460.0)] }, tool(&T::Highlight));
+    d.add(K::Blur { rect: Rect::from_xywh(440.0, 430.0, 120.0, 70.0) }, Style { blur: BlurMode::Pixelate, ..tool(&T::Blur) });
+    d.add(K::Magnify { rect: Rect::from_xywh(600.0, 420.0, 140.0, 140.0) }, tool(&T::Magnify));
+    d.add(K::Spotlight { rect: Rect::from_xywh(20.0, 20.0, 860.0, 560.0) }, Style { dim: 0.25, ..tool(&T::Spotlight) });
+    d.corner_radius = 16.0;
+    d.effects.push(Effect::Border { width: 4.0, color: Color::rgb(60, 60, 60) });
+    d.effects.push(Effect::Shadow { offset: 8.0, blur: 14.0, color: Color::rgba(0, 0, 0, 140) });
+    d
+}
