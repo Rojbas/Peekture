@@ -482,7 +482,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
                 new_id = t.doc.add(ObjectKind::Step { center: p, number }, style);
                 t.version += 1;
             }
-            ed.selected = Some(new_id);
+            ed.select_only(new_id);
             ed.drag = Drag::Move { before, id: new_id, last: p, moved: true };
         }
         Tool::Pen | Tool::Highlight => {
@@ -528,7 +528,7 @@ fn create(ed: &mut Editor, before: snapcraft_doc::Document, kind: ObjectKind, st
         id = t.doc.add(kind, style);
         t.version += 1;
     }
-    ed.selected = Some(id);
+    ed.select_only(id);
     ed.drag = Drag::Create { before, id, start };
 }
 
@@ -560,9 +560,18 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
                         *b = if mods.shift { snap45(start, p) } else { p };
                     }
                     ObjectKind::Callout { rect, tail, .. } => {
-                        *rect = Rect::from_points(start, p);
-                        let r = rect.normalized();
-                        *tail = Pt::new(r.min.x - r.width() * 0.15, r.max.y + r.height() * 0.6);
+                        // The pointer tip stays where the drag started; the
+                        // bubble follows the cursor in the drag direction.
+                        *tail = start;
+                        if p.distance(start) < 8.0 {
+                            *rect = Rect::new(start, start); // treated as a click on release
+                        } else {
+                            let k = (o.style.font_size / 22.0).clamp(0.6, 4.0);
+                            let (w, h) = (200.0 * k, 80.0 * k);
+                            let dir = (p - start).normalized();
+                            let c = p + Pt::new(dir.x * w * 0.5, dir.y * h * 0.5);
+                            *rect = Rect::from_center(c, w * 0.5, h * 0.5);
+                        }
                     }
                     ObjectKind::Stamp { rect } => *rect = Rect::from_points(start, square_from(start, p)),
                     ObjectKind::Shape { rect }
@@ -716,6 +725,7 @@ fn on_release(ed: &mut Editor) {
             if r.width() >= 2.0 && r.height() >= 2.0 {
                 let mut new_id = None;
                 ed.edit("Selection", |d| new_id = ops::lift_selection(d, r));
+                ed.extra.clear();
                 ed.selected = new_id;
             }
         }

@@ -102,8 +102,14 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
                 if ed.style_edit_before.is_none() {
                     ed.style_edit_before = Some(t.doc.clone());
                 }
-                if let Some(o) = t.doc.get_mut(id) {
-                    o.style = style;
+                // Apply to every selected object of the same kind.
+                let ids: Vec<u64> = std::iter::once(id).chain(ed.extra.iter().copied()).collect();
+                for oid in ids {
+                    if let Some(o) = t.doc.get_mut(oid) {
+                        if oid == id || super::tool_for_kind(&o.kind) == Some(tool) {
+                            o.style = style.clone();
+                        }
+                    }
                 }
                 t.version += 1;
                 t.dirty = true;
@@ -242,7 +248,13 @@ fn hash_styles(v: &[Style]) -> u64 {
 fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Tool, style: &mut Style) {
     let builtin = tool.quick_styles();
     let custom = settings.custom_quick_styles.get(&tool).cloned().unwrap_or_default();
-    let all: Vec<Style> = builtin.iter().chain(custom.iter()).cloned().collect();
+    let mut all: Vec<Style> = builtin.iter().chain(custom.iter()).cloned().collect();
+    // A style that is not in the list yet is shown as a faded, temporary
+    // swatch; its small "+" adds it permanently.
+    let pending = !all.contains(style);
+    if pending {
+        all.push(style.clone());
+    }
     let (w, h) = (52.0_f32, 40.0_f32);
     let key = hash_styles(&all);
     let ctx = ui.ctx().clone();
@@ -252,53 +264,104 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
         let tex: Vec<_> = all
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| {
+            .map(|(i, s)| {
                 let o = sample_object(tool, s, w * ppp, h * ppp)?;
                 let img = snapcraft_render::render_style_swatch(&o, (w * ppp) as u32, (h * ppp) as u32);
                 Some(to_texture(&ctx, &format!("swatch-{tool:?}-{i}"), &img, TextureOptions::LINEAR))
             })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .flatten()
             .collect();
         ed.swatches.insert(tool, (key, tex));
     }
     let textures = ed.swatches.get(&tool).map(|(_, t)| t.clone()).unwrap_or_default();
     let pal = Palette::get(ui.ctx());
-    let mut remove_custom = None;
+    enum Action {
+        Remove(usize),
+        MoveFirst(usize),
+        Keep,
+    }
+    let mut action = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         for (i, s) in all.iter().enumerate() {
+            let is_pending = pending && i == all.len() - 1;
+            let is_custom = !is_pending && i >= builtin.len();
             let selected = s == style;
             let (rect, resp) = ui.allocate_exact_size(vec2(w, h), egui::Sense::click());
-            let bg = if selected { pal.accent_soft } else if resp.hovered() { pal.hover } else { Color32::WHITE };
-            ui.painter().rect_filled(rect, 4, bg);
+            let bg = if selected && !is_pending {
+                pal.accent_soft
+            } else if resp.hovered() {
+                pal.hover
+            } else {
+                Color32::WHITE
+            };
+            let p = ui.painter();
+            p.rect_filled(rect, 4, if is_pending { bg.gamma_multiply(0.6) } else { bg });
+            let tint = if is_pending { Color32::from_white_alpha(110) } else { Color32::WHITE };
+            match textures.get(i) {
+                Some(t) => {
+                    p.image(t.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+                }
+                None => {
+                    p.text(rect.center(), egui::Align2::CENTER_CENTER, style_label(tool, s), egui::FontId::proportional(11.0), Color32::from_gray(50).gamma_multiply(if is_pending { 0.5 } else { 1.0 }));
+                }
+            }
+            if is_pending {
+                // Dashed outline marks the swatch as not saved yet.
+                let pts = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
+                for seg in pts.windows(2) {
+                    p.extend(egui::Shape::dashed_line(&[seg[0], seg[1]], egui::Stroke::new(1.0, pal.accent), 4.0, 3.0));
+                }
+                // Small "+" (a quarter of the swatch) in the bottom-right corner.
+                let side = h * 0.4;
+                let plus = egui::Rect::from_min_size(rect.right_bottom() - vec2(side + 2.0, side + 2.0), vec2(side, side));
+                let pr = ui.interact(plus, ui.id().with(("qs-add", tool)), egui::Sense::click());
+                let pc = if pr.hovered() { pal.accent } else { pal.accent.gamma_multiply(0.85) };
+                ui.painter().circle_filled(plus.center(), side * 0.5, pc);
+                crate::icons::paint(ui.painter(), plus.shrink(side * 0.22), crate::icons::Icon::Plus, Color32::WHITE);
+                if pr.on_hover_text("Add this style to Quick Styles").clicked() {
+                    action = Some(Action::Keep);
+                }
+                resp.on_hover_text("Current style (not saved) — click + to keep it");
+                continue;
+            }
             let stroke_c = if selected { pal.accent } else { pal.border };
             ui.painter().rect_stroke(rect, 4, egui::Stroke::new(1.0, stroke_c), egui::StrokeKind::Inside);
-            if let Some(t) = textures.get(i) {
-                ui.painter().image(t.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-            } else {
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, style_label(tool, s), egui::FontId::proportional(11.0), Color32::from_gray(50));
-            }
-            let is_custom = i >= builtin.len();
-            let resp = resp.on_hover_text(if is_custom { "Custom style — right-click to remove" } else { "Quick Style" });
+            let resp = resp.on_hover_text(if is_custom { "Your style — right-click for options" } else { "Quick Style" });
             if resp.clicked() {
                 *style = s.clone();
             }
-            if is_custom && resp.secondary_clicked() {
-                remove_custom = Some(i - builtin.len());
-            }
-        }
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, h), egui::Sense::click());
-        ui.painter().rect_stroke(rect, 4, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-        crate::icons::paint(ui.painter(), rect.shrink(12.0), crate::icons::Icon::Plus, pal.icon);
-        if resp.on_hover_text("Add current style to Quick Styles").clicked() {
-            settings.custom_quick_styles.entry(tool).or_default().push(style.clone());
+            resp.context_menu(|ui| {
+                if ui.button("Apply").clicked() {
+                    *style = s.clone();
+                }
+                if is_custom {
+                    if ui.button("Move to front").clicked() {
+                        action = Some(Action::MoveFirst(i - builtin.len()));
+                    }
+                    ui.separator();
+                    if ui.button("Remove from Quick Styles").clicked() {
+                        action = Some(Action::Remove(i - builtin.len()));
+                    }
+                } else {
+                    ui.label(egui::RichText::new("Built-in style").small());
+                }
+            });
         }
     });
-    if let Some(i) = remove_custom {
-        if let Some(v) = settings.custom_quick_styles.get_mut(&tool) {
-            if i < v.len() {
-                v.remove(i);
-            }
+    let list = settings.custom_quick_styles.entry(tool).or_default();
+    match action {
+        Some(Action::Keep) => list.push(style.clone()),
+        Some(Action::Remove(i)) if i < list.len() => {
+            list.remove(i);
         }
+        Some(Action::MoveFirst(i)) if i < list.len() => {
+            let s = list.remove(i);
+            list.insert(0, s);
+        }
+        _ => {}
     }
 }
 

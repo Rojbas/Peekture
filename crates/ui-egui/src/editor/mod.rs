@@ -278,7 +278,7 @@ impl Editor {
         let Some(t) = self.tab() else { return };
         let Some(text) = t.doc.get(id).and_then(|o| o.text()).map(str::to_owned) else { return };
         let before = t.doc.clone();
-        self.selected = Some(id);
+        self.select_only(id);
         self.text_edit = Some(TextEditState { id, before, buffer: text, focus_requested: false });
         self.touch();
     }
@@ -410,6 +410,7 @@ impl Editor {
             new_id = Some(id);
         });
         self.clipboard_object.as_mut().map(|c| c.translate(Pt::new(16.0, 16.0)));
+        self.extra.clear();
         self.selected = new_id;
         true
     }

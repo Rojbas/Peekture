@@ -58,6 +58,9 @@ pub struct SnapCraftApp {
     quitting: bool,
     /// Ctrl+V state last frame (image-only pastes never reach egui as events).
     paste_chord_down: bool,
+    /// Last settings written to disk (JSON) and when we last checked.
+    saved_settings: String,
+    settings_checked: std::time::Instant,
 }
 
 impl SnapCraftApp {
@@ -90,6 +93,8 @@ impl SnapCraftApp {
             applied_theme: None,
             quitting: false,
             paste_chord_down: false,
+            saved_settings: String::new(),
+            settings_checked: std::time::Instant::now(),
         };
         app.editor.tool = Tool::Arrow;
         // Fill the tray with the most recent captures.
@@ -271,7 +276,7 @@ impl SnapCraftApp {
             if self.editor.active.is_some() {
                 let mut id = 0;
                 self.editor.edit("Paste Image", |d| id = ops::paste_image(d, img, None));
-                self.editor.selected = Some(id);
+                self.editor.select_only(id);
                 self.editor.tool = Tool::Move;
             } else {
                 self.new_from_image(img, Some("Clipboard".into()));
@@ -1027,7 +1032,7 @@ impl eframe::App for SnapCraftApp {
                                         if let Some(img) = self.editor.tabs.get(src).map(|t| snapcraft_render::render(&t.doc, &Default::default()).image) {
                                             let mut id = 0;
                                             self.editor.edit("Combine Images", |d| id = ops::paste_image(d, img, None));
-                                            self.editor.selected = Some(id);
+                                            self.editor.select_only(id);
                                             self.editor.tool = Tool::Move;
                                         }
                                     }
@@ -1084,6 +1089,18 @@ impl eframe::App for SnapCraftApp {
             None => format!("{TITLE_PREFIX} Editor"),
         };
         ctx.send_viewport_cmd(ViewportCommand::Title(title));
+
+        // Persist settings shortly after any change (Quick Styles, presets, toolbar...).
+        if self.settings_checked.elapsed().as_secs_f32() > 1.0 {
+            self.settings_checked = std::time::Instant::now();
+            let json = serde_json::to_string(&self.settings).unwrap_or_default();
+            if json != self.saved_settings {
+                if !self.saved_settings.is_empty() {
+                    self.settings.save(&self.paths);
+                }
+                self.saved_settings = json;
+            }
+        }
 
         if ctx.input(|i| i.viewport().close_requested()) {
             for i in 0..self.editor.tabs.len() {
