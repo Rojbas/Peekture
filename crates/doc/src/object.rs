@@ -18,7 +18,15 @@ pub enum ObjectKind {
     Line { a: Pt, b: Pt },
     Shape { rect: Rect },
     Text { rect: Rect, text: String },
-    Callout { rect: Rect, tail: Pt, text: String },
+    Callout {
+        rect: Rect,
+        tail: Pt,
+        text: String,
+        /// Second pointer (when the style asks for two tails); `None` = default
+        /// position mirrored from the first tail.
+        #[serde(default)]
+        tail2: Option<Pt>,
+    },
     Step { center: Pt, number: u32 },
     Stamp { rect: Rect },
     Pen { points: Vec<Pt> },
@@ -41,6 +49,7 @@ pub enum HandleId {
     Start,
     End,
     Tail,
+    Tail2,
     /// Moves a callout's box while its tail tip stays put.
     MoveBox,
 }
@@ -66,6 +75,15 @@ impl ObjectKind {
 }
 
 impl Object {
+    /// Position of a callout's second pointer: explicit, or mirrored from the
+    /// first one across the box's vertical center line.
+    pub fn callout_tail2(rect: &Rect, tail: Pt, tail2: Option<Pt>) -> Pt {
+        tail2.unwrap_or_else(|| {
+            let c = rect.normalized().center();
+            Pt::new(2.0 * c.x - tail.x, tail.y)
+        })
+    }
+
     /// Where the move-box handle of a callout sits (centered above the box).
     pub fn move_box_handle(rect: &Rect) -> Pt {
         let r = rect.normalized();
@@ -91,8 +109,13 @@ impl Object {
             | ObjectKind::Spotlight { rect }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => rect.normalized(),
-            ObjectKind::Callout { rect, tail, .. } => {
-                rect.normalized().union(&Rect::new(*tail, *tail))
+            ObjectKind::Callout { rect, tail, tail2, .. } => {
+                let mut b = rect.normalized().union(&Rect::new(*tail, *tail));
+                if self.style.callout_tails >= 2 {
+                    let t2 = Object::callout_tail2(rect, *tail, *tail2);
+                    b = b.union(&Rect::new(t2, t2));
+                }
+                b
             }
             ObjectKind::Step { center, .. } => {
                 let r = Self::step_radius(&self.style);
@@ -138,9 +161,12 @@ impl Object {
             | ObjectKind::Spotlight { rect }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => *rect = rect.translate(d),
-            ObjectKind::Callout { rect, tail, .. } => {
+            ObjectKind::Callout { rect, tail, tail2, .. } => {
                 *rect = rect.translate(d);
                 *tail = *tail + d;
+                if let Some(t2) = tail2 {
+                    *t2 = *t2 + d;
+                }
             }
             ObjectKind::Step { center, .. } => *center = *center + d,
             ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
@@ -164,9 +190,12 @@ impl Object {
             | ObjectKind::Spotlight { rect }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => *rect = rect.scale(sx, sy),
-            ObjectKind::Callout { rect, tail, .. } => {
+            ObjectKind::Callout { rect, tail, tail2, .. } => {
                 *rect = rect.scale(sx, sy);
                 sp(tail);
+                if let Some(t2) = tail2 {
+                    sp(t2);
+                }
             }
             ObjectKind::Step { center, .. } => sp(center),
             ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
@@ -184,10 +213,13 @@ impl Object {
             ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => {
                 vec![(HandleId::Start, *a), (HandleId::End, *b)]
             }
-            ObjectKind::Callout { rect, tail, .. } => {
+            ObjectKind::Callout { rect, tail, tail2, .. } => {
                 let mut v: Vec<_> =
                     rect.normalized().handles().iter().map(|(h, p)| (HandleId::Rect(*h), *p)).collect();
                 v.push((HandleId::Tail, *tail));
+                if self.style.callout_tails >= 2 {
+                    v.push((HandleId::Tail2, Object::callout_tail2(rect, *tail, *tail2)));
+                }
                 v.push((HandleId::MoveBox, Object::move_box_handle(rect)));
                 v
             }
@@ -202,6 +234,7 @@ impl Object {
             (ObjectKind::Arrow { a, .. } | ObjectKind::Line { a, .. }, HandleId::Start) => *a = p,
             (ObjectKind::Arrow { b, .. } | ObjectKind::Line { b, .. }, HandleId::End) => *b = p,
             (ObjectKind::Callout { tail, .. }, HandleId::Tail) => *tail = p,
+            (ObjectKind::Callout { tail2, .. }, HandleId::Tail2) => *tail2 = Some(p),
             (ObjectKind::Callout { rect, .. }, HandleId::MoveBox) => {
                 let r = rect.normalized();
                 *rect = r.translate(p - Object::move_box_handle(&r));

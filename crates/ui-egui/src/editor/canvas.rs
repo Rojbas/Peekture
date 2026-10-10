@@ -509,7 +509,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             create(ed, before, kind, style, p, threshold);
         }
         Tool::Callout => {
-            create(ed, before, ObjectKind::Callout { rect: Rect::new(p, p), tail: p, text: String::new() }, style, p, 4.0 / xf.scale);
+            create(ed, before, ObjectKind::Callout { rect: Rect::new(p, p), tail: p, text: String::new(), tail2: None }, style, p, 4.0 / xf.scale);
         }
         Tool::Step => {
             let number = before.next_step_number();

@@ -29,6 +29,9 @@ pub enum Tool {
     SmartMove,
 }
 
+const TEAL: Color = Color::rgb(0, 170, 160);
+const GOLD: Color = Color::rgb(245, 180, 40);
+
 const PALETTE: [Color; 8] = [
     Color::RED,
     Color::ORANGE,
@@ -257,14 +260,18 @@ impl Tool {
             }
             Tool::Line | Tool::Pen => colors(&|c| Style { stroke: c, ..d.clone() }),
             Tool::Shape => {
-                let mut v = colors(&|c| Style { stroke: c, ..d.clone() });
-                v.extend(PALETTE[..6].iter().map(|c| Style {
-                    fill: c.with_alpha(90),
+                // Rows: outlined rectangles; ellipses + rounded rectangles; solid / plain.
+                let four = [Color::RED, Color::PURPLE, TEAL, GOLD];
+                let mut v: Vec<Style> = four.iter().map(|c| Style { stroke: *c, ..d.clone() }).collect();
+                v.extend(four.iter().enumerate().map(|(i, c)| Style {
                     stroke: *c,
+                    shape: if i < 2 { ShapeKind::Ellipse } else { ShapeKind::RoundedRectangle },
                     ..d.clone()
                 }));
-                v.push(Style { shape: ShapeKind::Ellipse, ..d.clone() });
-                v.push(Style { shape: ShapeKind::RoundedRectangle, stroke: Color::BLUE, ..d.clone() });
+                v.push(Style { fill: Color::BLACK, stroke: Color::BLACK, shadow: false, ..d.clone() });
+                v.push(Style { fill: Color::WHITE, stroke: Color::WHITE, shadow: false, ..d.clone() });
+                v.push(Style { stroke: Color::BLACK, ..d.clone() });
+                v.push(Style { stroke: Color::rgb(235, 235, 235), ..d.clone() });
                 v
             }
             Tool::Text => {
@@ -274,24 +281,19 @@ impl Tool {
                 v
             }
             Tool::Callout => {
-                let mut v = colors(&|c| Style {
-                    fill: c,
-                    stroke: c,
-                    text_color: if c == Color::WHITE || c == Color::YELLOW {
-                        Color::BLACK
-                    } else {
-                        Color::WHITE
-                    },
-                    ..d.clone()
-                });
-                v.push(Style {
-                    fill: Color::WHITE,
-                    stroke: Color::RED,
-                    text_color: Color::RED,
-                    callout: CalloutShape::Rectangle,
-                    ..d.clone()
-                });
-                v.push(Style { callout: CalloutShape::Oval, ..d.clone() });
+                // Rows: one pointer; two pointers; arrow-shaped.
+                let four = [Color::RED, Color::GREEN, Color::BLUE, Color::YELLOW];
+                let mut v = Vec::new();
+                for (shape, tails) in [(CalloutShape::Rounded, 1), (CalloutShape::Rounded, 2), (CalloutShape::Arrow, 1)] {
+                    v.extend(four.iter().map(|c| Style {
+                        fill: *c,
+                        stroke: *c,
+                        text_color: if *c == Color::YELLOW { Color::BLACK } else { Color::WHITE },
+                        callout: shape,
+                        callout_tails: tails,
+                        ..d.clone()
+                    }));
+                }
                 v
             }
             Tool::Step => colors(&|c| Style {

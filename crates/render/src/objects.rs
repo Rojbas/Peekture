@@ -94,7 +94,7 @@ fn draw_vector(pm: &mut Pixmap, obj: &Object) {
             let pad = 4.0 + if s.stroke.a > 0 { s.width * 0.5 } else { 0.0 };
             draw_text(pm, text, r.expand(-pad), s, TextAlign::TopLeft);
         }
-        ObjectKind::Callout { rect, tail, text } => draw_callout(pm, *rect, *tail, text, s),
+        ObjectKind::Callout { rect, tail, text, tail2 } => draw_callout(pm, *rect, *tail, *tail2, text, s),
         ObjectKind::Step { center, number } => draw_step(pm, *center, *number, s),
         ObjectKind::Stamp { rect } => draw_stamp(pm, rect.normalized(), s),
         ObjectKind::Pen { points } => {
@@ -303,33 +303,63 @@ fn draw_arrow(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style) {
 
 // ---------------------------------------------------------------- callout
 
-fn draw_callout(pm: &mut Pixmap, rect: Rect, tail: Pt, text: &str, s: &Style) {
+fn draw_callout(pm: &mut Pixmap, rect: Rect, tail: Pt, tail2: Option<Pt>, text: &str, s: &Style) {
     let r = rect.normalized();
-    let body = match s.callout {
-        CalloutShape::Rounded => rounded_rect_path(r, (r.width().min(r.height()) * 0.2).min(18.0)),
-        CalloutShape::Rectangle => rect_path(r),
-        CalloutShape::Oval => ellipse_path(r),
-    };
     let c = r.center();
-    let tail_path = if r.contains(tail) {
-        None
-    } else {
-        let d = (tail - c).normalized();
+    let mut parts: Vec<Path> = Vec::new();
+    match s.callout {
+        CalloutShape::Rounded => parts.extend(rounded_rect_path(r, (r.width().min(r.height()) * 0.2).min(18.0))),
+        CalloutShape::Rectangle => parts.extend(rect_path(r)),
+        CalloutShape::Oval => parts.extend(ellipse_path(r)),
+        CalloutShape::Arrow => {
+            // Box plus an arrow point on the side facing the pointer.
+            parts.extend(rect_path(r));
+            let d = tail - c;
+            let point = if d.x.abs() >= d.y.abs() {
+                let (edge, sign) = if d.x >= 0.0 { (r.max.x, 1.0) } else { (r.min.x, -1.0) };
+                let len = r.height() * 0.55;
+                polygon(&[
+                    Pt::new(edge, r.min.y - r.height() * 0.12),
+                    Pt::new(edge + sign * len, c.y),
+                    Pt::new(edge, r.max.y + r.height() * 0.12),
+                ])
+            } else {
+                let (edge, sign) = if d.y >= 0.0 { (r.max.y, 1.0) } else { (r.min.y, -1.0) };
+                let len = r.width().min(r.height() * 1.5) * 0.45;
+                polygon(&[
+                    Pt::new(r.min.x - r.width() * 0.06, edge),
+                    Pt::new(c.x, edge + sign * len),
+                    Pt::new(r.max.x + r.width() * 0.06, edge),
+                ])
+            };
+            parts.extend(point);
+        }
+    }
+    if s.callout != CalloutShape::Arrow {
+        let mut tails = vec![tail];
+        if s.callout_tails >= 2 {
+            tails.push(Object::callout_tail2(&rect, tail, tail2));
+        }
         let half = (r.width().min(r.height()) * 0.18).max(6.0);
-        let n = d.perp() * half;
-        polygon(&[c + n, tail, c - n])
-    };
+        for t in tails {
+            if !r.contains(t) {
+                let n = (t - c).normalized().perp() * half;
+                parts.extend(polygon(&[c + n, t, c - n]));
+            }
+        }
+    }
+    // Stroke every part first, then fill on top: the fill hides the inner
+    // halves of the strokes so the outline traces the merged silhouette.
     let opaque_fill = s.fill.a == 255;
     let stroke_w = if opaque_fill { s.width * 2.0 } else { s.width };
     let st = Stroke { width: stroke_w.max(0.5), ..stroke_for(s) };
-    let has_stroke = s.stroke.a > 0 && s.width > 0.0;
-    for path in [&body, &tail_path].into_iter().flatten() {
-        if has_stroke {
+    if s.stroke.a > 0 && s.width > 0.0 {
+        for path in &parts {
             pm.stroke_path(path, &paint(s.stroke), &st, Transform::identity(), None);
         }
     }
     if s.fill.a > 0 {
-        for path in [&body, &tail_path].into_iter().flatten() {
+        for path in &parts {
             pm.fill_path(path, &paint(s.fill), FillRule::Winding, Transform::identity(), None);
         }
     }

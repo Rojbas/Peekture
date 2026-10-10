@@ -6,7 +6,7 @@ use crate::settings::Settings;
 use crate::theme::Palette;
 use egui::{Color32, ComboBox, RichText, Slider, TextureOptions, Ui, vec2};
 use snapcraft_doc::{
-    ArrowCap, BlurMode, Color, Effect, Object, ObjectKind, Pt, Rect, ShapeKind,
+    ArrowCap, BlurMode, CalloutShape, Color, Effect, Object, ObjectKind, Pt, Rect, ShapeKind,
     StampKind, Style,
 };
 use snapcraft_engine::Tool;
@@ -196,10 +196,17 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
         Tool::Line => ObjectKind::Line { a: Pt::new(pad, h - pad), b: Pt::new(w - pad, pad) },
         Tool::Shape => ObjectKind::Shape { rect: r },
         Tool::Text => ObjectKind::Text { rect: Rect::from_xywh(4.0, 8.0, w - 8.0, h - 12.0), text: "Aa".into() },
+        Tool::Callout if s.callout == CalloutShape::Arrow => ObjectKind::Callout {
+            rect: Rect::from_xywh(w * 0.1, h * 0.22, w * 0.55, h * 0.56),
+            tail: Pt::new(w, h * 0.5),
+            text: "A".into(),
+            tail2: None,
+        },
         Tool::Callout => ObjectKind::Callout {
-            rect: Rect::from_xywh(4.0, 3.0, w - 8.0, h * 0.62),
-            tail: Pt::new(w * 0.25, h - 2.0),
+            rect: Rect::from_xywh(w * 0.1, h * 0.08, w * 0.8, h * 0.55),
+            tail: Pt::new(w * 0.22, h * 0.94),
             text: "Aa".into(),
+            tail2: None,
         },
         Tool::Step => {
             s.font_size = 13.0;
@@ -521,6 +528,12 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             });
             props::tile_row(ui, |ui| {
                 props::color_tile(ui, "Text", &mut s.text_color, Solid, false);
+            });
+            props::row(ui, "Pointers", |ui| {
+                ui.add_enabled_ui(s.callout != CalloutShape::Arrow, |ui| {
+                    ui.selectable_value(&mut s.callout_tails, 1, " 1 ").on_hover_text("One pointer");
+                    ui.selectable_value(&mut s.callout_tails, 2, " 2 ").on_hover_text("Two pointers");
+                });
             });
             font_controls(ui, ed, s);
             props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);

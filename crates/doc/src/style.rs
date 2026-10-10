@@ -86,6 +86,8 @@ pub enum CalloutShape {
     Rounded,
     Rectangle,
     Oval,
+    /// Box with an arrow point instead of a tail.
+    Arrow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -165,6 +167,8 @@ pub struct Style {
 
     pub shape: ShapeKind,
     pub callout: CalloutShape,
+    /// Number of callout pointers (1 or 2).
+    pub callout_tails: u8,
     pub blur: BlurMode,
     /// Blur radius / pixel block size.
     pub intensity: f32,
@@ -197,6 +201,7 @@ impl Default for Style {
             end_size: 3.0,
             shape: ShapeKind::Rectangle,
             callout: CalloutShape::Rounded,
+            callout_tails: 1,
             blur: BlurMode::Gaussian,
             intensity: 12.0,
             dim: 0.6,

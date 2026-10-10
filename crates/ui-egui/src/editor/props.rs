@@ -39,11 +39,22 @@ pub fn header(ui: &mut Ui, title: &str, help: Option<&str>) {
     ui.add_space(6.0);
 }
 
-/// A row of tiles, evenly spaced.
+/// A row of tiles, centered in the panel. The row width is measured in the
+/// previous frame (egui lays out in one pass).
 pub fn tile_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let id = ui.make_persistent_id(("tile-row", ui.cursor().min.y as i32));
+    let prev: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
+        let pad = ((ui.available_width() - prev) / 2.0).max(0.0);
+        ui.add_space(pad);
+        let start = ui.cursor().min.x;
         add(ui);
+        let width = ui.cursor().min.x - start - ui.spacing().item_spacing.x;
+        if (width - prev).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(id, width));
+            ui.ctx().request_repaint();
+        }
     });
     ui.add_space(8.0);
 }
@@ -192,7 +203,7 @@ pub fn color_tile(ui: &mut Ui, caption: &str, c: &mut Color, kind: ColorTile, al
             p.rect_stroke(r, 2, Stroke::new(1.0, Color32::from_gray(150)), StrokeKind::Inside);
         }
     }
-    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+    egui::Popup::menu(&resp).align(egui::RectAlign::BOTTOM).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         color_popup(ui, c, allow_none);
     });
 }
@@ -217,7 +228,7 @@ fn paint_shape(p: &egui::Painter, r: Rect, kind: ShapeKind, stroke: Stroke) {
 pub fn shape_tile(ui: &mut Ui, caption: &str, kind: &mut ShapeKind, options: &[ShapeKind]) {
     let (resp, r) = tile_frame(ui, caption, caption);
     paint_shape(ui.painter(), r, *kind, Stroke::new(1.5, ui.visuals().text_color()));
-    egui::Popup::menu(&resp).show(|ui| {
+    egui::Popup::menu(&resp).align(egui::RectAlign::BOTTOM).show(|ui| {
         ui.horizontal(|ui| {
             for k in options {
                 let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
@@ -249,14 +260,22 @@ pub fn callout_tile(ui: &mut Ui, kind: &mut CalloutShape) {
             CalloutShape::Oval => {
                 p.add(Shape::ellipse_stroke(body.center(), body.size() / 2.0, s));
             }
+            CalloutShape::Arrow => {
+                let b = Rect::from_min_max(r.min, pos2(r.max.x - r.width() * 0.3, r.max.y));
+                p.add(Shape::closed_line(
+                    vec![b.left_top(), b.right_top(), pos2(b.max.x, r.min.y - 2.0), pos2(r.max.x, r.center().y), pos2(b.max.x, r.max.y + 2.0), b.right_bottom(), b.left_bottom()],
+                    s,
+                ));
+                return;
+            }
         }
         let t0 = pos2(body.min.x + body.width() * 0.25, body.max.y);
         p.line_segment([t0, pos2(body.min.x + body.width() * 0.15, r.max.y)], s);
     };
     paint(ui.painter(), r, *kind);
-    egui::Popup::menu(&resp).show(|ui| {
+    egui::Popup::menu(&resp).align(egui::RectAlign::BOTTOM).show(|ui| {
         ui.horizontal(|ui| {
-            for k in [CalloutShape::Rounded, CalloutShape::Rectangle, CalloutShape::Oval] {
+            for k in [CalloutShape::Rounded, CalloutShape::Rectangle, CalloutShape::Oval, CalloutShape::Arrow] {
                 let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
                 ui.painter().rect_filled(rr, 4, if k == *kind { Palette::get(ui.ctx()).accent_soft } else if re.hovered() { Color32::from_gray(150) } else { tile_bg(ui) });
                 paint(ui.painter(), rr.shrink(7.0), k);
@@ -281,7 +300,7 @@ pub fn shadow_tile(ui: &mut Ui, on: &mut bool, dir: &mut [i8; 2]) {
     ui.painter().text(cap_rect.center() - vec2(5.0, 0.0), Align2::CENTER_CENTER, "Shadow", FontId::proportional(11.5), cap_col);
     let t = cap_rect.center() + vec2(22.0, 0.0);
     ui.painter().add(Shape::convex_polygon(vec![t + vec2(-3.5, -2.0), t + vec2(3.5, -2.0), t + vec2(0.0, 2.5)], cap_col, Stroke::NONE));
-    egui::Popup::menu(&cap).show(|ui| {
+    egui::Popup::menu(&cap).align(egui::RectAlign::BOTTOM).show(|ui| {
         if ui.radio(!*on, "No shadow").clicked() {
             *on = false;
         }
@@ -373,7 +392,7 @@ pub fn line_style_picker(ui: &mut Ui, dashed: &mut bool, dotted: &mut bool, widt
     paint_line(ui.painter(), r.left_center() + vec2(8.0, 0.0), r.right_center() - vec2(22.0, 0.0), cur, pal.text);
     let c = r.right_center() - vec2(10.0, 0.0);
     ui.painter().add(Shape::convex_polygon(vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 2.5)], pal.text, Stroke::NONE));
-    egui::Popup::menu(&resp).show(|ui| {
+    egui::Popup::menu(&resp).align(egui::RectAlign::BOTTOM).show(|ui| {
         ui.horizontal(|ui| {
             for s in [LineStyle::Solid, LineStyle::Dashed, LineStyle::Dotted] {
                 let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
@@ -421,7 +440,7 @@ pub fn cap_picker(ui: &mut Ui, cap: &mut ArrowCap, at_end: bool, id: &str) {
     ui.painter().rect_stroke(r, 3, Stroke::new(1.0, pal.border), StrokeKind::Inside);
     paint_cap(ui.painter(), r.shrink2(vec2(2.0, 0.0)), *cap, at_end, pal.text);
     let resp = resp.on_hover_text(if at_end { "End" } else { "Start" });
-    egui::Popup::menu(&resp).id(egui::Id::new(("cap-picker", id))).show(|ui| {
+    egui::Popup::menu(&resp).align(egui::RectAlign::BOTTOM).id(egui::Id::new(("cap-picker", id))).show(|ui| {
         ui.horizontal(|ui| {
             for c in [ArrowCap::None, ArrowCap::Arrow, ArrowCap::Circle, ArrowCap::Square] {
                 let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());

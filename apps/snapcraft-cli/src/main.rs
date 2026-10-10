@@ -135,6 +135,45 @@ fn main() -> Result<()> {
             std::fs::write(&out, snapcraft_render::app_icon_ico()?)?;
             println!("{}", out.display());
         }
+        "quickstyles" => {
+            // Contact sheet of the built-in Quick Styles (visual check).
+            use snapcraft_doc::{ObjectKind as K, Pt, Rect};
+            use snapcraft_engine::Tool as T;
+            let tools = [T::Arrow, T::Shape, T::Callout, T::Step, T::Text];
+            let (cw, ch, cols) = (120.0_f32, 80.0_f32, 4usize);
+            let rows: usize = tools.iter().map(|t| t.quick_styles().len().div_ceil(cols)).sum();
+            let mut doc = Document::new(image::RgbaImage::from_pixel((cw * cols as f32) as u32, (ch * rows as f32) as u32, image::Rgba([235, 236, 240, 255])));
+            let mut row = 0usize;
+            for t in tools {
+                for (i, s) in t.quick_styles().into_iter().enumerate() {
+                    let (x, y) = ((i % cols) as f32 * cw, (row + i / cols) as f32 * ch);
+                    let r = Rect::from_xywh(x + 20.0, y + 14.0, cw - 40.0, ch - 34.0);
+                    let kind = match t {
+                        T::Arrow => K::Arrow { a: Pt::new(x + 15.0, y + ch - 15.0), b: Pt::new(x + cw - 15.0, y + 15.0) },
+                        T::Shape => K::Shape { rect: r },
+                        T::Callout if s.callout == snapcraft_doc::CalloutShape::Arrow => K::Callout {
+                            rect: Rect::from_xywh(x + 12.0, y + 20.0, cw * 0.55, ch * 0.5),
+                            tail: Pt::new(x + cw - 5.0, y + ch * 0.5),
+                            text: "A".into(),
+                            tail2: None,
+                        },
+                        T::Callout => K::Callout {
+                            rect: Rect::from_xywh(x + 20.0, y + 6.0, cw - 40.0, ch * 0.5),
+                            tail: Pt::new(x + 28.0, y + ch - 6.0),
+                            text: "A".into(),
+                            tail2: None,
+                        },
+                        T::Step => K::Step { center: Pt::new(x + cw / 2.0, y + ch / 2.0), number: i as u32 + 1 },
+                        _ => K::Text { rect: r, text: "Text".into() },
+                    };
+                    doc.add(kind, snapcraft_doc::Style { width: s.width.min(6.0), font_size: s.font_size.min(20.0), ..s });
+                }
+                row += t.quick_styles().len().div_ceil(cols);
+            }
+            let out = output()?;
+            snapcraft_io::export(&doc, &out)?;
+            println!("{}", out.display());
+        }
         "bench" => {
             // Interactive-render benchmark: many callouts/arrows, one being dragged.
             use snapcraft_doc::{ObjectKind as K, Pt, Rect};
@@ -143,7 +182,7 @@ fn main() -> Result<()> {
             for i in 0..30 {
                 let (x, y) = (40.0 + (i % 6) as f32 * 300.0, 40.0 + (i / 6) as f32 * 200.0);
                 doc.add(
-                    K::Callout { rect: Rect::from_xywh(x, y, 180.0, 70.0), tail: Pt::new(x + 20.0, y + 140.0), text: format!("Callout {i}") },
+                    K::Callout { rect: Rect::from_xywh(x, y, 180.0, 70.0), tail: Pt::new(x + 20.0, y + 140.0), text: format!("Callout {i}"), tail2: None },
                     T::Callout.default_style(),
                 );
                 doc.add(K::Arrow { a: Pt::new(x, y + 180.0), b: Pt::new(x + 200.0, y + 100.0) }, T::Arrow.default_style());
@@ -224,7 +263,7 @@ fn demo_document() -> Document {
         tool(&T::Text),
     );
     d.add(
-        K::Callout { rect: Rect::from_xywh(330.0, 200.0, 220.0, 90.0), tail: Pt::new(300.0, 340.0), text: "Click here".into() },
+        K::Callout { rect: Rect::from_xywh(330.0, 200.0, 220.0, 90.0), tail: Pt::new(300.0, 340.0), text: "Click here".into(), tail2: None },
         tool(&T::Callout),
     );
     for (i, x) in [600.0, 660.0, 720.0].iter().enumerate() {
