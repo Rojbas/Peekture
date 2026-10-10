@@ -14,7 +14,7 @@ use std::hash::{Hash, Hasher};
 
 /// Quick Style tile side and gap.
 pub const QS_TILE: f32 = 56.0;
-pub const QS_GAP: f32 = 5.0;
+pub const QS_GAP: f32 = 4.0;
 /// Width of one full row of Quick Styles (4 tiles) — the panel minimum.
 pub const QUICK_STYLE_ROW_WIDTH: f32 = 4.0 * QS_TILE + 3.0 * QS_GAP;
 
@@ -207,7 +207,7 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
     s.start_size = s.start_size.clamp(1.0, 2.6);
     s.end_size = s.end_size.clamp(1.0, 2.6);
     s.font_size = s.font_size.clamp(10.0, h * 0.34);
-    let pad = (h * 0.22).max(6.0);
+    let pad = (h * 0.14).max(5.0);
     let r = Rect::from_xywh(pad, pad, w - pad * 2.0, h - pad * 2.0);
     let kind = match tool {
         Tool::Arrow => ObjectKind::Arrow { a: Pt::new(pad, h - pad), b: Pt::new(w - pad, pad) },
@@ -332,6 +332,13 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
     let mut action = None;
     // Three rows visible; more styles scroll inside this grid only.
     let max_h = 3.0 * h + 2.0 * gap + 1.0;
+    // Centered when the panel is wider than one row.
+    let grid_w = 4.0 * w + 3.0 * gap;
+    let side = ((ui.available_width() - grid_w) / 2.0).max(0.0).floor();
+    ui.horizontal(|ui| {
+    ui.add_space(side);
+    ui.vertical(|ui| {
+    ui.set_width(grid_w + 1.0);
     egui::ScrollArea::vertical().id_salt(("quick-styles", tool)).max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(gap, gap);
@@ -379,8 +386,10 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
                 resp.on_hover_text("Current style (not saved) — click + to keep it");
                 continue;
             }
-            let stroke_c = if selected { pal.accent } else { pal.border };
-            ui.painter().rect_stroke(rect, 4, egui::Stroke::new(1.0, stroke_c), egui::StrokeKind::Inside);
+            // Borderless tiles like the reference app; only the selected style gets an outline.
+            if selected {
+                ui.painter().rect_stroke(rect, 4, egui::Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+            }
             let resp = resp.on_hover_text(if is_custom { "Your style — right-click for options" } else { "Quick Style" });
             if resp.clicked() {
                 *style = s.clone();
@@ -402,6 +411,8 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
                 }
             });
         }
+    });
+    });
     });
     });
     let list = settings.custom_quick_styles.entry(tool).or_default();

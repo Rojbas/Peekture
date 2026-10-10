@@ -44,9 +44,10 @@ pub fn header(ui: &mut Ui, title: &str, help: Option<&str>) {
 pub fn tile_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let id = ui.make_persistent_id(("tile-row", ui.cursor().min.y as i32));
     let prev: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
-    ui.horizontal_wrapped(|ui| {
+    // Never wraps: the panel minimum width always fits a row, and wrapping
+    // made the row flip between one and two lines while resizing.
+    ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-        // Centered when the row fits; wraps (left-aligned) when the panel is narrow.
         let pad = ((ui.available_width() - prev) / 2.0).max(0.0);
         ui.add_space(pad);
         add(ui);

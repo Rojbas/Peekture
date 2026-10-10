@@ -466,11 +466,11 @@ impl SnapCraftApp {
             let has_doc = self.editor.active.is_some();
             let mut bar: Vec<egui::Response> = Vec::new();
             bar.push(ui.menu_button("File", |ui| {
+                if ui.button("New…\tCtrl+Shift+N").clicked() {
+                    self.dialog = Some(Dialog::new_image());
+                }
                 if ui.button("New Capture\tCtrl+N").clicked() {
                     self.start_capture(ctx, None);
-                }
-                if ui.button("New Image…	Ctrl+Shift+N").clicked() {
-                    self.dialog = Some(Dialog::new_image());
                 }
                 if ui.button("New from Clipboard	Ctrl+Shift+V").clicked() {
                     self.new_from_clipboard();
@@ -1059,7 +1059,7 @@ impl eframe::App for SnapCraftApp {
                     });
                 egui::Panel::right("properties")
                     .frame(egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 4)))
-                    .default_size(264.0)
+                    .default_size(panels::QUICK_STYLE_ROW_WIDTH + 22.0)
                     // Exactly one row of Quick Styles plus the 10 px side margins.
                     .min_size(panels::QUICK_STYLE_ROW_WIDTH + 22.0)
                     .max_size(380.0)
