@@ -129,6 +129,8 @@ pub struct Editor {
     /// Tool whose style was just changed in Tool Properties: only then does
     /// Quick Styles offer the faded "keep this style" tile.
     pub edited_style_tool: Option<Tool>,
+    /// Grab Text / Smart Redact (OCR) state.
+    pub ocr: crate::ocr_ui::OcrUi,
 }
 
 impl Default for Editor {
@@ -158,6 +160,7 @@ impl Default for Editor {
             font_families: Vec::new(),
             ppp: 1.0,
             edited_style_tool: None,
+            ocr: Default::default(),
         }
     }
 }
