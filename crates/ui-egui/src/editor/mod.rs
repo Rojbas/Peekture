@@ -117,7 +117,8 @@ pub struct Editor {
     pub text_edit: Option<TextEditState>,
     pub crop: Option<Rect>,
     pub cut_vertical: bool,
-    pub clipboard_object: Option<Object>,
+    /// Objects copied with Ctrl+C (the whole selection, in stacking order).
+    pub clipboard_objects: Vec<Object>,
     pub cache: CanvasCache,
     /// Snapshot taken when a continuous style edit (slider drag) began.
     pub style_edit_before: Option<Document>,
@@ -143,7 +144,7 @@ impl Default for Editor {
             text_edit: None,
             crop: None,
             cut_vertical: false,
-            clipboard_object: None,
+            clipboard_objects: Vec::new(),
             cache: CanvasCache {
                 tex: None,
                 key: None,
@@ -428,25 +429,37 @@ impl Editor {
         }
     }
 
+    /// Copy every selected object (keeps their stacking order).
     pub fn copy_selected(&mut self) -> bool {
-        if let Some(o) = self.selected_object().cloned() {
-            self.clipboard_object = Some(o);
-            return true;
+        let ids = self.selection();
+        let Some(doc) = self.doc() else { return false };
+        let objs: Vec<Object> = doc.objects.iter().filter(|o| ids.contains(&o.id)).cloned().collect();
+        if objs.is_empty() {
+            return false;
         }
-        false
+        self.clipboard_objects = objs;
+        true
     }
 
+    /// Paste the copied objects 16 px down-right and select all of them.
     pub fn paste_object(&mut self) -> bool {
-        let Some(mut o) = self.clipboard_object.clone() else { return false };
-        let mut new_id = None;
+        if self.clipboard_objects.is_empty() {
+            return false;
+        }
+        let offset = Pt::new(16.0, 16.0);
+        for o in &mut self.clipboard_objects {
+            o.translate(offset);
+        }
+        let objs = self.clipboard_objects.clone();
+        let mut new_ids = Vec::new();
         self.edit("Paste", |d| {
-            o.translate(Pt::new(16.0, 16.0));
-            let id = d.add(o.kind.clone(), o.style.clone());
-            new_id = Some(id);
+            for o in objs {
+                new_ids.push(d.add(o.kind, o.style));
+            }
         });
-        self.clipboard_object.as_mut().map(|c| c.translate(Pt::new(16.0, 16.0)));
-        self.extra.clear();
-        self.selected = new_id;
+        self.selected = new_ids.first().copied();
+        self.extra = new_ids.iter().skip(1).copied().collect();
+        self.sync_tool_to_selection();
         true
     }
 
@@ -516,6 +529,28 @@ pub fn to_texture(ctx: &Context, name: &str, img: &image::RgbaImage, opts: Textu
 mod tests {
     use super::*;
     use snapcraft_render::{RenderCache, RenderOptions};
+
+    #[test]
+    fn copy_paste_keeps_whole_selection() {
+        let mut ed = Editor::default();
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        let (a, b) = {
+            let d = &mut ed.tab_mut().unwrap().doc;
+            let a = d.add(ObjectKind::Shape { rect: Rect::from_xywh(10.0, 10.0, 30.0, 30.0) }, Style::default());
+            let b = d.add(ObjectKind::Arrow { a: Pt::new(0.0, 0.0), b: Pt::new(50.0, 50.0) }, Style::default());
+            (a, b)
+        };
+        ed.select_only(a);
+        ed.toggle_select(b);
+        assert!(ed.copy_selected());
+        assert!(ed.paste_object());
+        assert_eq!(ed.doc().unwrap().objects.len(), 4);
+        assert_eq!(ed.selection().len(), 2, "both pasted objects are selected");
+        ed.duplicate_selected();
+        assert_eq!(ed.doc().unwrap().objects.len(), 6);
+        ed.undo();
+        assert_eq!(ed.doc().unwrap().objects.len(), 4);
+    }
 
     /// Simulates typing into a new callout: live text updates, auto-grow,
     /// rendering with the edited text hidden, and committing.

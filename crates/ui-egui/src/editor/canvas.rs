@@ -1087,12 +1087,12 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
                 if ed.doc().and_then(|d| d.get(id)).and_then(|o| o.text()).is_some() && ui.button("Edit Text").clicked() {
                     ed.begin_text_edit(id);
                 }
-                if ui.button("Copy\tCtrl+C").clicked() {
-                    ed.copy_selected();
-                }
-                if ui.button("Duplicate\tCtrl+D").clicked() {
-                    ed.duplicate_selected();
-                }
+            }
+            if ui.button("Copy\tCtrl+C").clicked() {
+                ed.copy_selected();
+            }
+            if ui.button("Duplicate\tCtrl+D").clicked() {
+                ed.duplicate_selected();
             }
             let del = if n == 1 { "Delete\tDel".to_owned() } else { format!("Delete {n} Objects\tDel") };
             if ui.button(del).clicked() {
@@ -1114,7 +1114,7 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
         if ui.add_enabled(has_objects, egui::Button::new("Flatten All")).on_hover_text("Merge every object into the image").clicked() {
             ed.flatten_all();
         }
-        if ed.clipboard_object.is_some() && ui.button("Paste\tCtrl+V").clicked() {
+        if !ed.clipboard_objects.is_empty() && ui.button("Paste\tCtrl+V").clicked() {
             ed.paste_object();
         }
         ui.separator();

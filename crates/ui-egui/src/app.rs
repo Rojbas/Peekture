@@ -273,7 +273,7 @@ impl SnapCraftApp {
     }
 
     fn paste(&mut self) {
-        if self.editor.clipboard_object.is_some() && self.editor.active.is_some() {
+        if !self.editor.clipboard_objects.is_empty() && self.editor.active.is_some() {
             self.editor.paste_object();
             return;
         }

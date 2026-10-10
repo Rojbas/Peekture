@@ -134,7 +134,15 @@ pub struct Settings {
     pub recent_files: Vec<PathBuf>,
     pub last_export_dir: Option<PathBuf>,
     pub show_capture_window_on_start: bool,
+    /// Built-in presets added so far (see `PRESETS_VERSION`); 0 in settings
+    /// files written before this field existed.
+    #[serde(default)]
+    pub presets_version: u32,
 }
+
+/// Bump when new built-in presets are added; older settings get the new
+/// ones once, presets the user deleted later stay deleted.
+const PRESETS_VERSION: u32 = 2;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -167,16 +175,26 @@ impl Default for Settings {
             recent_files: Vec::new(),
             last_export_dir: None,
             show_capture_window_on_start: false,
+            presets_version: PRESETS_VERSION,
         }
     }
 }
 
 impl Settings {
     pub fn load(paths: &Paths) -> Self {
-        std::fs::read(paths.settings_file())
+        let mut s: Settings = std::fs::read(paths.settings_file())
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if s.presets_version < PRESETS_VERSION {
+            for p in Settings::default().presets {
+                if !s.presets.iter().any(|q| q.mode == p.mode) {
+                    s.presets.push(p);
+                }
+            }
+            s.presets_version = PRESETS_VERSION;
+        }
+        s
     }
 
     pub fn save(&self, paths: &Paths) {
