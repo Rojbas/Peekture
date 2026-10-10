@@ -128,6 +128,29 @@ mod tests {
     }
 
     #[test]
+    fn callout_text_is_clipped_to_the_box() {
+        let mut doc = white(300, 300);
+        let long = "a very long text that cannot possibly fit into this small box ".repeat(6);
+        doc.add(
+            ObjectKind::Callout {
+                rect: Rect::from_xywh(50.0, 50.0, 120.0, 50.0),
+                tail: Pt::new(60.0, 60.0), // inside the box: no pointer drawn
+                text: long,
+                extra_tails: Vec::new(),
+            },
+            Style { fill: Color::WHITE, stroke: Color::TRANSPARENT, text_color: Color::BLACK, shadow: false, ..Style::default() },
+        );
+        let img = flatten(&doc);
+        // Nothing dark may appear below the bubble.
+        for y in 110..300 {
+            for x in 0..300 {
+                let p = img.get_pixel(x, y).0;
+                assert!(p[0] > 200, "text spilled out of the callout at {x},{y}");
+            }
+        }
+    }
+
+    #[test]
     fn every_object_kind_renders() {
         use snapcraft_doc::Pt as P;
         let mut doc = white(200, 200);

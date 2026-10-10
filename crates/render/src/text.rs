@@ -97,10 +97,16 @@ pub(crate) fn draw_text_color(
     let h_align = if align == TextAlign::Center { Align::Center } else { Align::Left };
     let mut buffer = eng.layout(text, style, Some(width), h_align);
     let (_, th) = buffer_size(&buffer);
+    // Centered text that does not fit starts at the top, so its beginning
+    // stays visible and the overflow is clipped at the bottom.
     let oy = match align {
         TextAlign::TopLeft => r.min.y,
+        TextAlign::Center if th > r.height() => r.min.y,
         TextAlign::Center => r.min.y + (r.height() - th) * 0.5,
     };
+    // Clip glyphs to the text box (overflowing text is hidden, not spilled).
+    let (cx0, cy0) = (r.min.x.floor() as i32, r.min.y.floor() as i32);
+    let (cx1, cy1) = (r.max.x.ceil() as i32, r.max.y.ceil() as i32);
     let ox = r.min.x;
     let alpha = (color.a as f32 * style.opacity.clamp(0.0, 1.0)) as u8;
     let text_color = cosmic_text::Color::rgba(color.r, color.g, color.b, 255);
@@ -114,8 +120,8 @@ pub(crate) fn draw_text_color(
         let rgba = [c.r(), c.g(), c.b(), alpha];
         let bx = ox.round() as i32 + x;
         let by = oy.round() as i32 + y;
-        for yy in by.max(0)..(by + h as i32).min(ph) {
-            for xx in bx.max(0)..(bx + w as i32).min(pw) {
+        for yy in by.max(0).max(cy0)..(by + h as i32).min(ph).min(cy1) {
+            for xx in bx.max(0).max(cx0)..(bx + w as i32).min(pw).min(cx1) {
                 let i = (yy * pw + xx) as usize * 4;
                 blend_premul(&mut data[i..i + 4], rgba, cov);
             }

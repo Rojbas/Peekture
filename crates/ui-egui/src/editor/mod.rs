@@ -486,15 +486,8 @@ pub fn grow_text_box(obj: &mut Object) {
             *rect = Rect::new(r.min, Pt::new(r.max.x, r.min.y + h + 10.0));
         }
     }
-    if let ObjectKind::Callout { rect, text, .. } = &mut obj.kind {
-        // Same padding as the renderer uses for callout text.
-        let pad = 8.0 + style.width * 0.5;
-        let r = rect.normalized();
-        let (_, h) = snapcraft_render::measure_text(text, &style, Some((r.width() - pad * 2.0).max(10.0)));
-        if h + pad * 2.0 > r.height() {
-            *rect = Rect::new(r.min, Pt::new(r.max.x, r.min.y + h + pad * 2.0 + 4.0));
-        }
-    }
+    // Callouts keep their size: text that does not fit is clipped until the
+    // box is resized.
 }
 
 /// Default size for click-to-create objects.

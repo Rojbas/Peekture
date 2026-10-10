@@ -444,10 +444,12 @@ fn hover_cursor(ed: &Editor, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
 }
 
 fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, mods: Modifiers) {
-    // Clicking outside the text being edited commits it.
+    // Clicking outside the text being edited, or grabbing one of its handles
+    // (resize, pointer, move), finishes editing; the press then continues
+    // as a normal handle drag.
     if let Some(te) = &ed.text_edit {
         let inside = ed.doc().and_then(|d| d.get(te.id)).is_some_and(|o| o.bounds().contains(p));
-        if inside {
+        if inside && handle_at(ed, pos, xf).is_none() {
             return;
         }
         ed.commit_text_edit();
@@ -1025,7 +1027,19 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
             if centered {
                 edit = edit.horizontal_align(egui::Align::Center);
             }
-            let out = ui.add(edit);
+            // Callouts keep their size: the editor scrolls inside the box instead
+            // of growing over the resize handles.
+            let out = if centered {
+                ui.set_max_size(sr.size());
+                egui::ScrollArea::vertical()
+                    .max_height(sr.height())
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| ui.add(edit))
+                    .inner
+            } else {
+                ui.add(edit)
+            };
             changed = out.changed();
             dashed_rect(ui.painter(), sr.expand(3.0), Color32::from_rgb(0, 112, 224), Color32::WHITE);
             if !te.focus_requested {
