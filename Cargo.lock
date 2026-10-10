@@ -4738,8 +4738,10 @@ dependencies = [
  "global-hotkey",
  "image",
  "log",
+ "snapcraft-capture",
  "snapcraft-ui",
  "tray-icon",
+ "winit",
 ]
 
 [[package]]
