@@ -126,6 +126,9 @@ pub struct Editor {
     pub font_families: Vec<String>,
     /// Screen pixels per point, updated by the canvas each frame.
     pub ppp: f32,
+    /// Tool whose style was just changed in Tool Properties: only then does
+    /// Quick Styles offer the faded "keep this style" tile.
+    pub edited_style_tool: Option<Tool>,
 }
 
 impl Default for Editor {
@@ -154,6 +157,7 @@ impl Default for Editor {
             swatches: Default::default(),
             font_families: Vec::new(),
             ppp: 1.0,
+            edited_style_tool: None,
         }
     }
 }
@@ -383,6 +387,7 @@ impl Editor {
             if self.tool != t {
                 self.tool = t;
                 self.crop = None;
+                self.edited_style_tool = None;
             }
         }
     }

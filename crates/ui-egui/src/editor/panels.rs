@@ -91,7 +91,11 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     ui.add_space(8.0);
     props::header(ui, "Tool Properties", None);
     select_all_of_kind(ui, ed, tool);
+    let before_props = style.clone();
     tool_properties(ui, ed, tool, &mut style);
+    if style != before_props {
+        ed.edited_style_tool = Some(tool);
+    }
 
     if style != orig {
         settings.tool_styles.insert(tool, style.clone());
@@ -259,7 +263,7 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
     let mut all: Vec<Style> = builtin.iter().chain(custom.iter()).cloned().collect();
     // A style that is not in the list yet is shown as a faded, temporary
     // swatch; its small "+" adds it permanently.
-    let pending = !all.contains(style);
+    let pending = ed.edited_style_tool == Some(tool) && !all.contains(style);
     if pending {
         all.push(style.clone());
     }

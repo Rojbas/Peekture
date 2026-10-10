@@ -272,6 +272,9 @@ pub fn select_tool(ed: &mut Editor, t: Tool) {
         ed.clear_selection();
     }
     if ed.tool != t {
+        ed.edited_style_tool = None;
+    }
+    if ed.tool != t {
         ed.tool = t;
         if t != Tool::Crop {
             ed.crop = None;
