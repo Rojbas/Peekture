@@ -518,3 +518,50 @@ pub fn to_texture(ctx: &Context, name: &str, img: &image::RgbaImage, opts: Textu
     );
     ctx.load_texture(name, ci, opts)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snapcraft_render::{RenderCache, RenderOptions};
+
+    /// Simulates typing into a new callout: live text updates, auto-grow,
+    /// rendering with the edited text hidden, and committing.
+    #[test]
+    fn typing_into_callout() {
+        for tool in [Tool::Callout, Tool::Text] {
+            for style in tool.quick_styles().into_iter().chain([tool.default_style()]) {
+                let mut ed = Editor::default();
+                ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+                let kind = if tool == Tool::Callout {
+                    ObjectKind::Callout {
+                        rect: Rect::from_xywh(50.0, 50.0, 120.0, 56.0),
+                        tail: Pt::new(20.0, 200.0),
+                        text: String::new(),
+                        extra_tails: Vec::new(),
+                    }
+                } else {
+                    ObjectKind::Text { rect: Rect::from_xywh(50.0, 50.0, 120.0, 30.0), text: String::new() }
+                };
+                let before = ed.doc().unwrap().clone();
+                let id = ed.tab_mut().unwrap().doc.add(kind, style);
+                ed.commit("Add", before);
+                ed.begin_text_edit(id);
+                let mut cache = RenderCache::new();
+                for text in ["H", "Hello", "Hello world, this is a long line of text\nand a second line\n\n"] {
+                    ed.text_edit.as_mut().unwrap().buffer = text.into();
+                    let obj = ed.tab_mut().unwrap().doc.get_mut(id).unwrap();
+                    *obj.text_mut().unwrap() = text.into();
+                    grow_text_box(obj);
+                    ed.touch();
+                    let mut d = ed.doc().unwrap().clone();
+                    d.get_mut(id).unwrap().text_mut().unwrap().clear();
+                    cache.render_display(&d, &RenderOptions::default());
+                    cache.render_display(ed.doc().unwrap(), &RenderOptions::default());
+                }
+                ed.commit_text_edit();
+                ed.undo();
+                ed.redo();
+            }
+        }
+    }
+}

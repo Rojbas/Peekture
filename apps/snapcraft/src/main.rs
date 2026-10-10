@@ -23,6 +23,7 @@ fn wake() {
 
 fn main() -> eframe::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    install_crash_log();
     let open: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
 
     let (tx, rx) = channel::<AppEvent>();
@@ -83,6 +84,30 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(AppWithTray { app, _tray: tray, _hotkeys: hotkeys }))
         }),
     )
+}
+
+/// Write panics (message, location, backtrace) to `crash.log` in the data
+/// folder, so crashes can be diagnosed even without a console.
+fn install_crash_log() {
+    let path = snapcraft_ui::Paths::detect().root.join("crash.log");
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let bt = std::backtrace::Backtrace::force_capture();
+        let report = format!(
+            "SnapCraft {} crashed at {:?}\n{info}\n\n{bt}\n\n",
+            env!("CARGO_PKG_VERSION"),
+            std::time::SystemTime::now()
+        );
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, report.as_bytes()));
+        default(info);
+    }));
 }
 
 /// Prefer DX12 (then OpenGL) on Windows: some Intel Vulkan drivers crash

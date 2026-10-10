@@ -316,6 +316,9 @@ fn cancel_drag(ed: &mut Editor) {
 
 fn handle_pointer(ui: &Ui, resp: &egui::Response, ed: &mut Editor, settings: &mut Settings, xf: Xf) {
     let ctx = ui.ctx();
+    // Must be queried outside `ctx.input(..)`: calling back into the context
+    // while its input lock is held deadlocks (typing a space used to freeze).
+    let typing = ctx.egui_wants_keyboard_input() || ed.text_edit.is_some();
     let (pressed, down, released, pos, mods, double, middle_down, space) = ctx.input(|i| {
         (
             i.pointer.primary_pressed(),
@@ -325,7 +328,7 @@ fn handle_pointer(ui: &Ui, resp: &egui::Response, ed: &mut Editor, settings: &mu
             i.modifiers,
             i.pointer.button_double_clicked(egui::PointerButton::Primary),
             i.pointer.middle_down(),
-            i.key_down(Key::Space) && !ctx.egui_wants_keyboard_input(),
+            i.key_down(Key::Space) && !typing,
         )
     });
     let Some(pos) = pos else { return };
