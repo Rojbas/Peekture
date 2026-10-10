@@ -41,8 +41,13 @@ pub fn header(ui: &mut Ui, title: &str, help: Option<&str>) {
 
 /// A row of tiles, centered in the panel. The row width is measured in the
 /// previous frame (egui lays out in one pass).
+#[track_caller]
 pub fn tile_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    let id = ui.make_persistent_id(("tile-row", ui.cursor().min.y as i32));
+    // One remembered width per call site (not per screen position): rows of
+    // different tools at the same height used to share it, so switching tools
+    // padded a row too much and widened the panel.
+    let site = std::panic::Location::caller();
+    let id = ui.make_persistent_id(("tile-row", site.file(), site.line(), site.column()));
     let prev: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
     // Never wraps: the panel minimum width always fits a row, and wrapping
     // made the row flip between one and two lines while resizing.

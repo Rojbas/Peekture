@@ -1059,9 +1059,9 @@ impl eframe::App for SnapCraftApp {
                     });
                 egui::Panel::right("properties")
                     .frame(egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 4)))
-                    .default_size(panels::QUICK_STYLE_ROW_WIDTH + 22.0)
+                    .default_size(panels::PANEL_MIN_WIDTH)
                     // Exactly one row of Quick Styles plus the 10 px side margins.
-                    .min_size(panels::QUICK_STYLE_ROW_WIDTH + 22.0)
+                    .min_size(panels::PANEL_MIN_WIDTH)
                     .max_size(380.0)
                     .show(root, |ui| {
                         panels::show(ui, &mut self.editor, &mut self.settings, &mut self.right_tab);

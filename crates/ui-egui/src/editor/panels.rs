@@ -17,6 +17,9 @@ pub const QS_TILE: f32 = 56.0;
 pub const QS_GAP: f32 = 4.0;
 /// Width of one full row of Quick Styles (4 tiles) — the panel minimum.
 pub const QUICK_STYLE_ROW_WIDTH: f32 = 4.0 * QS_TILE + 3.0 * QS_GAP;
+/// Right panel default and minimum width: one row of 4 tiles plus half a
+/// tile of room on each side, plus the panel's own margins.
+pub const PANEL_MIN_WIDTH: f32 = QUICK_STYLE_ROW_WIDTH + QS_TILE + 22.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum RightTab {
@@ -331,7 +334,9 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
     }
     let mut action = None;
     // Three rows visible; more styles scroll inside this grid only.
-    let max_h = 3.0 * h + 2.0 * gap + 1.0;
+    // Show up to three rows; any further rows scroll.
+    let rows = all.len().div_ceil(4).clamp(1, 3) as f32;
+    let max_h = rows * h + (rows - 1.0) * gap + 1.0;
     // Centered when the panel is wider than one row.
     let grid_w = 4.0 * w + 3.0 * gap;
     let side = ((ui.available_width() - grid_w) / 2.0).max(0.0).floor();
@@ -339,7 +344,7 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
     ui.add_space(side);
     ui.vertical(|ui| {
     ui.set_width(grid_w + 1.0);
-    egui::ScrollArea::vertical().id_salt(("quick-styles", tool)).max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt(("quick-styles", tool)).min_scrolled_height(max_h).max_height(max_h).auto_shrink([false, false]).show(ui, |ui| {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(gap, gap);
         // Exactly four swatches per row.
@@ -354,7 +359,7 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
             } else if resp.hovered() {
                 pal.hover
             } else {
-                if ui.visuals().dark_mode { Color32::from_gray(58) } else { Color32::WHITE }
+                pal.panel // same color as the panel behind it
             };
             let p = ui.painter();
             p.rect_filled(rect, 4, if is_pending { bg.gamma_multiply(0.6) } else { bg });

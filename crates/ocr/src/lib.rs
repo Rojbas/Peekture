@@ -215,12 +215,34 @@ impl OcrEngine {
             .engine
             .recognize_text(&input, &line_rects)
             .map_err(|e| err(&e))?;
-        Ok(lines
-            .into_iter()
-            .flatten()
-            .filter_map(|l| convert_line(&l))
-            .collect())
+        let lines: Vec<TextLine> = lines.into_iter().flatten().filter_map(|l| convert_line(&l)).collect();
+        Ok(reading_order(lines))
     }
+}
+
+/// Sort lines top-to-bottom, and left-to-right within a visual row (lines
+/// whose vertical extents overlap by more than half belong to one row).
+pub fn reading_order(mut lines: Vec<TextLine>) -> Vec<TextLine> {
+    lines.sort_by(|a, b| a.rect.min.y.total_cmp(&b.rect.min.y));
+    let mut rows: Vec<Vec<TextLine>> = Vec::new();
+    for l in lines {
+        let same_row = rows.last().is_some_and(|row| {
+            let r = row[0].rect;
+            let overlap = r.max.y.min(l.rect.max.y) - r.min.y.max(l.rect.min.y);
+            overlap > 0.5 * r.height().min(l.rect.height())
+        });
+        if same_row {
+            rows.last_mut().expect("checked").push(l);
+        } else {
+            rows.push(vec![l]);
+        }
+    }
+    rows.into_iter()
+        .flat_map(|mut row| {
+            row.sort_by(|a, b| a.rect.min.x.total_cmp(&b.rect.min.x));
+            row
+        })
+        .collect()
 }
 
 fn detection_input_size(model: &Model) -> Option<(u32, u32)> {
