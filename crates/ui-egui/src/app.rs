@@ -102,6 +102,7 @@ impl SnapCraftApp {
             settings_checked: std::time::Instant::now(),
         };
         app.editor.tool = Tool::Arrow;
+        app.editor.ocr.models_dir = app.paths.root.join("models");
         // Fill the tray with the most recent captures.
         if let Some(lib) = &app.library {
             let recent: Vec<PathBuf> = lib.entries().iter().take(6).map(|e| lib.path_of(e)).collect();
@@ -951,6 +952,7 @@ impl SnapCraftApp {
                     ui.label(RichText::new(msg).color(pal.accent));
                 }
             }
+            crate::ocr_ui::status_ui(ui, &self.editor);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = if self.settings.show_tray { "Hide Recent" } else { "Show Recent" };
                 if ui.small_button(label).clicked() {
@@ -997,7 +999,7 @@ impl eframe::App for SnapCraftApp {
             return;
         }
         self.capture.capture_window(ctx, &mut self.settings);
-        if self.dialog.is_none() {
+        if self.dialog.is_none() && !self.editor.ocr.window_open() {
             self.shortcuts(ctx);
         }
 
@@ -1100,6 +1102,7 @@ impl eframe::App for SnapCraftApp {
         }
 
         self.dialogs(ctx);
+        crate::ocr_ui::show(ctx, &mut self.editor);
 
         let title = match self.editor.tab() {
             Some(t) => format!("{TITLE_PREFIX} Editor — {}{}", t.title(), if t.dirty { " •" } else { "" }),

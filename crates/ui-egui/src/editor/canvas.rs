@@ -429,7 +429,7 @@ fn hover_cursor(ed: &Editor, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
         }
         return CursorIcon::Crosshair;
     }
-    let grabs_objects = !matches!(ed.tool, Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight);
+    let grabs_objects = !matches!(ed.tool, Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight | Tool::GrabText);
     if grabs_objects && ed.doc().and_then(|d| d.hit_test(p, 4.0 / xf.scale)).is_some() {
         return CursorIcon::Move;
     }
@@ -487,7 +487,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
     }
 
     let hit = before.hit_test(p, tol);
-    let grabs_objects = !matches!(ed.tool, Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight);
+    let grabs_objects = !matches!(ed.tool, Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight | Tool::GrabText);
     if let (true, Some(id)) = (grabs_objects, hit) {
         if mods.shift || mods.command {
             ed.toggle_select(id);
@@ -577,7 +577,11 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             let s = clamp_to(p, &before);
             ed.drag = Drag::CutOut { start: s, cur: s };
         }
-        Tool::Crop | Tool::MagicWand | Tool::GrabText | Tool::Simplify | Tool::SmartMove => {}
+        Tool::GrabText => {
+            let s = clamp_to(p, &before);
+            ed.drag = Drag::Marquee { start: s, cur: s };
+        }
+        Tool::Crop | Tool::MagicWand | Tool::Simplify | Tool::SmartMove => {}
     }
 }
 
@@ -827,6 +831,12 @@ fn on_release(ed: &mut Editor) {
             ed.edit("Cut Out", |d| {
                 ops::cut_out(d, vertical, a, b);
             });
+        }
+        Drag::Marquee { start, cur } if ed.tool == Tool::GrabText => {
+            // Click = whole image, drag = that area.
+            let r = Rect::from_points(start, cur);
+            let area = (r.width() >= 4.0 && r.height() >= 4.0).then_some(r);
+            crate::ocr_ui::grab_text(ed, area);
         }
         Drag::Marquee { start, cur } => {
             let r = Rect::from_points(start, cur);

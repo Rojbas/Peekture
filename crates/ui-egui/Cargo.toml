@@ -13,6 +13,7 @@ snapcraft-render.workspace = true
 snapcraft-io.workspace = true
 snapcraft-capture.workspace = true
 snapcraft-library.workspace = true
+snapcraft-ocr.workspace = true
 egui.workspace = true
 eframe.workspace = true
 image.workspace = true

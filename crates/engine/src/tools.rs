@@ -164,7 +164,7 @@ impl Tool {
 
     /// Tools that exist in the UI but are scheduled for a later milestone.
     pub fn implemented(&self) -> bool {
-        !matches!(self, Tool::MagicWand | Tool::GrabText | Tool::Simplify | Tool::SmartMove)
+        !matches!(self, Tool::MagicWand | Tool::Simplify | Tool::SmartMove)
     }
 
     /// Tools whose style is meaningful (shows Quick Styles / properties).

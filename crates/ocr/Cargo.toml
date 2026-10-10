@@ -1,0 +1,24 @@
+[package]
+name = "snapcraft-ocr"
+description = "Text recognition (OCR) and sensitive-text matching for SnapCraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+snapcraft-geom.workspace = true
+image.workspace = true
+ocrs.workspace = true
+rten.workspace = true
+rten-imageproc.workspace = true
+ureq.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+snapcraft-doc.workspace = true
+snapcraft-render.workspace = true
+
+[lints]
+workspace = true

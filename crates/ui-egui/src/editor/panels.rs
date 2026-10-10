@@ -76,6 +76,10 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             });
             return;
         }
+        Tool::GrabText => {
+            crate::ocr_ui::grab_text_panel(ui, ed);
+            return;
+        }
         Tool::Selection | Tool::Move if ed.selected.is_none() => {
             ui.label(if tool == Tool::Selection {
                 "Drag to select part of the image. The selection becomes a movable layer; press Delete to remove it, Ctrl+C to copy."
@@ -106,6 +110,9 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     tool_properties(ui, ed, tool, &mut style);
     if style != before_props {
         ed.edited_style_tool = Some(tool);
+    }
+    if tool == Tool::Blur && ed.selected.is_none() {
+        crate::ocr_ui::smart_redact_panel(ui, ed, &style);
     }
 
     if style != orig {
