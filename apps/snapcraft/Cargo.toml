@@ -19,5 +19,12 @@ tray-icon.workspace = true
 log.workspace = true
 env_logger.workspace = true
 
+
+
+
+[target.'cfg(windows)'.dependencies]
+winit = { version = "0.30", default-features = false }
+snapcraft-capture.workspace = true
+
 [lints]
 workspace = true

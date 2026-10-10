@@ -58,6 +58,8 @@ pub struct SnapCraftApp {
     quitting: bool,
     /// Ctrl+V state last frame (image-only pastes never reach egui as events).
     paste_chord_down: bool,
+    /// Keyboard focus has been requested once at startup.
+    focus_requested: bool,
     /// Last settings written to disk (JSON) and when we last checked.
     saved_settings: String,
     settings_checked: std::time::Instant,
@@ -93,6 +95,7 @@ impl SnapCraftApp {
             applied_theme: None,
             quitting: false,
             paste_chord_down: false,
+            focus_requested: false,
             saved_settings: String::new(),
             settings_checked: std::time::Instant::now(),
         };
@@ -974,6 +977,16 @@ impl eframe::App for SnapCraftApp {
             theme::apply(ctx, self.settings.theme);
             self.applied_theme = Some(self.settings.theme);
         }
+        // Windows can activate our window without giving it keyboard focus
+        // (e.g. when launched from a background process); keys then arrive as
+        // "system" keys and Windows plays its error ding for each one. Ask for
+        // focus at startup and whenever the user clicks into an unfocused window.
+        let (pressed, focused) = ctx.input(|i| (i.pointer.any_pressed(), i.focused));
+        if !self.focus_requested || (pressed && !focused) {
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            self.focus_requested = true;
+        }
+
         // During a capture the root window is the selection overlay.
         if self.capture.overlay_active() {
             if let Some(c) = self.capture.overlay_ui(root) {

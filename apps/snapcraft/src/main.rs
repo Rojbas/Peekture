@@ -70,6 +70,7 @@ fn main() -> eframe::Result<()> {
             .with_icon(Arc::new(window_icon))
             .with_drag_and_drop(true),
         wgpu_options: wgpu_config(),
+        event_loop_builder: key_trace_hook(),
         ..Default::default()
     };
 
@@ -84,6 +85,48 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(AppWithTray { app, _tray: tray, _hotkeys: hotkeys }))
         }),
     )
+}
+
+/// Diagnostics (`SNAPCRAFT_TRACE_KEYS=1`): log every keyboard-related Windows
+/// message to `keytrace.log` in the data folder.
+fn key_trace_hook() -> Option<eframe::EventLoopBuilderHook> {
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        std::env::var_os("SNAPCRAFT_TRACE_KEYS")?;
+        let path = snapcraft_ui::Paths::detect().root.join("keytrace.log");
+        let _ = std::fs::write(&path, "");
+        Some(Box::new(move |builder| {
+            builder.with_msg_hook(move |msg| {
+                if let Some((hwnd, m, wp, lp)) = snapcraft_capture::describe_raw_msg(msg) {
+                    let name = match m {
+                        0x0100 => "WM_KEYDOWN",
+                        0x0101 => "WM_KEYUP",
+                        0x0102 => "WM_CHAR",
+                        0x0103 => "WM_DEADCHAR",
+                        0x0104 => "WM_SYSKEYDOWN",
+                        0x0105 => "WM_SYSKEYUP",
+                        0x0106 => "WM_SYSCHAR",
+                        0x0107 => "WM_SYSDEADCHAR",
+                        0x010D..=0x010F | 0x0281..=0x0291 => "WM_IME_*",
+                        0x0112 => "WM_SYSCOMMAND",
+                        0x0120 => "WM_MENUCHAR",
+                        _ => return false,
+                    };
+                    let line = format!("{name:<14} hwnd={hwnd:#x} wParam={wp:#06x} lParam={lp:#010x}\n");
+                    let _ = std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&path)
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+                }
+                false
+            });
+        }))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 /// Write panics (message, location, backtrace) to `crash.log` in the data

@@ -127,6 +127,26 @@ pub fn cursor_position() -> Option<(i32, i32)> {
     }
 }
 
+/// Diagnostics: decode a raw Windows `MSG` pointer (as handed to winit's
+/// message hook) into (hwnd, message, wParam, lParam).
+pub fn describe_raw_msg(msg: *const std::ffi::c_void) -> Option<(isize, u32, usize, isize)> {
+    #[cfg(windows)]
+    {
+        if msg.is_null() {
+            return None;
+        }
+        // SAFETY: winit passes a pointer to a valid, initialized MSG for the
+        // duration of the hook call; we only read plain fields from it.
+        let m = unsafe { &*(msg as *const windows::Win32::UI::WindowsAndMessaging::MSG) };
+        Some((m.hwnd.0 as isize, m.message, m.wParam.0, m.lParam.0))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = msg;
+        None
+    }
+}
+
 /// True while Ctrl+V (without Shift) is physically held down.
 pub fn paste_chord_down() -> bool {
     #[cfg(windows)]
