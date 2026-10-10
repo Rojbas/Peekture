@@ -12,6 +12,12 @@ use snapcraft_doc::{
 use snapcraft_engine::Tool;
 use std::hash::{Hash, Hasher};
 
+/// Quick Style tile side and gap.
+pub const QS_TILE: f32 = 56.0;
+pub const QS_GAP: f32 = 5.0;
+/// Width of one full row of Quick Styles (4 tiles) — the panel minimum.
+pub const QUICK_STYLE_ROW_WIDTH: f32 = 4.0 * QS_TILE + 3.0 * QS_GAP;
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum RightTab {
     #[default]
@@ -280,8 +286,10 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
         all.push(style.clone());
     }
     // Four swatches per row, sized to the panel (quantized so textures are reused).
-    let gap = 5.0;
-    let w = (((ui.available_width() - 3.0 * gap - 2.0) / 4.0).floor()).clamp(43.0, 68.0);
+    // Fixed tile size: the panel cannot get narrower than four of these
+    // (see QUICK_STYLE_ROW_WIDTH), so tiles never shrink.
+    let gap = QS_GAP;
+    let w = QS_TILE;
     let h = w; // square tiles
     let key = hash_styles(&all) ^ (w as u64).rotate_left(32);
     let ctx = ui.ctx().clone();

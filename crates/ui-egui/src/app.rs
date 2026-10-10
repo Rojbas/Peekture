@@ -60,6 +60,7 @@ pub struct SnapCraftApp {
     paste_chord_down: bool,
     /// Keyboard focus has been requested once at startup.
     focus_requested: bool,
+    last_title: String,
     /// Last settings written to disk (JSON) and when we last checked.
     saved_settings: String,
     settings_checked: std::time::Instant,
@@ -96,6 +97,7 @@ impl SnapCraftApp {
             quitting: false,
             paste_chord_down: false,
             focus_requested: false,
+            last_title: String::new(),
             saved_settings: String::new(),
             settings_checked: std::time::Instant::now(),
         };
@@ -1056,7 +1058,8 @@ impl eframe::App for SnapCraftApp {
                 egui::Panel::right("properties")
                     .frame(egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 4)))
                     .default_size(264.0)
-                    .min_size(240.0)
+                    // Exactly one row of Quick Styles plus the 10 px side margins.
+                    .min_size(panels::QUICK_STYLE_ROW_WIDTH + 22.0)
                     .max_size(380.0)
                     .show(root, |ui| {
                         panels::show(ui, &mut self.editor, &mut self.settings, &mut self.right_tab);
@@ -1102,7 +1105,12 @@ impl eframe::App for SnapCraftApp {
             Some(t) => format!("{TITLE_PREFIX} Editor — {}{}", t.title(), if t.dirty { " •" } else { "" }),
             None => format!("{TITLE_PREFIX} Editor"),
         };
-        ctx.send_viewport_cmd(ViewportCommand::Title(title));
+        // Only on change: setting the title makes Windows request another frame,
+        // so doing it every frame kept the app repainting while idle.
+        if title != self.last_title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
 
         // Persist settings shortly after any change (Quick Styles, presets, toolbar...).
         if self.settings_checked.elapsed().as_secs_f32() > 1.0 {
