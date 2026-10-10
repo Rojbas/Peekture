@@ -112,6 +112,14 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, view: &mut Ma
         ui.add_space(4.0);
 
         let editing = *view == MainView::Editor && ed.active.is_some();
+        // Center the tool strip (tools + More) in the toolbar.
+        let button_w = if labels { 56.0 } else { 40.0 };
+        let strip_w = (settings.toolbar.len() + 1) as f32 * (button_w + ui.spacing().item_spacing.x);
+        let start = ui.max_rect().center().x - strip_w / 2.0;
+        let cur = ui.cursor().min.x;
+        if start > cur {
+            ui.add_space(start - cur);
+        }
         for t in settings.toolbar.clone() {
             let tip = match t.shortcut() {
                 Some(c) => format!("{} ({c}) — {}", t.name(), t.description()),

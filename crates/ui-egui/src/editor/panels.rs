@@ -86,10 +86,10 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     };
     let orig = style.clone();
 
-    props::header(ui, "Quick Styles", Some("Click a style to apply it.\nYour own styles: right-click for options.\nA faded style is unsaved — click its + to keep it."));
+    props::header(ui, "Quick Styles", None);
     quick_styles(ui, ed, settings, tool, &mut style);
     ui.add_space(8.0);
-    props::header(ui, "Tool Properties", Some("Changes apply to the selected objects and become the tool's default."));
+    props::header(ui, "Tool Properties", None);
     select_all_of_kind(ui, ed, tool);
     tool_properties(ui, ed, tool, &mut style);
 
@@ -254,8 +254,11 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
     if pending {
         all.push(style.clone());
     }
-    let (w, h) = (52.0_f32, 40.0_f32);
-    let key = hash_styles(&all);
+    // Four swatches per row, sized to the panel (quantized so textures are reused).
+    let gap = 6.0;
+    let w = (((ui.available_width() - 3.0 * gap - 2.0) / 4.0).floor()).clamp(40.0, 90.0);
+    let h = (w * 0.72).round();
+    let key = hash_styles(&all) ^ (w as u64).rotate_left(32);
     let ctx = ui.ctx().clone();
     let needs = ed.swatches.get(&tool).is_none_or(|(k, _)| *k != key);
     if needs {
@@ -283,7 +286,7 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
     }
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        ui.spacing_mut().item_spacing = vec2(gap, gap);
         for (i, s) in all.iter().enumerate() {
             let is_pending = pending && i == all.len() - 1;
             let is_custom = !is_pending && i >= builtin.len();
@@ -294,7 +297,7 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
             } else if resp.hovered() {
                 pal.hover
             } else {
-                Color32::WHITE
+                if ui.visuals().dark_mode { Color32::from_gray(58) } else { Color32::WHITE }
             };
             let p = ui.painter();
             p.rect_filled(rect, 4, if is_pending { bg.gamma_multiply(0.6) } else { bg });

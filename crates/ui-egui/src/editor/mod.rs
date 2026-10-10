@@ -357,6 +357,7 @@ impl Editor {
     pub fn select_only(&mut self, id: u64) {
         self.selected = Some(id);
         self.extra.clear();
+        self.sync_tool_to_selection();
     }
 
     /// Shift/Ctrl+click: add or remove an object from the selection.
@@ -368,6 +369,18 @@ impl Editor {
         } else {
             if let Some(old) = self.selected.replace(id) {
                 self.extra.push(old);
+            }
+        }
+        self.sync_tool_to_selection();
+    }
+
+    /// Clicking an object activates the tool that made it (Image layers: Move).
+    fn sync_tool_to_selection(&mut self) {
+        let kind_tool = self.selected_object().map(|o| tool_for_kind(&o.kind).unwrap_or(Tool::Move));
+        if let Some(t) = kind_tool {
+            if self.tool != t {
+                self.tool = t;
+                self.crop = None;
             }
         }
     }

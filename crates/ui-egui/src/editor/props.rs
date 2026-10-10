@@ -7,6 +7,8 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, 
 use snapcraft_doc::{ArrowCap, CalloutShape, Color, ShapeKind};
 
 pub const TILE: egui::Vec2 = egui::Vec2::new(58.0, 46.0);
+/// Side of the square option cells in dropdowns.
+const OPT: f32 = 40.0;
 const LABEL_W: f32 = 74.0;
 
 fn to32(c: Color) -> Color32 {
@@ -132,18 +134,24 @@ fn color_popup(ui: &mut Ui, c: &mut Color, allow_none: bool) -> bool {
         *c = c.with_alpha(0);
         changed = true;
     }
-    ui.horizontal(|ui| {
-        ui.label("Custom");
+    // The picker is embedded (not a nested popup): a nested popup counts as a
+    // click outside this dropdown and would close it, losing the change.
+    egui::CollapsingHeader::new("Custom color").id_salt(ui.id().with("custom")).show(ui, |ui| {
         let mut c32 = to32(*c);
-        if egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::OnlyBlend).changed() {
+        if egui::color_picker::color_picker_color32(ui, &mut c32, egui::color_picker::Alpha::OnlyBlend) {
             *c = from32(c32);
             changed = true;
         }
-        let mut alpha = c.a as f32 / 255.0 * 100.0;
-        if ui.add(egui::DragValue::new(&mut alpha).range(0.0..=100.0).suffix("%")).on_hover_text("Transparency").changed() {
-            c.a = (alpha / 100.0 * 255.0).round() as u8;
-            changed = true;
-        }
+        let mut hex = c.to_hex();
+        ui.horizontal(|ui| {
+            ui.label("Hex");
+            if ui.add(egui::TextEdit::singleline(&mut hex).desired_width(90.0)).changed() {
+                if let Some(h) = Color::from_hex(&hex) {
+                    *c = h;
+                    changed = true;
+                }
+            }
+        });
     });
     changed
 }
@@ -210,9 +218,9 @@ pub fn shape_tile(ui: &mut Ui, caption: &str, kind: &mut ShapeKind, options: &[S
     egui::Popup::menu(&resp).show(|ui| {
         ui.horizontal(|ui| {
             for k in options {
-                let (rr, re) = ui.allocate_exact_size(vec2(40.0, 32.0), Sense::click());
+                let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
                 let sel = *k == *kind;
-                ui.painter().rect_filled(rr, 4, if sel { Color32::from_rgb(222, 236, 252) } else if re.hovered() { Color32::from_gray(150) } else { tile_bg(ui) });
+                ui.painter().rect_filled(rr, 4, if sel { Palette::get(ui.ctx()).accent_soft } else if re.hovered() { Color32::from_gray(150) } else { tile_bg(ui) });
                 paint_shape(ui.painter(), rr.shrink(7.0), *k, Stroke::new(1.5, ui.visuals().text_color()));
                 if re.on_hover_text(format!("{k:?}")).clicked() {
                     *kind = *k;
@@ -247,8 +255,8 @@ pub fn callout_tile(ui: &mut Ui, kind: &mut CalloutShape) {
     egui::Popup::menu(&resp).show(|ui| {
         ui.horizontal(|ui| {
             for k in [CalloutShape::Rounded, CalloutShape::Rectangle, CalloutShape::Oval] {
-                let (rr, re) = ui.allocate_exact_size(vec2(44.0, 36.0), Sense::click());
-                ui.painter().rect_filled(rr, 4, if k == *kind { Color32::from_rgb(222, 236, 252) } else if re.hovered() { Color32::from_gray(150) } else { tile_bg(ui) });
+                let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
+                ui.painter().rect_filled(rr, 4, if k == *kind { Palette::get(ui.ctx()).accent_soft } else if re.hovered() { Color32::from_gray(150) } else { tile_bg(ui) });
                 paint(ui.painter(), rr.shrink(7.0), k);
                 if re.on_hover_text(format!("{k:?}")).clicked() {
                     *kind = k;
@@ -364,18 +372,19 @@ pub fn line_style_picker(ui: &mut Ui, dashed: &mut bool, dotted: &mut bool, widt
     let c = r.right_center() - vec2(10.0, 0.0);
     ui.painter().add(Shape::convex_polygon(vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 2.5)], pal.text, Stroke::NONE));
     egui::Popup::menu(&resp).show(|ui| {
-        for s in [LineStyle::Solid, LineStyle::Dashed, LineStyle::Dotted] {
-            let (rr, re) = ui.allocate_exact_size(vec2(width.max(120.0), 22.0), Sense::click());
-            if s == cur || re.hovered() {
-                ui.painter().rect_filled(rr, 3, if s == cur { pal.accent_soft } else { pal.hover });
+        ui.horizontal(|ui| {
+            for s in [LineStyle::Solid, LineStyle::Dashed, LineStyle::Dotted] {
+                let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
+                ui.painter().rect_filled(rr, 4, if s == cur { pal.accent_soft } else if re.hovered() { pal.hover } else { tile_bg(ui) });
+                paint_line(ui.painter(), rr.left_center() + vec2(6.0, 0.0), rr.right_center() - vec2(6.0, 0.0), s, pal.text);
+                let name = match s { LineStyle::Solid => "Solid", LineStyle::Dashed => "Dashed", LineStyle::Dotted => "Dotted" };
+                if re.on_hover_text(name).clicked() {
+                    *dashed = s == LineStyle::Dashed;
+                    *dotted = s == LineStyle::Dotted;
+                    ui.close();
+                }
             }
-            paint_line(ui.painter(), rr.left_center() + vec2(8.0, 0.0), rr.right_center() - vec2(8.0, 0.0), s, pal.text);
-            if re.clicked() {
-                *dashed = s == LineStyle::Dashed;
-                *dotted = s == LineStyle::Dotted;
-                ui.close();
-            }
-        }
+        });
     });
 }
 
@@ -411,17 +420,17 @@ pub fn cap_picker(ui: &mut Ui, cap: &mut ArrowCap, at_end: bool, id: &str) {
     paint_cap(ui.painter(), r.shrink2(vec2(2.0, 0.0)), *cap, at_end, pal.text);
     let resp = resp.on_hover_text(if at_end { "End" } else { "Start" });
     egui::Popup::menu(&resp).id(egui::Id::new(("cap-picker", id))).show(|ui| {
-        for c in [ArrowCap::None, ArrowCap::Arrow, ArrowCap::Circle, ArrowCap::Square] {
-            let (rr, re) = ui.allocate_exact_size(vec2(70.0, 22.0), Sense::click());
-            if c == *cap || re.hovered() {
-                ui.painter().rect_filled(rr, 3, if c == *cap { pal.accent_soft } else { pal.hover });
+        ui.horizontal(|ui| {
+            for c in [ArrowCap::None, ArrowCap::Arrow, ArrowCap::Circle, ArrowCap::Square] {
+                let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
+                ui.painter().rect_filled(rr, 4, if c == *cap { pal.accent_soft } else if re.hovered() { pal.hover } else { tile_bg(ui) });
+                paint_cap(ui.painter(), rr.shrink2(vec2(5.0, 0.0)), c, at_end, pal.text);
+                if re.on_hover_text(format!("{c:?}")).clicked() {
+                    *cap = c;
+                    ui.close();
+                }
             }
-            paint_cap(ui.painter(), rr.shrink2(vec2(6.0, 0.0)), c, at_end, pal.text);
-            if re.on_hover_text(format!("{c:?}")).clicked() {
-                *cap = c;
-                ui.close();
-            }
-        }
+        });
     });
 }
 
