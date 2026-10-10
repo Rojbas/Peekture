@@ -26,10 +26,15 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tab: &mut Rig
         ui.selectable_value(tab, RightTab::Effects, "Effects");
     });
     ui.separator();
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match tab {
+    match tab {
+        // No outer scroll for Properties: a scrollbar that comes and goes
+        // changes the width every frame and makes the centered rows jitter.
+        // Only the Quick Styles grid scrolls.
         RightTab::Properties => properties(ui, ed, settings),
-        RightTab::Effects => effects(ui, ed),
-    });
+        RightTab::Effects => {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| effects(ui, ed));
+        }
+    }
     // Close a coalesced style edit once the mouse is released.
     if ed.style_edit_before.is_some() && !ui.input(|i| i.pointer.any_down()) {
         if let Some(before) = ed.style_edit_before.take() {
@@ -275,8 +280,8 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
         all.push(style.clone());
     }
     // Four swatches per row, sized to the panel (quantized so textures are reused).
-    let gap = 6.0;
-    let w = (((ui.available_width() - 3.0 * gap - 2.0) / 4.0).floor()).clamp(48.0, 84.0);
+    let gap = 5.0;
+    let w = (((ui.available_width() - 3.0 * gap - 2.0) / 4.0).floor()).clamp(43.0, 68.0);
     let h = w; // square tiles
     let key = hash_styles(&all) ^ (w as u64).rotate_left(32);
     let ctx = ui.ctx().clone();
@@ -310,6 +315,9 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
         Keep,
     }
     let mut action = None;
+    // Three rows visible; more styles scroll inside this grid only.
+    let max_h = 3.0 * h + 2.0 * gap + 1.0;
+    egui::ScrollArea::vertical().id_salt(("quick-styles", tool)).max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(gap, gap);
         // Exactly four swatches per row.
@@ -379,6 +387,7 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
                 }
             });
         }
+    });
     });
     let list = settings.custom_quick_styles.entry(tool).or_default();
     match action {

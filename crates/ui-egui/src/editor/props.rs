@@ -6,7 +6,7 @@ use crate::theme::Palette;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use snapcraft_doc::{ArrowCap, CalloutShape, Color, ShapeKind};
 
-pub const TILE: egui::Vec2 = egui::Vec2::new(52.0, 52.0);
+pub const TILE: egui::Vec2 = egui::Vec2::new(47.0, 47.0);
 /// Side of the square option cells in dropdowns.
 const OPT: f32 = 40.0;
 const LABEL_W: f32 = 74.0;
@@ -45,7 +45,7 @@ pub fn tile_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let id = ui.make_persistent_id(("tile-row", ui.cursor().min.y as i32));
     let prev: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
         // Centered when the row fits; wraps (left-aligned) when the panel is narrow.
         let pad = ((ui.available_width() - prev) / 2.0).max(0.0);
         ui.add_space(pad);
@@ -56,7 +56,7 @@ pub fn tile_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
             ui.ctx().request_repaint();
         }
     });
-    ui.add_space(8.0);
+    ui.add_space(5.0);
 }
 
 /// Caption above a framed tile with a ▾ below; returns the tile response
@@ -64,7 +64,7 @@ pub fn tile_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 fn tile_frame(ui: &mut Ui, caption: &str, id: &str) -> (Response, Rect) {
     let pal = Palette::get(ui.ctx());
     let tile_bg = tile_bg(ui);
-    let total = vec2(TILE.x, TILE.y + 30.0);
+    let total = vec2(TILE.x, TILE.y + 18.0);
     let (rect, _) = ui.allocate_exact_size(total, Sense::hover());
     let cap_rect = Rect::from_min_size(rect.min, vec2(TILE.x, 14.0));
     ui.painter().text(cap_rect.center(), Align2::CENTER_CENTER, caption, FontId::proportional(11.5), pal.text_dim);
@@ -292,7 +292,7 @@ pub fn callout_tile(ui: &mut Ui, kind: &mut CalloutShape) {
 /// caption ("Shadow ▾") opens a menu with on/off.
 pub fn shadow_tile(ui: &mut Ui, on: &mut bool, dir: &mut [i8; 2]) {
     let pal = Palette::get(ui.ctx());
-    let total = vec2(TILE.x, TILE.y + 30.0);
+    let total = vec2(TILE.x, TILE.y + 18.0);
     let (rect, _) = ui.allocate_exact_size(total, Sense::hover());
     let cap_rect = Rect::from_min_size(rect.min, vec2(TILE.x, 14.0));
     let cap = ui.interact(cap_rect, ui.id().with("shadow-cap"), Sense::click());
