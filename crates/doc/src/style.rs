@@ -81,6 +81,15 @@ pub enum ShapeKind {
     Triangle,
 }
 
+/// How a callout pointer is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PointerStyle {
+    /// Classic speech-bubble wedge.
+    Wedge,
+    /// A line with an arrowhead.
+    Arrow,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CalloutShape {
     Rounded,
@@ -167,8 +176,9 @@ pub struct Style {
 
     pub shape: ShapeKind,
     pub callout: CalloutShape,
-    /// Number of callout pointers (1 or 2).
+    /// Number of pointers a new callout starts with (1 or 2).
     pub callout_tails: u8,
+    pub pointer: PointerStyle,
     pub blur: BlurMode,
     /// Blur radius / pixel block size.
     pub intensity: f32,
@@ -202,6 +212,7 @@ impl Default for Style {
             shape: ShapeKind::Rectangle,
             callout: CalloutShape::Rounded,
             callout_tails: 1,
+            pointer: PointerStyle::Wedge,
             blur: BlurMode::Gaussian,
             intensity: 12.0,
             dim: 0.6,

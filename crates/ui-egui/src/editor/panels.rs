@@ -200,13 +200,13 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
             rect: Rect::from_xywh(w * 0.1, h * 0.22, w * 0.55, h * 0.56),
             tail: Pt::new(w, h * 0.5),
             text: "A".into(),
-            tail2: None,
+            extra_tails: Vec::new(),
         },
         Tool::Callout => ObjectKind::Callout {
             rect: Rect::from_xywh(w * 0.1, h * 0.08, w * 0.8, h * 0.55),
             tail: Pt::new(w * 0.22, h * 0.94),
             text: "Aa".into(),
-            tail2: None,
+            extra_tails: Vec::new(),
         },
         Tool::Step => {
             s.font_size = 13.0;
@@ -276,8 +276,8 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
     }
     // Four swatches per row, sized to the panel (quantized so textures are reused).
     let gap = 6.0;
-    let w = (((ui.available_width() - 3.0 * gap - 2.0) / 4.0).floor()).clamp(40.0, 64.0);
-    let h = (w * 0.72).round();
+    let w = (((ui.available_width() - 3.0 * gap - 2.0) / 4.0).floor()).clamp(48.0, 84.0);
+    let h = w; // square tiles
     let key = hash_styles(&all) ^ (w as u64).rotate_left(32);
     let ctx = ui.ctx().clone();
     let needs = ed.swatches.get(&tool).is_none_or(|(k, _)| *k != key);
@@ -455,7 +455,7 @@ fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
         ed.font_families = eng.families();
     }
     props::row(ui, "Font", |ui| {
-        ComboBox::from_id_salt("font-family").width(190.0).selected_text(&s.font_family).show_ui(ui, |ui| {
+        ComboBox::from_id_salt("font-family").width((ui.available_width() - 8.0).clamp(80.0, 220.0)).selected_text(&s.font_family).show_ui(ui, |ui| {
             for f in &ed.font_families {
                 ui.selectable_value(&mut s.font_family, f.clone(), f);
             }
@@ -487,7 +487,8 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             props::slider_row(ui, "Width", &mut s.width, 1.0..=40.0, " pt", true);
             props::row(ui, "Style", |ui| {
                 props::cap_picker(ui, &mut s.start_cap, false, "start");
-                let w = 110.0;
+                let gap = ui.spacing().item_spacing.x;
+                let w = (ui.available_width() - 2.0 * 52.0 - 2.0 * gap - 2.0).clamp(40.0, 200.0);
                 props::line_style_picker(ui, &mut s.dashed, &mut s.dotted, w);
                 props::cap_picker(ui, &mut s.end_cap, true, "end");
             });
@@ -504,7 +505,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             props::slider_row(ui, "Thickness", &mut s.width, 0.0..=40.0, "", true);
             opacity_row(ui, s);
             props::row(ui, "Line Style", |ui| {
-                let w = 196.0;
+                let w = (ui.available_width() - 2.0).clamp(60.0, 220.0);
                 props::line_style_picker(ui, &mut s.dashed, &mut s.dotted, w);
             });
         }
@@ -529,12 +530,9 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             props::tile_row(ui, |ui| {
                 props::color_tile(ui, "Text", &mut s.text_color, Solid, false);
             });
-            props::row(ui, "Pointers", |ui| {
-                ui.add_enabled_ui(s.callout != CalloutShape::Arrow, |ui| {
-                    ui.selectable_value(&mut s.callout_tails, 1, " 1 ").on_hover_text("One pointer");
-                    ui.selectable_value(&mut s.callout_tails, 2, " 2 ").on_hover_text("Two pointers");
-                });
-            });
+            if s.callout != CalloutShape::Arrow {
+                props::row(ui, "Pointer", |ui| props::pointer_picker(ui, &mut s.pointer));
+            }
             font_controls(ui, ed, s);
             props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);
             opacity_row(ui, s);

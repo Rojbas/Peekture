@@ -155,13 +155,13 @@ fn main() -> Result<()> {
                             rect: Rect::from_xywh(x + 12.0, y + 20.0, cw * 0.55, ch * 0.5),
                             tail: Pt::new(x + cw - 5.0, y + ch * 0.5),
                             text: "A".into(),
-                            tail2: None,
+                            extra_tails: Vec::new(),
                         },
                         T::Callout => K::Callout {
                             rect: Rect::from_xywh(x + 20.0, y + 6.0, cw - 40.0, ch * 0.5),
                             tail: Pt::new(x + 28.0, y + ch - 6.0),
                             text: "A".into(),
-                            tail2: None,
+                            extra_tails: Vec::new(),
                         },
                         T::Step => K::Step { center: Pt::new(x + cw / 2.0, y + ch / 2.0), number: i as u32 + 1 },
                         _ => K::Text { rect: r, text: "Text".into() },
@@ -182,7 +182,7 @@ fn main() -> Result<()> {
             for i in 0..30 {
                 let (x, y) = (40.0 + (i % 6) as f32 * 300.0, 40.0 + (i / 6) as f32 * 200.0);
                 doc.add(
-                    K::Callout { rect: Rect::from_xywh(x, y, 180.0, 70.0), tail: Pt::new(x + 20.0, y + 140.0), text: format!("Callout {i}"), tail2: None },
+                    K::Callout { rect: Rect::from_xywh(x, y, 180.0, 70.0), tail: Pt::new(x + 20.0, y + 140.0), text: format!("Callout {i}"), extra_tails: Vec::new() },
                     T::Callout.default_style(),
                 );
                 doc.add(K::Arrow { a: Pt::new(x, y + 180.0), b: Pt::new(x + 200.0, y + 100.0) }, T::Arrow.default_style());
@@ -263,8 +263,8 @@ fn demo_document() -> Document {
         tool(&T::Text),
     );
     d.add(
-        K::Callout { rect: Rect::from_xywh(330.0, 200.0, 220.0, 90.0), tail: Pt::new(300.0, 340.0), text: "Click here".into(), tail2: None },
-        tool(&T::Callout),
+        K::Callout { rect: Rect::from_xywh(330.0, 200.0, 220.0, 90.0), tail: Pt::new(300.0, 340.0), text: "Click here".into(), extra_tails: vec![Pt::new(470.0, 360.0), Pt::new(590.0, 300.0)] },
+        Style { pointer: snapcraft_doc::PointerStyle::Arrow, ..tool(&T::Callout) },
     );
     for (i, x) in [600.0, 660.0, 720.0].iter().enumerate() {
         d.add(K::Step { center: Pt::new(*x, 230.0), number: i as u32 + 1 }, tool(&T::Step));

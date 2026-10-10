@@ -100,6 +100,8 @@ pub fn flatten(doc: &mut Document) {
     let img = snapcraft_render::flatten(doc);
     doc.base = Arc::new(img);
     doc.objects.clear();
+    // Everything flattened is now image: the whole canvas becomes original.
+    doc.original = None;
 }
 
 /// Flatten only the objects in `ids` into the pixels (keeping their stacking
@@ -115,6 +117,7 @@ pub fn flatten_objects(doc: &mut Document, ids: &[u64]) {
     }
     doc.base = Arc::new(snapcraft_render::flatten(&only));
     doc.objects.retain(|o| !ids.contains(&o.id));
+    doc.original = None;
 }
 
 /// Ids of objects whose bounds overlap `r`.
@@ -416,6 +419,45 @@ mod tests {
         fit_canvas_to_objects(&mut d);
         assert_eq!((d.width(), d.height()), (100, 100));
         assert_eq!(d.base.get_pixel(0, 0).0, [1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn flatten_keeps_extended_area() {
+        // 1×1 canvas, a pasted 50×40 image extends it; flattening must keep it.
+        let mut d = doc(1, 1);
+        paste_image(&mut d, RgbaImage::from_pixel(50, 40, Rgba([9, 9, 9, 255])), Some(Pt::new(0.0, 0.0)));
+        fit_canvas_to_objects(&mut d);
+        assert!(d.width() >= 50 && d.height() >= 40);
+        let size = (d.width(), d.height());
+        flatten(&mut d);
+        assert_eq!(fit_canvas_to_objects(&mut d), None);
+        assert_eq!((d.width(), d.height()), size);
+    }
+
+    #[test]
+    fn callout_pointers_add_and_remove() {
+        use snapcraft_doc::{HandleId, Object};
+        let mut d = doc(300, 300);
+        let id = d.add(
+            ObjectKind::Callout {
+                rect: Rect::from_xywh(100.0, 100.0, 100.0, 50.0),
+                tail: Pt::new(80.0, 220.0),
+                text: String::new(),
+                extra_tails: Vec::new(),
+            },
+            Style::default(),
+        );
+        let o = d.get_mut(id).unwrap();
+        for i in 0..10 {
+            o.drag_handle(HandleId::AddTail, Pt::new(250.0, 200.0 + i as f32));
+        }
+        let ObjectKind::Callout { extra_tails, .. } = &o.kind else { unreachable!() };
+        assert_eq!(extra_tails.len(), Object::MAX_POINTERS - 1, "capped at 5 pointers");
+        // Drop the second pointer inside the box: it disappears.
+        o.drag_handle(HandleId::TailN(1), Pt::new(150.0, 120.0));
+        assert!(o.drop_pointer_if_inside(HandleId::TailN(1)));
+        let ObjectKind::Callout { extra_tails, .. } = &o.kind else { unreachable!() };
+        assert_eq!(extra_tails.len(), Object::MAX_POINTERS - 2);
     }
 
     #[test]

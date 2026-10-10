@@ -9,7 +9,7 @@ mod object;
 mod style;
 
 pub use object::{HandleId, Object, ObjectKind};
-pub use style::{ArrowCap, BlurMode, CalloutShape, Color, ShapeKind, StampKind, Style};
+pub use style::{ArrowCap, BlurMode, CalloutShape, Color, PointerStyle, ShapeKind, StampKind, Style};
 
 pub use image::RgbaImage;
 pub use snapcraft_geom::{Handle, Pt, Rect};

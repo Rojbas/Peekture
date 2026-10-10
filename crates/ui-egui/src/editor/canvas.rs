@@ -377,6 +377,13 @@ fn handle_screen_pos(obj: &snapcraft_doc::Object, h: HandleId, hp: Pt, xf: Xf) -
             let r = rect.normalized();
             xf.to_screen(Pt::new(r.center().x, r.min.y)) - vec2(0.0, 22.0)
         }
+        (ObjectKind::Callout { rect, tail, extra_tails, .. }, HandleId::AddTail) => {
+            // Next to the last pointer, on the side facing away from the box.
+            let tails = snapcraft_doc::Object::callout_tails(rect, *tail, extra_tails, &obj.style);
+            let last = *tails.last().unwrap_or(tail);
+            let away = if last.x >= rect.normalized().center().x { 1.0 } else { -1.0 };
+            xf.to_screen(last) + vec2(away * 20.0, 0.0)
+        }
         _ => xf.to_screen(hp),
     }
 }
@@ -400,6 +407,7 @@ fn crop_handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<Handle> {
 fn resize_cursor(h: HandleId) -> CursorIcon {
     match h {
         HandleId::MoveBox => CursorIcon::Move,
+        HandleId::AddTail => CursorIcon::PointingHand,
         HandleId::Rect(Handle::TopLeft | Handle::BottomRight) => CursorIcon::ResizeNwSe,
         HandleId::Rect(Handle::TopRight | Handle::BottomLeft) => CursorIcon::ResizeNeSw,
         HandleId::Rect(Handle::Left | Handle::Right) => CursorIcon::ResizeHorizontal,
@@ -448,6 +456,17 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
     if let Some((id, handle)) = handle_at(ed, pos, xf) {
         ed.drag = if handle == HandleId::MoveBox {
             Drag::BoxMove { before, id, last: p }
+        } else if handle == HandleId::AddTail {
+            // The blue dot creates a pointer right here and then drags it.
+            let mut new_handle = handle;
+            if let Some(o) = ed.tab_mut().and_then(|t| t.doc.get_mut(id)) {
+                o.drag_handle(HandleId::AddTail, p);
+                if let ObjectKind::Callout { extra_tails, .. } = &o.kind {
+                    new_handle = HandleId::TailN(extra_tails.len().saturating_sub(1) as u8);
+                }
+            }
+            ed.touch();
+            Drag::Handle { before, id, handle: new_handle }
         } else {
             Drag::Handle { before, id, handle }
         };
@@ -509,7 +528,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             create(ed, before, kind, style, p, threshold);
         }
         Tool::Callout => {
-            create(ed, before, ObjectKind::Callout { rect: Rect::new(p, p), tail: p, text: String::new(), tail2: None }, style, p, 4.0 / xf.scale);
+            create(ed, before, ObjectKind::Callout { rect: Rect::new(p, p), tail: p, text: String::new(), extra_tails: Vec::new() }, style, p, 4.0 / xf.scale);
         }
         Tool::Step => {
             let number = before.next_step_number();
@@ -768,8 +787,9 @@ fn on_release(ed: &mut Editor) {
                 ed.commit("Move", before);
             }
         }
-        Drag::Handle { before, id, .. } => {
+        Drag::Handle { before, id, handle } => {
             if let Some(o) = ed.tab_mut().and_then(|t| t.doc.get_mut(id)) {
+                o.drop_pointer_if_inside(handle);
                 o.normalize();
                 grow_text_box(o);
             }
@@ -920,8 +940,12 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
             }
             for (h, hp) in o.handles() {
                 let sp = handle_screen_pos(o, h, hp, xf);
-                if h == HandleId::Tail {
+                if matches!(h, HandleId::Tail | HandleId::TailN(_)) {
                     painter.circle(sp, HANDLE_RADIUS, Color32::from_rgb(255, 200, 0), Stroke::new(1.0, Color32::BLACK));
+                } else if h == HandleId::AddTail {
+                    painter.circle(sp, HANDLE_RADIUS + 1.0, accent, Stroke::new(1.0, Color32::WHITE));
+                    let ir = ERect::from_center_size(sp, vec2(9.0, 9.0));
+                    crate::icons::paint(painter, ir, crate::icons::Icon::Plus, Color32::WHITE);
                 } else if h == HandleId::MoveBox {
                     painter.circle(sp, HANDLE_RADIUS + 5.0, Color32::WHITE, Stroke::new(1.5, accent));
                     let ir = ERect::from_center_size(sp, vec2(14.0, 14.0));

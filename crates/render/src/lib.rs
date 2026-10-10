@@ -137,7 +137,7 @@ mod tests {
             ObjectKind::Line { a: P::new(10.0, 150.0), b: P::new(150.0, 10.0) },
             ObjectKind::Shape { rect: r },
             ObjectKind::Text { rect: r, text: "Hello".into() },
-            ObjectKind::Callout { rect: r, tail: P::new(180.0, 180.0), text: "Hi".into(), tail2: None },
+            ObjectKind::Callout { rect: r, tail: P::new(180.0, 180.0), text: "Hi".into(), extra_tails: Vec::new() },
             ObjectKind::Step { center: P::new(100.0, 100.0), number: 3 },
             ObjectKind::Stamp { rect: r },
             ObjectKind::Pen { points: vec![P::new(0.0, 0.0), P::new(50.0, 80.0)] },

@@ -3,7 +3,7 @@
 use crate::pixels::{box_blur_rgba, image_to_pixmap, pixelate_rgba};
 use crate::text::{TextAlign, draw_text, draw_text_color};
 use snapcraft_doc::{
-    ArrowCap, BlurMode, CalloutShape, Color, Object, ObjectKind, Pt, Rect, ShapeKind, StampKind,
+    ArrowCap, BlurMode, CalloutShape, Color, Object, ObjectKind, PointerStyle, Pt, Rect, ShapeKind, StampKind,
     Style,
 };
 use tiny_skia::{
@@ -94,7 +94,9 @@ fn draw_vector(pm: &mut Pixmap, obj: &Object) {
             let pad = 4.0 + if s.stroke.a > 0 { s.width * 0.5 } else { 0.0 };
             draw_text(pm, text, r.expand(-pad), s, TextAlign::TopLeft);
         }
-        ObjectKind::Callout { rect, tail, text, tail2 } => draw_callout(pm, *rect, *tail, *tail2, text, s),
+        ObjectKind::Callout { rect, tail, text, extra_tails } => {
+            draw_callout(pm, *rect, &Object::callout_tails(rect, *tail, extra_tails, s), text, s)
+        }
         ObjectKind::Step { center, number } => draw_step(pm, *center, *number, s),
         ObjectKind::Stamp { rect } => draw_stamp(pm, rect.normalized(), s),
         ObjectKind::Pen { points } => {
@@ -303,8 +305,9 @@ fn draw_arrow(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style) {
 
 // ---------------------------------------------------------------- callout
 
-fn draw_callout(pm: &mut Pixmap, rect: Rect, tail: Pt, tail2: Option<Pt>, text: &str, s: &Style) {
+fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style) {
     let r = rect.normalized();
+    let tail = tails.first().copied().unwrap_or_else(|| r.center());
     let c = r.center();
     let mut parts: Vec<Path> = Vec::new();
     match s.callout {
@@ -335,13 +338,9 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tail: Pt, tail2: Option<Pt>, text: 
             parts.extend(point);
         }
     }
-    if s.callout != CalloutShape::Arrow {
-        let mut tails = vec![tail];
-        if s.callout_tails >= 2 {
-            tails.push(Object::callout_tail2(&rect, tail, tail2));
-        }
+    if s.callout != CalloutShape::Arrow && s.pointer == PointerStyle::Wedge {
         let half = (r.width().min(r.height()) * 0.18).max(6.0);
-        for t in tails {
+        for &t in tails {
             if !r.contains(t) {
                 let n = (t - c).normalized().perp() * half;
                 parts.extend(polygon(&[c + n, t, c - n]));
@@ -361,6 +360,27 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tail: Pt, tail2: Option<Pt>, text: 
     if s.fill.a > 0 {
         for path in &parts {
             pm.fill_path(path, &paint(s.fill), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+    if s.callout != CalloutShape::Arrow && s.pointer == PointerStyle::Arrow {
+        // Arrow pointers: from the box edge to each tip, in the bubble color.
+        let color = if s.fill.a > 0 { s.fill } else { s.stroke };
+        let width = (r.width().min(r.height()) * 0.07).clamp(3.0, 12.0);
+        let arrow = Style {
+            stroke: color,
+            width,
+            start_cap: ArrowCap::None,
+            end_cap: ArrowCap::Arrow,
+            end_size: 3.0,
+            dashed: false,
+            dotted: false,
+            ..s.clone()
+        };
+        for &t in tails {
+            if r.contains(t) {
+                continue;
+            }
+            draw_arrow(pm, box_edge_toward(r, t), t, &arrow);
         }
     }
     let pad = 8.0 + s.width * 0.5;
@@ -633,4 +653,13 @@ fn draw_magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
         let st = Stroke { width: s.width.max(1.0), ..Default::default() };
         pm.stroke_path(&lens, &paint(s.stroke), &st, Transform::identity(), None);
     }
+}
+
+/// Point where the ray from the box center toward `t` leaves the box.
+fn box_edge_toward(r: Rect, t: Pt) -> Pt {
+    let c = r.center();
+    let d = t - c;
+    let sx = if d.x.abs() > f32::EPSILON { (r.width() * 0.5) / d.x.abs() } else { f32::INFINITY };
+    let sy = if d.y.abs() > f32::EPSILON { (r.height() * 0.5) / d.y.abs() } else { f32::INFINITY };
+    c + d * sx.min(sy).min(1.0)
 }

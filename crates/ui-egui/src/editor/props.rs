@@ -44,13 +44,13 @@ pub fn header(ui: &mut Ui, title: &str, help: Option<&str>) {
 pub fn tile_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let id = ui.make_persistent_id(("tile-row", ui.cursor().min.y as i32));
     let prev: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        // Centered when the row fits; wraps (left-aligned) when the panel is narrow.
         let pad = ((ui.available_width() - prev) / 2.0).max(0.0);
         ui.add_space(pad);
-        let start = ui.cursor().min.x;
         add(ui);
-        let width = ui.cursor().min.x - start - ui.spacing().item_spacing.x;
+        let width = ui.min_rect().width() - pad;
         if (width - prev).abs() > 0.5 {
             ui.data_mut(|d| d.insert_temp(id, width));
             ui.ctx().request_repaint();
@@ -344,8 +344,10 @@ pub fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeI
     ui.add_enabled_ui(enabled, |ui| {
         ui.horizontal(|ui| {
             ui.add_sized(vec2(LABEL_W, 20.0), egui::Label::new(egui::RichText::new(label)).halign(egui::Align::RIGHT));
-            // Fixed width: sizing from available_width() makes the side panel grow every frame.
-            ui.spacing_mut().slider_width = 130.0;
+            // Fill exactly the space left in the row (never more, or the side
+            // panel would grow every frame).
+            let gap = ui.spacing().item_spacing.x;
+            ui.spacing_mut().slider_width = (ui.available_width() - 56.0 - 2.0 * gap - 2.0).clamp(30.0, 220.0);
             ui.add(egui::Slider::new(v, range.clone()).show_value(false));
             ui.add_sized(vec2(56.0, 20.0), egui::DragValue::new(v).range(range).suffix(suffix).speed(0.5).max_decimals(1));
         });
@@ -458,4 +460,30 @@ pub fn cap_picker(ui: &mut Ui, cap: &mut ArrowCap, at_end: bool, id: &str) {
 /// Tile background that works in both themes.
 fn tile_bg(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode { Color32::from_gray(58) } else { Color32::WHITE }
+}
+
+/// Callout pointer style: two square options (wedge / arrow).
+pub fn pointer_picker(ui: &mut Ui, style: &mut snapcraft_doc::PointerStyle) {
+    use snapcraft_doc::PointerStyle;
+    let pal = Palette::get(ui.ctx());
+    for (k, name) in [(PointerStyle::Wedge, "Wedge"), (PointerStyle::Arrow, "Arrow")] {
+        let (r, resp) = ui.allocate_exact_size(vec2(OPT * 0.8, OPT * 0.8), Sense::click());
+        let sel = *style == k;
+        ui.painter().rect_filled(r, 4, if sel { pal.accent_soft } else if resp.hovered() { pal.hover } else { tile_bg(ui) });
+        ui.painter().rect_stroke(r, 4, Stroke::new(1.0, if sel { pal.accent } else { pal.border }), StrokeKind::Inside);
+        let ink = ui.visuals().text_color();
+        let (a, b) = (r.left_top() + vec2(9.0, 9.0), r.right_bottom() - vec2(8.0, 8.0));
+        match k {
+            PointerStyle::Wedge => {
+                ui.painter().add(Shape::convex_polygon(vec![a, a + vec2(9.0, 0.0), b], ink, Stroke::NONE));
+            }
+            PointerStyle::Arrow => {
+                ui.painter().line_segment([a, b - vec2(3.0, 3.0)], Stroke::new(2.0, ink));
+                ui.painter().add(Shape::convex_polygon(vec![b, b + vec2(-9.0, -2.0), b + vec2(-2.0, -9.0)], ink, Stroke::NONE));
+            }
+        }
+        if resp.on_hover_text(name).clicked() {
+            *style = k;
+        }
+    }
 }

@@ -1042,8 +1042,8 @@ impl eframe::App for SnapCraftApp {
                     });
                 egui::Panel::right("properties")
                     .frame(egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 4)))
-                    .default_size(290.0)
-                    .min_size(260.0)
+                    .default_size(300.0)
+                    .min_size(272.0)
                     .max_size(380.0)
                     .show(root, |ui| {
                         panels::show(ui, &mut self.editor, &mut self.settings, &mut self.right_tab);

@@ -22,10 +22,9 @@ pub enum ObjectKind {
         rect: Rect,
         tail: Pt,
         text: String,
-        /// Second pointer (when the style asks for two tails); `None` = default
-        /// position mirrored from the first tail.
+        /// Additional pointers (up to [`Object::MAX_POINTERS`] in total).
         #[serde(default)]
-        tail2: Option<Pt>,
+        extra_tails: Vec<Pt>,
     },
     Step { center: Pt, number: u32 },
     Stamp { rect: Rect },
@@ -49,7 +48,10 @@ pub enum HandleId {
     Start,
     End,
     Tail,
-    Tail2,
+    /// Additional callout pointer `i` (index into `extra_tails`).
+    TailN(u8),
+    /// Blue dot that adds a new callout pointer.
+    AddTail,
     /// Moves a callout's box while its tail tip stays put.
     MoveBox,
 }
@@ -75,13 +77,21 @@ impl ObjectKind {
 }
 
 impl Object {
-    /// Position of a callout's second pointer: explicit, or mirrored from the
-    /// first one across the box's vertical center line.
-    pub fn callout_tail2(rect: &Rect, tail: Pt, tail2: Option<Pt>) -> Pt {
-        tail2.unwrap_or_else(|| {
+    /// Most pointers a callout can have.
+    pub const MAX_POINTERS: usize = 5;
+
+    /// All pointer tips of a callout. A style asking for two pointers on a
+    /// callout without explicit extra ones gets a second tip mirrored across
+    /// the box's vertical center line.
+    pub fn callout_tails(rect: &Rect, tail: Pt, extra: &[Pt], style: &Style) -> Vec<Pt> {
+        let mut v = vec![tail];
+        if extra.is_empty() && style.callout_tails >= 2 {
             let c = rect.normalized().center();
-            Pt::new(2.0 * c.x - tail.x, tail.y)
-        })
+            v.push(Pt::new(2.0 * c.x - tail.x, tail.y));
+        } else {
+            v.extend(extra.iter().take(Self::MAX_POINTERS - 1).copied());
+        }
+        v
     }
 
     /// Where the move-box handle of a callout sits (centered above the box).
@@ -109,14 +119,9 @@ impl Object {
             | ObjectKind::Spotlight { rect }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => rect.normalized(),
-            ObjectKind::Callout { rect, tail, tail2, .. } => {
-                let mut b = rect.normalized().union(&Rect::new(*tail, *tail));
-                if self.style.callout_tails >= 2 {
-                    let t2 = Object::callout_tail2(rect, *tail, *tail2);
-                    b = b.union(&Rect::new(t2, t2));
-                }
-                b
-            }
+            ObjectKind::Callout { rect, tail, extra_tails, .. } => Object::callout_tails(rect, *tail, extra_tails, &self.style)
+                .iter()
+                .fold(rect.normalized(), |b, t| b.union(&Rect::new(*t, *t))),
             ObjectKind::Step { center, .. } => {
                 let r = Self::step_radius(&self.style);
                 Rect::from_center(*center, r, r)
@@ -161,12 +166,10 @@ impl Object {
             | ObjectKind::Spotlight { rect }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => *rect = rect.translate(d),
-            ObjectKind::Callout { rect, tail, tail2, .. } => {
+            ObjectKind::Callout { rect, tail, extra_tails, .. } => {
                 *rect = rect.translate(d);
                 *tail = *tail + d;
-                if let Some(t2) = tail2 {
-                    *t2 = *t2 + d;
-                }
+                extra_tails.iter_mut().for_each(|t| *t = *t + d);
             }
             ObjectKind::Step { center, .. } => *center = *center + d,
             ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
@@ -190,12 +193,10 @@ impl Object {
             | ObjectKind::Spotlight { rect }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => *rect = rect.scale(sx, sy),
-            ObjectKind::Callout { rect, tail, tail2, .. } => {
+            ObjectKind::Callout { rect, tail, extra_tails, .. } => {
                 *rect = rect.scale(sx, sy);
                 sp(tail);
-                if let Some(t2) = tail2 {
-                    sp(t2);
-                }
+                extra_tails.iter_mut().for_each(sp);
             }
             ObjectKind::Step { center, .. } => sp(center),
             ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
@@ -213,12 +214,18 @@ impl Object {
             ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => {
                 vec![(HandleId::Start, *a), (HandleId::End, *b)]
             }
-            ObjectKind::Callout { rect, tail, tail2, .. } => {
+            ObjectKind::Callout { rect, tail, extra_tails, .. } => {
                 let mut v: Vec<_> =
                     rect.normalized().handles().iter().map(|(h, p)| (HandleId::Rect(*h), *p)).collect();
+                let tails = Object::callout_tails(rect, *tail, extra_tails, &self.style);
                 v.push((HandleId::Tail, *tail));
-                if self.style.callout_tails >= 2 {
-                    v.push((HandleId::Tail2, Object::callout_tail2(rect, *tail, *tail2)));
+                for (i, t) in tails.iter().enumerate().skip(1) {
+                    v.push((HandleId::TailN(i as u8 - 1), *t));
+                }
+                if tails.len() < Self::MAX_POINTERS {
+                    // The canvas places this dot next to the last pointer on screen.
+                    let last = *tails.last().unwrap_or(tail);
+                    v.push((HandleId::AddTail, last + Pt::new(14.0, 0.0)));
                 }
                 v.push((HandleId::MoveBox, Object::move_box_handle(rect)));
                 v
@@ -228,13 +235,46 @@ impl Object {
         }
     }
 
+    /// After dragging pointer `id`: a pointer dropped inside the box is
+    /// removed (the first one simply stops drawing). Returns true if removed.
+    pub fn drop_pointer_if_inside(&mut self, id: HandleId) -> bool {
+        let ObjectKind::Callout { rect, extra_tails, .. } = &mut self.kind else { return false };
+        let HandleId::TailN(i) = id else { return false };
+        let r = rect.normalized();
+        match extra_tails.get(i as usize) {
+            Some(t) if r.contains(*t) => {
+                extra_tails.remove(i as usize);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn drag_handle(&mut self, id: HandleId, p: Pt) {
         let old_bounds = self.bounds();
         match (&mut self.kind, id) {
             (ObjectKind::Arrow { a, .. } | ObjectKind::Line { a, .. }, HandleId::Start) => *a = p,
             (ObjectKind::Arrow { b, .. } | ObjectKind::Line { b, .. }, HandleId::End) => *b = p,
             (ObjectKind::Callout { tail, .. }, HandleId::Tail) => *tail = p,
-            (ObjectKind::Callout { tail2, .. }, HandleId::Tail2) => *tail2 = Some(p),
+            (ObjectKind::Callout { rect, tail, extra_tails, .. }, HandleId::TailN(i)) => {
+                // Turn an implicit (style) pointer into explicit ones first.
+                if extra_tails.is_empty() {
+                    let all = Object::callout_tails(rect, *tail, extra_tails, &self.style);
+                    extra_tails.extend(all.into_iter().skip(1));
+                }
+                if let Some(t) = extra_tails.get_mut(i as usize) {
+                    *t = p;
+                }
+            }
+            (ObjectKind::Callout { rect, tail, extra_tails, .. }, HandleId::AddTail) => {
+                if extra_tails.is_empty() {
+                    let all = Object::callout_tails(rect, *tail, extra_tails, &self.style);
+                    extra_tails.extend(all.into_iter().skip(1));
+                }
+                if extra_tails.len() + 1 < Self::MAX_POINTERS {
+                    extra_tails.push(p);
+                }
+            }
             (ObjectKind::Callout { rect, .. }, HandleId::MoveBox) => {
                 let r = rect.normalized();
                 *rect = r.translate(p - Object::move_box_handle(&r));
