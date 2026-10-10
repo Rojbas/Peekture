@@ -1007,7 +1007,7 @@ impl eframe::App for SnapCraftApp {
                         ToolbarAction::ShareClipboard => self.copy_all(),
                         ToolbarAction::ShareFile => self.save_as(),
                         ToolbarAction::ShareLibraryFolder => {
-                            let _ = std::process::Command::new("explorer").arg(self.paths.library_dir()).spawn();
+                            reveal_folder(&self.paths.library_dir());
                         }
                         ToolbarAction::CustomizeToolbar => self.dialog = Some(Dialog::CustomizeToolbar),
                     }
@@ -1043,7 +1043,8 @@ impl eframe::App for SnapCraftApp {
                 egui::Panel::right("properties")
                     .frame(egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 4)))
                     .default_size(290.0)
-                    .min_size(240.0)
+                    .min_size(260.0)
+                    .max_size(380.0)
                     .show(root, |ui| {
                         panels::show(ui, &mut self.editor, &mut self.settings, &mut self.right_tab);
                     });
@@ -1074,7 +1075,7 @@ impl eframe::App for SnapCraftApp {
                                 self.library_view.invalidate(&p);
                             }
                             LibraryAction::RevealFolder => {
-                                let _ = std::process::Command::new("explorer").arg(self.paths.library_dir()).spawn();
+                                reveal_folder(&self.paths.library_dir());
                             }
                         }
                     }
@@ -1108,5 +1109,19 @@ impl eframe::App for SnapCraftApp {
             }
             self.settings.save(&self.paths);
         }
+    }
+}
+
+/// Open a folder in the platform's file manager.
+fn reveal_folder(path: &Path) {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    if let Err(e) = std::process::Command::new(program).arg(path).spawn() {
+        log::warn!("could not open {}: {e}", path.display());
     }
 }

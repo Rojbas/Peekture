@@ -652,7 +652,34 @@ impl Overlay {
         if resp.clicked() {
             return current.map(|(rect, source)| OverlayOutcome::Done { rect, source });
         }
+        // Shift + right click: capture the window under the cursor, or the
+        // whole screen when pointing at the taskbar / desktop.
+        if resp.secondary_clicked() && ctx.input(|i| i.modifiers.shift) {
+            self.drag_start = None;
+            if let Some((x, y)) = hover_px {
+                return self.window_or_screen(x, y).map(|(rect, source)| OverlayOutcome::Done { rect, source });
+            }
+        }
         None
+    }
+
+    fn window_or_screen(&self, x: i32, y: i32) -> Option<(PxRect, Option<String>)> {
+        let monitor = self.shot.monitor_at(x, y).or(self.shot.primary_monitor());
+        let screen = || monitor.map(|m| (m.rect, Some(m.name.clone())));
+        let Some(w) = self.shot.window_at(x, y) else { return screen() };
+        let title = w.title.to_lowercase();
+        let looks_like_taskbar = title.contains("taskbar")
+            || title.contains("taskleiste")
+            || monitor.is_some_and(|m| {
+                // A strip spanning (almost) the full width or height of the screen.
+                let thin = w.rect.height < 120 || w.rect.width < 120;
+                let spans = w.rect.width as f32 >= m.rect.width as f32 * 0.9 || w.rect.height as f32 >= m.rect.height as f32 * 0.9;
+                thin && spans
+            });
+        if looks_like_taskbar {
+            return screen();
+        }
+        w.rect.intersect(&self.shot.bounds).map(|r| (r, Some(w.title.clone())))
     }
 
     fn loupe(&self, painter: &egui::Painter, full: Rect, at: Pos2, (px, py): (i32, i32)) {

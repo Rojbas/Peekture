@@ -1,12 +1,12 @@
 //! Right-hand panel: Quick Styles, Tool Properties and Effects.
 
 use super::canvas::{ERASER_WIDTH, apply_crop};
-use super::{Editor, to_texture};
+use super::{Editor, props, to_texture};
 use crate::settings::Settings;
 use crate::theme::Palette;
 use egui::{Color32, ComboBox, RichText, Slider, TextureOptions, Ui, vec2};
 use snapcraft_doc::{
-    ArrowCap, BlurMode, CalloutShape, Color, Effect, Object, ObjectKind, Pt, Rect, ShapeKind,
+    ArrowCap, BlurMode, Color, Effect, Object, ObjectKind, Pt, Rect, ShapeKind,
     StampKind, Style,
 };
 use snapcraft_engine::Tool;
@@ -76,11 +76,6 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         _ => {}
     }
 
-    if ed.selected.is_some() {
-        arrange_controls(ui, ed);
-        ui.separator();
-    }
-
     let has_style = tool.has_style() || ed.selected.is_some();
     if !has_style {
         return;
@@ -91,8 +86,12 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     };
     let orig = style.clone();
 
-    collapsing(ui, "Quick Styles", true, |ui| quick_styles(ui, ed, settings, tool, &mut style));
-    collapsing(ui, "Tool Properties", true, |ui| tool_properties(ui, ed, tool, &mut style));
+    props::header(ui, "Quick Styles", Some("Click a style to apply it.\nYour own styles: right-click for options.\nA faded style is unsaved — click its + to keep it."));
+    quick_styles(ui, ed, settings, tool, &mut style);
+    ui.add_space(8.0);
+    props::header(ui, "Tool Properties", Some("Changes apply to the selected objects and become the tool's default."));
+    select_all_of_kind(ui, ed, tool);
+    tool_properties(ui, ed, tool, &mut style);
 
     if style != orig {
         settings.tool_styles.insert(tool, style.clone());
@@ -116,6 +115,28 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             }
         }
     }
+}
+
+/// "Select all arrows" — select every object made with this tool so its
+/// properties can be changed at once.
+fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
+    let ids: Vec<u64> = ed
+        .doc()
+        .map(|d| d.objects.iter().filter(|o| super::tool_for_kind(&o.kind) == Some(tool)).map(|o| o.id).collect())
+        .unwrap_or_default();
+    if ids.len() < 2 {
+        return;
+    }
+    let all_selected = ids.iter().all(|id| ed.is_selected(*id));
+    ui.horizontal(|ui| {
+        let label = format!("Select all {} ({})", tool.name(), ids.len());
+        if ui.add_enabled(!all_selected, egui::Button::new(label)).on_hover_text("Edit all of them at once").clicked() {
+            ed.clear_selection();
+            ed.selected = ids.first().copied();
+            ed.extra = ids[1..].to_vec();
+        }
+    });
+    ui.add_space(4.0);
 }
 
 fn collapsing(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
@@ -152,28 +173,6 @@ fn crop_controls(ui: &mut Ui, ed: &mut Editor) {
                 }
             }
         }
-    }
-}
-
-fn arrange_controls(ui: &mut Ui, ed: &mut Editor) {
-    let Some(id) = ed.selected else { return };
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Bring to front").clicked() {
-            ed.edit("Bring to Front", |d| d.bring_to_front(id));
-        }
-        if ui.button("Send to back").clicked() {
-            ed.edit("Send to Back", |d| d.send_to_back(id));
-        }
-        if ui.button("Duplicate").clicked() {
-            ed.duplicate_selected();
-        }
-        if ui.button("Delete").clicked() {
-            ed.delete_selected();
-        }
-    });
-    let is_text = ed.selected_object().and_then(|o| o.text()).is_some();
-    if is_text && ed.text_edit.is_none() && ui.button("Edit text").clicked() {
-        ed.begin_text_edit(id);
     }
 }
 
@@ -420,178 +419,166 @@ fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive
     });
 }
 
-fn cap_combo(ui: &mut Ui, label: &str, cap: &mut ArrowCap) {
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(70.0, 20.0), egui::Label::new(label));
-        ComboBox::from_id_salt(label).selected_text(format!("{cap:?}")).show_ui(ui, |ui| {
-            for c in [ArrowCap::None, ArrowCap::Arrow, ArrowCap::Circle, ArrowCap::Square] {
-                ui.selectable_value(cap, c, format!("{c:?}"));
-            }
-        });
-    });
-}
-
 fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
     if ed.font_families.is_empty() {
         let mut eng = snapcraft_render::TextEngine::global().lock().unwrap_or_else(|e| e.into_inner());
         ed.font_families = eng.families();
     }
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Font"));
-        ComboBox::from_id_salt("font-family").width(150.0).selected_text(&s.font_family).show_ui(ui, |ui| {
+    props::row(ui, "Font", |ui| {
+        ComboBox::from_id_salt("font-family").width(190.0).selected_text(&s.font_family).show_ui(ui, |ui| {
             for f in &ed.font_families {
                 ui.selectable_value(&mut s.font_family, f.clone(), f);
             }
         });
     });
-    slider(ui, "Size", &mut s.font_size, 6.0..=160.0, " pt");
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(70.0, 20.0), egui::Label::new(""));
-        ui.toggle_value(&mut s.bold, RichText::new("B").strong());
-        ui.toggle_value(&mut s.italic, RichText::new("I").italics());
+    props::row(ui, "", |ui| {
+        ui.toggle_value(&mut s.bold, RichText::new(" B ").strong()).on_hover_text("Bold");
+        ui.toggle_value(&mut s.italic, RichText::new(" I ").italics()).on_hover_text("Italic");
     });
-    color_row(ui, "Text", &mut s.text_color);
+    props::slider_row(ui, "Size", &mut s.font_size, 6.0..=160.0, " pt", true);
 }
 
-fn common_tail(ui: &mut Ui, s: &mut Style, shadow: bool) {
+fn opacity_row(ui: &mut Ui, s: &mut Style) {
     let mut pct = s.opacity * 100.0;
-    slider(ui, "Opacity", &mut pct, 5.0..=100.0, "%");
+    props::slider_row(ui, "Opacity", &mut pct, 5.0..=100.0, "%", true);
     s.opacity = pct / 100.0;
-    if shadow {
-        ui.horizontal(|ui| {
-            ui.add_sized(vec2(70.0, 20.0), egui::Label::new(""));
-            ui.checkbox(&mut s.shadow, "Shadow");
-        });
-    }
 }
 
 fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
+    use props::ColorTile::{Fill, Outline, Solid};
+    let all_shapes = [ShapeKind::Rectangle, ShapeKind::RoundedRectangle, ShapeKind::Ellipse, ShapeKind::Triangle];
     match tool {
         Tool::Arrow | Tool::Line => {
-            color_row(ui, "Color", &mut s.stroke);
-            slider(ui, "Width", &mut s.width, 1.0..=40.0, " px");
-            cap_combo(ui, "Start", &mut s.start_cap);
-            cap_combo(ui, "End", &mut s.end_cap);
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(70.0, 20.0), egui::Label::new(""));
-                ui.checkbox(&mut s.dashed, "Dashed");
+            props::tile_row(ui, |ui| {
+                props::color_tile(ui, "Color", &mut s.stroke, Solid, false);
+                props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
             });
-            common_tail(ui, s, true);
+            opacity_row(ui, s);
+            props::slider_row(ui, "Width", &mut s.width, 1.0..=40.0, " pt", true);
+            props::row(ui, "Style", |ui| {
+                props::cap_picker(ui, &mut s.start_cap, false, "start");
+                let w = 110.0;
+                props::line_style_picker(ui, &mut s.dashed, &mut s.dotted, w);
+                props::cap_picker(ui, &mut s.end_cap, true, "end");
+            });
+            props::slider_row(ui, "Start size", &mut s.start_size, 1.0..=8.0, "", s.start_cap != ArrowCap::None);
+            props::slider_row(ui, "End size", &mut s.end_size, 1.0..=8.0, "", s.end_cap != ArrowCap::None);
         }
         Tool::Shape => {
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Shape"));
-                for (k, n) in [
-                    (ShapeKind::Rectangle, "▭"),
-                    (ShapeKind::RoundedRectangle, "▢"),
-                    (ShapeKind::Ellipse, "◯"),
-                    (ShapeKind::Triangle, "△"),
-                ] {
-                    ui.selectable_value(&mut s.shape, k, n).on_hover_text(format!("{k:?}"));
-                }
+            props::tile_row(ui, |ui| {
+                props::color_tile(ui, "Fill", &mut s.fill, Fill, true);
+                props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
+                props::shape_tile(ui, "Shape", &mut s.shape, &all_shapes);
+                props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
             });
-            color_row(ui, "Outline", &mut s.stroke);
-            color_row(ui, "Fill", &mut s.fill);
-            slider(ui, "Width", &mut s.width, 0.0..=40.0, " px");
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(70.0, 20.0), egui::Label::new(""));
-                ui.checkbox(&mut s.dashed, "Dashed");
+            props::slider_row(ui, "Thickness", &mut s.width, 0.0..=40.0, "", true);
+            opacity_row(ui, s);
+            props::row(ui, "Line Style", |ui| {
+                let w = 196.0;
+                props::line_style_picker(ui, &mut s.dashed, &mut s.dotted, w);
             });
-            common_tail(ui, s, true);
         }
         Tool::Text => {
+            props::tile_row(ui, |ui| {
+                props::color_tile(ui, "Text", &mut s.text_color, Solid, false);
+                props::color_tile(ui, "Fill", &mut s.fill, Fill, true);
+                props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
+                props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
+            });
             font_controls(ui, ed, s);
-            color_row(ui, "Background", &mut s.fill);
-            color_row(ui, "Outline", &mut s.stroke);
-            slider(ui, "Outline w.", &mut s.width, 0.0..=20.0, " px");
-            common_tail(ui, s, true);
+            props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);
+            opacity_row(ui, s);
         }
         Tool::Callout => {
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Shape"));
-                for (k, n) in [(CalloutShape::Rounded, "Rounded"), (CalloutShape::Rectangle, "Rect"), (CalloutShape::Oval, "Oval")] {
-                    ui.selectable_value(&mut s.callout, k, n);
-                }
+            props::tile_row(ui, |ui| {
+                props::color_tile(ui, "Fill", &mut s.fill, Fill, true);
+                props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
+                props::callout_tile(ui, &mut s.callout);
+                props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
             });
-            color_row(ui, "Fill", &mut s.fill);
-            color_row(ui, "Outline", &mut s.stroke);
-            slider(ui, "Outline w.", &mut s.width, 0.0..=20.0, " px");
+            props::tile_row(ui, |ui| {
+                props::color_tile(ui, "Text", &mut s.text_color, Solid, false);
+            });
             font_controls(ui, ed, s);
-            common_tail(ui, s, true);
+            props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);
+            opacity_row(ui, s);
         }
         Tool::Step => {
-            color_row(ui, "Fill", &mut s.fill);
-            color_row(ui, "Outline", &mut s.stroke);
-            color_row(ui, "Number", &mut s.text_color);
-            slider(ui, "Size", &mut s.font_size, 8.0..=96.0, "");
+            props::tile_row(ui, |ui| {
+                props::color_tile(ui, "Fill", &mut s.fill, Fill, true);
+                props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
+                props::color_tile(ui, "Number", &mut s.text_color, Solid, false);
+                props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
+            });
+            props::slider_row(ui, "Size", &mut s.font_size, 8.0..=96.0, "", true);
+            opacity_row(ui, s);
             step_number(ui, ed);
-            common_tail(ui, s, true);
         }
         Tool::Stamp => {
-            ui.label("Stamp");
             ui.horizontal_wrapped(|ui| {
                 for k in StampKind::ALL {
                     ui.selectable_value(&mut s.stamp, k, k.name());
                 }
             });
-            common_tail(ui, s, true);
+            ui.add_space(6.0);
+            props::tile_row(ui, |ui| props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir));
+            opacity_row(ui, s);
         }
         Tool::Pen => {
-            color_row(ui, "Color", &mut s.stroke);
-            slider(ui, "Width", &mut s.width, 1.0..=40.0, " px");
-            common_tail(ui, s, true);
+            props::tile_row(ui, |ui| {
+                props::color_tile(ui, "Color", &mut s.stroke, Solid, false);
+                props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
+            });
+            props::slider_row(ui, "Width", &mut s.width, 1.0..=40.0, " pt", true);
+            opacity_row(ui, s);
         }
         Tool::Highlight => {
-            color_row(ui, "Color", &mut s.stroke);
-            slider(ui, "Width", &mut s.width, 4.0..=80.0, " px");
-            common_tail(ui, s, false);
+            props::tile_row(ui, |ui| props::color_tile(ui, "Color", &mut s.stroke, Solid, false));
+            props::slider_row(ui, "Width", &mut s.width, 4.0..=80.0, " pt", true);
+            opacity_row(ui, s);
         }
         Tool::Blur => {
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Type"));
+            props::row(ui, "Type", |ui| {
                 for (k, n) in [(BlurMode::Gaussian, "Blur"), (BlurMode::Pixelate, "Pixelate"), (BlurMode::Solid, "Solid")] {
                     ui.selectable_value(&mut s.blur, k, n);
                 }
             });
             if s.blur == BlurMode::Solid {
-                color_row(ui, "Color", &mut s.fill);
+                props::tile_row(ui, |ui| props::color_tile(ui, "Color", &mut s.fill, Solid, false));
             } else {
-                slider(ui, "Intensity", &mut s.intensity, 2.0..=60.0, "");
+                props::slider_row(ui, "Intensity", &mut s.intensity, 2.0..=60.0, "", true);
             }
         }
         Tool::Spotlight => {
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Shape"));
-                ui.selectable_value(&mut s.shape, ShapeKind::Rectangle, "Rectangle");
-                ui.selectable_value(&mut s.shape, ShapeKind::Ellipse, "Ellipse");
+            props::tile_row(ui, |ui| {
+                props::shape_tile(ui, "Shape", &mut s.shape, &[ShapeKind::Rectangle, ShapeKind::Ellipse]);
+                props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
             });
             let mut dim = s.dim * 100.0;
-            slider(ui, "Dim", &mut dim, 0.0..=100.0, "%");
+            props::slider_row(ui, "Dim", &mut dim, 0.0..=100.0, "%", true);
             s.dim = dim / 100.0;
-            color_row(ui, "Outline", &mut s.stroke);
-            slider(ui, "Outline w.", &mut s.width, 0.0..=20.0, " px");
+            props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);
         }
         Tool::Magnify => {
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Shape"));
-                ui.selectable_value(&mut s.shape, ShapeKind::Ellipse, "Circle");
-                ui.selectable_value(&mut s.shape, ShapeKind::Rectangle, "Rectangle");
+            props::tile_row(ui, |ui| {
+                props::shape_tile(ui, "Shape", &mut s.shape, &[ShapeKind::Ellipse, ShapeKind::Rectangle]);
+                props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
             });
-            slider(ui, "Zoom", &mut s.zoom, 1.0..=8.0, "×");
-            color_row(ui, "Outline", &mut s.stroke);
-            slider(ui, "Outline w.", &mut s.width, 0.0..=20.0, " px");
+            props::slider_row(ui, "Zoom", &mut s.zoom, 1.0..=8.0, "×", true);
+            props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);
         }
         Tool::Fill => {
-            color_row(ui, "Color", &mut s.fill);
-            slider(ui, "Tolerance", &mut s.intensity, 0.0..=128.0, "");
+            props::tile_row(ui, |ui| props::color_tile(ui, "Color", &mut s.fill, Solid, false));
+            props::slider_row(ui, "Tolerance", &mut s.intensity, 0.0..=128.0, "", true);
         }
         Tool::Eraser => {
-            slider(ui, "Size", &mut s.width, 2.0..=200.0, " px");
-            ui.label(RichText::new("Erased pixels take the canvas color (Effects ▸ Canvas).").small());
+            props::slider_row(ui, "Size", &mut s.width, 2.0..=200.0, " px", true);
+            ui.label(RichText::new("Erased pixels take the canvas color (Effects > Canvas).").small());
         }
         _ => {
             // Image layers (moved selections, pastes).
-            common_tail(ui, s, true);
+            props::tile_row(ui, |ui| props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir));
+            opacity_row(ui, s);
         }
     }
     if tool == Tool::Eraser {

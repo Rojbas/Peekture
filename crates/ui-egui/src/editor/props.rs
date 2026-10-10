@@ -1,0 +1,431 @@
+//! Reference-style Tool Properties widgets: picture tiles with a popup
+//! (Fill / Outline / Color / Shape / Shadow), labelled slider rows with a
+//! number box, and visual line-style / arrow-cap pickers.
+
+use crate::theme::Palette;
+use egui::{Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use snapcraft_doc::{ArrowCap, CalloutShape, Color, ShapeKind};
+
+pub const TILE: egui::Vec2 = egui::Vec2::new(58.0, 46.0);
+const LABEL_W: f32 = 74.0;
+
+fn to32(c: Color) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+}
+
+fn from32(c: Color32) -> Color {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    Color::rgba(r, g, b, a)
+}
+
+/// Grey header bar with a centered title (like the reference app's panel headers) and
+/// an optional help text behind a "?" button.
+pub fn header(ui: &mut Ui, title: &str, help: Option<&str>) {
+    let pal = Palette::get(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 0, pal.hover);
+    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, pal.border));
+    p.text(rect.center(), Align2::CENTER_CENTER, title, FontId::proportional(14.0), pal.text);
+    if let Some(help) = help {
+        let q = Rect::from_center_size(rect.right_center() - vec2(14.0, 0.0), vec2(18.0, 18.0));
+        let r = ui.interact(q, ui.id().with(("help", title)), Sense::hover());
+        ui.painter().circle_stroke(q.center(), 8.0, Stroke::new(1.0, pal.text_dim));
+        ui.painter().text(q.center(), Align2::CENTER_CENTER, "?", FontId::proportional(12.0), pal.text_dim);
+        r.on_hover_text(help);
+    }
+    ui.add_space(6.0);
+}
+
+/// A row of tiles, evenly spaced.
+pub fn tile_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        add(ui);
+    });
+    ui.add_space(8.0);
+}
+
+/// Caption above a framed tile with a ▾ below; returns the tile response
+/// and the rect the caller paints the preview into.
+fn tile_frame(ui: &mut Ui, caption: &str, id: &str) -> (Response, Rect) {
+    let pal = Palette::get(ui.ctx());
+    let tile_bg = tile_bg(ui);
+    let total = vec2(TILE.x, TILE.y + 30.0);
+    let (rect, _) = ui.allocate_exact_size(total, Sense::hover());
+    let cap_rect = Rect::from_min_size(rect.min, vec2(TILE.x, 14.0));
+    ui.painter().text(cap_rect.center(), Align2::CENTER_CENTER, caption, FontId::proportional(11.5), pal.text_dim);
+    let tile = Rect::from_min_size(rect.min + vec2(0.0, 16.0), TILE);
+    let resp = ui.interact(tile, ui.id().with(("tile", id)), Sense::click());
+    let bg = if resp.hovered() { pal.hover } else { tile_bg };
+    ui.painter().rect_filled(tile, 4, bg);
+    ui.painter().rect_stroke(tile, 4, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+    // ▾ indicator
+    let c = pos2(tile.center().x, tile.max.y - 6.0);
+    ui.painter().add(Shape::convex_polygon(
+        vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 2.5)],
+        pal.text,
+        Stroke::NONE,
+    ));
+    let preview = Rect::from_min_max(tile.min + vec2(14.0, 6.0), pos2(tile.max.x - 14.0, tile.max.y - 13.0));
+    (resp, preview)
+}
+
+pub fn checker(painter: &egui::Painter, r: Rect) {
+    let n = 4;
+    let (cw, ch) = (r.width() / n as f32, r.height() / n as f32);
+    painter.rect_filled(r, 0, Color32::WHITE);
+    for y in 0..n {
+        for x in 0..n {
+            if (x + y) % 2 == 1 {
+                let c = Rect::from_min_size(r.min + vec2(x as f32 * cw, y as f32 * ch), vec2(cw, ch));
+                painter.rect_filled(c, 0, Color32::from_gray(205));
+            }
+        }
+    }
+}
+
+const PALETTE: [Color; 20] = [
+    Color::rgb(0, 0, 0),
+    Color::rgb(64, 64, 64),
+    Color::rgb(128, 128, 128),
+    Color::rgb(192, 192, 192),
+    Color::rgb(255, 255, 255),
+    Color::RED,
+    Color::ORANGE,
+    Color::YELLOW,
+    Color::GREEN,
+    Color::BLUE,
+    Color::PURPLE,
+    Color::rgb(255, 120, 200),
+    Color::rgb(80, 200, 255),
+    Color::rgb(140, 90, 40),
+    Color::rgb(0, 128, 128),
+    Color::rgb(255, 235, 160),
+    Color::rgb(200, 240, 200),
+    Color::rgb(200, 225, 255),
+    Color::rgb(255, 210, 210),
+    Color::rgb(230, 210, 255),
+];
+
+/// Popup body: color grid, "No color", custom picker.
+fn color_popup(ui: &mut Ui, c: &mut Color, allow_none: bool) -> bool {
+    let mut changed = false;
+    ui.set_min_width(170.0);
+    egui::Grid::new(ui.id().with("palette")).spacing([4.0, 4.0]).show(ui, |ui| {
+        for (i, col) in PALETTE.iter().enumerate() {
+            let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+            ui.painter().rect_filled(r, 3, to32(*col));
+            let sel = *col == c.with_alpha(255) && c.a > 0;
+            ui.painter().rect_stroke(r, 3, Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { Color32::from_rgb(0, 112, 224) } else { Color32::from_gray(160) }), StrokeKind::Inside);
+            if resp.on_hover_text(col.to_hex()).clicked() {
+                *c = col.with_alpha(if c.a == 0 { 255 } else { c.a });
+                changed = true;
+            }
+            if i % 5 == 4 {
+                ui.end_row();
+            }
+        }
+    });
+    ui.separator();
+    if allow_none && ui.selectable_label(c.a == 0, "No color").clicked() {
+        *c = c.with_alpha(0);
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        ui.label("Custom");
+        let mut c32 = to32(*c);
+        if egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::OnlyBlend).changed() {
+            *c = from32(c32);
+            changed = true;
+        }
+        let mut alpha = c.a as f32 / 255.0 * 100.0;
+        if ui.add(egui::DragValue::new(&mut alpha).range(0.0..=100.0).suffix("%")).on_hover_text("Transparency").changed() {
+            c.a = (alpha / 100.0 * 255.0).round() as u8;
+            changed = true;
+        }
+    });
+    changed
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ColorTile {
+    /// Filled swatch (checkerboard when empty).
+    Fill,
+    /// Hollow frame in the outline color.
+    Outline,
+    /// Solid color square.
+    Solid,
+}
+
+pub fn color_tile(ui: &mut Ui, caption: &str, c: &mut Color, kind: ColorTile, allow_none: bool) {
+    let (resp, r) = tile_frame(ui, caption, caption);
+    let p = ui.painter();
+    match kind {
+        ColorTile::Fill => {
+            checker(p, r);
+            p.rect_filled(r, 0, to32(*c));
+            p.rect_stroke(r, 0, Stroke::new(1.0, Color32::from_gray(150)), StrokeKind::Inside);
+        }
+        ColorTile::Outline => {
+            p.rect_filled(r, 0, Color32::WHITE);
+            if c.a == 0 {
+                p.line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.5, Color32::RED));
+            } else {
+                p.rect_stroke(r.shrink(1.0), 0, Stroke::new(5.0, to32(*c)), StrokeKind::Inside);
+            }
+            p.rect_stroke(r, 0, Stroke::new(1.0, Color32::from_gray(150)), StrokeKind::Inside);
+        }
+        ColorTile::Solid => {
+            checker(p, r);
+            p.rect_filled(r, 2, to32(*c));
+            p.rect_stroke(r, 2, Stroke::new(1.0, Color32::from_gray(150)), StrokeKind::Inside);
+        }
+    }
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        color_popup(ui, c, allow_none);
+    });
+}
+
+fn paint_shape(p: &egui::Painter, r: Rect, kind: ShapeKind, stroke: Stroke) {
+    match kind {
+        ShapeKind::Rectangle => {
+            p.rect_stroke(r, 0, stroke, StrokeKind::Inside);
+        }
+        ShapeKind::RoundedRectangle => {
+            p.rect_stroke(r, 6, stroke, StrokeKind::Inside);
+        }
+        ShapeKind::Ellipse => {
+            p.add(Shape::ellipse_stroke(r.center(), r.size() / 2.0 - vec2(1.0, 1.0), stroke));
+        }
+        ShapeKind::Triangle => {
+            p.add(Shape::closed_line(vec![pos2(r.center().x, r.min.y), r.right_bottom(), r.left_bottom()], stroke));
+        }
+    }
+}
+
+pub fn shape_tile(ui: &mut Ui, caption: &str, kind: &mut ShapeKind, options: &[ShapeKind]) {
+    let (resp, r) = tile_frame(ui, caption, caption);
+    paint_shape(ui.painter(), r, *kind, Stroke::new(1.5, ui.visuals().text_color()));
+    egui::Popup::menu(&resp).show(|ui| {
+        ui.horizontal(|ui| {
+            for k in options {
+                let (rr, re) = ui.allocate_exact_size(vec2(40.0, 32.0), Sense::click());
+                let sel = *k == *kind;
+                ui.painter().rect_filled(rr, 4, if sel { Color32::from_rgb(222, 236, 252) } else if re.hovered() { Color32::from_gray(150) } else { tile_bg(ui) });
+                paint_shape(ui.painter(), rr.shrink(7.0), *k, Stroke::new(1.5, ui.visuals().text_color()));
+                if re.on_hover_text(format!("{k:?}")).clicked() {
+                    *kind = *k;
+                    ui.close();
+                }
+            }
+        });
+    });
+}
+
+pub fn callout_tile(ui: &mut Ui, kind: &mut CalloutShape) {
+    let (resp, r) = tile_frame(ui, "Shape", "callout-shape");
+    let ink = ui.visuals().text_color();
+    let paint = |p: &egui::Painter, r: Rect, k: CalloutShape| {
+        let s = Stroke::new(1.5, ink);
+        let body = Rect::from_min_max(r.min, pos2(r.max.x, r.max.y - r.height() * 0.3));
+        match k {
+            CalloutShape::Rounded => {
+                p.rect_stroke(body, 5, s, StrokeKind::Inside);
+            }
+            CalloutShape::Rectangle => {
+                p.rect_stroke(body, 0, s, StrokeKind::Inside);
+            }
+            CalloutShape::Oval => {
+                p.add(Shape::ellipse_stroke(body.center(), body.size() / 2.0, s));
+            }
+        }
+        let t0 = pos2(body.min.x + body.width() * 0.25, body.max.y);
+        p.line_segment([t0, pos2(body.min.x + body.width() * 0.15, r.max.y)], s);
+    };
+    paint(ui.painter(), r, *kind);
+    egui::Popup::menu(&resp).show(|ui| {
+        ui.horizontal(|ui| {
+            for k in [CalloutShape::Rounded, CalloutShape::Rectangle, CalloutShape::Oval] {
+                let (rr, re) = ui.allocate_exact_size(vec2(44.0, 36.0), Sense::click());
+                ui.painter().rect_filled(rr, 4, if k == *kind { Color32::from_rgb(222, 236, 252) } else if re.hovered() { Color32::from_gray(150) } else { tile_bg(ui) });
+                paint(ui.painter(), rr.shrink(7.0), k);
+                if re.on_hover_text(format!("{k:?}")).clicked() {
+                    *kind = k;
+                    ui.close();
+                }
+            }
+        });
+    });
+}
+
+/// Shadow tile: a 3×3 grid; the checked cell is the shadow direction. The
+/// caption ("Shadow ▾") opens a menu with on/off.
+pub fn shadow_tile(ui: &mut Ui, on: &mut bool, dir: &mut [i8; 2]) {
+    let pal = Palette::get(ui.ctx());
+    let total = vec2(TILE.x, TILE.y + 30.0);
+    let (rect, _) = ui.allocate_exact_size(total, Sense::hover());
+    let cap_rect = Rect::from_min_size(rect.min, vec2(TILE.x, 14.0));
+    let cap = ui.interact(cap_rect, ui.id().with("shadow-cap"), Sense::click());
+    let cap_col = if cap.hovered() { pal.accent } else { pal.text_dim };
+    ui.painter().text(cap_rect.center() - vec2(5.0, 0.0), Align2::CENTER_CENTER, "Shadow", FontId::proportional(11.5), cap_col);
+    let t = cap_rect.center() + vec2(22.0, 0.0);
+    ui.painter().add(Shape::convex_polygon(vec![t + vec2(-3.5, -2.0), t + vec2(3.5, -2.0), t + vec2(0.0, 2.5)], cap_col, Stroke::NONE));
+    egui::Popup::menu(&cap).show(|ui| {
+        if ui.radio(!*on, "No shadow").clicked() {
+            *on = false;
+        }
+        if ui.radio(*on, "Drop shadow").clicked() {
+            *on = true;
+        }
+    });
+    let grid = Rect::from_min_size(rect.min + vec2(0.0, 16.0), TILE);
+    ui.painter().rect_filled(grid, 4, tile_bg(ui));
+    ui.painter().rect_stroke(grid, 4, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+    let (cw, ch) = (grid.width() / 3.0, grid.height() / 3.0);
+    for gy in 0..3i8 {
+        for gx in 0..3i8 {
+            let cell = Rect::from_min_size(grid.min + vec2(gx as f32 * cw, gy as f32 * ch), vec2(cw, ch)).shrink(1.5);
+            let resp = ui.interact(cell, ui.id().with(("shadow-cell", gx, gy)), Sense::click());
+            let checked = *on && dir[0] == gx - 1 && dir[1] == gy - 1;
+            let fill = if checked { pal.accent } else if resp.hovered() { pal.hover } else { pal.panel };
+            ui.painter().rect_filled(cell, 2, fill);
+            if checked {
+                let c = cell.center();
+                ui.painter().add(Shape::line(
+                    vec![c + vec2(-4.0, 0.0), c + vec2(-1.0, 3.0), c + vec2(4.0, -3.0)],
+                    Stroke::new(2.0, Color32::WHITE),
+                ));
+            }
+            let tip = if gx == 1 && gy == 1 { "Glow (no offset)".to_owned() } else { "Shadow direction".to_owned() };
+            if resp.on_hover_text(tip).clicked() {
+                if checked {
+                    *on = false;
+                } else {
+                    *on = true;
+                    *dir = [gx - 1, gy - 1];
+                }
+            }
+        }
+    }
+}
+
+/// "Label  ——o———  [ 42 ]"
+pub fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str, enabled: bool) {
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.horizontal(|ui| {
+            ui.add_sized(vec2(LABEL_W, 20.0), egui::Label::new(egui::RichText::new(label)).halign(egui::Align::RIGHT));
+            // Fixed width: sizing from available_width() makes the side panel grow every frame.
+            ui.spacing_mut().slider_width = 130.0;
+            ui.add(egui::Slider::new(v, range.clone()).show_value(false));
+            ui.add_sized(vec2(56.0, 20.0), egui::DragValue::new(v).range(range).suffix(suffix).speed(0.5).max_decimals(1));
+        });
+    });
+}
+
+/// A labelled row for arbitrary widgets.
+pub fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(LABEL_W, 20.0), egui::Label::new(egui::RichText::new(label)).halign(egui::Align::RIGHT));
+        add(ui);
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineStyle {
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+fn paint_line(p: &egui::Painter, a: Pos2, b: Pos2, style: LineStyle, color: Color32) {
+    let s = Stroke::new(2.5, color);
+    match style {
+        LineStyle::Solid => {
+            p.line_segment([a, b], s);
+        }
+        LineStyle::Dashed => {
+            p.extend(Shape::dashed_line(&[a, b], s, 8.0, 5.0));
+        }
+        LineStyle::Dotted => {
+            p.extend(Shape::dotted_line(&[a, b], color, 6.0, 1.5));
+        }
+    }
+}
+
+/// Visual line-style picker (solid / dashed / dotted).
+pub fn line_style_picker(ui: &mut Ui, dashed: &mut bool, dotted: &mut bool, width: f32) {
+    let cur = if *dotted { LineStyle::Dotted } else if *dashed { LineStyle::Dashed } else { LineStyle::Solid };
+    let (r, resp) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click());
+    let pal = Palette::get(ui.ctx());
+    ui.painter().rect_filled(r, 3, if resp.hovered() { pal.hover } else { tile_bg(ui) });
+    ui.painter().rect_stroke(r, 3, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+    paint_line(ui.painter(), r.left_center() + vec2(8.0, 0.0), r.right_center() - vec2(22.0, 0.0), cur, pal.text);
+    let c = r.right_center() - vec2(10.0, 0.0);
+    ui.painter().add(Shape::convex_polygon(vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 2.5)], pal.text, Stroke::NONE));
+    egui::Popup::menu(&resp).show(|ui| {
+        for s in [LineStyle::Solid, LineStyle::Dashed, LineStyle::Dotted] {
+            let (rr, re) = ui.allocate_exact_size(vec2(width.max(120.0), 22.0), Sense::click());
+            if s == cur || re.hovered() {
+                ui.painter().rect_filled(rr, 3, if s == cur { pal.accent_soft } else { pal.hover });
+            }
+            paint_line(ui.painter(), rr.left_center() + vec2(8.0, 0.0), rr.right_center() - vec2(8.0, 0.0), s, pal.text);
+            if re.clicked() {
+                *dashed = s == LineStyle::Dashed;
+                *dotted = s == LineStyle::Dotted;
+                ui.close();
+            }
+        }
+    });
+}
+
+fn paint_cap(p: &egui::Painter, r: Rect, cap: ArrowCap, at_end: bool, color: Color32) {
+    let (a, b) = (r.left_center() + vec2(4.0, 0.0), r.right_center() - vec2(4.0, 0.0));
+    let (tip, tail) = if at_end { (b, a) } else { (a, b) };
+    let d = if at_end { 1.0 } else { -1.0 };
+    p.line_segment([tail, tip - vec2(4.0 * d, 0.0)], Stroke::new(2.0, color));
+    match cap {
+        ArrowCap::None => {}
+        ArrowCap::Arrow => {
+            p.add(Shape::convex_polygon(
+                vec![tip, tip + vec2(-9.0 * d, -5.0), tip + vec2(-9.0 * d, 5.0)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        ArrowCap::Circle => {
+            p.circle_filled(tip - vec2(3.0 * d, 0.0), 4.0, color);
+        }
+        ArrowCap::Square => {
+            p.rect_filled(Rect::from_center_size(tip - vec2(3.0 * d, 0.0), vec2(8.0, 8.0)), 0, color);
+        }
+    }
+}
+
+/// Visual arrow-cap picker for one end of a line.
+pub fn cap_picker(ui: &mut Ui, cap: &mut ArrowCap, at_end: bool, id: &str) {
+    let pal = Palette::get(ui.ctx());
+    let (r, resp) = ui.allocate_exact_size(vec2(52.0, 22.0), Sense::click());
+    ui.painter().rect_filled(r, 3, if resp.hovered() { pal.hover } else { tile_bg(ui) });
+    ui.painter().rect_stroke(r, 3, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+    paint_cap(ui.painter(), r.shrink2(vec2(2.0, 0.0)), *cap, at_end, pal.text);
+    let resp = resp.on_hover_text(if at_end { "End" } else { "Start" });
+    egui::Popup::menu(&resp).id(egui::Id::new(("cap-picker", id))).show(|ui| {
+        for c in [ArrowCap::None, ArrowCap::Arrow, ArrowCap::Circle, ArrowCap::Square] {
+            let (rr, re) = ui.allocate_exact_size(vec2(70.0, 22.0), Sense::click());
+            if c == *cap || re.hovered() {
+                ui.painter().rect_filled(rr, 3, if c == *cap { pal.accent_soft } else { pal.hover });
+            }
+            paint_cap(ui.painter(), rr.shrink2(vec2(6.0, 0.0)), c, at_end, pal.text);
+            if re.on_hover_text(format!("{c:?}")).clicked() {
+                *cap = c;
+                ui.close();
+            }
+        }
+    });
+}
+
+/// Tile background that works in both themes.
+fn tile_bg(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode { Color32::from_gray(58) } else { Color32::WHITE }
+}

@@ -57,7 +57,9 @@ pub(crate) fn rasterize_layer(local: &Object) -> Option<Pixmap> {
         }
         let (sw, sh) = (shadow.width(), shadow.height());
         box_blur_rgba(shadow.data_mut(), sw, (0, 0, sw, sh), SHADOW_BLUR);
-        out.draw_pixmap(SHADOW_OFFSET as i32, SHADOW_OFFSET as i32, shadow.as_ref(), &opacity, Transform::identity(), None);
+        let [dx, dy] = local.style.shadow_dir;
+        let (sx, sy) = (dx.clamp(-1, 1) as i32 * SHADOW_OFFSET as i32, dy.clamp(-1, 1) as i32 * SHADOW_OFFSET as i32);
+        out.draw_pixmap(sx, sy, shadow.as_ref(), &opacity, Transform::identity(), None);
     }
     out.draw_pixmap(0, 0, layer.as_ref(), &opacity, Transform::identity(), None);
     Some(out)
@@ -130,7 +132,11 @@ fn stroke_for(s: &Style) -> Stroke {
         line_join: LineJoin::Round,
         ..Default::default()
     };
-    if s.dashed {
+    if s.dotted {
+        // Zero-length dashes with round caps draw as dots.
+        st.line_cap = LineCap::Round;
+        st.dash = StrokeDash::new(vec![0.01, s.width.max(0.5) * 2.0], 0.0);
+    } else if s.dashed {
         st.line_cap = LineCap::Butt;
         st.dash = StrokeDash::new(vec![s.width * 2.5, s.width * 1.5], 0.0);
     }
@@ -247,41 +253,43 @@ fn draw_arrow(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style) {
         return;
     }
     let w = s.width.max(1.0);
-    let head_len = (w * 3.2).max(12.0);
-    let head_half = (w * 1.8).max(6.0);
     let len = a.distance(b);
     let fill = paint(s.stroke);
+    // Head geometry scales with the line width and the per-end size setting
+    // (size 3 ≈ the classic proportions).
+    let head_len = |size: f32| (w * size.max(0.5) * 1.07).max(8.0);
+    let head_half = |size: f32| (w * size.max(0.5) * 0.6).max(4.0);
 
-    let trim = |cap: ArrowCap| match cap {
-        ArrowCap::Arrow => (head_len * 0.8).min(len * 0.5),
+    let trim = |cap: ArrowCap, size: f32| match cap {
+        ArrowCap::Arrow => (head_len(size) * 0.8).min(len * 0.5),
         _ => 0.0,
     };
-    let la = a + dir * trim(s.start_cap);
-    let lb = b - dir * trim(s.end_cap);
+    let la = a + dir * trim(s.start_cap, s.start_size);
+    let lb = b - dir * trim(s.end_cap, s.end_size);
 
     let mut pb = PathBuilder::new();
     pb.move_to(la.x, la.y);
     pb.line_to(lb.x, lb.y);
     if let Some(path) = pb.finish() {
         let mut st = stroke_for(s);
-        if s.start_cap == ArrowCap::Arrow || s.end_cap == ArrowCap::Arrow {
+        if (s.start_cap == ArrowCap::Arrow || s.end_cap == ArrowCap::Arrow) && !s.dotted {
             st.line_cap = if s.dashed { LineCap::Butt } else { LineCap::Round };
         }
         pm.stroke_path(&path, &fill, &st, Transform::identity(), None);
     }
 
-    let mut cap = |tip: Pt, d: Pt, kind: ArrowCap| {
+    let mut cap = |tip: Pt, d: Pt, kind: ArrowCap, size: f32| {
         let path = match kind {
             ArrowCap::None => None,
             ArrowCap::Arrow => {
-                let hl = head_len.min(len * 0.6);
+                let hl = head_len(size).min(len * 0.6);
                 let base = tip - d * hl;
-                let n = d.perp() * head_half;
+                let n = d.perp() * head_half(size);
                 polygon(&[tip, base + n, tip - d * (hl * 0.8), base - n])
             }
-            ArrowCap::Circle => circle(tip, w * 1.6),
+            ArrowCap::Circle => circle(tip, w * size * 0.53),
             ArrowCap::Square => {
-                let hs = w * 1.6;
+                let hs = w * size * 0.53;
                 rect_path(Rect::from_center(tip, hs, hs))
             }
         };
@@ -289,8 +297,8 @@ fn draw_arrow(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style) {
             pm.fill_path(&path, &fill, FillRule::Winding, Transform::identity(), None);
         }
     };
-    cap(b, dir, s.end_cap);
-    cap(a, dir * -1.0, s.start_cap);
+    cap(b, dir, s.end_cap, s.end_size);
+    cap(a, dir * -1.0, s.start_cap, s.start_size);
 }
 
 // ---------------------------------------------------------------- callout

@@ -145,7 +145,11 @@ pub struct Style {
     /// 0..=1
     pub opacity: f32,
     pub shadow: bool,
+    /// Shadow direction as a cell of a 3×3 grid: each component -1, 0 or 1
+    /// ((0,0) = soft glow around the object).
+    pub shadow_dir: [i8; 2],
     pub dashed: bool,
+    pub dotted: bool,
 
     pub text_color: Color,
     pub font_family: String,
@@ -155,6 +159,9 @@ pub struct Style {
 
     pub start_cap: ArrowCap,
     pub end_cap: ArrowCap,
+    /// Arrow-head size relative to the line width.
+    pub start_size: f32,
+    pub end_size: f32,
 
     pub shape: ShapeKind,
     pub callout: CalloutShape,
@@ -176,7 +183,9 @@ impl Default for Style {
             width: 6.0,
             opacity: 1.0,
             shadow: true,
+            shadow_dir: [1, 1],
             dashed: false,
+            dotted: false,
             text_color: Color::BLACK,
             font_family: "Segoe UI".to_owned(),
             font_size: 24.0,
@@ -184,6 +193,8 @@ impl Default for Style {
             italic: false,
             start_cap: ArrowCap::None,
             end_cap: ArrowCap::Arrow,
+            start_size: 3.0,
+            end_size: 3.0,
             shape: ShapeKind::Rectangle,
             callout: CalloutShape::Rounded,
             blur: BlurMode::Gaussian,

@@ -3,6 +3,7 @@
 
 pub mod canvas;
 pub mod panels;
+pub mod props;
 pub mod toolbar;
 pub mod tray;
 

@@ -266,6 +266,11 @@ fn handle_keys(ui: &Ui, ed: &mut Editor) {
 
 pub fn select_tool(ed: &mut Editor, t: Tool) {
     ed.commit_text_edit();
+    // Picking another tool drops a selection of a different kind, so the
+    // properties panel shows the new tool.
+    if ed.target_tool() != t {
+        ed.clear_selection();
+    }
     if ed.tool != t {
         ed.tool = t;
         if t != Tool::Crop {
