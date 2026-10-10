@@ -6,7 +6,7 @@ use crate::theme::Palette;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use snapcraft_doc::{ArrowCap, CalloutShape, Color, ShapeKind};
 
-pub const TILE: egui::Vec2 = egui::Vec2::new(58.0, 46.0);
+pub const TILE: egui::Vec2 = egui::Vec2::new(52.0, 52.0);
 /// Side of the square option cells in dropdowns.
 const OPT: f32 = 40.0;
 const LABEL_W: f32 = 74.0;
@@ -69,7 +69,9 @@ fn tile_frame(ui: &mut Ui, caption: &str, id: &str) -> (Response, Rect) {
         pal.text,
         Stroke::NONE,
     ));
-    let preview = Rect::from_min_max(tile.min + vec2(14.0, 6.0), pos2(tile.max.x - 14.0, tile.max.y - 13.0));
+    // Square preview centered above the ▾ marker.
+    let side = (tile.height() - 20.0).min(tile.width() - 16.0);
+    let preview = Rect::from_center_size(pos2(tile.center().x, tile.min.y + 6.0 + side / 2.0), vec2(side, side));
     (resp, preview)
 }
 

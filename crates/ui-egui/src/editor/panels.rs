@@ -180,9 +180,12 @@ fn crop_controls(ui: &mut Ui, ed: &mut Editor) {
 
 fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
     let mut s = style.clone();
-    s.width = s.width.min(6.0);
-    s.font_size = s.font_size.clamp(10.0, 15.0);
-    let pad = 6.0;
+    // Scale the style down to the tile so heads, caps and shadows stay inside.
+    s.width = s.width.min(h * 0.08).max(1.0);
+    s.start_size = s.start_size.clamp(1.0, 2.6);
+    s.end_size = s.end_size.clamp(1.0, 2.6);
+    s.font_size = s.font_size.clamp(10.0, h * 0.34);
+    let pad = (h * 0.22).max(6.0);
     let r = Rect::from_xywh(pad, pad, w - pad * 2.0, h - pad * 2.0);
     let kind = match tool {
         Tool::Arrow => ObjectKind::Arrow { a: Pt::new(pad, h - pad), b: Pt::new(w - pad, pad) },
@@ -214,6 +217,12 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
         Tool::Fill => {
             s.stroke = Color::TRANSPARENT;
             ObjectKind::Shape { rect: r }
+        }
+        Tool::Blur => ObjectKind::Blur { rect: Rect::from_xywh(w * 0.12, h * 0.15, w * 0.76, h * 0.7) },
+        Tool::Spotlight => ObjectKind::Spotlight { rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), w * 0.24, h * 0.26) },
+        Tool::Magnify => {
+            let side = h * 0.42;
+            ObjectKind::Magnify { rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), side, side) }
         }
         _ => return None,
     };
@@ -256,7 +265,7 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
     }
     // Four swatches per row, sized to the panel (quantized so textures are reused).
     let gap = 6.0;
-    let w = (((ui.available_width() - 3.0 * gap - 2.0) / 4.0).floor()).clamp(40.0, 90.0);
+    let w = (((ui.available_width() - 3.0 * gap - 2.0) / 4.0).floor()).clamp(40.0, 64.0);
     let h = (w * 0.72).round();
     let key = hash_styles(&all) ^ (w as u64).rotate_left(32);
     let ctx = ui.ctx().clone();
@@ -268,7 +277,12 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
             .enumerate()
             .map(|(i, s)| {
                 let o = sample_object(tool, s, w * ppp, h * ppp)?;
-                let img = snapcraft_render::render_style_swatch(&o, (w * ppp) as u32, (h * ppp) as u32);
+                let (pw, ph) = ((w * ppp) as u32, (h * ppp) as u32);
+                let img = if matches!(tool, Tool::Blur | Tool::Spotlight | Tool::Magnify) {
+                    snapcraft_render::render_style_swatch_on(&o, &demo_backdrop(pw, ph))
+                } else {
+                    snapcraft_render::render_style_swatch(&o, pw, ph)
+                };
                 Some(to_texture(&ctx, &format!("swatch-{tool:?}-{i}"), &img, TextureOptions::LINEAR))
             })
             .collect::<Vec<_>>()
@@ -287,6 +301,8 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(gap, gap);
+        // Exactly four swatches per row.
+        ui.set_max_width(4.0 * w + 3.0 * gap + 1.0);
         for (i, s) in all.iter().enumerate() {
             let is_pending = pending && i == all.len() - 1;
             let is_custom = !is_pending && i >= builtin.len();
@@ -710,4 +726,31 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
             t.dirty = true;
         }
     }
+}
+
+/// A tiny fake screenshot (text lines and a picture) to preview blur,
+/// spotlight and magnify styles on.
+fn demo_backdrop(w: u32, h: u32) -> image::RgbaImage {
+    let mut img = image::RgbaImage::from_pixel(w.max(1), h.max(1), image::Rgba([250, 250, 252, 255]));
+    let (wf, hf) = (w as f32, h as f32);
+    let line_h = (hf * 0.09).max(2.0);
+    let lengths = [0.55, 0.45, 0.6, 0.35, 0.5];
+    for (i, len) in lengths.iter().enumerate() {
+        let y0 = (hf * 0.14 + i as f32 * hf * 0.16) as u32;
+        let x1 = (wf * 0.08 + wf * len) as u32;
+        for y in y0..(y0 + line_h as u32).min(h) {
+            for x in (wf * 0.08) as u32..x1.min(w) {
+                img.put_pixel(x, y, image::Rgba([60, 64, 72, 255]));
+            }
+        }
+    }
+    // A colorful "picture" on the right.
+    let (px0, py0, px1, py1) = ((wf * 0.68) as u32, (hf * 0.18) as u32, (wf * 0.92) as u32, (hf * 0.82) as u32);
+    for y in py0..py1.min(h) {
+        for x in px0..px1.min(w) {
+            let t = (y - py0) as f32 / (py1 - py0).max(1) as f32;
+            img.put_pixel(x, y, image::Rgba([(40.0 + 200.0 * t) as u8, 120, (230.0 - 150.0 * t) as u8, 255]));
+        }
+    }
+    img
 }

@@ -78,6 +78,10 @@ pub struct Document {
     /// Color used when the canvas grows or pixels are removed.
     pub canvas_color: Color,
     pub meta: CaptureMeta,
+    /// The original capture area inside an auto-extended canvas (`None` =
+    /// the whole canvas). Auto-fit never shrinks the canvas below it.
+    #[serde(default)]
+    pub original: Option<Rect>,
     next_id: u64,
 }
 
@@ -100,6 +104,7 @@ impl Document {
             corner_radius: 0.0,
             canvas_color: Color::TRANSPARENT,
             meta: CaptureMeta::default(),
+            original: None,
             next_id: 1,
         }
     }

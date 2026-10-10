@@ -64,6 +64,14 @@ pub fn flatten(doc: &Document) -> RgbaImage {
     render(doc, &RenderOptions { canvas_only: true, ..Default::default() }).image
 }
 
+/// Preview a raster-effect object (blur, spotlight, magnify) on top of a
+/// sample backdrop, for Quick Styles thumbnails.
+pub fn render_style_swatch_on(obj: &snapcraft_doc::Object, backdrop: &RgbaImage) -> RgbaImage {
+    let mut pm = image_to_pixmap(backdrop);
+    objects::draw_object(&mut pm, obj);
+    pixmap_to_image(&pm)
+}
+
 /// Render a small preview of a single style for Quick Styles thumbnails.
 pub fn render_style_swatch(obj: &snapcraft_doc::Object, w: u32, h: u32) -> RgbaImage {
     let mut pm = Pixmap::new(w.max(1), h.max(1)).expect("non-zero swatch");

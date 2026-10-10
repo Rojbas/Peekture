@@ -12,6 +12,7 @@ fn rgba(c: Color) -> Rgba<u8> {
 
 /// Crop the canvas to `rect`; annotations keep their place on the image.
 pub fn crop(doc: &mut Document, rect: Rect) -> bool {
+    doc.original = None;
     let Some((x, y, w, h)) = rect.to_pixel_bounds(doc.width(), doc.height()) else {
         return false;
     };
@@ -23,6 +24,7 @@ pub fn crop(doc: &mut Document, rect: Rect) -> bool {
 
 /// Resample the image to `w`×`h`, scaling annotations to match.
 pub fn resize(doc: &mut Document, w: u32, h: u32) {
+    doc.original = None;
     if w == 0 || h == 0 || (w, h) == (doc.width(), doc.height()) {
         return;
     }
@@ -36,23 +38,36 @@ pub fn resize(doc: &mut Document, w: u32, h: u32) {
 }
 
 /// Grow (positive) or shrink (negative) each canvas side, filling new area
-/// with the canvas color.
-pub fn expand_canvas(doc: &mut Document, left: i32, top: i32, right: i32, bottom: i32) {
+/// with `fill`. Objects keep their place on the image.
+fn resize_canvas(doc: &mut Document, left: i32, top: i32, right: i32, bottom: i32, fill: Color) -> bool {
     let nw = doc.width() as i32 + left + right;
     let nh = doc.height() as i32 + top + bottom;
     if nw <= 0 || nh <= 0 {
-        return;
+        return false;
     }
-    let mut img = RgbaImage::from_pixel(nw as u32, nh as u32, rgba(doc.canvas_color));
+    let mut img = RgbaImage::from_pixel(nw as u32, nh as u32, rgba(fill));
     imageops::replace(&mut img, &*doc.base, left as i64, top as i64);
     doc.base = Arc::new(img);
     doc.translate_objects(Pt::new(left as f32, top as f32));
+    true
 }
 
-/// Grow the canvas so every annotation fits (reference-style auto-expand).
-/// Never shrinks. Returns the (left, top, right, bottom) growth if it changed.
+/// Image ▸ Canvas Size: grow or shrink each side with the canvas color.
+/// The result becomes the new "original" area.
+pub fn expand_canvas(doc: &mut Document, left: i32, top: i32, right: i32, bottom: i32) {
+    let fill = doc.canvas_color;
+    if resize_canvas(doc, left, top, right, bottom, fill) {
+        doc.original = None;
+    }
+}
+
+/// Reference-style auto-fit: the canvas grows (with transparent pixels) so every
+/// annotation fits, and shrinks back when they move inwards again — but never
+/// below the original capture area. Returns the (left, top, right, bottom)
+/// change in pixels (negative = shrunk) if anything changed.
 pub fn fit_canvas_to_objects(doc: &mut Document) -> Option<(i32, i32, i32, i32)> {
-    let Some(content) = doc
+    let original = doc.original.unwrap_or_else(|| doc.bounds());
+    let content = doc
         .objects
         .iter()
         .map(|o| {
@@ -60,19 +75,20 @@ pub fn fit_canvas_to_objects(doc: &mut Document) -> Option<(i32, i32, i32, i32)>
             let margin = if o.style.shadow { 8.0 } else { 2.0 };
             o.bounds().expand(margin)
         })
-        .reduce(|a, b| a.union(&b))
-    else {
-        return None;
-    };
+        .fold(original, |a, b| a.union(&b));
     let b = doc.bounds();
-    let left = (b.min.x - content.min.x).ceil().max(0.0) as i32;
-    let top = (b.min.y - content.min.y).ceil().max(0.0) as i32;
-    let right = (content.max.x - b.max.x).ceil().max(0.0) as i32;
-    let bottom = (content.max.y - b.max.y).ceil().max(0.0) as i32;
-    if left + top + right + bottom == 0 {
+    let left = (b.min.x - content.min.x.floor()) as i32;
+    let top = (b.min.y - content.min.y.floor()) as i32;
+    let right = (content.max.x.ceil() - b.max.x) as i32;
+    let bottom = (content.max.y.ceil() - b.max.y) as i32;
+    if (left, top, right, bottom) == (0, 0, 0, 0) {
         return None;
     }
-    expand_canvas(doc, left, top, right, bottom);
+    if !resize_canvas(doc, left, top, right, bottom, Color::TRANSPARENT) {
+        return None;
+    }
+    let moved = original.translate(Pt::new(left as f32, top as f32));
+    doc.original = (moved != doc.bounds()).then_some(moved);
     Some((left, top, right, bottom))
 }
 
@@ -115,6 +131,7 @@ pub enum Rotation {
 }
 
 pub fn rotate(doc: &mut Document, r: Rotation) {
+    doc.original = None;
     flatten(doc);
     let img = match r {
         Rotation::Cw90 => imageops::rotate90(&*doc.base),
@@ -125,6 +142,7 @@ pub fn rotate(doc: &mut Document, r: Rotation) {
 }
 
 pub fn flip(doc: &mut Document, horizontal: bool) {
+    doc.original = None;
     flatten(doc);
     let img = if horizontal {
         imageops::flip_horizontal(&*doc.base)
@@ -166,6 +184,7 @@ pub fn trim(doc: &mut Document) -> bool {
 /// Cut Out: remove the horizontal (`vertical == false`) or vertical band
 /// `[from, to)` and join the remaining parts.
 pub fn cut_out(doc: &mut Document, vertical: bool, from: f32, to: f32) -> bool {
+    doc.original = None;
     let (w, h) = (doc.width(), doc.height());
     let limit = if vertical { w } else { h };
     let a = from.min(to).round().clamp(0.0, limit as f32) as u32;
@@ -371,6 +390,32 @@ mod tests {
         assert_eq!(d.base.get_pixel(15, 15).0, Color::RED.to_array());
         let b = d.get(below).expect("object outside the band stays editable").bounds();
         assert_eq!(b.min.y, 70.0);
+    }
+
+    #[test]
+    fn canvas_shrinks_back_but_not_below_original() {
+        let mut d = doc(100, 100);
+        let id = d.add(
+            ObjectKind::Shape { rect: Rect::from_xywh(80.0, 80.0, 60.0, 60.0) },
+            Style { shadow: false, ..Style::default() },
+        );
+        fit_canvas_to_objects(&mut d);
+        assert!(d.width() > 100 && d.height() > 100);
+        assert_eq!(d.base.get_pixel(d.width() - 1, d.height() - 1).0[3], 0, "extension is transparent");
+        // Move the object back inside the original area: canvas returns to 100x100.
+        d.get_mut(id).unwrap().translate(Pt::new(-60.0, -60.0));
+        fit_canvas_to_objects(&mut d);
+        assert_eq!((d.width(), d.height()), (100, 100));
+        assert_eq!(d.original, None);
+        // Extend to the top-left, then back: the original pixels end up at (0,0) again.
+        d.base_mut().put_pixel(0, 0, Rgba([1, 2, 3, 255]));
+        d.get_mut(id).unwrap().translate(Pt::new(-80.0, -80.0));
+        fit_canvas_to_objects(&mut d);
+        assert!(d.width() > 100);
+        d.get_mut(id).unwrap().translate(Pt::new(80.0, 80.0));
+        fit_canvas_to_objects(&mut d);
+        assert_eq!((d.width(), d.height()), (100, 100));
+        assert_eq!(d.base.get_pixel(0, 0).0, [1, 2, 3, 255]);
     }
 
     #[test]

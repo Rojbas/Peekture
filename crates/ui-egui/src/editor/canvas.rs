@@ -489,7 +489,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
         }
         Tool::Arrow | Tool::Line => {
             let kind = if tool == Tool::Arrow { ObjectKind::Arrow { a: p, b: p } } else { ObjectKind::Line { a: p, b: p } };
-            create(ed, before, kind, style, p);
+            create(ed, before, kind, style, p, 4.0 / xf.scale);
         }
         Tool::Shape | Tool::Blur | Tool::Spotlight | Tool::Magnify | Tool::Stamp | Tool::Text => {
             let r = Rect::new(p, p);
@@ -501,10 +501,12 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
                 Tool::Stamp => ObjectKind::Stamp { rect: r },
                 _ => ObjectKind::Text { rect: r, text: String::new() },
             };
-            create(ed, before, kind, style, p);
+            // Stamps are placed with a click; everything else needs a drag.
+            let threshold = if tool == Tool::Stamp { 0.0 } else { 4.0 / xf.scale };
+            create(ed, before, kind, style, p, threshold);
         }
         Tool::Callout => {
-            create(ed, before, ObjectKind::Callout { rect: Rect::new(p, p), tail: p, text: String::new() }, style, p);
+            create(ed, before, ObjectKind::Callout { rect: Rect::new(p, p), tail: p, text: String::new() }, style, p, 4.0 / xf.scale);
         }
         Tool::Step => {
             let number = before.next_step_number();
@@ -544,7 +546,10 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             }
             ed.drag = Drag::Erase { before, last: p };
         }
-        Tool::CutOut => ed.drag = Drag::CutOut { start: p, cur: p },
+        Tool::CutOut => {
+            let s = clamp_to(p, &before);
+            ed.drag = Drag::CutOut { start: s, cur: s };
+        }
         Tool::Crop | Tool::MagicWand | Tool::GrabText | Tool::Simplify | Tool::SmartMove => {}
     }
 }
@@ -553,7 +558,19 @@ fn clamp_to(p: Pt, d: &snapcraft_doc::Document) -> Pt {
     Pt::new(p.x.clamp(0.0, d.width() as f32), p.y.clamp(0.0, d.height() as f32))
 }
 
-fn create(ed: &mut Editor, before: snapcraft_doc::Document, kind: ObjectKind, style: Style, start: Pt) {
+/// Start creating an object. With a `threshold` (document px) the object only
+/// appears once the pointer has been dragged that far, so a plain click
+/// creates nothing.
+fn create(ed: &mut Editor, before: snapcraft_doc::Document, kind: ObjectKind, style: Style, start: Pt, threshold: f32) {
+    ed.clear_selection();
+    if threshold > 0.0 {
+        ed.drag = Drag::Pending { before, kind, style, start, threshold };
+        return;
+    }
+    add_created(ed, before, kind, style, start);
+}
+
+fn add_created(ed: &mut Editor, before: snapcraft_doc::Document, kind: ObjectKind, style: Style, start: Pt) {
     let mut id = 0;
     if let Some(t) = ed.tab_mut() {
         id = t.doc.add(kind, style);
@@ -579,6 +596,14 @@ fn square_from(start: Pt, p: Pt) -> Pt {
 }
 
 fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
+    if let Drag::Pending { start, threshold, .. } = &ed.drag {
+        if p.distance(*start) < *threshold {
+            return;
+        }
+        if let Drag::Pending { before, kind, style, start, .. } = std::mem::replace(&mut ed.drag, Drag::None) {
+            add_created(ed, before, kind, style, start);
+        }
+    }
     let Some(i) = ed.active else { return };
     let group = ed.selection();
     let tab = &mut ed.tabs[i];
@@ -689,8 +714,10 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
                 ed.crop = Some(r.drag_handle(*handle, clamp_to(p, &tab.doc)).normalized());
             }
         }
-        Drag::CutOut { cur, .. } | Drag::Marquee { cur, .. } | Drag::SelectBox { cur, .. } => *cur = p,
-        Drag::Pan | Drag::None => {}
+        // The cut snaps to the image border when the cursor goes past it.
+        Drag::CutOut { cur, .. } => *cur = clamp_to(p, &tab.doc),
+        Drag::Marquee { cur, .. } | Drag::SelectBox { cur, .. } => *cur = p,
+        Drag::Pan | Drag::None | Drag::Pending { .. } => {}
     }
 }
 
@@ -793,7 +820,7 @@ fn on_release(ed: &mut Editor) {
                 }
             }
         }
-        Drag::Pan | Drag::None => {}
+        Drag::Pan | Drag::None | Drag::Pending { .. } => {}
     }
 }
 

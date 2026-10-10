@@ -69,6 +69,8 @@ impl Tab {
 /// An interaction in progress on the canvas.
 pub enum Drag {
     None,
+    /// Mouse pressed with a creation tool; the object appears once dragged.
+    Pending { before: Document, kind: ObjectKind, style: Style, start: Pt, threshold: f32 },
     Create { before: Document, id: u64, start: Pt },
     Move { before: Document, id: u64, last: Pt, moved: bool },
     Handle { before: Document, id: u64, handle: HandleId },
