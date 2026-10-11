@@ -90,7 +90,17 @@ impl SnapCraftApp {
         events: Option<Receiver<AppEvent>>,
         open: Vec<PathBuf>,
     ) -> Self {
-        let paths = Paths::detect();
+        Self::with_paths(cc, events, open, Paths::detect())
+    }
+
+    /// Like [`Self::new`], with settings and the capture library under `paths`
+    /// instead of the user's data folder (offscreen snapshots and tests).
+    pub fn with_paths(
+        cc: &eframe::CreationContext<'_>,
+        events: Option<Receiver<AppEvent>>,
+        open: Vec<PathBuf>,
+        paths: Paths,
+    ) -> Self {
         let settings = Settings::load(&paths);
         theme::install_system_font(&cc.egui_ctx);
         // Font discovery for annotations is slow; warm it up off the UI thread.
@@ -144,6 +154,15 @@ impl SnapCraftApp {
         }
         app.capture.window_open = app.settings.show_capture_window_on_start;
         app
+    }
+
+    /// The editor state, for driving the app from outside (snapshots, tests).
+    pub fn editor_mut(&mut self) -> &mut Editor {
+        &mut self.editor
+    }
+
+    pub fn settings_mut(&mut self) -> &mut Settings {
+        &mut self.settings
     }
 
     // ------------------------------------------------------------- files

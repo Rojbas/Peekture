@@ -25,5 +25,8 @@ chrono.workspace = true
 directories.workspace = true
 log.workspace = true
 
+[dev-dependencies]
+egui_kittest.workspace = true
+
 [lints]
 workspace = true

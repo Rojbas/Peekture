@@ -29,3 +29,8 @@ Windows, GNU toolchain, no admin. Put the portable mingw-w64 first on PATH:
 `cargo xtask ci` (fmt, clippy, layers, tests). There is no CI server; enable the
 local gate once per clone with `git config core.hooksPath .githooks`.
 Visual check of the renderer: `cargo run -p snapcraft-cli -- demo -o target/check/demo.png`.
+Visual check of the UI (offscreen, no window): `cargo run -p snapcraft-ui --example snapshot --
+--out target/check/ui.png` with `--theme`, `--scale`, `--tool`, `--click-label`, `--right-click X,Y`
+and `--rects TEXT` (measured widget rectangles); options are listed at the top of
+`crates/ui-egui/examples/snapshot.rs`. Look at the PNG before reporting a UI change as done,
+at 100 % and 150 % scale.

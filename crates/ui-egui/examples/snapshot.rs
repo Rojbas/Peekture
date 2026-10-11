@@ -1,0 +1,286 @@
+//! Render the full SnapCraft UI offscreen (no window, no focus stealing) and save a PNG.
+//!
+//! ```sh
+//! cargo run -p snapcraft-ui --example snapshot -- --out target/check/ui.png \
+//!     --size 1360x860 --scale 1.5 --theme dark --tool callout --click-label File
+//! ```
+//!
+//! * `--out FILE`          PNG to write (default `target/check/ui.png`)
+//! * `--size WxH`          window size in points (default `1360x860`, the app's own)
+//! * `--scale N`           pixels per point: 1 = 100 % display scaling, 1.5 = 150 %, …
+//! * `--theme light|dark`
+//! * `--tool NAME`         active tool, by its name in the toolbar (`arrow`, `cut out`, …)
+//! * `--open FILE`         image or `.snapcraft` file to show instead of the demo document
+//! * `--empty`             start without a document
+//!
+//! Interactions run in the order given, with a few frames in between:
+//!
+//! * `--click-label TEXT`  click the first widget labelled TEXT (a menu, button or tab)
+//! * `--click X,Y`, `--right-click X,Y`, `--hover X,Y`   pointer input at a point
+//!
+//! * `--rects TEXT`        after the last frame, print role, label and rectangle (points)
+//!   of every widget whose label contains TEXT (`--rects ""` lists all): measured
+//!   positions and sizes to compare against a reference.
+//!
+//! Settings and the capture library live in a temporary folder, so the picture does not
+//! depend on (or change) the user's own data.
+
+use egui::{Event, Modifiers, PointerButton, Pos2, Vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use snapcraft_doc::{Document, ObjectKind, Pt, Rect};
+use snapcraft_engine::Tool;
+use snapcraft_ui::theme::ThemeChoice;
+use snapcraft_ui::{Paths, SnapCraftApp};
+use std::path::PathBuf;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// Frames to run after startup and after each interaction, so layouts settle
+/// and lazily built textures (Quick Style tiles) are in.
+const SETTLE_FRAMES: usize = 6;
+
+enum Step {
+    ClickLabel(String),
+    Click(Pos2),
+    RightClick(Pos2),
+    Hover(Pos2),
+}
+
+struct Args {
+    out: PathBuf,
+    size: Vec2,
+    scale: f32,
+    theme: ThemeChoice,
+    tool: Option<Tool>,
+    open: Option<PathBuf>,
+    empty: bool,
+    steps: Vec<Step>,
+    rects: Option<String>,
+}
+
+fn parse_pair(s: &str, sep: char) -> Result<(f32, f32)> {
+    let (a, b) = s
+        .split_once(sep)
+        .ok_or_else(|| format!("expected A{sep}B, got `{s}`"))?;
+    Ok((a.trim().parse()?, b.trim().parse()?))
+}
+
+fn parse_tool(name: &str) -> Result<Tool> {
+    let key = |s: &str| s.to_lowercase().replace([' ', '-', '_'], "");
+    Tool::ALL
+        .into_iter()
+        .find(|t| key(t.name()) == key(name))
+        .ok_or_else(|| {
+            let names: Vec<_> = Tool::ALL.iter().map(Tool::name).collect();
+            format!("unknown tool `{name}`; one of: {}", names.join(", ")).into()
+        })
+}
+
+fn parse_args() -> Result<Args> {
+    let mut a = Args {
+        out: PathBuf::from("target/check/ui.png"),
+        size: Vec2::new(1360.0, 860.0),
+        scale: 1.0,
+        theme: ThemeChoice::Light,
+        tool: None,
+        open: None,
+        empty: false,
+        steps: Vec::new(),
+        rects: None,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(flag) = it.next() {
+        if flag == "--empty" {
+            a.empty = true;
+            continue;
+        }
+        let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
+        let point = |v: &str| parse_pair(v, ',').map(|(x, y)| Pos2::new(x, y));
+        match flag.as_str() {
+            "--out" => a.out = PathBuf::from(value),
+            "--size" => {
+                let (w, h) = parse_pair(&value, 'x')?;
+                a.size = Vec2::new(w, h);
+            }
+            "--scale" => a.scale = value.parse()?,
+            "--theme" => {
+                a.theme = match value.as_str() {
+                    "light" => ThemeChoice::Light,
+                    "dark" => ThemeChoice::Dark,
+                    _ => return Err(format!("unknown theme `{value}`").into()),
+                }
+            }
+            "--tool" => a.tool = Some(parse_tool(&value)?),
+            "--open" => a.open = Some(PathBuf::from(value)),
+            "--click-label" => a.steps.push(Step::ClickLabel(value)),
+            "--click" => a.steps.push(Step::Click(point(&value)?)),
+            "--right-click" => a.steps.push(Step::RightClick(point(&value)?)),
+            "--hover" => a.steps.push(Step::Hover(point(&value)?)),
+            "--rects" => a.rects = Some(value),
+            _ => {
+                return Err(format!("unknown option `{flag}` (see the top of snapshot.rs)").into());
+            }
+        }
+    }
+    Ok(a)
+}
+
+/// A neutral stand-in for a screen capture, with one of the common annotations each.
+fn demo_document() -> Document {
+    let base = image::RgbaImage::from_fn(900, 560, |x, y| {
+        let stripe = ((x / 40 + y / 40) % 2) as u8;
+        image::Rgba([232 - stripe * 26, 237 - stripe * 18, 245 - stripe * 10, 255])
+    });
+    let mut d = Document::new(base);
+    d.add(
+        ObjectKind::Arrow {
+            a: Pt::new(80.0, 90.0),
+            b: Pt::new(300.0, 200.0),
+        },
+        Tool::Arrow.default_style(),
+    );
+    d.add(
+        ObjectKind::Shape {
+            rect: Rect::from_xywh(360.0, 70.0, 200.0, 120.0),
+        },
+        Tool::Shape.default_style(),
+    );
+    d.add(
+        ObjectKind::Callout {
+            rect: Rect::from_xywh(520.0, 280.0, 240.0, 100.0),
+            tail: Pt::new(460.0, 440.0),
+            text: "Click here".into(),
+            extra_tails: Vec::new(),
+        },
+        Tool::Callout.default_style(),
+    );
+    d.add(
+        ObjectKind::Text {
+            rect: Rect::from_xywh(80.0, 300.0, 280.0, 80.0),
+            text: "Hello SnapCraft".into(),
+        },
+        Tool::Text.default_style(),
+    );
+    for (i, x) in [100.0, 170.0, 240.0].into_iter().enumerate() {
+        d.add(
+            ObjectKind::Step {
+                center: Pt::new(x, 470.0),
+                number: i as u32 + 1,
+            },
+            Tool::Step.default_style(),
+        );
+    }
+    d
+}
+
+fn click(harness: &Harness<'_, SnapCraftApp>, pos: Pos2, button: PointerButton) {
+    harness.hover_at(pos);
+    for pressed in [true, false] {
+        harness.event(Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+}
+
+fn run_step(harness: &mut Harness<'_, SnapCraftApp>, step: &Step) -> Result<()> {
+    match step {
+        Step::ClickLabel(label) => {
+            let node = harness
+                .query_all_by_label(label)
+                .next()
+                .ok_or_else(|| format!("no widget labelled `{label}` (try --rects \"\")"))?;
+            node.click();
+        }
+        Step::Click(p) => click(harness, *p, PointerButton::Primary),
+        Step::RightClick(p) => click(harness, *p, PointerButton::Secondary),
+        Step::Hover(p) => harness.hover_at(*p),
+    }
+    harness.run_steps(SETTLE_FRAMES);
+    Ok(())
+}
+
+fn print_rects(harness: &Harness<'_, SnapCraftApp>, contains: &str, scale: f32) {
+    // Plain labels expose their text as the value, so match on either.
+    for node in harness.query_all_by_label_contains("") {
+        let n = node.accesskit_node();
+        let text = n
+            .label()
+            .filter(|l| !l.is_empty())
+            .or_else(|| n.value())
+            .unwrap_or_default();
+        let Some(b) = n.bounding_box().filter(|_| text.contains(contains)) else {
+            continue;
+        };
+        let s = f64::from(scale);
+        println!(
+            "{:?}\t{text:?}\tx={:.1} y={:.1} w={:.1} h={:.1}",
+            n.role(),
+            b.x0 / s,
+            b.y0 / s,
+            (b.x1 - b.x0) / s,
+            (b.y1 - b.y0) / s,
+        );
+    }
+}
+
+fn run(args: &Args) -> Result<()> {
+    let data = std::env::temp_dir().join(format!("snapcraft-snapshot-{}", std::process::id()));
+    std::fs::create_dir_all(&data)?;
+    let paths = Paths {
+        root: data.clone(),
+        portable: true,
+    };
+    let open: Vec<PathBuf> = args.open.iter().cloned().collect();
+
+    let mut harness = Harness::builder()
+        .with_size(args.size)
+        .with_pixels_per_point(args.scale)
+        .wgpu()
+        .build_eframe(|cc| SnapCraftApp::with_paths(cc, None, open, paths));
+    {
+        let app = harness.state_mut();
+        let settings = app.settings_mut();
+        settings.theme = args.theme;
+        settings.show_capture_window_on_start = false;
+        let editor = app.editor_mut();
+        if args.open.is_none() && !args.empty {
+            editor.open(demo_document(), None);
+        }
+        if let Some(tool) = args.tool {
+            editor.tool = tool;
+        }
+    }
+    harness.run_steps(SETTLE_FRAMES);
+    for step in &args.steps {
+        run_step(&mut harness, step)?;
+    }
+
+    let image = harness.render()?;
+    if let Some(dir) = args.out.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    image.save(&args.out)?;
+    eprintln!(
+        "{} ({}x{} px)",
+        args.out.display(),
+        image.width(),
+        image.height()
+    );
+    if let Some(contains) = &args.rects {
+        print_rects(&harness, contains, args.scale);
+    }
+    drop(harness);
+    let _ = std::fs::remove_dir_all(&data);
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = parse_args().and_then(|args| run(&args)) {
+        eprintln!("snapshot: {e}");
+        std::process::exit(1);
+    }
+}
