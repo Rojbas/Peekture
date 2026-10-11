@@ -25,6 +25,19 @@ pub enum ToolbarAction {
     CustomizeToolbar,
 }
 
+const SHARE_WIDTH: f32 = 84.0;
+const COPY_ALL_WIDTH: f32 = 76.0;
+const RIGHT_MARGIN: f32 = 6.0;
+/// Room kept free at the right edge for Copy All and Share, with a gap
+/// between them and the tool strip.
+const RIGHT_BUTTONS_WIDTH: f32 = RIGHT_MARGIN + SHARE_WIDTH + COPY_ALL_WIDTH + 16.0;
+
+/// How many of `count` toolbar tools fit into `width`, leaving one slot for More.
+fn visible_tools(width: f32, slot: f32, count: usize) -> usize {
+    let slots = (width / slot).floor().max(0.0) as usize;
+    slots.saturating_sub(1).min(count)
+}
+
 /// A big icon-over-label toolbar button.
 pub fn big_button(
     ui: &mut Ui,
@@ -46,6 +59,8 @@ pub fn big_button(
         Sense::hover()
     };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
+    // Custom-painted, so name it for screen readers and UI snapshots.
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, 6, pal.accent_soft);
@@ -165,16 +180,21 @@ pub fn show(
         ui.add_space(4.0);
 
         let editing = *view == MainView::Editor && ed.active.is_some();
-        // Center the tool strip (tools + More) in the toolbar.
+        // The tool strip (tools + More) sits between the capture buttons and
+        // Copy All / Share. Tools that do not fit move into More.
         let button_w = if labels { 56.0 } else { 40.0 };
-        let strip_w =
-            (settings.toolbar.len() + 1) as f32 * (button_w + ui.spacing().item_spacing.x);
-        let start = ui.max_rect().center().x - strip_w / 2.0;
+        let slot = button_w + ui.spacing().item_spacing.x;
         let cur = ui.cursor().min.x;
+        let limit = ui.max_rect().right() - RIGHT_BUTTONS_WIDTH;
+        let visible = visible_tools(limit - cur, slot, settings.toolbar.len());
+        let shown: Vec<Tool> = settings.toolbar.iter().copied().take(visible).collect();
+        // Centered in the toolbar where there is room for that.
+        let strip_w = (shown.len() + 1) as f32 * slot;
+        let start = (ui.max_rect().center().x - strip_w / 2.0).min(limit - strip_w);
         if start > cur {
             ui.add_space(start - cur);
         }
-        for t in settings.toolbar.clone() {
+        for t in shown.iter().copied() {
             let tip = match t.shortcut() {
                 Some(c) => format!("{} ({c}) — {}", t.name(), t.description()),
                 None => format!("{} — {}", t.name(), t.description()),
@@ -194,12 +214,15 @@ pub fn show(
             }
         }
         // More ▾
-        let more_selected = editing && !settings.toolbar.contains(&ed.tool);
+        let more_selected = editing && !shown.contains(&ed.tool);
         let more = big_button(ui, Icon::More, "More", more_selected, editing, labels)
             .on_hover_text("More tools");
         egui::Popup::menu(&more).show(|ui| {
             ui.set_min_width(200.0);
-            for t in Tool::ALL.iter().filter(|t| !settings.toolbar.contains(t)) {
+            // Toolbar tools that did not fit come first, in toolbar order.
+            let hidden = settings.toolbar.iter().skip(shown.len());
+            let rest = Tool::ALL.iter().filter(|t| !settings.toolbar.contains(t));
+            for t in hidden.chain(rest) {
                 let label = if t.implemented() {
                     t.name().to_owned()
                 } else {
@@ -220,14 +243,14 @@ pub fn show(
         });
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(6.0);
+            ui.add_space(RIGHT_MARGIN);
             let share = egui::Button::new(
                 egui::RichText::new("  Share  ")
                     .color(egui::Color32::WHITE)
                     .strong(),
             )
             .fill(pal.accent)
-            .min_size(vec2(84.0, 32.0));
+            .min_size(vec2(SHARE_WIDTH, 32.0));
             let sr = ui.add_enabled(ed.active.is_some(), share);
             egui::Popup::menu(&sr).show(|ui| {
                 ui.set_min_width(190.0);
@@ -241,7 +264,7 @@ pub fn show(
                     action = Some(ToolbarAction::ShareLibraryFolder);
                 }
             });
-            let copy = egui::Button::new("Copy All").min_size(vec2(76.0, 32.0));
+            let copy = egui::Button::new("Copy All").min_size(vec2(COPY_ALL_WIDTH, 32.0));
             if ui
                 .add_enabled(ed.active.is_some(), copy)
                 .on_hover_text("Copy the image with all annotations (Ctrl+Shift+C)")
@@ -252,4 +275,20 @@ pub fn show(
         });
     });
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_that_do_not_fit_move_into_more() {
+        // 58 pt per slot: ten tools and More need 638 pt.
+        assert_eq!(visible_tools(638.0, 58.0, 10), 10);
+        assert_eq!(visible_tools(637.0, 58.0, 10), 9);
+        assert_eq!(visible_tools(2000.0, 58.0, 10), 10);
+        // More always keeps its slot, even when nothing else fits.
+        assert_eq!(visible_tools(58.0, 58.0, 10), 0);
+        assert_eq!(visible_tools(-20.0, 58.0, 10), 0);
+    }
 }

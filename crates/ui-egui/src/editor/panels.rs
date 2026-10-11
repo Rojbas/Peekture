@@ -38,7 +38,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tab: &mut Rig
     match tab {
         // No outer scroll for Properties: a scrollbar that comes and goes
         // changes the width every frame and makes the centered rows jitter.
-        // Only the Quick Styles grid scrolls.
+        // The Quick Styles grid and the Tool Properties rows scroll on their own.
         RightTab::Properties => properties(ui, ed, settings),
         RightTab::Effects => {
             egui::ScrollArea::vertical()
@@ -114,14 +114,25 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     quick_styles(ui, ed, settings, tool, &mut style);
     ui.add_space(8.0);
     props::header(ui, "Tool Properties", None);
-    select_all_of_kind(ui, ed, tool);
     let before_props = style.clone();
-    tool_properties(ui, ed, tool, &mut style);
+    // Scrolls when the panel is too short for all rows. The bar floats over
+    // the content instead of taking width, so its coming and going cannot
+    // shift the centered rows.
+    ui.scope(|ui| {
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+        egui::ScrollArea::vertical()
+            .id_salt("tool-properties")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                select_all_of_kind(ui, ed, tool);
+                tool_properties(ui, ed, tool, &mut style);
+                if tool == Tool::Blur && ed.selected.is_none() {
+                    crate::ocr_ui::smart_redact_panel(ui, ed, &style);
+                }
+            });
+    });
     if style != before_props {
         ed.edited_style_tool = Some(tool);
-    }
-    if tool == Tool::Blur && ed.selected.is_none() {
-        crate::ocr_ui::smart_redact_panel(ui, ed, &style);
     }
 
     if style != orig {
@@ -348,6 +359,18 @@ fn hash_styles(v: &[Style]) -> u64 {
     h.finish()
 }
 
+/// Height kept free below the Quick Styles grid for the Tool Properties
+/// header and a few of its rows.
+const TOOL_PROPERTIES_MIN_HEIGHT: f32 = 170.0;
+
+/// Rows of Quick Styles to show for `count` styles (four per row) when
+/// `available` height is left in the panel: at most three, at least one.
+fn visible_rows(count: usize, available: f32, tile_h: f32, gap: f32) -> usize {
+    let room = available - TOOL_PROPERTIES_MIN_HEIGHT;
+    let fit = ((room + gap) / (tile_h + gap)).floor().max(1.0) as usize;
+    count.div_ceil(4).clamp(1, 3).min(fit)
+}
+
 fn quick_styles(
     ui: &mut Ui,
     ed: &mut Editor,
@@ -415,9 +438,9 @@ fn quick_styles(
         Keep,
     }
     let mut action = None;
-    // Three rows visible; more styles scroll inside this grid only.
-    // Show up to three rows; any further rows scroll.
-    let rows = all.len().div_ceil(4).clamp(1, 3) as f32;
+    // Up to three rows are visible, fewer in a short window so that Tool
+    // Properties keeps its room; further rows scroll inside this grid only.
+    let rows = visible_rows(all.len(), ui.available_height(), h, gap) as f32;
     let max_h = rows * h + (rows - 1.0) * gap + 1.0;
     // Centered when the panel is wider than one row.
     let grid_w = 4.0 * w + 3.0 * gap;
@@ -1107,4 +1130,29 @@ fn demo_backdrop(w: u32, h: u32) -> image::RgbaImage {
         }
     }
     img
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_styles_give_up_rows_in_a_short_panel() {
+        let (h, gap) = (QS_TILE, QS_GAP);
+        // Plenty of room: as many rows as there are styles, up to three.
+        assert_eq!(visible_rows(4, 600.0, h, gap), 1);
+        assert_eq!(visible_rows(9, 600.0, h, gap), 3);
+        assert_eq!(visible_rows(40, 600.0, h, gap), 3);
+        // Three rows need 176 pt on top of the Tool Properties minimum.
+        assert_eq!(
+            visible_rows(12, TOOL_PROPERTIES_MIN_HEIGHT + 176.0, h, gap),
+            3
+        );
+        assert_eq!(
+            visible_rows(12, TOOL_PROPERTIES_MIN_HEIGHT + 175.0, h, gap),
+            2
+        );
+        // Never fewer than one row, however short the panel is.
+        assert_eq!(visible_rows(12, 40.0, h, gap), 1);
+    }
 }
