@@ -28,7 +28,11 @@ impl Pt {
 
     pub fn normalized(self) -> Pt {
         let l = self.length();
-        if l <= f32::EPSILON { Pt::ZERO } else { Pt::new(self.x / l, self.y / l) }
+        if l <= f32::EPSILON {
+            Pt::ZERO
+        } else {
+            Pt::new(self.x / l, self.y / l)
+        }
     }
 
     /// Perpendicular vector (rotated 90°).
@@ -80,11 +84,17 @@ impl Rect {
 
     /// Rectangle spanned by two arbitrary corner points.
     pub fn from_points(a: Pt, b: Pt) -> Self {
-        Self::new(Pt::new(a.x.min(b.x), a.y.min(b.y)), Pt::new(a.x.max(b.x), a.y.max(b.y)))
+        Self::new(
+            Pt::new(a.x.min(b.x), a.y.min(b.y)),
+            Pt::new(a.x.max(b.x), a.y.max(b.y)),
+        )
     }
 
     pub fn from_center(c: Pt, half_w: f32, half_h: f32) -> Self {
-        Self::new(Pt::new(c.x - half_w, c.y - half_h), Pt::new(c.x + half_w, c.y + half_h))
+        Self::new(
+            Pt::new(c.x - half_w, c.y - half_h),
+            Pt::new(c.x + half_w, c.y + half_h),
+        )
     }
 
     pub fn normalized(self) -> Self {
@@ -112,7 +122,10 @@ impl Rect {
     }
 
     pub fn expand(&self, d: f32) -> Rect {
-        Rect::new(Pt::new(self.min.x - d, self.min.y - d), Pt::new(self.max.x + d, self.max.y + d))
+        Rect::new(
+            Pt::new(self.min.x - d, self.min.y - d),
+            Pt::new(self.max.x + d, self.max.y + d),
+        )
     }
 
     pub fn translate(&self, d: Pt) -> Rect {
@@ -226,8 +239,12 @@ pub fn distance_to_polyline(p: Pt, pts: &[Pt]) -> f32 {
 /// Bounding rect of a set of points.
 pub fn bounds_of(pts: &[Pt]) -> Rect {
     let mut it = pts.iter();
-    let Some(first) = it.next() else { return Rect::default() };
-    it.fold(Rect::new(*first, *first), |r, p| r.union(&Rect::new(*p, *p)))
+    let Some(first) = it.next() else {
+        return Rect::default();
+    };
+    it.fold(Rect::new(*first, *first), |r, p| {
+        r.union(&Rect::new(*p, *p))
+    })
 }
 
 #[cfg(test)]
@@ -251,7 +268,10 @@ mod tests {
     fn pixel_bounds_clamped() {
         let r = Rect::from_xywh(-5.0, -5.0, 20.0, 20.0);
         assert_eq!(r.to_pixel_bounds(10, 10), Some((0, 0, 10, 10)));
-        assert_eq!(Rect::from_xywh(20.0, 20.0, 5.0, 5.0).to_pixel_bounds(10, 10), None);
+        assert_eq!(
+            Rect::from_xywh(20.0, 20.0, 5.0, 5.0).to_pixel_bounds(10, 10),
+            None
+        );
     }
 
     #[test]

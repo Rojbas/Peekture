@@ -71,7 +71,13 @@ pub fn box_blur_rgba(
 
 fn blur_pass(buf: &mut [[u8; 4]], w: usize, h: usize, r: usize, horizontal: bool) {
     let (lines, len) = if horizontal { (h, w) } else { (w, h) };
-    let idx = |line: usize, i: usize| if horizontal { line * w + i } else { i * w + line };
+    let idx = |line: usize, i: usize| {
+        if horizontal {
+            line * w + i
+        } else {
+            i * w + line
+        }
+    };
     let src = buf.to_vec();
     let window = (2 * r + 1) as u32;
     for line in 0..lines {

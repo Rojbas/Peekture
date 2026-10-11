@@ -26,15 +26,35 @@ pub enum ToolbarAction {
 }
 
 /// A big icon-over-label toolbar button.
-pub fn big_button(ui: &mut Ui, icon: Icon, label: &str, selected: bool, enabled: bool, show_label: bool) -> Response {
+pub fn big_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    selected: bool,
+    enabled: bool,
+    show_label: bool,
+) -> Response {
     let pal = Palette::get(ui.ctx());
-    let size = if show_label { vec2(56.0, 54.0) } else { vec2(40.0, 40.0) };
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let size = if show_label {
+        vec2(56.0, 54.0)
+    } else {
+        vec2(40.0, 40.0)
+    };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, 6, pal.accent_soft);
-        p.rect_stroke(rect, 6, egui::Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
+        p.rect_stroke(
+            rect,
+            6,
+            egui::Stroke::new(1.0, pal.accent),
+            egui::StrokeKind::Inside,
+        );
     } else if resp.hovered() && enabled {
         p.rect_filled(rect, 6, pal.hover);
     }
@@ -65,7 +85,13 @@ pub fn big_button(ui: &mut Ui, icon: Icon, label: &str, selected: bool, enabled:
 
 /// Radio list of capture delays (shared by the toolbar and the Capture menu).
 pub fn delay_menu(ui: &mut Ui, secs: &mut u32) {
-    for (v, name) in [(0, "No delay"), (3, "3 seconds"), (5, "5 seconds"), (10, "10 seconds"), (20, "20 seconds")] {
+    for (v, name) in [
+        (0, "No delay"),
+        (3, "3 seconds"),
+        (5, "5 seconds"),
+        (10, "10 seconds"),
+        (20, "20 seconds"),
+    ] {
         if ui.radio(*secs == v, name).clicked() {
             *secs = v;
             ui.close();
@@ -77,35 +103,62 @@ pub fn delay_menu(ui: &mut Ui, secs: &mut u32) {
     });
 }
 
-pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, view: &mut MainView) -> Option<ToolbarAction> {
+pub fn show(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    settings: &mut Settings,
+    view: &mut MainView,
+) -> Option<ToolbarAction> {
     let pal = Palette::get(ui.ctx());
     let mut action = None;
     let labels = settings.show_tool_labels;
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         // Library / Editor switch.
-        if big_button(ui, Icon::Library, "Library", *view == MainView::Library, true, labels)
-            .on_hover_text("Library — browse all your captures")
-            .clicked()
+        if big_button(
+            ui,
+            Icon::Library,
+            "Library",
+            *view == MainView::Library,
+            true,
+            labels,
+        )
+        .on_hover_text("Library — browse all your captures")
+        .clicked()
         {
             *view = MainView::Library;
         }
-        if big_button(ui, Icon::Image, "Editor", *view == MainView::Editor, true, labels)
-            .on_hover_text("Editor")
-            .clicked()
+        if big_button(
+            ui,
+            Icon::Image,
+            "Editor",
+            *view == MainView::Editor,
+            true,
+            labels,
+        )
+        .on_hover_text("Editor")
+        .clicked()
         {
             *view = MainView::Editor;
         }
         ui.add_space(4.0);
         // Capture button (red).
         let cap = big_button(ui, Icon::Capture, "Capture", false, true, labels);
-        if cap.on_hover_text(format!("New capture ({})", settings.capture_hotkey)).clicked() {
+        if cap
+            .on_hover_text(format!("New capture ({})", settings.capture_hotkey))
+            .clicked()
+        {
             action = Some(ToolbarAction::Capture);
         }
         // Capture delay (countdown before the screen is grabbed).
         let delay = settings.capture.delay_secs;
-        let label = if delay == 0 { "Delay".to_owned() } else { format!("{delay} s") };
-        let dr = big_button(ui, Icon::Timer, &label, delay > 0, true, labels).on_hover_text("Delay the capture by a few seconds");
+        let label = if delay == 0 {
+            "Delay".to_owned()
+        } else {
+            format!("{delay} s")
+        };
+        let dr = big_button(ui, Icon::Timer, &label, delay > 0, true, labels)
+            .on_hover_text("Delay the capture by a few seconds");
         egui::Popup::menu(&dr).show(|ui| delay_menu(ui, &mut settings.capture.delay_secs));
         ui.add_space(4.0);
         ui.separator();
@@ -114,7 +167,8 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, view: &mut Ma
         let editing = *view == MainView::Editor && ed.active.is_some();
         // Center the tool strip (tools + More) in the toolbar.
         let button_w = if labels { 56.0 } else { 40.0 };
-        let strip_w = (settings.toolbar.len() + 1) as f32 * (button_w + ui.spacing().item_spacing.x);
+        let strip_w =
+            (settings.toolbar.len() + 1) as f32 * (button_w + ui.spacing().item_spacing.x);
         let start = ui.max_rect().center().x - strip_w / 2.0;
         let cur = ui.cursor().min.x;
         if start > cur {
@@ -125,21 +179,36 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, view: &mut Ma
                 Some(c) => format!("{} ({c}) — {}", t.name(), t.description()),
                 None => format!("{} — {}", t.name(), t.description()),
             };
-            if big_button(ui, Icon::Tool(t), t.name(), ed.tool == t && editing, editing && t.implemented(), labels)
-                .on_hover_text(tip)
-                .clicked()
+            if big_button(
+                ui,
+                Icon::Tool(t),
+                t.name(),
+                ed.tool == t && editing,
+                editing && t.implemented(),
+                labels,
+            )
+            .on_hover_text(tip)
+            .clicked()
             {
                 select_tool(ed, t);
             }
         }
         // More ▾
         let more_selected = editing && !settings.toolbar.contains(&ed.tool);
-        let more = big_button(ui, Icon::More, "More", more_selected, editing, labels).on_hover_text("More tools");
+        let more = big_button(ui, Icon::More, "More", more_selected, editing, labels)
+            .on_hover_text("More tools");
         egui::Popup::menu(&more).show(|ui| {
             ui.set_min_width(200.0);
             for t in Tool::ALL.iter().filter(|t| !settings.toolbar.contains(t)) {
-                let label = if t.implemented() { t.name().to_owned() } else { format!("{} (coming soon)", t.name()) };
-                let r = ui.add_enabled(t.implemented(), egui::Button::new(label).selected(ed.tool == *t));
+                let label = if t.implemented() {
+                    t.name().to_owned()
+                } else {
+                    format!("{} (coming soon)", t.name())
+                };
+                let r = ui.add_enabled(
+                    t.implemented(),
+                    egui::Button::new(label).selected(ed.tool == *t),
+                );
                 if r.on_hover_text(t.description()).clicked() {
                     select_tool(ed, *t);
                 }
@@ -152,9 +221,13 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, view: &mut Ma
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(6.0);
-            let share = egui::Button::new(egui::RichText::new("  Share  ").color(egui::Color32::WHITE).strong())
-                .fill(pal.accent)
-                .min_size(vec2(84.0, 32.0));
+            let share = egui::Button::new(
+                egui::RichText::new("  Share  ")
+                    .color(egui::Color32::WHITE)
+                    .strong(),
+            )
+            .fill(pal.accent)
+            .min_size(vec2(84.0, 32.0));
             let sr = ui.add_enabled(ed.active.is_some(), share);
             egui::Popup::menu(&sr).show(|ui| {
                 ui.set_min_width(190.0);
@@ -169,7 +242,11 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, view: &mut Ma
                 }
             });
             let copy = egui::Button::new("Copy All").min_size(vec2(76.0, 32.0));
-            if ui.add_enabled(ed.active.is_some(), copy).on_hover_text("Copy the image with all annotations (Ctrl+Shift+C)").clicked() {
+            if ui
+                .add_enabled(ed.active.is_some(), copy)
+                .on_hover_text("Copy the image with all annotations (Ctrl+Shift+C)")
+                .clicked()
+            {
                 action = Some(ToolbarAction::CopyAll);
             }
         });

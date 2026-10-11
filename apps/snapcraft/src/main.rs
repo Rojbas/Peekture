@@ -30,7 +30,10 @@ fn main() -> eframe::Result<()> {
 
     // Global hotkeys: Print Screen = capture, Ctrl+Shift+C as an alternative.
     let hotkeys = GlobalHotKeyManager::new().ok();
-    let capture_keys = [HotKey::new(None, Code::PrintScreen), HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyC)];
+    let capture_keys = [
+        HotKey::new(None, Code::PrintScreen),
+        HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyC),
+    ];
     let fullscreen_key = HotKey::new(Some(Modifiers::SHIFT), Code::PrintScreen);
     if let Some(m) = &hotkeys {
         for k in capture_keys.iter().chain([&fullscreen_key]) {
@@ -59,7 +62,11 @@ fn main() -> eframe::Result<()> {
     }));
 
     let (icon_rgba, iw, ih) = snapcraft_ui::app_icon_rgba(64);
-    let window_icon = egui::IconData { rgba: icon_rgba.clone(), width: iw, height: ih };
+    let window_icon = egui::IconData {
+        rgba: icon_rgba.clone(),
+        width: iw,
+        height: ih,
+    };
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -82,7 +89,11 @@ fn main() -> eframe::Result<()> {
             // The tray icon must be created on the event-loop thread.
             let tray = build_tray(&tx, icon_rgba, iw, ih);
             let app = SnapCraftApp::new(cc, Some(rx), open);
-            Ok(Box::new(AppWithTray { app, _tray: tray, _hotkeys: hotkeys }))
+            Ok(Box::new(AppWithTray {
+                app,
+                _tray: tray,
+                _hotkeys: hotkeys,
+            }))
         }),
     )
 }
@@ -113,7 +124,8 @@ fn key_trace_hook() -> Option<eframe::EventLoopBuilderHook> {
                         0x0120 => "WM_MENUCHAR",
                         _ => return false,
                     };
-                    let line = format!("{name:<14} hwnd={hwnd:#x} wParam={wp:#06x} lParam={lp:#010x}\n");
+                    let line =
+                        format!("{name:<14} hwnd={hwnd:#x} wParam={wp:#06x} lParam={lp:#010x}\n");
                     let _ = std::fs::OpenOptions::new()
                         .append(true)
                         .open(&path)
@@ -202,8 +214,14 @@ fn build_tray(tx: &Sender<AppEvent>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tr
     ]);
     let ids = [
         (capture.id().clone(), AppEvent::Capture),
-        (region.id().clone(), AppEvent::CaptureMode(CaptureMode::Region)),
-        (full.id().clone(), AppEvent::CaptureMode(CaptureMode::Fullscreen)),
+        (
+            region.id().clone(),
+            AppEvent::CaptureMode(CaptureMode::Region),
+        ),
+        (
+            full.id().clone(),
+            AppEvent::CaptureMode(CaptureMode::Fullscreen),
+        ),
         (window.id().clone(), AppEvent::ShowCaptureWindow),
         (editor.id().clone(), AppEvent::ShowEditor),
         (quit.id().clone(), AppEvent::Quit),
@@ -219,7 +237,11 @@ fn build_tray(tx: &Sender<AppEvent>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tr
     }));
     let click_tx = Mutex::new(tx.clone());
     TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-        if let TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } = e {
+        if let TrayIconEvent::DoubleClick {
+            button: MouseButton::Left,
+            ..
+        } = e
+        {
             if let Ok(tx) = click_tx.lock() {
                 let _ = tx.send(AppEvent::ShowEditor);
             }

@@ -48,7 +48,13 @@ pub struct StitchOptions {
 
 impl Default for StitchOptions {
     fn default() -> Self {
-        Self { direction: Direction::Vertical, max_length: 30_000, max_cost: 6.0, ignore_trailing: 24, max_static_fraction: 0.4 }
+        Self {
+            direction: Direction::Vertical,
+            max_length: 30_000,
+            max_cost: 6.0,
+            ignore_trailing: 24,
+            max_static_fraction: 0.4,
+        }
     }
 }
 
@@ -79,7 +85,11 @@ struct Profiles {
 impl Profiles {
     fn new(img: &RgbaImage, ignore_trailing: u32) -> Self {
         let (w, h) = img.dimensions();
-        let usable = if w > ignore_trailing * 4 { w - ignore_trailing } else { w };
+        let usable = if w > ignore_trailing * 4 {
+            w - ignore_trailing
+        } else {
+            w
+        };
         let buckets = (usable as usize).clamp(1, BUCKETS);
         let mut data = vec![0u8; h as usize * buckets];
         let raw = img.as_raw();
@@ -125,7 +135,11 @@ pub enum Match {
     Same,
     /// The content moved up by `dy` rows; `footer` rows at the bottom are
     /// static (and `header` rows at the top).
-    Moved { dy: u32, header: u32, footer: u32 },
+    Moved {
+        dy: u32,
+        header: u32,
+        footer: u32,
+    },
     None,
 }
 
@@ -136,11 +150,16 @@ fn match_profiles(a: &Profiles, b: &Profiles, opts: &StitchOptions) -> Match {
         return Match::None;
     }
     let cap = ((h as f32 * opts.max_static_fraction) as u32).min(h);
-    let header = (0..h).take_while(|&y| rows_equal(a.row(y), b.row(y))).count() as u32;
+    let header = (0..h)
+        .take_while(|&y| rows_equal(a.row(y), b.row(y)))
+        .count() as u32;
     if header == h {
         return Match::Same;
     }
-    let footer = (0..h).rev().take_while(|&y| rows_equal(a.row(y), b.row(y))).count() as u32;
+    let footer = (0..h)
+        .rev()
+        .take_while(|&y| rows_equal(a.row(y), b.row(y)))
+        .count() as u32;
     let header = header.min(cap);
     let footer = footer.min(cap);
     let top = header;
@@ -216,7 +235,11 @@ pub struct Stitcher {
 impl Stitcher {
     pub fn new(first: RgbaImage, opts: StitchOptions) -> Self {
         let direction = opts.direction;
-        let oriented = if direction == Direction::Horizontal { transpose(&first) } else { first.clone() };
+        let oriented = if direction == Direction::Horizontal {
+            transpose(&first)
+        } else {
+            first.clone()
+        };
         let prev_profiles = Profiles::new(&oriented, opts.ignore_trailing);
         Self {
             opts,
@@ -263,13 +286,21 @@ impl Stitcher {
                 return Push::NoMatch;
             }
             // Try both axes; commit to the one that matches with movement.
-            let v = match_profiles(&self.prev_profiles, &Profiles::new(frame, self.opts.ignore_trailing), &self.opts);
+            let v = match_profiles(
+                &self.prev_profiles,
+                &Profiles::new(frame, self.opts.ignore_trailing),
+                &self.opts,
+            );
             if v == Match::Same {
                 return Push::Duplicate;
             }
             let (tf, tn) = (transpose(&self.first), transpose(frame));
             let pf = Profiles::new(&tf, self.opts.ignore_trailing);
-            let hm = match_profiles(&pf, &Profiles::new(&tn, self.opts.ignore_trailing), &self.opts);
+            let hm = match_profiles(
+                &pf,
+                &Profiles::new(&tn, self.opts.ignore_trailing),
+                &self.opts,
+            );
             let pick_h = match (v, hm) {
                 (Match::Moved { .. }, Match::Moved { .. }) | (Match::Moved { .. }, _) => false,
                 (_, Match::Moved { .. }) => true,
@@ -286,7 +317,11 @@ impl Stitcher {
             self.direction = Direction::Vertical;
             return self.push_oriented(frame.clone(), Some(v));
         }
-        let oriented = if self.direction == Direction::Horizontal { transpose(frame) } else { frame.clone() };
+        let oriented = if self.direction == Direction::Horizontal {
+            transpose(frame)
+        } else {
+            frame.clone()
+        };
         self.push_oriented(oriented, None)
     }
 
@@ -310,14 +345,17 @@ impl Stitcher {
             add = room;
             self.full = true;
         }
-        self.canvas.truncate(self.canvas.len() - footer as usize * stride);
+        self.canvas
+            .truncate(self.canvas.len() - footer as usize * stride);
         let from = (h - footer - dy) as usize;
         let to = (h - footer - dy + add) as usize;
-        self.canvas.extend_from_slice(&frame.as_raw()[from * stride..to * stride]);
+        self.canvas
+            .extend_from_slice(&frame.as_raw()[from * stride..to * stride]);
         // When the length cap cut the new rows short, the canvas no longer
         // ends with this frame; keep the footer anyway so the result looks
         // complete.
-        self.canvas.extend_from_slice(&frame.as_raw()[(h - footer) as usize * stride..]);
+        self.canvas
+            .extend_from_slice(&frame.as_raw()[(h - footer) as usize * stride..]);
         self.prev = frame;
         self.prev_profiles = profiles;
         self.frames += 1;
@@ -331,7 +369,11 @@ impl Stitcher {
     pub fn finish(self) -> RgbaImage {
         let len = self.length();
         let img = RgbaImage::from_raw(self.width, len, self.canvas).expect("canvas size");
-        if self.direction == Direction::Horizontal { untranspose(&img) } else { img }
+        if self.direction == Direction::Horizontal {
+            untranspose(&img)
+        } else {
+            img
+        }
     }
 }
 
@@ -379,7 +421,13 @@ pub struct AutoScrollOptions {
 
 impl Default for AutoScrollOptions {
     fn default() -> Self {
-        Self { stitch: StitchOptions::default(), initial_notches: 3, max_notches: 15, target_fraction: 0.6, max_steps: 400 }
+        Self {
+            stitch: StitchOptions::default(),
+            initial_notches: 3,
+            max_notches: 15,
+            target_fraction: 0.6,
+            max_steps: 400,
+        }
     }
 }
 
@@ -405,10 +453,24 @@ pub fn auto_scroll<E>(
         Direction::Horizontal => first.width(),
         _ => first.height(),
     };
-    let mut st = Stitcher::new(first, StitchOptions { direction: if opts.stitch.direction == Direction::Auto { Direction::Vertical } else { opts.stitch.direction }, ..opts.stitch });
+    let mut st = Stitcher::new(
+        first,
+        StitchOptions {
+            direction: if opts.stitch.direction == Direction::Auto {
+                Direction::Vertical
+            } else {
+                opts.stitch.direction
+            },
+            ..opts.stitch
+        },
+    );
     let report = |st: &Stitcher| {
         let (width, height) = st.size();
-        AutoProgress { frames: st.frames(), width, height }
+        AutoProgress {
+            frames: st.frames(),
+            width,
+            height,
+        }
     };
     match progress(report(&st)) {
         Control::Continue => {}
@@ -473,7 +535,12 @@ mod tests {
             v ^= (x / 5).wrapping_mul(40503) ^ line.wrapping_mul(97);
             v = v.wrapping_mul(2246822519) >> 13;
             let ink = if y % 7 < 5 && v % 3 == 0 { 30 } else { 240 };
-            Rgba([ink, (ink as u32 + (y % 13)) as u8, (ink as u32 + (x % 11)) as u8, 255])
+            Rgba([
+                ink,
+                (ink as u32 + (y % 13)) as u8,
+                (ink as u32 + (x % 11)) as u8,
+                255,
+            ])
         })
     }
 
@@ -483,7 +550,13 @@ mod tests {
 
     /// Frames of a viewport `vh` tall scrolled by `steps`, with optional
     /// sticky header/footer bands painted on top.
-    fn frames_with_bands(doc: &RgbaImage, vh: u32, offsets: &[u32], header: u32, footer: u32) -> Vec<RgbaImage> {
+    fn frames_with_bands(
+        doc: &RgbaImage,
+        vh: u32,
+        offsets: &[u32],
+        header: u32,
+        footer: u32,
+    ) -> Vec<RgbaImage> {
         let w = doc.width();
         offsets
             .iter()
@@ -508,7 +581,10 @@ mod tests {
     fn stitches_plain_vertical_scroll() {
         let doc = page(200, 1000, 1);
         let offsets = [0, 120, 250, 400, 520, 700];
-        let frames: Vec<_> = offsets.iter().map(|&o| crop(&doc, 0, o, 200, 300)).collect();
+        let frames: Vec<_> = offsets
+            .iter()
+            .map(|&o| crop(&doc, 0, o, 200, 300))
+            .collect();
         let out = stitch(&frames, StitchOptions::default()).unwrap();
         assert_eq!(out.dimensions(), (200, 1000));
         assert_eq!(out, doc);
@@ -536,8 +612,14 @@ mod tests {
         let content = 600 + vh - ftr - hdr;
         assert_eq!(out.height(), hdr + content + ftr);
         assert_eq!(crop(&out, 0, 0, 180, hdr), crop(&frames[0], 0, 0, 180, hdr));
-        assert_eq!(crop(&out, 0, hdr, 180, content), crop(&doc, 0, hdr, 180, content));
-        assert_eq!(crop(&out, 0, hdr + content, 180, ftr), crop(&frames[5], 0, vh - ftr, 180, ftr));
+        assert_eq!(
+            crop(&out, 0, hdr, 180, content),
+            crop(&doc, 0, hdr, 180, content)
+        );
+        assert_eq!(
+            crop(&out, 0, hdr + content, 180, ftr),
+            crop(&frames[5], 0, vh - ftr, 180, ftr)
+        );
     }
 
     #[test]
@@ -552,7 +634,15 @@ mod tests {
                 for y in 0..300 {
                     for x in 226..240 {
                         let on = y >= o * 300 / 800 && y < o * 300 / 800 + 110;
-                        f.put_pixel(x, y, if on { Rgba([120, 120, 120, 255]) } else { Rgba([235, 235, 235, 255]) });
+                        f.put_pixel(
+                            x,
+                            y,
+                            if on {
+                                Rgba([120, 120, 120, 255])
+                            } else {
+                                Rgba([235, 235, 235, 255])
+                            },
+                        );
                     }
                 }
                 f
@@ -583,8 +673,15 @@ mod tests {
     #[test]
     fn horizontal_stitching() {
         let doc = page(900, 160, 7);
-        let frames: Vec<_> = [0u32, 200, 380, 600].iter().map(|&o| crop(&doc, o, 0, 300, 160)).collect();
-        let opts = StitchOptions { direction: Direction::Horizontal, ignore_trailing: 0, ..Default::default() };
+        let frames: Vec<_> = [0u32, 200, 380, 600]
+            .iter()
+            .map(|&o| crop(&doc, o, 0, 300, 160))
+            .collect();
+        let opts = StitchOptions {
+            direction: Direction::Horizontal,
+            ignore_trailing: 0,
+            ..Default::default()
+        };
         let out = stitch(&frames, opts).unwrap();
         assert_eq!(out, doc);
     }
@@ -592,7 +689,11 @@ mod tests {
     #[test]
     fn auto_direction_picks_horizontal_pan() {
         let doc = page(700, 150, 8);
-        let opts = StitchOptions { direction: Direction::Auto, ignore_trailing: 0, ..Default::default() };
+        let opts = StitchOptions {
+            direction: Direction::Auto,
+            ignore_trailing: 0,
+            ..Default::default()
+        };
         let mut s = Stitcher::new(crop(&doc, 0, 0, 250, 150), opts);
         assert_eq!(s.push(&crop(&doc, 0, 0, 250, 150)), Push::Duplicate);
         assert_eq!(s.direction(), Direction::Auto);
@@ -607,7 +708,10 @@ mod tests {
     #[test]
     fn auto_direction_picks_vertical_scroll() {
         let doc = page(200, 700, 9);
-        let opts = StitchOptions { direction: Direction::Auto, ..Default::default() };
+        let opts = StitchOptions {
+            direction: Direction::Auto,
+            ..Default::default()
+        };
         let mut s = Stitcher::new(crop(&doc, 0, 0, 200, 250), opts);
         assert_eq!(s.push(&crop(&doc, 0, 90, 200, 250)), Push::Appended(90));
         assert_eq!(s.direction(), Direction::Vertical);
@@ -617,7 +721,10 @@ mod tests {
     #[test]
     fn max_length_caps_the_result() {
         let doc = page(120, 2000, 10);
-        let opts = StitchOptions { max_length: 500, ..Default::default() };
+        let opts = StitchOptions {
+            max_length: 500,
+            ..Default::default()
+        };
         let mut s = Stitcher::new(crop(&doc, 0, 0, 120, 200), opts);
         let mut o = 0;
         let mut last = Push::Duplicate;
@@ -644,7 +751,10 @@ mod tests {
                 }
             }
         }
-        let frames: Vec<_> = [0u32, 170, 333, 500, 690, 900].iter().map(|&o| crop(&doc, 0, o, 200, 300)).collect();
+        let frames: Vec<_> = [0u32, 170, 333, 500, 690, 900]
+            .iter()
+            .map(|&o| crop(&doc, 0, o, 200, 300))
+            .collect();
         let out = stitch(&frames, StitchOptions::default()).unwrap();
         assert_eq!(out, doc);
     }
@@ -678,7 +788,13 @@ mod tests {
     #[test]
     fn auto_scroll_reaches_the_end() {
         let doc = page(220, 3000, 12);
-        let sim = std::cell::RefCell::new(Sim { doc: doc.clone(), vh: 400, offset: 0, px_per_notch: 53, header: 0 });
+        let sim = std::cell::RefCell::new(Sim {
+            doc: doc.clone(),
+            vh: 400,
+            offset: 0,
+            px_per_notch: 53,
+            header: 0,
+        });
         let mut reports = 0;
         let out = auto_scroll::<()>(
             || Ok(sim.borrow().grab()),
@@ -698,10 +814,21 @@ mod tests {
     #[test]
     fn auto_scroll_with_header_and_cancel() {
         let doc = page(220, 2000, 13);
-        let sim = std::cell::RefCell::new(Sim { doc: doc.clone(), vh: 400, offset: 0, px_per_notch: 120, header: 50 });
-        let out = auto_scroll::<()>(|| Ok(sim.borrow().grab()), |n| sim.borrow_mut().scroll(n), |_| Control::Continue, AutoScrollOptions::default())
-            .unwrap()
-            .unwrap();
+        let sim = std::cell::RefCell::new(Sim {
+            doc: doc.clone(),
+            vh: 400,
+            offset: 0,
+            px_per_notch: 120,
+            header: 50,
+        });
+        let out = auto_scroll::<()>(
+            || Ok(sim.borrow().grab()),
+            |n| sim.borrow_mut().scroll(n),
+            |_| Control::Continue,
+            AutoScrollOptions::default(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(out.height(), 2000);
         assert_eq!(crop(&out, 0, 50, 220, 1950), crop(&doc, 0, 50, 220, 1950));
 
@@ -709,7 +836,13 @@ mod tests {
         let cancelled = auto_scroll::<()>(
             || Ok(sim.borrow().grab()),
             |n| sim.borrow_mut().scroll(n),
-            |p| if p.frames < 3 { Control::Continue } else { Control::Cancel },
+            |p| {
+                if p.frames < 3 {
+                    Control::Continue
+                } else {
+                    Control::Cancel
+                }
+            },
             AutoScrollOptions::default(),
         )
         .unwrap();
@@ -719,32 +852,71 @@ mod tests {
         let stopped = auto_scroll::<()>(
             || Ok(sim.borrow().grab()),
             |n| sim.borrow_mut().scroll(n),
-            |p| if p.frames < 3 { Control::Continue } else { Control::Stop },
+            |p| {
+                if p.frames < 3 {
+                    Control::Continue
+                } else {
+                    Control::Stop
+                }
+            },
             AutoScrollOptions::default(),
         )
         .unwrap()
         .unwrap();
         assert!(stopped.height() > 400 && stopped.height() < 2000);
-        assert_eq!(crop(&stopped, 0, 50, 220, stopped.height() - 50), crop(&doc, 0, 50, 220, stopped.height() - 50));
+        assert_eq!(
+            crop(&stopped, 0, 50, 220, stopped.height() - 50),
+            crop(&doc, 0, 50, 220, stopped.height() - 50)
+        );
     }
 
     #[test]
     fn auto_scroll_recovers_from_overshoot() {
         // Huge notches: the first step overshoots the viewport entirely.
         let doc = page(200, 2500, 14);
-        let sim = std::cell::RefCell::new(Sim { doc: doc.clone(), vh: 300, offset: 0, px_per_notch: 160, header: 0 });
-        let out = auto_scroll::<()>(|| Ok(sim.borrow().grab()), |n| sim.borrow_mut().scroll(n), |_| Control::Continue, AutoScrollOptions::default())
-            .unwrap()
-            .unwrap();
+        let sim = std::cell::RefCell::new(Sim {
+            doc: doc.clone(),
+            vh: 300,
+            offset: 0,
+            px_per_notch: 160,
+            header: 0,
+        });
+        let out = auto_scroll::<()>(
+            || Ok(sim.borrow().grab()),
+            |n| sim.borrow_mut().scroll(n),
+            |_| Control::Continue,
+            AutoScrollOptions::default(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(out, doc);
     }
 
     #[test]
     fn auto_scroll_respects_max_length() {
         let doc = page(100, 5000, 15);
-        let sim = std::cell::RefCell::new(Sim { doc, vh: 300, offset: 0, px_per_notch: 40, header: 0 });
-        let opts = AutoScrollOptions { stitch: StitchOptions { max_length: 1234, ..Default::default() }, ..Default::default() };
-        let out = auto_scroll::<()>(|| Ok(sim.borrow().grab()), |n| sim.borrow_mut().scroll(n), |_| Control::Continue, opts).unwrap().unwrap();
+        let sim = std::cell::RefCell::new(Sim {
+            doc,
+            vh: 300,
+            offset: 0,
+            px_per_notch: 40,
+            header: 0,
+        });
+        let opts = AutoScrollOptions {
+            stitch: StitchOptions {
+                max_length: 1234,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let out = auto_scroll::<()>(
+            || Ok(sim.borrow().grab()),
+            |n| sim.borrow_mut().scroll(n),
+            |_| Control::Continue,
+            opts,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(out.height(), 1234);
     }
 }

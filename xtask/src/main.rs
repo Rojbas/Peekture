@@ -24,7 +24,10 @@ fn main() -> Result<()> {
 }
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("workspace root").to_path_buf()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .to_path_buf()
 }
 
 fn cargo() -> Command {
@@ -33,7 +36,9 @@ fn cargo() -> Command {
 
 fn run(cmd: &mut Command) -> Result<()> {
     eprintln!("> {cmd:?}");
-    let st = cmd.status().with_context(|| format!("failed to run {cmd:?}"))?;
+    let st = cmd
+        .status()
+        .with_context(|| format!("failed to run {cmd:?}"))?;
     if !st.success() {
         bail!("{cmd:?} failed with {st}");
     }
@@ -42,30 +47,70 @@ fn run(cmd: &mut Command) -> Result<()> {
 
 fn version() -> Result<String> {
     let toml = std::fs::read_to_string(root().join("Cargo.toml"))?;
-    let in_ws_pkg = toml.split("[workspace.package]").nth(1).context("no [workspace.package]")?;
-    let line = in_ws_pkg.lines().find(|l| l.trim_start().starts_with("version")).context("no version")?;
-    Ok(line.split('"').nth(1).context("bad version line")?.to_owned())
+    let in_ws_pkg = toml
+        .split("[workspace.package]")
+        .nth(1)
+        .context("no [workspace.package]")?;
+    let line = in_ws_pkg
+        .lines()
+        .find(|l| l.trim_start().starts_with("version"))
+        .context("no version")?;
+    Ok(line
+        .split('"')
+        .nth(1)
+        .context("bad version line")?
+        .to_owned())
 }
 
 fn exe(name: &str) -> String {
-    if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() }
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
 }
 
 fn icon() -> Result<()> {
     let out = root().join("assets").join("snapcraft.ico");
-    run(cargo().current_dir(root()).args(["run", "--release", "-p", "snapcraft-cli", "--", "icon", "-o"]).arg(&out))?;
+    run(cargo()
+        .current_dir(root())
+        .args([
+            "run",
+            "--release",
+            "-p",
+            "snapcraft-cli",
+            "--",
+            "icon",
+            "-o",
+        ])
+        .arg(&out))?;
     Ok(())
 }
 
 fn dist() -> Result<()> {
     let root = root();
     let ver = version()?;
-    run(cargo().current_dir(&root).args(["build", "--release", "-p", "snapcraft", "-p", "snapcraft-cli"]))?;
+    run(cargo().current_dir(&root).args([
+        "build",
+        "--release",
+        "-p",
+        "snapcraft",
+        "-p",
+        "snapcraft-cli",
+    ]))?;
 
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
     let bin = target_dir.join("release");
     let dist = target_dir.join("dist");
-    let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
+    let os = if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
     let name = format!("SnapCraft-{ver}-{os}-x64-portable");
     let stage = dist.join(&name);
     if stage.exists() {
@@ -92,16 +137,26 @@ fn dist() -> Result<()> {
     }
     if cfg!(windows) {
         // bsdtar ships with Windows 10+ and writes zip archives.
-        run(Command::new("tar").current_dir(&dist).args(["-a", "-c", "-f"]).arg(&zip).arg(&name))?;
+        run(Command::new("tar")
+            .current_dir(&dist)
+            .args(["-a", "-c", "-f"])
+            .arg(&zip)
+            .arg(&name))?;
     } else {
-        run(Command::new("zip").current_dir(&dist).args(["-r", "-q"]).arg(&zip).arg(&name))?;
+        run(Command::new("zip")
+            .current_dir(&dist)
+            .args(["-r", "-q"])
+            .arg(&zip)
+            .arg(&name))?;
     }
     eprintln!("portable: {}", zip.display());
 
     if cfg!(windows) {
         match msi(&root, &bin, &dist, &ver) {
             Ok(p) => eprintln!("installer: {}", p.display()),
-            Err(e) => eprintln!("installer skipped: {e:#}\n  (install WiX with `dotnet tool install --global wix`)"),
+            Err(e) => eprintln!(
+                "installer skipped: {e:#}\n  (install WiX with `dotnet tool install --global wix`)"
+            ),
         }
     }
     Ok(())
@@ -127,7 +182,11 @@ fn msi(root: &Path, bin: &Path, dist: &Path, ver: &str) -> Result<PathBuf> {
 
 fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    let exts = if cfg!(windows) { vec![".exe", ".cmd", ".bat", ""] } else { vec![""] };
+    let exts = if cfg!(windows) {
+        vec![".exe", ".cmd", ".bat", ""]
+    } else {
+        vec![""]
+    };
     for dir in std::env::split_paths(&path) {
         for ext in &exts {
             let p = dir.join(format!("{name}{ext}"));
@@ -138,6 +197,9 @@ fn which(name: &str) -> Option<PathBuf> {
     }
     // dotnet global tools location.
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-    let p = PathBuf::from(home).join(".dotnet").join("tools").join(exe(name));
+    let p = PathBuf::from(home)
+        .join(".dotnet")
+        .join("tools")
+        .join(exe(name));
     p.is_file().then_some(p)
 }

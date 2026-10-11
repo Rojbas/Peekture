@@ -14,10 +14,21 @@ pub struct Object {
 /// Geometry of an annotation. Visual properties live in [`Style`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ObjectKind {
-    Arrow { a: Pt, b: Pt },
-    Line { a: Pt, b: Pt },
-    Shape { rect: Rect },
-    Text { rect: Rect, text: String },
+    Arrow {
+        a: Pt,
+        b: Pt,
+    },
+    Line {
+        a: Pt,
+        b: Pt,
+    },
+    Shape {
+        rect: Rect,
+    },
+    Text {
+        rect: Rect,
+        text: String,
+    },
     Callout {
         rect: Rect,
         tail: Pt,
@@ -26,13 +37,28 @@ pub enum ObjectKind {
         #[serde(default)]
         extra_tails: Vec<Pt>,
     },
-    Step { center: Pt, number: u32 },
-    Stamp { rect: Rect },
-    Pen { points: Vec<Pt> },
-    Highlight { points: Vec<Pt> },
-    Blur { rect: Rect },
-    Spotlight { rect: Rect },
-    Magnify { rect: Rect },
+    Step {
+        center: Pt,
+        number: u32,
+    },
+    Stamp {
+        rect: Rect,
+    },
+    Pen {
+        points: Vec<Pt>,
+    },
+    Highlight {
+        points: Vec<Pt>,
+    },
+    Blur {
+        rect: Rect,
+    },
+    Spotlight {
+        rect: Rect,
+    },
+    Magnify {
+        rect: Rect,
+    },
     /// A floating raster (pasted image, moved selection).
     Image {
         rect: Rect,
@@ -119,7 +145,12 @@ impl Object {
             | ObjectKind::Spotlight { rect }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => rect.normalized(),
-            ObjectKind::Callout { rect, tail, extra_tails, .. } => Object::callout_tails(rect, *tail, extra_tails, &self.style)
+            ObjectKind::Callout {
+                rect,
+                tail,
+                extra_tails,
+                ..
+            } => Object::callout_tails(rect, *tail, extra_tails, &self.style)
                 .iter()
                 .fold(rect.normalized(), |b, t| b.union(&Rect::new(*t, *t))),
             ObjectKind::Step { center, .. } => {
@@ -166,7 +197,12 @@ impl Object {
             | ObjectKind::Spotlight { rect }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => *rect = rect.translate(d),
-            ObjectKind::Callout { rect, tail, extra_tails, .. } => {
+            ObjectKind::Callout {
+                rect,
+                tail,
+                extra_tails,
+                ..
+            } => {
                 *rect = rect.translate(d);
                 *tail = *tail + d;
                 extra_tails.iter_mut().for_each(|t| *t = *t + d);
@@ -193,7 +229,12 @@ impl Object {
             | ObjectKind::Spotlight { rect }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => *rect = rect.scale(sx, sy),
-            ObjectKind::Callout { rect, tail, extra_tails, .. } => {
+            ObjectKind::Callout {
+                rect,
+                tail,
+                extra_tails,
+                ..
+            } => {
                 *rect = rect.scale(sx, sy);
                 sp(tail);
                 extra_tails.iter_mut().for_each(sp);
@@ -214,9 +255,18 @@ impl Object {
             ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => {
                 vec![(HandleId::Start, *a), (HandleId::End, *b)]
             }
-            ObjectKind::Callout { rect, tail, extra_tails, .. } => {
-                let mut v: Vec<_> =
-                    rect.normalized().handles().iter().map(|(h, p)| (HandleId::Rect(*h), *p)).collect();
+            ObjectKind::Callout {
+                rect,
+                tail,
+                extra_tails,
+                ..
+            } => {
+                let mut v: Vec<_> = rect
+                    .normalized()
+                    .handles()
+                    .iter()
+                    .map(|(h, p)| (HandleId::Rect(*h), *p))
+                    .collect();
                 let tails = Object::callout_tails(rect, *tail, extra_tails, &self.style);
                 v.push((HandleId::Tail, *tail));
                 for (i, t) in tails.iter().enumerate().skip(1) {
@@ -231,14 +281,24 @@ impl Object {
                 v
             }
             ObjectKind::Step { .. } => Vec::new(),
-            _ => self.bounds().handles().iter().map(|(h, p)| (HandleId::Rect(*h), *p)).collect(),
+            _ => self
+                .bounds()
+                .handles()
+                .iter()
+                .map(|(h, p)| (HandleId::Rect(*h), *p))
+                .collect(),
         }
     }
 
     /// After dragging pointer `id`: a pointer dropped inside the box is
     /// removed (the first one simply stops drawing). Returns true if removed.
     pub fn drop_pointer_if_inside(&mut self, id: HandleId) -> bool {
-        let ObjectKind::Callout { rect, extra_tails, .. } = &mut self.kind else { return false };
+        let ObjectKind::Callout {
+            rect, extra_tails, ..
+        } = &mut self.kind
+        else {
+            return false;
+        };
         let HandleId::TailN(i) = id else { return false };
         let r = rect.normalized();
         match extra_tails.get(i as usize) {
@@ -256,7 +316,15 @@ impl Object {
             (ObjectKind::Arrow { a, .. } | ObjectKind::Line { a, .. }, HandleId::Start) => *a = p,
             (ObjectKind::Arrow { b, .. } | ObjectKind::Line { b, .. }, HandleId::End) => *b = p,
             (ObjectKind::Callout { tail, .. }, HandleId::Tail) => *tail = p,
-            (ObjectKind::Callout { rect, tail, extra_tails, .. }, HandleId::TailN(i)) => {
+            (
+                ObjectKind::Callout {
+                    rect,
+                    tail,
+                    extra_tails,
+                    ..
+                },
+                HandleId::TailN(i),
+            ) => {
                 // Turn an implicit (style) pointer into explicit ones first.
                 if extra_tails.is_empty() {
                     let all = Object::callout_tails(rect, *tail, extra_tails, &self.style);
@@ -266,7 +334,15 @@ impl Object {
                     *t = p;
                 }
             }
-            (ObjectKind::Callout { rect, tail, extra_tails, .. }, HandleId::AddTail) => {
+            (
+                ObjectKind::Callout {
+                    rect,
+                    tail,
+                    extra_tails,
+                    ..
+                },
+                HandleId::AddTail,
+            ) => {
                 if extra_tails.is_empty() {
                     let all = Object::callout_tails(rect, *tail, extra_tails, &self.style);
                     extra_tails.extend(all.into_iter().skip(1));
@@ -359,11 +435,18 @@ mod tests {
     fn pen_resize_scales_points() {
         let mut o = Object {
             id: 1,
-            kind: ObjectKind::Pen { points: vec![Pt::new(0.0, 0.0), Pt::new(10.0, 10.0)] },
-            style: Style { width: 0.0, ..Style::default() },
+            kind: ObjectKind::Pen {
+                points: vec![Pt::new(0.0, 0.0), Pt::new(10.0, 10.0)],
+            },
+            style: Style {
+                width: 0.0,
+                ..Style::default()
+            },
         };
         o.drag_handle(HandleId::Rect(Handle::BottomRight), Pt::new(20.0, 20.0));
-        let ObjectKind::Pen { points } = &o.kind else { unreachable!() };
+        let ObjectKind::Pen { points } = &o.kind else {
+            unreachable!()
+        };
         assert_eq!(points[1], Pt::new(20.0, 20.0));
     }
 }

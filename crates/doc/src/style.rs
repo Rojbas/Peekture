@@ -225,7 +225,10 @@ impl Default for Style {
 impl Style {
     /// A filled shape style (used by tests and as a building block).
     pub fn default_for_fill() -> Self {
-        Self { fill: Color::RED, ..Self::default() }
+        Self {
+            fill: Color::RED,
+            ..Self::default()
+        }
     }
 }
 

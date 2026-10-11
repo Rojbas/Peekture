@@ -136,10 +136,19 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         }
         if resp.hovered() {
             let (scroll, zoom_delta, mods, hover) = ctx.input(|i| {
-                (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers, i.pointer.hover_pos())
+                (
+                    i.smooth_scroll_delta,
+                    i.zoom_delta(),
+                    i.modifiers,
+                    i.pointer.hover_pos(),
+                )
             });
             if zoom_delta != 1.0 || (mods.command && scroll.y != 0.0) {
-                let factor = if zoom_delta != 1.0 { zoom_delta } else { (scroll.y / 200.0).exp() };
+                let factor = if zoom_delta != 1.0 {
+                    zoom_delta
+                } else {
+                    (scroll.y / 200.0).exp()
+                };
                 let old = tab.view.zoom;
                 let new = (old * factor).clamp(0.05, 16.0);
                 if let Some(hp) = hover {
@@ -157,7 +166,11 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     let view = ed.tab().expect("active tab").view;
     let scale = view.zoom / ppp;
     let img_rect = ERect::from_center_size(rect.center() + view.pan, vec2(w, h) * scale);
-    let xf = Xf { img_min: img_rect.min, scale, origin: ed.cache.origin };
+    let xf = Xf {
+        img_min: img_rect.min,
+        scale,
+        origin: ed.cache.origin,
+    };
 
     // ---- image
     let checker = checker_texture(&ctx, ed);
@@ -169,7 +182,12 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         Color32::WHITE,
     );
     if let Some(tex) = &ed.cache.tex {
-        painter.image(tex.id(), img_rect, ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        painter.image(
+            tex.id(),
+            img_rect,
+            ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
     }
 
     // ---- input
@@ -184,8 +202,19 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
 
 fn empty_state(painter: &egui::Painter, rect: ERect, pal: &Palette) {
     let c = rect.center();
-    crate::icons::paint(painter, ERect::from_center_size(c - vec2(0.0, 56.0), vec2(64.0, 64.0)), crate::icons::Icon::Capture, pal.capture_red);
-    painter.text(c, Align2::CENTER_CENTER, "No capture open", FontId::proportional(20.0), pal.text);
+    crate::icons::paint(
+        painter,
+        ERect::from_center_size(c - vec2(0.0, 56.0), vec2(64.0, 64.0)),
+        crate::icons::Icon::Capture,
+        pal.capture_red,
+    );
+    painter.text(
+        c,
+        Align2::CENTER_CENTER,
+        "No capture open",
+        FontId::proportional(20.0),
+        pal.text,
+    );
     painter.text(
         c + vec2(0.0, 28.0),
         Align2::CENTER_CENTER,
@@ -213,7 +242,9 @@ fn handle_keys(ui: &Ui, ed: &mut Editor) {
             .events
             .iter()
             .filter_map(|e| match e {
-                egui::Event::Key { key, pressed: true, .. } => Some(*key),
+                egui::Event::Key {
+                    key, pressed: true, ..
+                } => Some(*key),
                 _ => None,
             })
             .collect();
@@ -233,7 +264,9 @@ fn handle_keys(ui: &Ui, ed: &mut Editor) {
             }
             Key::Enter if ed.crop.is_some() => apply_crop(ed),
             Key::A if mods.command => ed.select_all(),
-            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if ed.selected.is_some() => {
+            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
+                if ed.selected.is_some() =>
+            {
                 let step = if mods.shift { 10.0 } else { 1.0 };
                 let d = match key {
                     Key::ArrowLeft => Pt::new(-step, 0.0),
@@ -252,7 +285,8 @@ fn handle_keys(ui: &Ui, ed: &mut Editor) {
             }
             _ if mods.is_none() => {
                 if let Some(t) = Tool::ALL.iter().find(|t| {
-                    t.shortcut().is_some_and(|c| key.name().eq_ignore_ascii_case(&c.to_string()))
+                    t.shortcut()
+                        .is_some_and(|c| key.name().eq_ignore_ascii_case(&c.to_string()))
                 }) {
                     if t.implemented() {
                         select_tool(ed, *t);
@@ -314,7 +348,13 @@ fn cancel_drag(ed: &mut Editor) {
 
 // ------------------------------------------------------------------ pointer
 
-fn handle_pointer(ui: &Ui, resp: &egui::Response, ed: &mut Editor, settings: &mut Settings, xf: Xf) {
+fn handle_pointer(
+    ui: &Ui,
+    resp: &egui::Response,
+    ed: &mut Editor,
+    settings: &mut Settings,
+    xf: Xf,
+) {
     let ctx = ui.ctx();
     // Must be queried outside `ctx.input(..)`: calling back into the context
     // while its input lock is held deadlocks (typing a space used to freeze).
@@ -326,7 +366,8 @@ fn handle_pointer(ui: &Ui, resp: &egui::Response, ed: &mut Editor, settings: &mu
             i.pointer.primary_released(),
             i.pointer.interact_pos().or(i.pointer.hover_pos()),
             i.modifiers,
-            i.pointer.button_double_clicked(egui::PointerButton::Primary),
+            i.pointer
+                .button_double_clicked(egui::PointerButton::Primary),
             i.pointer.middle_down(),
             i.key_down(Key::Space) && !typing,
         )
@@ -354,7 +395,12 @@ fn handle_pointer(ui: &Ui, resp: &egui::Response, ed: &mut Editor, settings: &mu
 
     if double && resp.hovered() {
         if let Some(id) = ed.doc().and_then(|d| d.hit_test(p, 4.0 / xf.scale)) {
-            if ed.doc().and_then(|d| d.get(id)).and_then(|o| o.text()).is_some() {
+            if ed
+                .doc()
+                .and_then(|d| d.get(id))
+                .and_then(|o| o.text())
+                .is_some()
+            {
                 cancel_drag(ed);
                 ed.begin_text_edit(id);
                 return;
@@ -380,11 +426,23 @@ fn handle_screen_pos(obj: &snapcraft_doc::Object, h: HandleId, hp: Pt, xf: Xf) -
             let r = rect.normalized();
             xf.to_screen(Pt::new(r.center().x, r.min.y)) - vec2(0.0, 22.0)
         }
-        (ObjectKind::Callout { rect, tail, extra_tails, .. }, HandleId::AddTail) => {
+        (
+            ObjectKind::Callout {
+                rect,
+                tail,
+                extra_tails,
+                ..
+            },
+            HandleId::AddTail,
+        ) => {
             // Next to the last pointer, on the side facing away from the box.
             let tails = snapcraft_doc::Object::callout_tails(rect, *tail, extra_tails, &obj.style);
             let last = *tails.last().unwrap_or(tail);
-            let away = if last.x >= rect.normalized().center().x { 1.0 } else { -1.0 };
+            let away = if last.x >= rect.normalized().center().x {
+                1.0
+            } else {
+                -1.0
+            };
             xf.to_screen(last) + vec2(away * 20.0, 0.0)
         }
         _ => xf.to_screen(hp),
@@ -396,7 +454,11 @@ fn handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(u64, HandleId)> {
     obj.handles()
         .into_iter()
         .find(|(h, hp)| {
-            let r = if *h == HandleId::MoveBox { HANDLE_RADIUS + 7.0 } else { HANDLE_RADIUS + 3.0 };
+            let r = if *h == HandleId::MoveBox {
+                HANDLE_RADIUS + 7.0
+            } else {
+                HANDLE_RADIUS + 3.0
+            };
             handle_screen_pos(obj, *h, *hp, xf).distance(pos) <= r
         })
         .map(|(h, _)| (obj.id, h))
@@ -404,7 +466,10 @@ fn handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(u64, HandleId)> {
 
 fn crop_handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<Handle> {
     let r = ed.crop?;
-    r.handles().into_iter().find(|(_, hp)| xf.to_screen(*hp).distance(pos) <= HANDLE_RADIUS + 4.0).map(|(h, _)| h)
+    r.handles()
+        .into_iter()
+        .find(|(_, hp)| xf.to_screen(*hp).distance(pos) <= HANDLE_RADIUS + 4.0)
+        .map(|(h, _)| h)
 }
 
 fn resize_cursor(h: HandleId) -> CursorIcon {
@@ -429,15 +494,27 @@ fn hover_cursor(ed: &Editor, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
         }
         return CursorIcon::Crosshair;
     }
-    let grabs_objects = !matches!(ed.tool, Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight | Tool::GrabText);
-    if grabs_objects && ed.doc().and_then(|d| d.hit_test(p, 4.0 / xf.scale)).is_some() {
+    let grabs_objects = !matches!(
+        ed.tool,
+        Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight | Tool::GrabText
+    );
+    if grabs_objects
+        && ed
+            .doc()
+            .and_then(|d| d.hit_test(p, 4.0 / xf.scale))
+            .is_some()
+    {
         return CursorIcon::Move;
     }
     match ed.tool {
         Tool::Move => CursorIcon::Default,
         Tool::Text => CursorIcon::Text,
         Tool::CutOut => {
-            if ed.cut_vertical { CursorIcon::ResizeColumn } else { CursorIcon::ResizeRow }
+            if ed.cut_vertical {
+                CursorIcon::ResizeColumn
+            } else {
+                CursorIcon::ResizeRow
+            }
         }
         _ => CursorIcon::Crosshair,
     }
@@ -448,7 +525,10 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
     // (resize, pointer, move), finishes editing; the press then continues
     // as a normal handle drag.
     if let Some(te) = &ed.text_edit {
-        let inside = ed.doc().and_then(|d| d.get(te.id)).is_some_and(|o| o.bounds().contains(p));
+        let inside = ed
+            .doc()
+            .and_then(|d| d.get(te.id))
+            .is_some_and(|o| o.bounds().contains(p));
         if inside && handle_at(ed, pos, xf).is_none() {
             return;
         }
@@ -460,7 +540,11 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
 
     if let Some((id, handle)) = handle_at(ed, pos, xf) {
         ed.drag = if handle == HandleId::MoveBox {
-            Drag::BoxMove { before, id, last: p }
+            Drag::BoxMove {
+                before,
+                id,
+                last: p,
+            }
         } else if handle == HandleId::AddTail {
             // The blue dot creates a pointer right here and then drags it.
             let mut new_handle = handle;
@@ -471,7 +555,11 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
                 }
             }
             ed.touch();
-            Drag::Handle { before, id, handle: new_handle }
+            Drag::Handle {
+                before,
+                id,
+                handle: new_handle,
+            }
         } else {
             Drag::Handle { before, id, handle }
         };
@@ -481,13 +569,18 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
         if let Some(h) = crop_handle_at(ed, pos, xf) {
             ed.drag = Drag::CropHandle { handle: h };
         } else {
-            ed.drag = Drag::Crop { start: clamp_to(p, &before) };
+            ed.drag = Drag::Crop {
+                start: clamp_to(p, &before),
+            };
         }
         return;
     }
 
     let hit = before.hit_test(p, tol);
-    let grabs_objects = !matches!(ed.tool, Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight | Tool::GrabText);
+    let grabs_objects = !matches!(
+        ed.tool,
+        Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight | Tool::GrabText
+    );
     if let (true, Some(id)) = (grabs_objects, hit) {
         if mods.shift || mods.command {
             ed.toggle_select(id);
@@ -497,7 +590,12 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
         } else if !ed.is_selected(id) {
             ed.select_only(id);
         }
-        ed.drag = Drag::Move { before, id, last: p, moved: false };
+        ed.drag = Drag::Move {
+            before,
+            id,
+            last: p,
+            moved: false,
+        };
         return;
     }
 
@@ -515,7 +613,11 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             ed.drag = Drag::Marquee { start: p, cur: p };
         }
         Tool::Arrow | Tool::Line => {
-            let kind = if tool == Tool::Arrow { ObjectKind::Arrow { a: p, b: p } } else { ObjectKind::Line { a: p, b: p } };
+            let kind = if tool == Tool::Arrow {
+                ObjectKind::Arrow { a: p, b: p }
+            } else {
+                ObjectKind::Line { a: p, b: p }
+            };
             create(ed, before, kind, style, p, 4.0 / xf.scale);
         }
         Tool::Shape | Tool::Blur | Tool::Spotlight | Tool::Magnify | Tool::Stamp | Tool::Text => {
@@ -526,14 +628,33 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
                 Tool::Spotlight => ObjectKind::Spotlight { rect: r },
                 Tool::Magnify => ObjectKind::Magnify { rect: r },
                 Tool::Stamp => ObjectKind::Stamp { rect: r },
-                _ => ObjectKind::Text { rect: r, text: String::new() },
+                _ => ObjectKind::Text {
+                    rect: r,
+                    text: String::new(),
+                },
             };
             // Stamps are placed with a click; everything else needs a drag.
-            let threshold = if tool == Tool::Stamp { 0.0 } else { 4.0 / xf.scale };
+            let threshold = if tool == Tool::Stamp {
+                0.0
+            } else {
+                4.0 / xf.scale
+            };
             create(ed, before, kind, style, p, threshold);
         }
         Tool::Callout => {
-            create(ed, before, ObjectKind::Callout { rect: Rect::new(p, p), tail: p, text: String::new(), extra_tails: Vec::new() }, style, p, 4.0 / xf.scale);
+            create(
+                ed,
+                before,
+                ObjectKind::Callout {
+                    rect: Rect::new(p, p),
+                    tail: p,
+                    text: String::new(),
+                    extra_tails: Vec::new(),
+                },
+                style,
+                p,
+                4.0 / xf.scale,
+            );
         }
         Tool::Step => {
             let number = before.next_step_number();
@@ -543,7 +664,12 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
                 t.version += 1;
             }
             ed.select_only(new_id);
-            ed.drag = Drag::Move { before, id: new_id, last: p, moved: true };
+            ed.drag = Drag::Move {
+                before,
+                id: new_id,
+                last: p,
+                moved: true,
+            };
         }
         Tool::Pen | Tool::Highlight => {
             let kind = if tool == Tool::Pen {
@@ -586,22 +712,44 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
 }
 
 fn clamp_to(p: Pt, d: &snapcraft_doc::Document) -> Pt {
-    Pt::new(p.x.clamp(0.0, d.width() as f32), p.y.clamp(0.0, d.height() as f32))
+    Pt::new(
+        p.x.clamp(0.0, d.width() as f32),
+        p.y.clamp(0.0, d.height() as f32),
+    )
 }
 
 /// Start creating an object. With a `threshold` (document px) the object only
 /// appears once the pointer has been dragged that far, so a plain click
 /// creates nothing.
-fn create(ed: &mut Editor, before: snapcraft_doc::Document, kind: ObjectKind, style: Style, start: Pt, threshold: f32) {
+fn create(
+    ed: &mut Editor,
+    before: snapcraft_doc::Document,
+    kind: ObjectKind,
+    style: Style,
+    start: Pt,
+    threshold: f32,
+) {
     ed.clear_selection();
     if threshold > 0.0 {
-        ed.drag = Drag::Pending { before, kind, style, start, threshold };
+        ed.drag = Drag::Pending {
+            before,
+            kind,
+            style,
+            start,
+            threshold,
+        };
         return;
     }
     add_created(ed, before, kind, style, start);
 }
 
-fn add_created(ed: &mut Editor, before: snapcraft_doc::Document, kind: ObjectKind, style: Style, start: Pt) {
+fn add_created(
+    ed: &mut Editor,
+    before: snapcraft_doc::Document,
+    kind: ObjectKind,
+    style: Style,
+    start: Pt,
+) {
     let mut id = 0;
     if let Some(t) = ed.tab_mut() {
         id = t.doc.add(kind, style);
@@ -627,11 +775,21 @@ fn square_from(start: Pt, p: Pt) -> Pt {
 }
 
 fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
-    if let Drag::Pending { start, threshold, .. } = &ed.drag {
+    if let Drag::Pending {
+        start, threshold, ..
+    } = &ed.drag
+    {
         if p.distance(*start) < *threshold {
             return;
         }
-        if let Drag::Pending { before, kind, style, start, .. } = std::mem::replace(&mut ed.drag, Drag::None) {
+        if let Drag::Pending {
+            before,
+            kind,
+            style,
+            start,
+            ..
+        } = std::mem::replace(&mut ed.drag, Drag::None)
+        {
             add_created(ed, before, kind, style, start);
         }
     }
@@ -662,15 +820,25 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
                             let dx = if p.x >= start.x { 1.0 } else { -1.0 };
                             let dy = if p.y >= start.y { 1.0 } else { -1.0 };
                             if r.width() < min_w {
-                                if dx > 0.0 { r.max.x = r.min.x + min_w } else { r.min.x = r.max.x - min_w }
+                                if dx > 0.0 {
+                                    r.max.x = r.min.x + min_w
+                                } else {
+                                    r.min.x = r.max.x - min_w
+                                }
                             }
                             if r.height() < min_h {
-                                if dy > 0.0 { r.max.y = r.min.y + min_h } else { r.min.y = r.max.y - min_h }
+                                if dy > 0.0 {
+                                    r.max.y = r.min.y + min_h
+                                } else {
+                                    r.min.y = r.max.y - min_h
+                                }
                             }
                             *rect = r;
                         }
                     }
-                    ObjectKind::Stamp { rect } => *rect = Rect::from_points(start, square_from(start, p)),
+                    ObjectKind::Stamp { rect } => {
+                        *rect = Rect::from_points(start, square_from(start, p))
+                    }
                     ObjectKind::Shape { rect }
                     | ObjectKind::Text { rect, .. }
                     | ObjectKind::Blur { rect }
@@ -684,13 +852,19 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
                 tab.version += 1;
             }
         }
-        Drag::Move { id, last, moved, .. } => {
+        Drag::Move {
+            id, last, moved, ..
+        } => {
             // Whole-pixel steps keep the object's cached layer valid.
             let raw = p - *last;
             let d = Pt::new(raw.x.round(), raw.y.round());
             if d != Pt::ZERO {
                 // Drag the whole multi-selection when the grabbed object is part of it.
-                let ids = if group.contains(id) { group.clone() } else { vec![*id] };
+                let ids = if group.contains(id) {
+                    group.clone()
+                } else {
+                    vec![*id]
+                };
                 for oid in ids {
                     if let Some(o) = tab.doc.get_mut(oid) {
                         o.translate(d);
@@ -704,7 +878,9 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
         Drag::BoxMove { id, last, .. } => {
             let raw = p - *last;
             let d = Pt::new(raw.x.round(), raw.y.round());
-            if let Some(ObjectKind::Callout { rect, .. }) = tab.doc.get_mut(*id).map(|o| &mut o.kind) {
+            if let Some(ObjectKind::Callout { rect, .. }) =
+                tab.doc.get_mut(*id).map(|o| &mut o.kind)
+            {
                 *rect = rect.translate(d);
                 tab.version += 1;
             }
@@ -765,10 +941,15 @@ fn on_release(ed: &mut Editor) {
             let Some(o) = tab.doc.get_mut(id) else { return };
             o.normalize();
             let mut needs_text = false;
-            if o.is_degenerate() || (matches!(o.kind, ObjectKind::Text { .. } | ObjectKind::Callout { .. }) && o.bounds().width() < 12.0) {
+            if o.is_degenerate()
+                || (matches!(o.kind, ObjectKind::Text { .. } | ObjectKind::Callout { .. })
+                    && o.bounds().width() < 12.0)
+            {
                 let style = o.style.clone();
                 match &mut o.kind {
-                    ObjectKind::Text { rect, .. } => *rect = default_rect(Tool::Text, start, &style),
+                    ObjectKind::Text { rect, .. } => {
+                        *rect = default_rect(Tool::Text, start, &style)
+                    }
                     ObjectKind::Callout { rect, tail, .. } => {
                         *rect = default_rect(Tool::Callout, start, &style);
                         *tail = start;
@@ -805,7 +986,10 @@ fn on_release(ed: &mut Editor) {
             ed.commit("Resize", before);
         }
         Drag::Stroke { before, id } => {
-            let degenerate = ed.doc().and_then(|d| d.get(id)).is_none_or(|o| o.is_degenerate());
+            let degenerate = ed
+                .doc()
+                .and_then(|d| d.get(id))
+                .is_none_or(|o| o.is_degenerate());
             if degenerate {
                 if let Some(t) = ed.tab_mut() {
                     t.doc.remove(id);
@@ -824,9 +1008,17 @@ fn on_release(ed: &mut Editor) {
         }
         Drag::CutOut { start, cur } => {
             let vertical = ed.cut_vertical;
-            let (a, b) = if vertical { (start.x, cur.x) } else { (start.y, cur.y) };
+            let (a, b) = if vertical {
+                (start.x, cur.x)
+            } else {
+                (start.y, cur.y)
+            };
             // A plain click removes a single pixel row/column.
-            let (a, b) = if (a - b).abs() < 1.0 { (a.floor(), a.floor() + 1.0) } else { (a, b) };
+            let (a, b) = if (a - b).abs() < 1.0 {
+                (a.floor(), a.floor() + 1.0)
+            } else {
+                (a, b)
+            };
             ed.clear_selection();
             ed.edit("Cut Out", |d| {
                 ops::cut_out(d, vertical, a, b);
@@ -850,7 +1042,10 @@ fn on_release(ed: &mut Editor) {
         Drag::SelectBox { start, cur } => {
             let r = Rect::from_points(start, cur);
             if r.width() >= 2.0 || r.height() >= 2.0 {
-                let hits = ed.doc().map(|d| ops::objects_overlapping(d, r)).unwrap_or_default();
+                let hits = ed
+                    .doc()
+                    .map(|d| ops::objects_overlapping(d, r))
+                    .unwrap_or_default();
                 for id in hits {
                     if !ed.is_selected(id) {
                         ed.toggle_select(id);
@@ -900,7 +1095,12 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
                     ERect::from_min_max(pos2(dr.min.x, a.y.min(b.y)), pos2(dr.max.x, a.y.max(b.y)))
                 };
                 painter.rect_filled(band, 0, Color32::from_rgba_unmultiplied(226, 54, 45, 90));
-                painter.rect_stroke(band, 0, Stroke::new(1.0, pal.capture_red), StrokeKind::Inside);
+                painter.rect_stroke(
+                    band,
+                    0,
+                    Stroke::new(1.0, pal.capture_red),
+                    StrokeKind::Inside,
+                );
             }
         }
         Drag::Marquee { start, cur } => {
@@ -922,7 +1122,12 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
                         [pos2(dr.min.x, hp.y), pos2(dr.max.x, hp.y)]
                     };
                     painter.line_segment(line, Stroke::new(3.0, Color32::from_white_alpha(200)));
-                    painter.extend(Shape::dashed_line(&line, Stroke::new(1.5, pal.capture_red), 8.0, 5.0));
+                    painter.extend(Shape::dashed_line(
+                        &line,
+                        Stroke::new(1.5, pal.capture_red),
+                        8.0,
+                        5.0,
+                    ));
                     let hint = if ed.cut_vertical {
                         "Drag left/right to cut out a vertical band"
                     } else {
@@ -939,7 +1144,12 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
     if let Some(doc) = ed.doc() {
         for id in &ed.extra {
             if let Some(o) = doc.get(*id) {
-                dashed_rect(painter, xf.rect_to_screen(o.bounds()).expand(2.0), accent, Color32::WHITE);
+                dashed_rect(
+                    painter,
+                    xf.rect_to_screen(o.bounds()).expand(2.0),
+                    accent,
+                    Color32::WHITE,
+                );
             }
         }
     }
@@ -948,7 +1158,10 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
     if let Some(o) = ed.selected_object() {
         if ed.text_edit.is_none() || !matches!(o.kind, ObjectKind::Text { .. }) {
             // Lines and callouts show only their handles, no selection border.
-            let is_line = matches!(o.kind, ObjectKind::Arrow { .. } | ObjectKind::Line { .. } | ObjectKind::Callout { .. });
+            let is_line = matches!(
+                o.kind,
+                ObjectKind::Arrow { .. } | ObjectKind::Line { .. } | ObjectKind::Callout { .. }
+            );
             if !is_line {
                 let b = xf.rect_to_screen(o.bounds()).expand(2.0);
                 dashed_rect(painter, b, accent, Color32::WHITE);
@@ -956,13 +1169,28 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
             for (h, hp) in o.handles() {
                 let sp = handle_screen_pos(o, h, hp, xf);
                 if matches!(h, HandleId::Tail | HandleId::TailN(_)) {
-                    painter.circle(sp, HANDLE_RADIUS, Color32::from_rgb(255, 200, 0), Stroke::new(1.0, Color32::BLACK));
+                    painter.circle(
+                        sp,
+                        HANDLE_RADIUS,
+                        Color32::from_rgb(255, 200, 0),
+                        Stroke::new(1.0, Color32::BLACK),
+                    );
                 } else if h == HandleId::AddTail {
-                    painter.circle(sp, HANDLE_RADIUS + 1.0, accent, Stroke::new(1.0, Color32::WHITE));
+                    painter.circle(
+                        sp,
+                        HANDLE_RADIUS + 1.0,
+                        accent,
+                        Stroke::new(1.0, Color32::WHITE),
+                    );
                     let ir = ERect::from_center_size(sp, vec2(9.0, 9.0));
                     crate::icons::paint(painter, ir, crate::icons::Icon::Plus, Color32::WHITE);
                 } else if h == HandleId::MoveBox {
-                    painter.circle(sp, HANDLE_RADIUS + 5.0, Color32::WHITE, Stroke::new(1.5, accent));
+                    painter.circle(
+                        sp,
+                        HANDLE_RADIUS + 5.0,
+                        Color32::WHITE,
+                        Stroke::new(1.5, accent),
+                    );
                     let ir = ERect::from_center_size(sp, vec2(14.0, 14.0));
                     crate::icons::paint(painter, ir, crate::icons::Icon::Tool(Tool::Move), accent);
                 } else {
@@ -989,15 +1217,27 @@ fn handle_square(painter: &egui::Painter, c: Pos2, accent: Color32) {
 }
 
 fn dashed_rect(painter: &egui::Painter, r: ERect, a: Color32, b: Color32) {
-    let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    let pts = [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+        r.left_top(),
+    ];
     painter.add(Shape::line(pts.to_vec(), Stroke::new(1.0, b)));
     for w in pts.windows(2) {
-        painter.extend(Shape::dashed_line(&[w[0], w[1]], Stroke::new(1.0, a), 5.0, 4.0));
+        painter.extend(Shape::dashed_line(
+            &[w[0], w[1]],
+            Stroke::new(1.0, a),
+            5.0,
+            4.0,
+        ));
     }
 }
 
 fn pill(painter: &egui::Painter, at: Pos2, text: &str) {
-    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(12.0), Color32::WHITE);
+    let galley =
+        painter.layout_no_wrap(text.to_owned(), FontId::proportional(12.0), Color32::WHITE);
     let r = ERect::from_center_size(at, galley.size() + vec2(12.0, 6.0));
     painter.rect_filled(r, 8, Color32::from_black_alpha(190));
     painter.galley(r.min + vec2(6.0, 3.0), galley, Color32::WHITE);
@@ -1006,14 +1246,19 @@ fn pill(painter: &egui::Painter, at: Pos2, text: &str) {
 // ---------------------------------------------------------------- text edit
 
 fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
-    let Some(id) = ed.text_edit.as_ref().map(|t| t.id) else { return };
+    let Some(id) = ed.text_edit.as_ref().map(|t| t.id) else {
+        return;
+    };
     let Some(obj) = ed.doc().and_then(|d| d.get(id)).cloned() else {
         ed.text_edit = None;
         return;
     };
     let (r, centered) = match &obj.kind {
         ObjectKind::Text { rect, .. } => (rect.normalized().expand(-4.0), false),
-        ObjectKind::Callout { rect, .. } => (rect.normalized().expand(-(8.0 + obj.style.width * 0.5)), true),
+        ObjectKind::Callout { rect, .. } => (
+            rect.normalized().expand(-(8.0 + obj.style.width * 0.5)),
+            true,
+        ),
         _ => return,
     };
     let sr = xf.rect_to_screen(r);
@@ -1051,7 +1296,12 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
                 ui.add(edit)
             };
             changed = out.changed();
-            dashed_rect(ui.painter(), sr.expand(3.0), Color32::from_rgb(0, 112, 224), Color32::WHITE);
+            dashed_rect(
+                ui.painter(),
+                sr.expand(3.0),
+                Color32::from_rgb(0, 112, 224),
+                Color32::WHITE,
+            );
             if !te.focus_requested {
                 out.request_focus();
                 te.focus_requested = true;
@@ -1094,7 +1344,13 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
         if n > 0 {
             if n == 1 {
                 let id = sel[0];
-                if ed.doc().and_then(|d| d.get(id)).and_then(|o| o.text()).is_some() && ui.button("Edit Text").clicked() {
+                if ed
+                    .doc()
+                    .and_then(|d| d.get(id))
+                    .and_then(|o| o.text())
+                    .is_some()
+                    && ui.button("Edit Text").clicked()
+                {
                     ed.begin_text_edit(id);
                 }
             }
@@ -1104,31 +1360,54 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
             if ui.button("Duplicate\tCtrl+D").clicked() {
                 ed.duplicate_selected();
             }
-            let del = if n == 1 { "Delete\tDel".to_owned() } else { format!("Delete {n} Objects\tDel") };
+            let del = if n == 1 {
+                "Delete\tDel".to_owned()
+            } else {
+                format!("Delete {n} Objects\tDel")
+            };
             if ui.button(del).clicked() {
                 ed.delete_selected();
             }
             ui.separator();
             if ui.button("Bring to Front").clicked() {
-                ed.edit("Bring to Front", |d| sel.iter().for_each(|id| d.bring_to_front(*id)));
+                ed.edit("Bring to Front", |d| {
+                    sel.iter().for_each(|id| d.bring_to_front(*id))
+                });
             }
             if ui.button("Send to Back").clicked() {
-                ed.edit("Send to Back", |d| sel.iter().rev().for_each(|id| d.send_to_back(*id)));
+                ed.edit("Send to Back", |d| {
+                    sel.iter().rev().for_each(|id| d.send_to_back(*id))
+                });
             }
             ui.separator();
-            let flat = if n == 1 { "Flatten".to_owned() } else { format!("Flatten {n} Objects") };
-            if ui.button(flat).on_hover_text("Merge the selection into the image").clicked() {
+            let flat = if n == 1 {
+                "Flatten".to_owned()
+            } else {
+                format!("Flatten {n} Objects")
+            };
+            if ui
+                .button(flat)
+                .on_hover_text("Merge the selection into the image")
+                .clicked()
+            {
                 ed.flatten_selected();
             }
         }
-        if ui.add_enabled(has_objects, egui::Button::new("Flatten All")).on_hover_text("Merge every object into the image").clicked() {
+        if ui
+            .add_enabled(has_objects, egui::Button::new("Flatten All"))
+            .on_hover_text("Merge every object into the image")
+            .clicked()
+        {
             ed.flatten_all();
         }
         if !ed.clipboard_objects.is_empty() && ui.button("Paste\tCtrl+V").clicked() {
             ed.paste_object();
         }
         ui.separator();
-        if ui.add_enabled(has_objects, egui::Button::new("Select All\tCtrl+A")).clicked() {
+        if ui
+            .add_enabled(has_objects, egui::Button::new("Select All\tCtrl+A"))
+            .clicked()
+        {
             ed.select_all();
         }
         if n > 0 && ui.button("Deselect\tEsc").clicked() {

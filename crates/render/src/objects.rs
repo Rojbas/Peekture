@@ -3,8 +3,8 @@
 use crate::pixels::{box_blur_rgba, image_to_pixmap, pixelate_rgba};
 use crate::text::{TextAlign, draw_text, draw_text_color};
 use snapcraft_doc::{
-    ArrowCap, BlurMode, CalloutShape, Color, Object, ObjectKind, PointerStyle, Pt, Rect, ShapeKind, StampKind,
-    Style,
+    ArrowCap, BlurMode, CalloutShape, Color, Object, ObjectKind, PointerStyle, Pt, Rect, ShapeKind,
+    StampKind, Style,
 };
 use tiny_skia::{
     BlendMode, FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap,
@@ -29,7 +29,10 @@ pub(crate) fn draw_object(pm: &mut Pixmap, obj: &Object) {
 pub(crate) fn is_layered(obj: &Object) -> bool {
     !matches!(
         obj.kind,
-        ObjectKind::Blur { .. } | ObjectKind::Spotlight { .. } | ObjectKind::Magnify { .. } | ObjectKind::Highlight { .. }
+        ObjectKind::Blur { .. }
+            | ObjectKind::Spotlight { .. }
+            | ObjectKind::Magnify { .. }
+            | ObjectKind::Highlight { .. }
     )
 }
 
@@ -42,10 +45,16 @@ pub(crate) fn layer_margin(obj: &Object) -> f32 {
 /// object, drop shadow and opacity composited into one premultiplied pixmap.
 pub(crate) fn rasterize_layer(local: &Object) -> Option<Pixmap> {
     let lb = local.bounds().expand(layer_margin(local));
-    let (w, h) = (lb.max.x.ceil().max(1.0) as u32, lb.max.y.ceil().max(1.0) as u32);
+    let (w, h) = (
+        lb.max.x.ceil().max(1.0) as u32,
+        lb.max.y.ceil().max(1.0) as u32,
+    );
     let mut layer = Pixmap::new(w, h)?;
     draw_vector(&mut layer, local);
-    let opacity = PixmapPaint { opacity: local.style.opacity.clamp(0.0, 1.0), ..Default::default() };
+    let opacity = PixmapPaint {
+        opacity: local.style.opacity.clamp(0.0, 1.0),
+        ..Default::default()
+    };
     let mut out = Pixmap::new(w, h)?;
     if local.style.shadow {
         let mut shadow = layer.clone();
@@ -58,8 +67,18 @@ pub(crate) fn rasterize_layer(local: &Object) -> Option<Pixmap> {
         let (sw, sh) = (shadow.width(), shadow.height());
         box_blur_rgba(shadow.data_mut(), sw, (0, 0, sw, sh), SHADOW_BLUR);
         let [dx, dy] = local.style.shadow_dir;
-        let (sx, sy) = (dx.clamp(-1, 1) as i32 * SHADOW_OFFSET as i32, dy.clamp(-1, 1) as i32 * SHADOW_OFFSET as i32);
-        out.draw_pixmap(sx, sy, shadow.as_ref(), &opacity, Transform::identity(), None);
+        let (sx, sy) = (
+            dx.clamp(-1, 1) as i32 * SHADOW_OFFSET as i32,
+            dy.clamp(-1, 1) as i32 * SHADOW_OFFSET as i32,
+        );
+        out.draw_pixmap(
+            sx,
+            sy,
+            shadow.as_ref(),
+            &opacity,
+            Transform::identity(),
+            None,
+        );
     }
     out.draw_pixmap(0, 0, layer.as_ref(), &opacity, Transform::identity(), None);
     Some(out)
@@ -73,7 +92,14 @@ fn draw_layered(pm: &mut Pixmap, obj: &Object) {
     let mut local = obj.clone();
     local.translate(Pt::new(-ox, -oy));
     if let Some(layer) = rasterize_layer(&local) {
-        pm.draw_pixmap(ox as i32, oy as i32, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        pm.draw_pixmap(
+            ox as i32,
+            oy as i32,
+            layer.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
     }
 }
 
@@ -94,9 +120,18 @@ fn draw_vector(pm: &mut Pixmap, obj: &Object) {
             let pad = 4.0 + if s.stroke.a > 0 { s.width * 0.5 } else { 0.0 };
             draw_text(pm, text, r.expand(-pad), s, TextAlign::TopLeft);
         }
-        ObjectKind::Callout { rect, tail, text, extra_tails } => {
-            draw_callout(pm, *rect, &Object::callout_tails(rect, *tail, extra_tails, s), text, s)
-        }
+        ObjectKind::Callout {
+            rect,
+            tail,
+            text,
+            extra_tails,
+        } => draw_callout(
+            pm,
+            *rect,
+            &Object::callout_tails(rect, *tail, extra_tails, s),
+            text,
+            s,
+        ),
         ObjectKind::Step { center, number } => draw_step(pm, *center, *number, s),
         ObjectKind::Stamp { rect } => draw_stamp(pm, rect.normalized(), s),
         ObjectKind::Pen { points } => {
@@ -122,7 +157,10 @@ fn draw_vector(pm: &mut Pixmap, obj: &Object) {
 // ---------------------------------------------------------------- helpers
 
 pub(crate) fn paint(c: Color) -> Paint<'static> {
-    let mut p = Paint { anti_alias: true, ..Default::default() };
+    let mut p = Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
     p.set_color_rgba8(c.r, c.g, c.b, c.a);
     p
 }
@@ -147,16 +185,33 @@ fn stroke_for(s: &Style) -> Stroke {
 
 fn fill_and_stroke(pm: &mut Pixmap, path: &Path, s: &Style) {
     if s.fill.a > 0 {
-        pm.fill_path(path, &paint(s.fill), FillRule::Winding, Transform::identity(), None);
+        pm.fill_path(
+            path,
+            &paint(s.fill),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
     if s.stroke.a > 0 && s.width > 0.0 {
-        pm.stroke_path(path, &paint(s.stroke), &stroke_for(s), Transform::identity(), None);
+        pm.stroke_path(
+            path,
+            &paint(s.stroke),
+            &stroke_for(s),
+            Transform::identity(),
+            None,
+        );
     }
 }
 
 fn sk_rect(r: Rect) -> Option<tiny_skia::Rect> {
     let r = r.normalized();
-    tiny_skia::Rect::from_ltrb(r.min.x, r.min.y, r.max.x.max(r.min.x + 0.5), r.max.y.max(r.min.y + 0.5))
+    tiny_skia::Rect::from_ltrb(
+        r.min.x,
+        r.min.y,
+        r.max.x.max(r.min.x + 0.5),
+        r.max.y.max(r.min.y + 0.5),
+    )
 }
 
 fn rect_path(r: Rect) -> Option<Path> {
@@ -275,7 +330,11 @@ fn draw_arrow(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style) {
     if let Some(path) = pb.finish() {
         let mut st = stroke_for(s);
         if (s.start_cap == ArrowCap::Arrow || s.end_cap == ArrowCap::Arrow) && !s.dotted {
-            st.line_cap = if s.dashed { LineCap::Butt } else { LineCap::Round };
+            st.line_cap = if s.dashed {
+                LineCap::Butt
+            } else {
+                LineCap::Round
+            };
         }
         pm.stroke_path(&path, &fill, &st, Transform::identity(), None);
     }
@@ -311,7 +370,10 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
     let c = r.center();
     let mut parts: Vec<Path> = Vec::new();
     match s.callout {
-        CalloutShape::Rounded => parts.extend(rounded_rect_path(r, (r.width().min(r.height()) * 0.2).min(18.0))),
+        CalloutShape::Rounded => parts.extend(rounded_rect_path(
+            r,
+            (r.width().min(r.height()) * 0.2).min(18.0),
+        )),
         CalloutShape::Rectangle => parts.extend(rect_path(r)),
         CalloutShape::Oval => parts.extend(ellipse_path(r)),
         CalloutShape::Arrow => {
@@ -319,7 +381,11 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
             parts.extend(rect_path(r));
             let d = tail - c;
             let point = if d.x.abs() >= d.y.abs() {
-                let (edge, sign) = if d.x >= 0.0 { (r.max.x, 1.0) } else { (r.min.x, -1.0) };
+                let (edge, sign) = if d.x >= 0.0 {
+                    (r.max.x, 1.0)
+                } else {
+                    (r.min.x, -1.0)
+                };
                 let len = r.height() * 0.55;
                 polygon(&[
                     Pt::new(edge, r.min.y - r.height() * 0.12),
@@ -327,7 +393,11 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
                     Pt::new(edge, r.max.y + r.height() * 0.12),
                 ])
             } else {
-                let (edge, sign) = if d.y >= 0.0 { (r.max.y, 1.0) } else { (r.min.y, -1.0) };
+                let (edge, sign) = if d.y >= 0.0 {
+                    (r.max.y, 1.0)
+                } else {
+                    (r.min.y, -1.0)
+                };
                 let len = r.width().min(r.height() * 1.5) * 0.45;
                 polygon(&[
                     Pt::new(r.min.x - r.width() * 0.06, edge),
@@ -351,7 +421,10 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
     // halves of the strokes so the outline traces the merged silhouette.
     let opaque_fill = s.fill.a == 255;
     let stroke_w = if opaque_fill { s.width * 2.0 } else { s.width };
-    let st = Stroke { width: stroke_w.max(0.5), ..stroke_for(s) };
+    let st = Stroke {
+        width: stroke_w.max(0.5),
+        ..stroke_for(s)
+    };
     if s.stroke.a > 0 && s.width > 0.0 {
         for path in &parts {
             pm.stroke_path(path, &paint(s.stroke), &st, Transform::identity(), None);
@@ -359,7 +432,13 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
     }
     if s.fill.a > 0 {
         for path in &parts {
-            pm.fill_path(path, &paint(s.fill), FillRule::Winding, Transform::identity(), None);
+            pm.fill_path(
+                path,
+                &paint(s.fill),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
     if s.callout != CalloutShape::Arrow && s.pointer == PointerStyle::Arrow {
@@ -398,13 +477,26 @@ fn draw_step(pm: &mut Pixmap, center: Pt, number: u32, s: &Style) {
     let r = Object::step_radius(s);
     let bg = if s.fill.a > 0 { s.fill } else { s.stroke };
     if let Some(path) = circle(center, r) {
-        pm.fill_path(&path, &paint(bg), FillRule::Winding, Transform::identity(), None);
+        pm.fill_path(
+            &path,
+            &paint(bg),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
         if s.stroke.a > 0 && s.fill.a > 0 && s.width > 0.0 {
-            let st = Stroke { width: (s.width * 0.5).max(1.0), ..Default::default() };
+            let st = Stroke {
+                width: (s.width * 0.5).max(1.0),
+                ..Default::default()
+            };
             pm.stroke_path(&path, &paint(s.stroke), &st, Transform::identity(), None);
         }
     }
-    let ts = Style { bold: true, opacity: 1.0, ..s.clone() };
+    let ts = Style {
+        bold: true,
+        opacity: 1.0,
+        ..s.clone()
+    };
     draw_text(
         pm,
         &number.to_string(),
@@ -421,7 +513,13 @@ fn draw_stamp(pm: &mut Pixmap, r: Rect, s: &Style) {
     let rad = r.width().min(r.height()) * 0.5;
     let fill = |pm: &mut Pixmap, path: Option<Path>, col: Color| {
         if let Some(p) = path {
-            pm.fill_path(&p, &paint(col), FillRule::Winding, Transform::identity(), None);
+            pm.fill_path(
+                &p,
+                &paint(col),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     };
     let line = |pm: &mut Pixmap, pts: &[Pt], w: f32, col: Color| {
@@ -449,17 +547,39 @@ fn draw_stamp(pm: &mut Pixmap, r: Rect, s: &Style) {
             font_family: "Segoe UI".into(),
             ..s.clone()
         };
-        draw_text_color(pm, g, Rect::from_center(c, rad, rad), &ts, TextAlign::Center, col);
+        draw_text_color(
+            pm,
+            g,
+            Rect::from_center(c, rad, rad),
+            &ts,
+            TextAlign::Center,
+            col,
+        );
     };
     match s.stamp {
         StampKind::Check => {
             fill(pm, circle(c, rad), Color::GREEN);
-            line(pm, &[at(-0.45, 0.0), at(-0.12, 0.35), at(0.48, -0.3)], rad * 0.22, Color::WHITE);
+            line(
+                pm,
+                &[at(-0.45, 0.0), at(-0.12, 0.35), at(0.48, -0.3)],
+                rad * 0.22,
+                Color::WHITE,
+            );
         }
         StampKind::Cross => {
             fill(pm, circle(c, rad), Color::RED);
-            line(pm, &[at(-0.38, -0.38), at(0.38, 0.38)], rad * 0.22, Color::WHITE);
-            line(pm, &[at(0.38, -0.38), at(-0.38, 0.38)], rad * 0.22, Color::WHITE);
+            line(
+                pm,
+                &[at(-0.38, -0.38), at(0.38, 0.38)],
+                rad * 0.22,
+                Color::WHITE,
+            );
+            line(
+                pm,
+                &[at(0.38, -0.38), at(-0.38, 0.38)],
+                rad * 0.22,
+                Color::WHITE,
+            );
         }
         StampKind::Star => {
             let pts: Vec<Pt> = (0..10)
@@ -471,18 +591,37 @@ fn draw_stamp(pm: &mut Pixmap, r: Rect, s: &Style) {
                 .collect();
             fill(pm, polygon(&pts), Color::YELLOW);
             if let Some(p) = polygon(&pts) {
-                let st = Stroke { width: rad * 0.06, line_join: LineJoin::Round, ..Default::default() };
+                let st = Stroke {
+                    width: rad * 0.06,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                };
                 pm.stroke_path(&p, &paint(Color::ORANGE), &st, Transform::identity(), None);
             }
         }
         StampKind::Warning => {
             let tri = [at(0.0, -0.95), at(0.95, 0.8), at(-0.95, 0.8)];
             if let Some(p) = polygon(&tri) {
-                pm.fill_path(&p, &paint(Color::YELLOW), FillRule::Winding, Transform::identity(), None);
-                let st = Stroke { width: rad * 0.12, line_join: LineJoin::Round, ..Default::default() };
+                pm.fill_path(
+                    &p,
+                    &paint(Color::YELLOW),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+                let st = Stroke {
+                    width: rad * 0.12,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                };
                 pm.stroke_path(&p, &paint(Color::YELLOW), &st, Transform::identity(), None);
             }
-            line(pm, &[at(0.0, -0.4), at(0.0, 0.25)], rad * 0.16, Color::BLACK);
+            line(
+                pm,
+                &[at(0.0, -0.4), at(0.0, 0.25)],
+                rad * 0.16,
+                Color::BLACK,
+            );
             fill(pm, circle(at(0.0, 0.55), rad * 0.1), Color::BLACK);
         }
         StampKind::Info => {
@@ -513,11 +652,29 @@ fn draw_stamp(pm: &mut Pixmap, r: Rect, s: &Style) {
             let hr = rad * 0.6;
             pb.move_to(tip.x, tip.y);
             pb.line_to(head.x - hr * 0.9, head.y + hr * 0.45);
-            pb.cubic_to(head.x - hr * 1.6, head.y - hr * 0.6, head.x - hr * 0.5, head.y - hr * 1.3, head.x, head.y - hr * 1.2);
-            pb.cubic_to(head.x + hr * 0.5, head.y - hr * 1.3, head.x + hr * 1.6, head.y - hr * 0.6, head.x + hr * 0.9, head.y + hr * 0.45);
+            pb.cubic_to(
+                head.x - hr * 1.6,
+                head.y - hr * 0.6,
+                head.x - hr * 0.5,
+                head.y - hr * 1.3,
+                head.x,
+                head.y - hr * 1.2,
+            );
+            pb.cubic_to(
+                head.x + hr * 0.5,
+                head.y - hr * 1.3,
+                head.x + hr * 1.6,
+                head.y - hr * 0.6,
+                head.x + hr * 0.9,
+                head.y + hr * 0.45,
+            );
             pb.close();
             fill(pm, pb.finish(), Color::RED);
-            fill(pm, circle(Pt::new(head.x, head.y - hr * 0.3), hr * 0.4), Color::WHITE);
+            fill(
+                pm,
+                circle(Pt::new(head.x, head.y - hr * 0.3), hr * 0.4),
+                Color::WHITE,
+            );
         }
     }
 }
@@ -536,7 +693,10 @@ fn draw_image(pm: &mut Pixmap, rect: Rect, pixels: &image::RgbaImage) {
         0,
         0,
         src.as_ref(),
-        &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() },
+        &PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..Default::default()
+        },
         Transform::from_row(sx, 0.0, 0.0, sy, r.min.x, r.min.y),
         None,
     );
@@ -545,7 +705,9 @@ fn draw_image(pm: &mut Pixmap, rect: Rect, pixels: &image::RgbaImage) {
 // ---------------------------------------------------------------- raster effects
 
 fn draw_highlight(pm: &mut Pixmap, points: &[Pt], s: &Style) {
-    let Some(path) = smooth_polyline(points) else { return };
+    let Some(path) = smooth_polyline(points) else {
+        return;
+    };
     let mut p = paint(s.stroke);
     p.blend_mode = BlendMode::Multiply;
     let st = Stroke {
@@ -556,22 +718,38 @@ fn draw_highlight(pm: &mut Pixmap, points: &[Pt], s: &Style) {
     };
     // Multiply on a transparent layer would vanish, so draw straight onto the canvas
     // via a mask to avoid double-darkening where the stroke overlaps itself.
-    let Some(mut mask) = Mask::new(pm.width(), pm.height()) else { return };
-    let Some(stroked) = path.stroke(&st, 1.0) else { return };
+    let Some(mut mask) = Mask::new(pm.width(), pm.height()) else {
+        return;
+    };
+    let Some(stroked) = path.stroke(&st, 1.0) else {
+        return;
+    };
     mask.fill_path(&stroked, FillRule::Winding, true, Transform::identity());
-    let Some(full) = rect_path(Rect::from_xywh(0.0, 0.0, pm.width() as f32, pm.height() as f32))
-    else {
+    let Some(full) = rect_path(Rect::from_xywh(
+        0.0,
+        0.0,
+        pm.width() as f32,
+        pm.height() as f32,
+    )) else {
         return;
     };
     let mut c = s.stroke;
     c.a = (c.a as f32 * s.opacity.clamp(0.0, 1.0)) as u8;
     p.set_color_rgba8(c.r, c.g, c.b, c.a);
-    pm.fill_path(&full, &p, FillRule::Winding, Transform::identity(), Some(&mask));
+    pm.fill_path(
+        &full,
+        &p,
+        FillRule::Winding,
+        Transform::identity(),
+        Some(&mask),
+    );
 }
 
 fn draw_blur(pm: &mut Pixmap, rect: Rect, s: &Style) {
     let (w, h) = (pm.width(), pm.height());
-    let Some(bounds) = rect.to_pixel_bounds(w, h) else { return };
+    let Some(bounds) = rect.to_pixel_bounds(w, h) else {
+        return;
+    };
     match s.blur {
         BlurMode::Gaussian => {
             box_blur_rgba(pm.data_mut(), w, bounds, s.intensity.max(1.0) as u32);
@@ -605,12 +783,28 @@ fn draw_spotlight(pm: &mut Pixmap, rect: Rect, s: &Style) {
     }
     if let Some(path) = pb.finish() {
         let dim = Color::rgba(0, 0, 0, (s.dim.clamp(0.0, 1.0) * 255.0) as u8);
-        pm.fill_path(&path, &paint(dim), FillRule::EvenOdd, Transform::identity(), None);
+        pm.fill_path(
+            &path,
+            &paint(dim),
+            FillRule::EvenOdd,
+            Transform::identity(),
+            None,
+        );
     }
     if s.stroke.a > 0 && s.width > 0.0 {
-        let outline = if s.shape == ShapeKind::Ellipse { ellipse_path(r) } else { rect_path(r) };
+        let outline = if s.shape == ShapeKind::Ellipse {
+            ellipse_path(r)
+        } else {
+            rect_path(r)
+        };
         if let Some(path) = outline {
-            pm.stroke_path(&path, &paint(s.stroke), &stroke_for(s), Transform::identity(), None);
+            pm.stroke_path(
+                &path,
+                &paint(s.stroke),
+                &stroke_for(s),
+                Transform::identity(),
+                None,
+            );
         }
     }
 }
@@ -633,9 +827,15 @@ fn draw_magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
         Transform::identity(),
         None,
     );
-    let lens = if s.shape == ShapeKind::Rectangle { rect_path(r) } else { ellipse_path(r) };
+    let lens = if s.shape == ShapeKind::Rectangle {
+        rect_path(r)
+    } else {
+        ellipse_path(r)
+    };
     let Some(lens) = lens else { return };
-    let Some(mut mask) = Mask::new(pm.width(), pm.height()) else { return };
+    let Some(mut mask) = Mask::new(pm.width(), pm.height()) else {
+        return;
+    };
     mask.fill_path(&lens, FillRule::Winding, true, Transform::identity());
     // src pixel (0,0) is document pixel (floor(sx), floor(sy)), which must
     // land at r.min - (sx - floor(sx)) * zoom.
@@ -645,12 +845,18 @@ fn draw_magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
         0,
         0,
         src.as_ref(),
-        &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() },
+        &PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..Default::default()
+        },
         Transform::from_row(zoom, 0.0, 0.0, zoom, tx, ty),
         Some(&mask),
     );
     if s.stroke.a > 0 && s.width > 0.0 {
-        let st = Stroke { width: s.width.max(1.0), ..Default::default() };
+        let st = Stroke {
+            width: s.width.max(1.0),
+            ..Default::default()
+        };
         pm.stroke_path(&lens, &paint(s.stroke), &st, Transform::identity(), None);
     }
 }
@@ -659,7 +865,15 @@ fn draw_magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
 fn box_edge_toward(r: Rect, t: Pt) -> Pt {
     let c = r.center();
     let d = t - c;
-    let sx = if d.x.abs() > f32::EPSILON { (r.width() * 0.5) / d.x.abs() } else { f32::INFINITY };
-    let sy = if d.y.abs() > f32::EPSILON { (r.height() * 0.5) / d.y.abs() } else { f32::INFINITY };
+    let sx = if d.x.abs() > f32::EPSILON {
+        (r.width() * 0.5) / d.x.abs()
+    } else {
+        f32::INFINITY
+    };
+    let sy = if d.y.abs() > f32::EPSILON {
+        (r.height() * 0.5) / d.y.abs()
+    } else {
+        f32::INFINITY
+    };
     c + d * sx.min(sy).min(1.0)
 }

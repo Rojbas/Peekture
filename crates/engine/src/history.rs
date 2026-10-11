@@ -24,12 +24,19 @@ impl Default for History {
 
 impl History {
     pub fn new(limit: usize) -> Self {
-        Self { undo: Vec::new(), redo: Vec::new(), limit: limit.max(1) }
+        Self {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            limit: limit.max(1),
+        }
     }
 
     /// Record `before` as the state preceding an edit called `label`.
     pub fn push(&mut self, label: impl Into<String>, before: Document) {
-        self.undo.push(Entry { label: label.into(), doc: before });
+        self.undo.push(Entry {
+            label: label.into(),
+            doc: before,
+        });
         self.redo.clear();
         if self.undo.len() > self.limit {
             self.undo.remove(0);
@@ -40,14 +47,20 @@ impl History {
     pub fn undo(&mut self, current: &mut Document) -> Option<String> {
         let e = self.undo.pop()?;
         let now = std::mem::replace(current, e.doc);
-        self.redo.push(Entry { label: e.label.clone(), doc: now });
+        self.redo.push(Entry {
+            label: e.label.clone(),
+            doc: now,
+        });
         Some(e.label)
     }
 
     pub fn redo(&mut self, current: &mut Document) -> Option<String> {
         let e = self.redo.pop()?;
         let now = std::mem::replace(current, e.doc);
-        self.undo.push(Entry { label: e.label.clone(), doc: now });
+        self.undo.push(Entry {
+            label: e.label.clone(),
+            doc: now,
+        });
         Some(e.label)
     }
 
@@ -83,7 +96,13 @@ mod tests {
         let mut doc = Document::default();
         let mut h = History::default();
         let before = doc.clone();
-        doc.add(ObjectKind::Step { center: Pt::ZERO, number: 1 }, Style::default());
+        doc.add(
+            ObjectKind::Step {
+                center: Pt::ZERO,
+                number: 1,
+            },
+            Style::default(),
+        );
         h.push("Add Step", before);
         assert_eq!(doc.objects.len(), 1);
         assert_eq!(h.undo(&mut doc).as_deref(), Some("Add Step"));

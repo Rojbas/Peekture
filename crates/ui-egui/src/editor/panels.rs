@@ -41,7 +41,9 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tab: &mut Rig
         // Only the Quick Styles grid scrolls.
         RightTab::Properties => properties(ui, ed, settings),
         RightTab::Effects => {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| effects(ui, ed));
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| effects(ui, ed));
         }
     }
     // Close a coalesced style edit once the mouse is released.
@@ -58,7 +60,11 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     let tool = ed.target_tool();
     let pal = Palette::get(ui.ctx());
     ui.label(RichText::new(tool.name()).heading());
-    ui.label(RichText::new(tool.description()).small().color(pal.text_dim));
+    ui.label(
+        RichText::new(tool.description())
+            .small()
+            .color(pal.text_dim),
+    );
     ui.add_space(4.0);
 
     if !tool.implemented() {
@@ -127,7 +133,9 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
                     ed.style_edit_before = Some(t.doc.clone());
                 }
                 // Apply to every selected object of the same kind.
-                let ids: Vec<u64> = std::iter::once(id).chain(ed.extra.iter().copied()).collect();
+                let ids: Vec<u64> = std::iter::once(id)
+                    .chain(ed.extra.iter().copied())
+                    .collect();
                 for oid in ids {
                     if let Some(o) = t.doc.get_mut(oid) {
                         if oid == id || super::tool_for_kind(&o.kind) == Some(tool) {
@@ -147,7 +155,13 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
 fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
     let ids: Vec<u64> = ed
         .doc()
-        .map(|d| d.objects.iter().filter(|o| super::tool_for_kind(&o.kind) == Some(tool)).map(|o| o.id).collect())
+        .map(|d| {
+            d.objects
+                .iter()
+                .filter(|o| super::tool_for_kind(&o.kind) == Some(tool))
+                .map(|o| o.id)
+                .collect()
+        })
         .unwrap_or_default();
     if ids.len() < 2 {
         return;
@@ -155,7 +169,11 @@ fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
     let all_selected = ids.iter().all(|id| ed.is_selected(*id));
     ui.horizontal(|ui| {
         let label = format!("Select all {} ({})", tool.name(), ids.len());
-        if ui.add_enabled(!all_selected, egui::Button::new(label)).on_hover_text("Edit all of them at once").clicked() {
+        if ui
+            .add_enabled(!all_selected, egui::Button::new(label))
+            .on_hover_text("Edit all of them at once")
+            .clicked()
+        {
             ed.clear_selection();
             ed.selected = ids.first().copied();
             ed.extra = ids[1..].to_vec();
@@ -165,7 +183,9 @@ fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
 }
 
 fn collapsing(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
-    egui::CollapsingHeader::new(RichText::new(title).strong()).default_open(open).show(ui, add);
+    egui::CollapsingHeader::new(RichText::new(title).strong())
+        .default_open(open)
+        .show(ui, add);
 }
 
 fn crop_controls(ui: &mut Ui, ed: &mut Editor) {
@@ -213,10 +233,19 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
     let pad = (h * 0.14).max(5.0);
     let r = Rect::from_xywh(pad, pad, w - pad * 2.0, h - pad * 2.0);
     let kind = match tool {
-        Tool::Arrow => ObjectKind::Arrow { a: Pt::new(pad, h - pad), b: Pt::new(w - pad, pad) },
-        Tool::Line => ObjectKind::Line { a: Pt::new(pad, h - pad), b: Pt::new(w - pad, pad) },
+        Tool::Arrow => ObjectKind::Arrow {
+            a: Pt::new(pad, h - pad),
+            b: Pt::new(w - pad, pad),
+        },
+        Tool::Line => ObjectKind::Line {
+            a: Pt::new(pad, h - pad),
+            b: Pt::new(w - pad, pad),
+        },
         Tool::Shape => ObjectKind::Shape { rect: r },
-        Tool::Text => ObjectKind::Text { rect: Rect::from_xywh(4.0, 8.0, w - 8.0, h - 12.0), text: "Aa".into() },
+        Tool::Text => ObjectKind::Text {
+            rect: Rect::from_xywh(4.0, 8.0, w - 8.0, h - 12.0),
+            text: "Aa".into(),
+        },
         Tool::Callout if s.callout == CalloutShape::Arrow => ObjectKind::Callout {
             rect: Rect::from_xywh(w * 0.1, h * 0.22, w * 0.55, h * 0.56),
             tail: Pt::new(w, h * 0.5),
@@ -231,35 +260,57 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
         },
         Tool::Step => {
             s.font_size = 13.0;
-            ObjectKind::Step { center: Pt::new(w * 0.5, h * 0.5), number: 1 }
+            ObjectKind::Step {
+                center: Pt::new(w * 0.5, h * 0.5),
+                number: 1,
+            }
         }
         Tool::Stamp => {
             let side = h - 8.0;
-            ObjectKind::Stamp { rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), side * 0.5, side * 0.5) }
+            ObjectKind::Stamp {
+                rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), side * 0.5, side * 0.5),
+            }
         }
         Tool::Pen => ObjectKind::Pen {
             points: (0..12)
-                .map(|i| Pt::new(pad + i as f32 * (w - 2.0 * pad) / 11.0, h * 0.5 + (i as f32 * 0.9).sin() * h * 0.25))
+                .map(|i| {
+                    Pt::new(
+                        pad + i as f32 * (w - 2.0 * pad) / 11.0,
+                        h * 0.5 + (i as f32 * 0.9).sin() * h * 0.25,
+                    )
+                })
                 .collect(),
         },
         Tool::Highlight => {
             s.width = style.width.min(h - 10.0);
-            ObjectKind::Highlight { points: vec![Pt::new(pad, h * 0.5), Pt::new(w - pad, h * 0.5)] }
+            ObjectKind::Highlight {
+                points: vec![Pt::new(pad, h * 0.5), Pt::new(w - pad, h * 0.5)],
+            }
         }
         Tool::Fill => {
             s.stroke = Color::TRANSPARENT;
             ObjectKind::Shape { rect: r }
         }
-        Tool::Blur => ObjectKind::Blur { rect: Rect::from_xywh(w * 0.12, h * 0.15, w * 0.76, h * 0.7) },
-        Tool::Spotlight => ObjectKind::Spotlight { rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), w * 0.24, h * 0.26) },
+        Tool::Blur => ObjectKind::Blur {
+            rect: Rect::from_xywh(w * 0.12, h * 0.15, w * 0.76, h * 0.7),
+        },
+        Tool::Spotlight => ObjectKind::Spotlight {
+            rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), w * 0.24, h * 0.26),
+        },
         Tool::Magnify => {
             let side = h * 0.42;
-            ObjectKind::Magnify { rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), side, side) }
+            ObjectKind::Magnify {
+                rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), side, side),
+            }
         }
         _ => return None,
     };
     s.shadow = false;
-    Some(Object { id: 0, kind, style: s })
+    Some(Object {
+        id: 0,
+        kind,
+        style: s,
+    })
 }
 
 fn style_label(tool: Tool, s: &Style) -> String {
@@ -270,10 +321,22 @@ fn style_label(tool: Tool, s: &Style) -> String {
             BlurMode::Solid => "Solid".into(),
         },
         Tool::Spotlight => {
-            let shape = if s.shape == ShapeKind::Ellipse { "◯" } else { "▭" };
+            let shape = if s.shape == ShapeKind::Ellipse {
+                "◯"
+            } else {
+                "▭"
+            };
             format!("{shape} {}%", (s.dim * 100.0) as i32)
         }
-        Tool::Magnify => format!("{}× {}", s.zoom, if s.shape == ShapeKind::Rectangle { "▭" } else { "◯" }),
+        Tool::Magnify => format!(
+            "{}× {}",
+            s.zoom,
+            if s.shape == ShapeKind::Rectangle {
+                "▭"
+            } else {
+                "◯"
+            }
+        ),
         Tool::Eraser => format!("{} px", s.width as i32),
         _ => String::new(),
     }
@@ -285,9 +348,19 @@ fn hash_styles(v: &[Style]) -> u64 {
     h.finish()
 }
 
-fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Tool, style: &mut Style) {
+fn quick_styles(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    settings: &mut Settings,
+    tool: Tool,
+    style: &mut Style,
+) {
     let builtin = tool.quick_styles();
-    let custom = settings.custom_quick_styles.get(&tool).cloned().unwrap_or_default();
+    let custom = settings
+        .custom_quick_styles
+        .get(&tool)
+        .cloned()
+        .unwrap_or_default();
     let mut all: Vec<Style> = builtin.iter().chain(custom.iter()).cloned().collect();
     // A style that is not in the list yet is shown as a faded, temporary
     // swatch; its small "+" adds it permanently.
@@ -317,7 +390,12 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
                 } else {
                     snapcraft_render::render_style_swatch(&o, pw, ph)
                 };
-                Some(to_texture(&ctx, &format!("swatch-{tool:?}-{i}"), &img, TextureOptions::LINEAR))
+                Some(to_texture(
+                    &ctx,
+                    &format!("swatch-{tool:?}-{i}"),
+                    &img,
+                    TextureOptions::LINEAR,
+                ))
             })
             .collect::<Vec<_>>()
             .into_iter()
@@ -325,7 +403,11 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
             .collect();
         ed.swatches.insert(tool, (key, tex));
     }
-    let textures = ed.swatches.get(&tool).map(|(_, t)| t.clone()).unwrap_or_default();
+    let textures = ed
+        .swatches
+        .get(&tool)
+        .map(|(_, t)| t.clone())
+        .unwrap_or_default();
     let pal = Palette::get(ui.ctx());
     enum Action {
         Remove(usize),
@@ -341,84 +423,158 @@ fn quick_styles(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tool: Too
     let grid_w = 4.0 * w + 3.0 * gap;
     let side = ((ui.available_width() - grid_w) / 2.0).max(0.0).floor();
     ui.horizontal(|ui| {
-    ui.add_space(side);
-    ui.vertical(|ui| {
-    ui.set_width(grid_w + 1.0);
-    egui::ScrollArea::vertical().id_salt(("quick-styles", tool)).min_scrolled_height(max_h).max_height(max_h).auto_shrink([false, false]).show(ui, |ui| {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(gap, gap);
-        // Exactly four swatches per row.
-        ui.set_max_width(4.0 * w + 3.0 * gap + 1.0);
-        for (i, s) in all.iter().enumerate() {
-            let is_pending = pending && i == all.len() - 1;
-            let is_custom = !is_pending && i >= builtin.len();
-            let selected = s == style;
-            let (rect, resp) = ui.allocate_exact_size(vec2(w, h), egui::Sense::click());
-            let bg = if selected && !is_pending {
-                pal.accent_soft
-            } else if resp.hovered() {
-                pal.hover
-            } else {
-                pal.panel // same color as the panel behind it
-            };
-            let p = ui.painter();
-            p.rect_filled(rect, 4, if is_pending { bg.gamma_multiply(0.6) } else { bg });
-            let tint = if is_pending { Color32::from_white_alpha(110) } else { Color32::WHITE };
-            match textures.get(i) {
-                Some(t) => {
-                    p.image(t.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
-                }
-                None => {
-                    p.text(rect.center(), egui::Align2::CENTER_CENTER, style_label(tool, s), egui::FontId::proportional(11.0), Color32::from_gray(50).gamma_multiply(if is_pending { 0.5 } else { 1.0 }));
-                }
-            }
-            if is_pending {
-                // Dashed outline marks the swatch as not saved yet.
-                let pts = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
-                for seg in pts.windows(2) {
-                    p.extend(egui::Shape::dashed_line(&[seg[0], seg[1]], egui::Stroke::new(1.0, pal.accent), 4.0, 3.0));
-                }
-                // Small "+" (a quarter of the swatch) in the bottom-right corner.
-                let side = h * 0.4;
-                let plus = egui::Rect::from_min_size(rect.right_bottom() - vec2(side + 2.0, side + 2.0), vec2(side, side));
-                let pr = ui.interact(plus, ui.id().with(("qs-add", tool)), egui::Sense::click());
-                let pc = if pr.hovered() { pal.accent } else { pal.accent.gamma_multiply(0.85) };
-                ui.painter().circle_filled(plus.center(), side * 0.5, pc);
-                crate::icons::paint(ui.painter(), plus.shrink(side * 0.22), crate::icons::Icon::Plus, Color32::WHITE);
-                if pr.on_hover_text("Add this style to Quick Styles").clicked() {
-                    action = Some(Action::Keep);
-                }
-                resp.on_hover_text("Current style (not saved) — click + to keep it");
-                continue;
-            }
-            // Borderless tiles like the reference app; only the selected style gets an outline.
-            if selected {
-                ui.painter().rect_stroke(rect, 4, egui::Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
-            }
-            let resp = resp.on_hover_text(if is_custom { "Your style — right-click for options" } else { "Quick Style" });
-            if resp.clicked() {
-                *style = s.clone();
-            }
-            resp.context_menu(|ui| {
-                if ui.button("Apply").clicked() {
-                    *style = s.clone();
-                }
-                if is_custom {
-                    if ui.button("Move to front").clicked() {
-                        action = Some(Action::MoveFirst(i - builtin.len()));
-                    }
-                    ui.separator();
-                    if ui.button("Remove from Quick Styles").clicked() {
-                        action = Some(Action::Remove(i - builtin.len()));
-                    }
-                } else {
-                    ui.label(egui::RichText::new("Built-in style").small());
-                }
-            });
-        }
-    });
-    });
-    });
+        ui.add_space(side);
+        ui.vertical(|ui| {
+            ui.set_width(grid_w + 1.0);
+            egui::ScrollArea::vertical()
+                .id_salt(("quick-styles", tool))
+                .min_scrolled_height(max_h)
+                .max_height(max_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(gap, gap);
+                        // Exactly four swatches per row.
+                        ui.set_max_width(4.0 * w + 3.0 * gap + 1.0);
+                        for (i, s) in all.iter().enumerate() {
+                            let is_pending = pending && i == all.len() - 1;
+                            let is_custom = !is_pending && i >= builtin.len();
+                            let selected = s == style;
+                            let (rect, resp) =
+                                ui.allocate_exact_size(vec2(w, h), egui::Sense::click());
+                            let bg = if selected && !is_pending {
+                                pal.accent_soft
+                            } else if resp.hovered() {
+                                pal.hover
+                            } else {
+                                pal.panel // same color as the panel behind it
+                            };
+                            let p = ui.painter();
+                            p.rect_filled(
+                                rect,
+                                4,
+                                if is_pending {
+                                    bg.gamma_multiply(0.6)
+                                } else {
+                                    bg
+                                },
+                            );
+                            let tint = if is_pending {
+                                Color32::from_white_alpha(110)
+                            } else {
+                                Color32::WHITE
+                            };
+                            match textures.get(i) {
+                                Some(t) => {
+                                    p.image(
+                                        t.id(),
+                                        rect,
+                                        egui::Rect::from_min_max(
+                                            egui::pos2(0.0, 0.0),
+                                            egui::pos2(1.0, 1.0),
+                                        ),
+                                        tint,
+                                    );
+                                }
+                                None => {
+                                    p.text(
+                                        rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        style_label(tool, s),
+                                        egui::FontId::proportional(11.0),
+                                        Color32::from_gray(50).gamma_multiply(if is_pending {
+                                            0.5
+                                        } else {
+                                            1.0
+                                        }),
+                                    );
+                                }
+                            }
+                            if is_pending {
+                                // Dashed outline marks the swatch as not saved yet.
+                                let pts = [
+                                    rect.left_top(),
+                                    rect.right_top(),
+                                    rect.right_bottom(),
+                                    rect.left_bottom(),
+                                    rect.left_top(),
+                                ];
+                                for seg in pts.windows(2) {
+                                    p.extend(egui::Shape::dashed_line(
+                                        &[seg[0], seg[1]],
+                                        egui::Stroke::new(1.0, pal.accent),
+                                        4.0,
+                                        3.0,
+                                    ));
+                                }
+                                // Small "+" (a quarter of the swatch) in the bottom-right corner.
+                                let side = h * 0.4;
+                                let plus = egui::Rect::from_min_size(
+                                    rect.right_bottom() - vec2(side + 2.0, side + 2.0),
+                                    vec2(side, side),
+                                );
+                                let pr = ui.interact(
+                                    plus,
+                                    ui.id().with(("qs-add", tool)),
+                                    egui::Sense::click(),
+                                );
+                                let pc = if pr.hovered() {
+                                    pal.accent
+                                } else {
+                                    pal.accent.gamma_multiply(0.85)
+                                };
+                                ui.painter().circle_filled(plus.center(), side * 0.5, pc);
+                                crate::icons::paint(
+                                    ui.painter(),
+                                    plus.shrink(side * 0.22),
+                                    crate::icons::Icon::Plus,
+                                    Color32::WHITE,
+                                );
+                                if pr.on_hover_text("Add this style to Quick Styles").clicked() {
+                                    action = Some(Action::Keep);
+                                }
+                                resp.on_hover_text(
+                                    "Current style (not saved) — click + to keep it",
+                                );
+                                continue;
+                            }
+                            // Borderless tiles like the reference app; only the selected style gets an outline.
+                            if selected {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    4,
+                                    egui::Stroke::new(1.5, pal.accent),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            let resp = resp.on_hover_text(if is_custom {
+                                "Your style — right-click for options"
+                            } else {
+                                "Quick Style"
+                            });
+                            if resp.clicked() {
+                                *style = s.clone();
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button("Apply").clicked() {
+                                    *style = s.clone();
+                                }
+                                if is_custom {
+                                    if ui.button("Move to front").clicked() {
+                                        action = Some(Action::MoveFirst(i - builtin.len()));
+                                    }
+                                    ui.separator();
+                                    if ui.button("Remove from Quick Styles").clicked() {
+                                        action = Some(Action::Remove(i - builtin.len()));
+                                    }
+                                } else {
+                                    ui.label(egui::RichText::new("Built-in style").small());
+                                }
+                            });
+                        }
+                    });
+                });
+        });
     });
     let list = settings.custom_quick_styles.entry(tool).or_default();
     match action {
@@ -462,7 +618,13 @@ fn color_row(ui: &mut Ui, label: &str, c: &mut Color) {
     ui.horizontal(|ui| {
         ui.add_sized(vec2(70.0, 20.0), egui::Label::new(label));
         let mut c32 = to32(*c);
-        if egui::color_picker::color_edit_button_srgba(ui, &mut c32, egui::color_picker::Alpha::OnlyBlend).changed() {
+        if egui::color_picker::color_edit_button_srgba(
+            ui,
+            &mut c32,
+            egui::color_picker::Alpha::OnlyBlend,
+        )
+        .changed()
+        {
             *c = from32(c32);
         }
         ui.spacing_mut().item_spacing.x = 2.0;
@@ -470,19 +632,40 @@ fn color_row(ui: &mut Ui, label: &str, c: &mut Color) {
             let (r, resp) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::click());
             if s.is_transparent() {
                 ui.painter().rect_filled(r, 2, Color32::WHITE);
-                ui.painter().line_segment([r.left_bottom(), r.right_top()], egui::Stroke::new(1.5, Color32::RED));
+                ui.painter().line_segment(
+                    [r.left_bottom(), r.right_top()],
+                    egui::Stroke::new(1.5, Color32::RED),
+                );
             } else {
                 ui.painter().rect_filled(r, 2, to32(s));
             }
-            ui.painter().rect_stroke(r, 2, egui::Stroke::new(1.0, Color32::from_gray(150)), egui::StrokeKind::Inside);
-            if resp.on_hover_text(if s.is_transparent() { "None".to_owned() } else { s.to_hex() }).clicked() {
+            ui.painter().rect_stroke(
+                r,
+                2,
+                egui::Stroke::new(1.0, Color32::from_gray(150)),
+                egui::StrokeKind::Inside,
+            );
+            if resp
+                .on_hover_text(if s.is_transparent() {
+                    "None".to_owned()
+                } else {
+                    s.to_hex()
+                })
+                .clicked()
+            {
                 *c = s;
             }
         }
     });
 }
 
-fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) {
+fn slider(
+    ui: &mut Ui,
+    label: &str,
+    v: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &str,
+) {
     ui.horizontal(|ui| {
         ui.add_sized(vec2(70.0, 20.0), egui::Label::new(label));
         ui.add(Slider::new(v, range).suffix(suffix));
@@ -491,19 +674,26 @@ fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive
 
 fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
     if ed.font_families.is_empty() {
-        let mut eng = snapcraft_render::TextEngine::global().lock().unwrap_or_else(|e| e.into_inner());
+        let mut eng = snapcraft_render::TextEngine::global()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         ed.font_families = eng.families();
     }
     props::row(ui, "Font", |ui| {
-        ComboBox::from_id_salt("font-family").width((ui.available_width() - 8.0).clamp(80.0, 220.0)).selected_text(&s.font_family).show_ui(ui, |ui| {
-            for f in &ed.font_families {
-                ui.selectable_value(&mut s.font_family, f.clone(), f);
-            }
-        });
+        ComboBox::from_id_salt("font-family")
+            .width((ui.available_width() - 8.0).clamp(80.0, 220.0))
+            .selected_text(&s.font_family)
+            .show_ui(ui, |ui| {
+                for f in &ed.font_families {
+                    ui.selectable_value(&mut s.font_family, f.clone(), f);
+                }
+            });
     });
     props::row(ui, "", |ui| {
-        ui.toggle_value(&mut s.bold, RichText::new(" B ").strong()).on_hover_text("Bold");
-        ui.toggle_value(&mut s.italic, RichText::new(" I ").italics()).on_hover_text("Italic");
+        ui.toggle_value(&mut s.bold, RichText::new(" B ").strong())
+            .on_hover_text("Bold");
+        ui.toggle_value(&mut s.italic, RichText::new(" I ").italics())
+            .on_hover_text("Italic");
     });
     props::slider_row(ui, "Size", &mut s.font_size, 6.0..=160.0, " pt", true);
 }
@@ -516,7 +706,12 @@ fn opacity_row(ui: &mut Ui, s: &mut Style) {
 
 fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
     use props::ColorTile::{Fill, Outline, Solid};
-    let all_shapes = [ShapeKind::Rectangle, ShapeKind::RoundedRectangle, ShapeKind::Ellipse, ShapeKind::Triangle];
+    let all_shapes = [
+        ShapeKind::Rectangle,
+        ShapeKind::RoundedRectangle,
+        ShapeKind::Ellipse,
+        ShapeKind::Triangle,
+    ];
     match tool {
         Tool::Arrow | Tool::Line => {
             props::tile_row(ui, |ui| {
@@ -532,8 +727,22 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::line_style_picker(ui, &mut s.dashed, &mut s.dotted, w);
                 props::cap_picker(ui, &mut s.end_cap, true, "end");
             });
-            props::slider_row(ui, "Start size", &mut s.start_size, 1.0..=8.0, "", s.start_cap != ArrowCap::None);
-            props::slider_row(ui, "End size", &mut s.end_size, 1.0..=8.0, "", s.end_cap != ArrowCap::None);
+            props::slider_row(
+                ui,
+                "Start size",
+                &mut s.start_size,
+                1.0..=8.0,
+                "",
+                s.start_cap != ArrowCap::None,
+            );
+            props::slider_row(
+                ui,
+                "End size",
+                &mut s.end_size,
+                1.0..=8.0,
+                "",
+                s.end_cap != ArrowCap::None,
+            );
         }
         Tool::Shape => {
             props::tile_row(ui, |ui| {
@@ -571,7 +780,9 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::color_tile(ui, "Text", &mut s.text_color, Solid, false);
             });
             if s.callout != CalloutShape::Arrow {
-                props::row(ui, "Pointer", |ui| props::pointer_picker(ui, &mut s.pointer));
+                props::row(ui, "Pointer", |ui| {
+                    props::pointer_picker(ui, &mut s.pointer)
+                });
             }
             font_controls(ui, ed, s);
             props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);
@@ -595,7 +806,9 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 }
             });
             ui.add_space(6.0);
-            props::tile_row(ui, |ui| props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir));
+            props::tile_row(ui, |ui| {
+                props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir)
+            });
             opacity_row(ui, s);
         }
         Tool::Pen => {
@@ -607,25 +820,38 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             opacity_row(ui, s);
         }
         Tool::Highlight => {
-            props::tile_row(ui, |ui| props::color_tile(ui, "Color", &mut s.stroke, Solid, false));
+            props::tile_row(ui, |ui| {
+                props::color_tile(ui, "Color", &mut s.stroke, Solid, false)
+            });
             props::slider_row(ui, "Width", &mut s.width, 4.0..=80.0, " pt", true);
             opacity_row(ui, s);
         }
         Tool::Blur => {
             props::row(ui, "Type", |ui| {
-                for (k, n) in [(BlurMode::Gaussian, "Blur"), (BlurMode::Pixelate, "Pixelate"), (BlurMode::Solid, "Solid")] {
+                for (k, n) in [
+                    (BlurMode::Gaussian, "Blur"),
+                    (BlurMode::Pixelate, "Pixelate"),
+                    (BlurMode::Solid, "Solid"),
+                ] {
                     ui.selectable_value(&mut s.blur, k, n);
                 }
             });
             if s.blur == BlurMode::Solid {
-                props::tile_row(ui, |ui| props::color_tile(ui, "Color", &mut s.fill, Solid, false));
+                props::tile_row(ui, |ui| {
+                    props::color_tile(ui, "Color", &mut s.fill, Solid, false)
+                });
             } else {
                 props::slider_row(ui, "Intensity", &mut s.intensity, 2.0..=60.0, "", true);
             }
         }
         Tool::Spotlight => {
             props::tile_row(ui, |ui| {
-                props::shape_tile(ui, "Shape", &mut s.shape, &[ShapeKind::Rectangle, ShapeKind::Ellipse]);
+                props::shape_tile(
+                    ui,
+                    "Shape",
+                    &mut s.shape,
+                    &[ShapeKind::Rectangle, ShapeKind::Ellipse],
+                );
                 props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
             });
             let mut dim = s.dim * 100.0;
@@ -635,23 +861,34 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
         }
         Tool::Magnify => {
             props::tile_row(ui, |ui| {
-                props::shape_tile(ui, "Shape", &mut s.shape, &[ShapeKind::Ellipse, ShapeKind::Rectangle]);
+                props::shape_tile(
+                    ui,
+                    "Shape",
+                    &mut s.shape,
+                    &[ShapeKind::Ellipse, ShapeKind::Rectangle],
+                );
                 props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
             });
             props::slider_row(ui, "Zoom", &mut s.zoom, 1.0..=8.0, "×", true);
             props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);
         }
         Tool::Fill => {
-            props::tile_row(ui, |ui| props::color_tile(ui, "Color", &mut s.fill, Solid, false));
+            props::tile_row(ui, |ui| {
+                props::color_tile(ui, "Color", &mut s.fill, Solid, false)
+            });
             props::slider_row(ui, "Tolerance", &mut s.intensity, 0.0..=128.0, "", true);
         }
         Tool::Eraser => {
             props::slider_row(ui, "Size", &mut s.width, 2.0..=200.0, " px", true);
-            ui.label(RichText::new("Erased pixels take the canvas color (Effects > Canvas).").small());
+            ui.label(
+                RichText::new("Erased pixels take the canvas color (Effects > Canvas).").small(),
+            );
         }
         _ => {
             // Image layers (moved selections, pastes).
-            props::tile_row(ui, |ui| props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir));
+            props::tile_row(ui, |ui| {
+                props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir)
+            });
             opacity_row(ui, s);
         }
     }
@@ -662,11 +899,16 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
 
 fn step_number(ui: &mut Ui, ed: &mut Editor) {
     let Some(id) = ed.selected else { return };
-    let Some(ObjectKind::Step { number, .. }) = ed.selected_object().map(|o| o.kind.clone()) else { return };
+    let Some(ObjectKind::Step { number, .. }) = ed.selected_object().map(|o| o.kind.clone()) else {
+        return;
+    };
     let mut n = number;
     ui.horizontal(|ui| {
         ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Number"));
-        if ui.add(egui::DragValue::new(&mut n).range(0..=999)).changed() {
+        if ui
+            .add(egui::DragValue::new(&mut n).range(0..=999))
+            .changed()
+        {
             ed.edit("Step Number", |d| {
                 if let Some(ObjectKind::Step { number, .. }) = d.get_mut(id).map(|o| &mut o.kind) {
                     *number = n;
@@ -695,15 +937,37 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
 
     type Make = fn() -> Effect;
     let catalog: [(&str, Make); 9] = [
-        ("Border", || Effect::Border { width: 6.0, color: Color::rgb(64, 64, 64) }),
-        ("Shadow", || Effect::Shadow { offset: 8.0, blur: 16.0, color: Color::rgba(0, 0, 0, 140) }),
-        ("Edges", || Effect::TornEdge { size: 14.0, top: false, right: false, bottom: true, left: false }),
+        ("Border", || Effect::Border {
+            width: 6.0,
+            color: Color::rgb(64, 64, 64),
+        }),
+        ("Shadow", || Effect::Shadow {
+            offset: 8.0,
+            blur: 16.0,
+            color: Color::rgba(0, 0, 0, 140),
+        }),
+        ("Edges", || Effect::TornEdge {
+            size: 14.0,
+            top: false,
+            right: false,
+            bottom: true,
+            left: false,
+        }),
         ("Grayscale", || Effect::Grayscale),
         ("Sepia", || Effect::Sepia),
         ("Invert", || Effect::Invert),
-        ("Color Adjustments", || Effect::ColorAdjust { brightness: 0.0, contrast: 0.0, saturation: 0.0 }),
-        ("Capture Info", || Effect::CaptureInfo { text: String::new() }),
-        ("Watermark", || Effect::Watermark { text: "CONFIDENTIAL".into(), opacity: 0.25 }),
+        ("Color Adjustments", || Effect::ColorAdjust {
+            brightness: 0.0,
+            contrast: 0.0,
+            saturation: 0.0,
+        }),
+        ("Capture Info", || Effect::CaptureInfo {
+            text: String::new(),
+        }),
+        ("Watermark", || Effect::Watermark {
+            text: "CONFIDENTIAL".into(),
+            opacity: 0.25,
+        }),
     ];
     let source = doc.meta.source.clone();
     let captured = doc.meta.captured_at.clone();
@@ -716,7 +980,11 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                     (true, None) => {
                         let mut e = make();
                         if let Effect::CaptureInfo { text } = &mut e {
-                            *text = [captured.clone(), source.clone()].into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
+                            *text = [captured.clone(), source.clone()]
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                                .join("  ·  ");
                             if text.is_empty() {
                                 *text = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
                             }
@@ -730,18 +998,30 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                 }
             }
         });
-        let Some(i) = fx.iter().position(|e| e.name() == name) else { continue };
+        let Some(i) = fx.iter().position(|e| e.name() == name) else {
+            continue;
+        };
         ui.indent(name, |ui| match &mut fx[i] {
             Effect::Border { width, color } => {
                 slider(ui, "Width", width, 1.0..=60.0, " px");
                 color_row(ui, "Color", color);
             }
-            Effect::Shadow { offset, blur, color } => {
+            Effect::Shadow {
+                offset,
+                blur,
+                color,
+            } => {
                 slider(ui, "Offset", offset, 0.0..=60.0, " px");
                 slider(ui, "Blur", blur, 0.0..=60.0, " px");
                 color_row(ui, "Color", color);
             }
-            Effect::TornEdge { size, top, right, bottom, left } => {
+            Effect::TornEdge {
+                size,
+                top,
+                right,
+                bottom,
+                left,
+            } => {
                 slider(ui, "Size", size, 4.0..=60.0, " px");
                 ui.horizontal(|ui| {
                     ui.checkbox(top, "Top");
@@ -750,7 +1030,11 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                     ui.checkbox(left, "Left");
                 });
             }
-            Effect::ColorAdjust { brightness, contrast, saturation } => {
+            Effect::ColorAdjust {
+                brightness,
+                contrast,
+                saturation,
+            } => {
                 slider(ui, "Brightness", brightness, -1.0..=1.0, "");
                 slider(ui, "Contrast", contrast, -1.0..=1.0, "");
                 slider(ui, "Saturation", saturation, -1.0..=1.0, "");
@@ -786,7 +1070,8 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
 /// A tiny fake screenshot (text lines and a picture) to preview blur,
 /// spotlight and magnify styles on.
 fn demo_backdrop(w: u32, h: u32) -> image::RgbaImage {
-    let mut img = image::RgbaImage::from_pixel(w.max(1), h.max(1), image::Rgba([250, 250, 252, 255]));
+    let mut img =
+        image::RgbaImage::from_pixel(w.max(1), h.max(1), image::Rgba([250, 250, 252, 255]));
     let (wf, hf) = (w as f32, h as f32);
     let line_h = (hf * 0.09).max(2.0);
     let lengths = [0.55, 0.45, 0.6, 0.35, 0.5];
@@ -800,11 +1085,25 @@ fn demo_backdrop(w: u32, h: u32) -> image::RgbaImage {
         }
     }
     // A colorful "picture" on the right.
-    let (px0, py0, px1, py1) = ((wf * 0.68) as u32, (hf * 0.18) as u32, (wf * 0.92) as u32, (hf * 0.82) as u32);
+    let (px0, py0, px1, py1) = (
+        (wf * 0.68) as u32,
+        (hf * 0.18) as u32,
+        (wf * 0.92) as u32,
+        (hf * 0.82) as u32,
+    );
     for y in py0..py1.min(h) {
         for x in px0..px1.min(w) {
             let t = (y - py0) as f32 / (py1 - py0).max(1) as f32;
-            img.put_pixel(x, y, image::Rgba([(40.0 + 200.0 * t) as u8, 120, (230.0 - 150.0 * t) as u8, 255]));
+            img.put_pixel(
+                x,
+                y,
+                image::Rgba([
+                    (40.0 + 200.0 * t) as u8,
+                    120,
+                    (230.0 - 150.0 * t) as u8,
+                    255,
+                ]),
+            );
         }
     }
     img

@@ -103,7 +103,11 @@ impl Library {
     /// Save changes to an existing library document.
     pub fn update(&mut self, path: &Path, doc: &Document) -> Result<()> {
         snapcraft_io::save(doc, path)?;
-        if let Some(e) = self.entries.iter_mut().find(|e| self.dir.join(&e.file) == path) {
+        if let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| self.dir.join(&e.file) == path)
+        {
             e.modified = Local::now();
             e.width = doc.width();
             e.height = doc.height();
@@ -132,7 +136,9 @@ impl Library {
             .filter(|e| {
                 q.is_empty()
                     || e.file.to_lowercase().contains(&q)
-                    || e.source.as_deref().is_some_and(|s| s.to_lowercase().contains(&q))
+                    || e.source
+                        .as_deref()
+                        .is_some_and(|s| s.to_lowercase().contains(&q))
                     || e.tags.iter().any(|t| t.to_lowercase().contains(&q))
             })
             .collect()

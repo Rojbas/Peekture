@@ -7,7 +7,9 @@
 use egui::{Color32, Context, RichText, vec2};
 use image::RgbaImage;
 use snapcraft_capture::PxRect;
-use snapcraft_engine::stitch::{AutoScrollOptions, Control, Direction, Push, StitchOptions, Stitcher, auto_scroll};
+use snapcraft_engine::stitch::{
+    AutoScrollOptions, Control, Direction, Push, StitchOptions, Stitcher, auto_scroll,
+};
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -74,7 +76,9 @@ impl Job {
         match self.rx.try_recv() {
             Ok(r) => Some(r),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err("capture worker stopped unexpectedly".into())),
+            Err(TryRecvError::Disconnected) => {
+                Some(Err("capture worker stopped unexpectedly".into()))
+            }
         }
     }
 
@@ -95,7 +99,10 @@ pub fn start_scrolling(ctx: &Context, rect: PxRect) -> Job {
     let ctx2 = ctx.clone();
     Job::spawn(ctx, move |progress| {
         std::thread::sleep(HIDE_DELAY);
-        let (cx, cy) = (rect.x + rect.width as i32 / 2, rect.y + rect.height as i32 / 2);
+        let (cx, cy) = (
+            rect.x + rect.width as i32 / 2,
+            rect.y + rect.height as i32 / 2,
+        );
         let restore = snapcraft_capture::cursor_position();
         let scrolled = Cell::new(false);
         let result = auto_scroll(
@@ -114,7 +121,8 @@ pub fn start_scrolling(ctx: &Context, rect: PxRect) -> Job {
                     return Control::Cancel;
                 }
                 let user_moved = scrolled.get()
-                    && snapcraft_capture::cursor_position().is_some_and(|(x, y)| (x - cx).abs() + (y - cy).abs() > 24);
+                    && snapcraft_capture::cursor_position()
+                        .is_some_and(|(x, y)| (x - cx).abs() + (y - cy).abs() > 24);
                 if user_moved || progress.stop.load(Ordering::Relaxed) {
                     return Control::Stop;
                 }
@@ -134,7 +142,10 @@ pub fn start_scrolling(ctx: &Context, rect: PxRect) -> Job {
 pub fn start_panoramic(ctx: &Context, rect: PxRect) -> Job {
     Job::spawn(ctx, move |progress| {
         let grab = || snapcraft_capture::capture_region(rect).map_err(|e| e.to_string());
-        let opts = StitchOptions { direction: Direction::Auto, ..Default::default() };
+        let opts = StitchOptions {
+            direction: Direction::Auto,
+            ..Default::default()
+        };
         let mut st = Stitcher::new(grab()?, opts);
         progress.set(st.frames(), st.size());
         loop {
@@ -164,13 +175,20 @@ pub enum PanelAction {
 
 /// The Panoramic control panel, drawn into the (small, borderless,
 /// always-on-top) root window. `job` is `None` until Start is pressed.
-pub fn panoramic_panel(ui: &mut egui::Ui, job: Option<&Job>, stopping: bool) -> Option<PanelAction> {
+pub fn panoramic_panel(
+    ui: &mut egui::Ui,
+    job: Option<&Job>,
+    stopping: bool,
+) -> Option<PanelAction> {
     let mut action = None;
-    let frame = egui::Frame::new().fill(Color32::from_rgb(40, 42, 46)).inner_margin(10);
+    let frame = egui::Frame::new()
+        .fill(Color32::from_rgb(40, 42, 46))
+        .inner_margin(10);
     egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         let white = |t: &str| RichText::new(t).color(Color32::WHITE);
         // The title row drags the borderless window.
-        let title = ui.add(egui::Label::new(white("Panoramic Capture").strong()).sense(egui::Sense::drag()));
+        let title = ui
+            .add(egui::Label::new(white("Panoramic Capture").strong()).sense(egui::Sense::drag()));
         if title.drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
@@ -182,7 +200,11 @@ pub fn panoramic_panel(ui: &mut egui::Ui, job: Option<&Job>, stopping: bool) -> 
         ui.label(RichText::new(status).color(Color32::from_gray(200)).small());
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let btn = |t: &str, fill| egui::Button::new(white(t)).fill(fill).min_size(vec2(72.0, 26.0));
+            let btn = |t: &str, fill| {
+                egui::Button::new(white(t))
+                    .fill(fill)
+                    .min_size(vec2(72.0, 26.0))
+            };
             let red = Color32::from_rgb(226, 54, 45);
             let grey = Color32::from_rgb(70, 72, 78);
             match job {
@@ -218,9 +240,15 @@ pub fn panel_position(region: PxRect, monitor: PxRect, size: (u32, u32)) -> (i32
     let (w, h) = (size.0 as i32, size.1 as i32);
     let gap = 12;
     let (mx0, my0) = (monitor.x, monitor.y);
-    let (mx1, my1) = (monitor.x + monitor.width as i32, monitor.y + monitor.height as i32);
+    let (mx1, my1) = (
+        monitor.x + monitor.width as i32,
+        monitor.y + monitor.height as i32,
+    );
     let (rx0, ry0) = (region.x, region.y);
-    let (rx1, ry1) = (region.x + region.width as i32, region.y + region.height as i32);
+    let (rx1, ry1) = (
+        region.x + region.width as i32,
+        region.y + region.height as i32,
+    );
     let clamp_x = |x: i32| x.clamp(mx0, (mx1 - w).max(mx0));
     let clamp_y = |y: i32| y.clamp(my0, (my1 - h).max(my0));
     let cx = clamp_x(rx0 + (rx1 - rx0 - w) / 2);
@@ -242,24 +270,50 @@ pub fn panel_position(region: PxRect, monitor: PxRect, size: (u32, u32)) -> (i32
 mod tests {
     use super::*;
 
-    const MON: PxRect = PxRect { x: 0, y: 0, width: 1920, height: 1080 };
+    const MON: PxRect = PxRect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
 
     fn overlaps(a: PxRect, (x, y): (i32, i32), (w, h): (u32, u32)) -> bool {
-        a.intersect(&PxRect { x, y, width: w, height: h }).is_some()
+        a.intersect(&PxRect {
+            x,
+            y,
+            width: w,
+            height: h,
+        })
+        .is_some()
     }
 
     #[test]
     fn panel_goes_below_above_or_beside_the_region() {
         let size = (300, 110);
-        let small = PxRect { x: 600, y: 200, width: 500, height: 400 };
+        let small = PxRect {
+            x: 600,
+            y: 200,
+            width: 500,
+            height: 400,
+        };
         let p = panel_position(small, MON, size);
         assert!(p.1 >= 600 && !overlaps(small, p, size));
 
-        let low = PxRect { x: 600, y: 600, width: 500, height: 470 };
+        let low = PxRect {
+            x: 600,
+            y: 600,
+            width: 500,
+            height: 470,
+        };
         let p = panel_position(low, MON, size);
         assert!(p.1 + 110 <= 600 && !overlaps(low, p, size));
 
-        let tall = PxRect { x: 100, y: 0, width: 800, height: 1080 };
+        let tall = PxRect {
+            x: 100,
+            y: 0,
+            width: 800,
+            height: 1080,
+        };
         let p = panel_position(tall, MON, size);
         assert!(p.0 >= 900 && !overlaps(tall, p, size));
 

@@ -43,7 +43,12 @@ impl PxRect {
         let y0 = self.y.max(o.y);
         let x1 = (self.x + self.width as i32).min(o.x + o.width as i32);
         let y1 = (self.y + self.height as i32).min(o.y + o.height as i32);
-        (x1 > x0 && y1 > y0).then(|| PxRect { x: x0, y: y0, width: (x1 - x0) as u32, height: (y1 - y0) as u32 })
+        (x1 > x0 && y1 > y0).then(|| PxRect {
+            x: x0,
+            y: y0,
+            width: (x1 - x0) as u32,
+            height: (y1 - y0) as u32,
+        })
     }
 }
 
@@ -95,12 +100,17 @@ impl DesktopShot {
     }
 
     pub fn primary_monitor(&self) -> Option<&MonitorInfo> {
-        self.monitors.iter().find(|m| m.primary).or(self.monitors.first())
+        self.monitors
+            .iter()
+            .find(|m| m.primary)
+            .or(self.monitors.first())
     }
 
     /// The monitor the cursor is on (falls back to the primary monitor).
     pub fn active_monitor(&self) -> Option<&MonitorInfo> {
-        self.cursor.and_then(|(x, y)| self.monitor_at(x, y)).or_else(|| self.primary_monitor())
+        self.cursor
+            .and_then(|(x, y)| self.monitor_at(x, y))
+            .or_else(|| self.primary_monitor())
     }
 
     /// Front-most window containing the point.
@@ -164,7 +174,12 @@ pub fn monitors() -> Result<Vec<MonitorInfo>> {
     for m in xcap::Monitor::all()? {
         out.push(MonitorInfo {
             name: m.friendly_name().or_else(|_| m.name()).unwrap_or_default(),
-            rect: PxRect { x: m.x()?, y: m.y()?, width: m.width()?, height: m.height()? },
+            rect: PxRect {
+                x: m.x()?,
+                y: m.y()?,
+                width: m.width()?,
+                height: m.height()?,
+            },
             scale: m.scale_factor().unwrap_or(1.0),
             primary: m.is_primary().unwrap_or(false),
         });
@@ -175,7 +190,9 @@ pub fn monitors() -> Result<Vec<MonitorInfo>> {
 /// Visible, non-minimized top-level windows, front-most first.
 /// Windows whose title starts with `exclude_prefix` are skipped.
 pub fn windows(exclude_prefix: Option<&str>) -> Vec<WindowInfo> {
-    let Ok(all) = xcap::Window::all() else { return Vec::new() };
+    let Ok(all) = xcap::Window::all() else {
+        return Vec::new();
+    };
     let mut v: Vec<(i32, WindowInfo)> = all
         .into_iter()
         .filter_map(|w| {
@@ -186,11 +203,20 @@ pub fn windows(exclude_prefix: Option<&str>) -> Vec<WindowInfo> {
             if title.is_empty() || exclude_prefix.is_some_and(|p| title.starts_with(p)) {
                 return None;
             }
-            let rect = PxRect { x: w.x().ok()?, y: w.y().ok()?, width: w.width().ok()?, height: w.height().ok()? };
+            let rect = PxRect {
+                x: w.x().ok()?,
+                y: w.y().ok()?,
+                width: w.width().ok()?,
+                height: w.height().ok()?,
+            };
             if rect.width < 8 || rect.height < 8 {
                 return None;
             }
-            let info = WindowInfo { title, app: w.app_name().unwrap_or_default(), rect };
+            let info = WindowInfo {
+                title,
+                app: w.app_name().unwrap_or_default(),
+                rect,
+            };
             Some((w.z().unwrap_or(0), info))
         })
         .collect();
@@ -206,7 +232,12 @@ pub fn capture_desktop(exclude_prefix: Option<&str>) -> Result<DesktopShot> {
     for m in xcap::Monitor::all()? {
         let info = MonitorInfo {
             name: m.friendly_name().or_else(|_| m.name()).unwrap_or_default(),
-            rect: PxRect { x: m.x()?, y: m.y()?, width: m.width()?, height: m.height()? },
+            rect: PxRect {
+                x: m.x()?,
+                y: m.y()?,
+                width: m.width()?,
+                height: m.height()?,
+            },
             scale: m.scale_factor().unwrap_or(1.0),
             primary: m.is_primary().unwrap_or(false),
         };
@@ -220,12 +251,30 @@ pub fn capture_desktop(exclude_prefix: Option<&str>) -> Result<DesktopShot> {
     }
     let x0 = shots.iter().map(|(m, _)| m.rect.x).min().unwrap_or(0);
     let y0 = shots.iter().map(|(m, _)| m.rect.y).min().unwrap_or(0);
-    let x1 = shots.iter().map(|(m, _)| m.rect.x + m.rect.width as i32).max().unwrap_or(1);
-    let y1 = shots.iter().map(|(m, _)| m.rect.y + m.rect.height as i32).max().unwrap_or(1);
-    let bounds = PxRect { x: x0, y: y0, width: (x1 - x0) as u32, height: (y1 - y0) as u32 };
+    let x1 = shots
+        .iter()
+        .map(|(m, _)| m.rect.x + m.rect.width as i32)
+        .max()
+        .unwrap_or(1);
+    let y1 = shots
+        .iter()
+        .map(|(m, _)| m.rect.y + m.rect.height as i32)
+        .max()
+        .unwrap_or(1);
+    let bounds = PxRect {
+        x: x0,
+        y: y0,
+        width: (x1 - x0) as u32,
+        height: (y1 - y0) as u32,
+    };
     let mut image = RgbaImage::from_pixel(bounds.width, bounds.height, image::Rgba([0, 0, 0, 255]));
     for (m, img) in &shots {
-        imageops::replace(&mut image, img, (m.rect.x - x0) as i64, (m.rect.y - y0) as i64);
+        imageops::replace(
+            &mut image,
+            img,
+            (m.rect.x - x0) as i64,
+            (m.rect.y - y0) as i64,
+        );
     }
     Ok(DesktopShot {
         image,
@@ -242,18 +291,34 @@ pub fn capture_region(r: PxRect) -> Result<RgbaImage> {
     let mut out: Option<RgbaImage> = None;
     let mut hit = false;
     for m in xcap::Monitor::all()? {
-        let mr = PxRect { x: m.x()?, y: m.y()?, width: m.width()?, height: m.height()? };
-        let Some(part) = mr.intersect(&r) else { continue };
+        let mr = PxRect {
+            x: m.x()?,
+            y: m.y()?,
+            width: m.width()?,
+            height: m.height()?,
+        };
+        let Some(part) = mr.intersect(&r) else {
+            continue;
+        };
         hit = true;
-        let img = m.capture_region((part.x - mr.x) as u32, (part.y - mr.y) as u32, part.width, part.height)?;
+        let img = m.capture_region(
+            (part.x - mr.x) as u32,
+            (part.y - mr.y) as u32,
+            part.width,
+            part.height,
+        )?;
         if part == r {
             return Ok(img);
         }
-        let canvas = out.get_or_insert_with(|| RgbaImage::from_pixel(r.width, r.height, image::Rgba([0, 0, 0, 255])));
+        let canvas = out.get_or_insert_with(|| {
+            RgbaImage::from_pixel(r.width, r.height, image::Rgba([0, 0, 0, 255]))
+        });
         imageops::replace(canvas, &img, (part.x - r.x) as i64, (part.y - r.y) as i64);
     }
     if !hit {
-        return Err(CaptureError::Backend("region is outside every monitor".into()));
+        return Err(CaptureError::Backend(
+            "region is outside every monitor".into(),
+        ));
     }
     out.ok_or(CaptureError::NoMonitors)
 }
@@ -269,7 +334,9 @@ pub fn scroll_at(x: i32, y: i32, notches: i32, horizontal: bool) -> Result<()> {
     #[cfg(not(windows))]
     {
         let _ = (x, y, notches, horizontal);
-        Err(CaptureError::Backend("automatic scrolling is only supported on Windows".into()))
+        Err(CaptureError::Backend(
+            "automatic scrolling is only supported on Windows".into(),
+        ))
     }
 }
 
@@ -299,8 +366,8 @@ mod os {
         INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SetCursorPos, SetWindowDisplayAffinity,
-        WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WHEEL_DELTA,
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SetCursorPos,
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WHEEL_DELTA,
     };
     use windows::core::BOOL;
 
@@ -320,7 +387,11 @@ mod os {
                     dx: 0,
                     dy: 0,
                     mouseData: delta as u32,
-                    dwFlags: if horizontal { MOUSEEVENTF_HWHEEL } else { MOUSEEVENTF_WHEEL },
+                    dwFlags: if horizontal {
+                        MOUSEEVENTF_HWHEEL
+                    } else {
+                        MOUSEEVENTF_WHEEL
+                    },
                     time: 0,
                     dwExtraInfo: 0,
                 },
@@ -329,7 +400,11 @@ mod os {
         // SAFETY: the slice holds one fully initialised INPUT and `cbsize` is
         // its exact size, as SendInput requires.
         let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
-        if sent == 1 { Ok(()) } else { Err(super::CaptureError::Backend("SendInput was blocked".into())) }
+        if sent == 1 {
+            Ok(())
+        } else {
+            Err(super::CaptureError::Backend("SendInput was blocked".into()))
+        }
     }
 
     unsafe extern "system" fn set_affinity(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -340,7 +415,11 @@ mod os {
         let me = unsafe { GetCurrentProcessId() };
         // SAFETY: `hwnd` is a live top-level window handle from EnumWindows.
         if pid == me && unsafe { IsWindowVisible(hwnd) }.as_bool() {
-            let aff = if lparam.0 != 0 { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+            let aff = if lparam.0 != 0 {
+                WDA_EXCLUDEFROMCAPTURE
+            } else {
+                WDA_NONE
+            };
             // SAFETY: `hwnd` belongs to this process, as SetWindowDisplayAffinity requires.
             let _ = unsafe { SetWindowDisplayAffinity(hwnd, aff) };
         }
@@ -359,7 +438,8 @@ mod os {
 
     pub fn init_dpi_awareness() {
         // SAFETY: plain Win32 call without pointers; failure (already set) is harmless.
-        let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let _ =
+            unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     }
 
     pub fn paste_chord_down() -> bool {
@@ -383,9 +463,27 @@ mod tests {
 
     #[test]
     fn rect_intersection() {
-        let a = PxRect { x: 0, y: 0, width: 10, height: 10 };
-        let b = PxRect { x: 5, y: -5, width: 10, height: 10 };
-        assert_eq!(a.intersect(&b), Some(PxRect { x: 5, y: 0, width: 5, height: 5 }));
+        let a = PxRect {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 10,
+        };
+        let b = PxRect {
+            x: 5,
+            y: -5,
+            width: 10,
+            height: 10,
+        };
+        assert_eq!(
+            a.intersect(&b),
+            Some(PxRect {
+                x: 5,
+                y: 0,
+                width: 5,
+                height: 5
+            })
+        );
         assert!(a.contains(9, 9));
         assert!(!a.contains(10, 0));
     }

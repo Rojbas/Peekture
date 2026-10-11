@@ -215,7 +215,11 @@ impl OcrEngine {
             .engine
             .recognize_text(&input, &line_rects)
             .map_err(|e| err(&e))?;
-        let lines: Vec<TextLine> = lines.into_iter().flatten().filter_map(|l| convert_line(&l)).collect();
+        let lines: Vec<TextLine> = lines
+            .into_iter()
+            .flatten()
+            .filter_map(|l| convert_line(&l))
+            .collect();
         Ok(reading_order(lines))
     }
 }

@@ -14,8 +14,8 @@ use crate::icons::Icon;
 use crate::settings::{CaptureMode, CaptureOptions, Preset, Settings, ShareTarget};
 use crate::theme::Palette;
 use egui::{
-    Align2, Color32, Context, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle,
-    TextureOptions, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
+    Align2, Color32, Context, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
 use image::RgbaImage;
 use snapcraft_capture::{DesktopShot, PxRect};
@@ -35,15 +35,29 @@ pub struct Captured {
 enum State {
     Idle,
     /// Time-delay countdown; the root window is a small countdown widget.
-    Countdown { until: Instant },
+    Countdown {
+        until: Instant,
+    },
     /// Our windows are hiding; grab when the delay has passed.
-    Waiting { until: Instant, started: Instant, rx: Option<Receiver<Result<DesktopShot, String>>> },
+    Waiting {
+        until: Instant,
+        started: Instant,
+        rx: Option<Receiver<Result<DesktopShot, String>>>,
+    },
     Selecting(Box<Overlay>),
     /// Automatic scrolling capture; the root window is hidden.
-    Scrolling { job: Job, source: Option<String> },
+    Scrolling {
+        job: Job,
+        source: Option<String>,
+    },
     /// Manual panoramic capture; the root window is the control panel.
     /// `job` is `None` until Start is pressed.
-    Panoramic { rect: PxRect, source: Option<String>, job: Option<Job>, stopping: bool },
+    Panoramic {
+        rect: PxRect,
+        source: Option<String>,
+        job: Option<Job>,
+        stopping: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -108,7 +122,10 @@ impl CaptureController {
     pub fn overlay_active(&self) -> bool {
         matches!(
             self.state,
-            State::Countdown { .. } | State::Selecting(_) | State::Scrolling { .. } | State::Panoramic { .. }
+            State::Countdown { .. }
+                | State::Selecting(_)
+                | State::Scrolling { .. }
+                | State::Panoramic { .. }
         )
     }
 
@@ -123,11 +140,17 @@ impl CaptureController {
         self.window_open = false;
         self.saved = Some(ctx.input(|i| {
             let v = i.viewport();
-            SavedWindow { outer: v.outer_rect, inner: v.inner_rect, maximized: v.maximized.unwrap_or(false) }
+            SavedWindow {
+                outer: v.outer_rect,
+                inner: v.inner_rect,
+                maximized: v.maximized.unwrap_or(false),
+            }
         }));
         if options.delay_secs > 0 {
             self.become_countdown(ctx);
-            self.state = State::Countdown { until: Instant::now() + Duration::from_secs(options.delay_secs as u64) };
+            self.state = State::Countdown {
+                until: Instant::now() + Duration::from_secs(options.delay_secs as u64),
+            };
         } else {
             self.hide_and_wait(ctx);
         }
@@ -137,7 +160,11 @@ impl CaptureController {
     fn hide_and_wait(&mut self, ctx: &Context) {
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         let now = Instant::now();
-        self.state = State::Waiting { until: now + Duration::from_millis(350), started: now, rx: None };
+        self.state = State::Waiting {
+            until: now + Duration::from_millis(350),
+            started: now,
+            rx: None,
+        };
     }
 
     /// Put the root window back the way it was before the capture.
@@ -174,7 +201,10 @@ impl CaptureController {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
         ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
-        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(pos.0 as f32 / scale, pos.1 as f32 / scale)));
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(
+            pos.0 as f32 / scale,
+            pos.1 as f32 / scale,
+        )));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
@@ -186,25 +216,53 @@ impl CaptureController {
     fn become_overlay(&mut self, ctx: &Context, shot: &DesktopShot) {
         let b = shot.bounds;
         let scale = shot.primary_monitor().map_or(1.0, |m| m.scale).max(0.5);
-        self.reshape(ctx, (b.x, b.y), vec2(b.width as f32 / scale, b.height as f32 / scale), scale);
+        self.reshape(
+            ctx,
+            (b.x, b.y),
+            vec2(b.width as f32 / scale, b.height as f32 / scale),
+            scale,
+        );
     }
 
     /// Show the countdown widget in the bottom-right corner of the primary monitor.
     fn become_countdown(&mut self, ctx: &Context) {
         let monitors = snapcraft_capture::monitors().unwrap_or_default();
         let m = monitors.iter().find(|m| m.primary).or(monitors.first());
-        let (rect, scale) = m.map_or((PxRect { x: 0, y: 0, width: 1280, height: 720 }, 1.0), |m| (m.rect, m.scale.max(0.5)));
-        let (w, h) = ((COUNTDOWN_SIZE.x * scale) as i32, (COUNTDOWN_SIZE.y * scale) as i32);
+        let (rect, scale) = m.map_or(
+            (
+                PxRect {
+                    x: 0,
+                    y: 0,
+                    width: 1280,
+                    height: 720,
+                },
+                1.0,
+            ),
+            |m| (m.rect, m.scale.max(0.5)),
+        );
+        let (w, h) = (
+            (COUNTDOWN_SIZE.x * scale) as i32,
+            (COUNTDOWN_SIZE.y * scale) as i32,
+        );
         let margin = (24.0 * scale) as i32;
-        let pos = (rect.x + rect.width as i32 - w - margin, rect.y + rect.height as i32 - h - margin * 3);
+        let pos = (
+            rect.x + rect.width as i32 - w - margin,
+            rect.y + rect.height as i32 - h - margin * 3,
+        );
         self.reshape(ctx, pos, COUNTDOWN_SIZE, scale);
     }
 
     /// Turn the overlay into the Panoramic control panel, next to `region`.
     fn become_panel(&mut self, ctx: &Context, shot: &DesktopShot, region: PxRect) {
         let scale = shot.primary_monitor().map_or(1.0, |m| m.scale).max(0.5);
-        let (cx, cy) = (region.x + region.width as i32 / 2, region.y + region.height as i32 / 2);
-        let monitor = shot.monitor_at(cx, cy).or(shot.primary_monitor()).map_or(shot.bounds, |m| m.rect);
+        let (cx, cy) = (
+            region.x + region.width as i32 / 2,
+            region.y + region.height as i32 / 2,
+        );
+        let monitor = shot
+            .monitor_at(cx, cy)
+            .or(shot.primary_monitor())
+            .map_or(shot.bounds, |m| m.rect);
         let size_px = ((PANEL_SIZE.x * scale) as u32, (PANEL_SIZE.y * scale) as u32);
         let pos = capture_stitch::panel_position(region, monitor, size_px);
         self.reshape(ctx, pos, PANEL_SIZE, scale);
@@ -233,7 +291,11 @@ impl CaptureController {
                     Some(r) => self.deliver(ctx, r, source),
                 }
             }
-            State::Panoramic { job: Some(job), source, .. } => {
+            State::Panoramic {
+                job: Some(job),
+                source,
+                ..
+            } => {
                 let result = job.poll();
                 let source = source.clone();
                 result.and_then(|r| self.deliver(ctx, r, source))
@@ -243,10 +305,19 @@ impl CaptureController {
     }
 
     /// Hand a Scrolling / Panoramic result back through the `Captured` path.
-    fn deliver(&mut self, ctx: &Context, r: capture_stitch::JobResult, source: Option<String>) -> Option<Captured> {
+    fn deliver(
+        &mut self,
+        ctx: &Context,
+        r: capture_stitch::JobResult,
+        source: Option<String>,
+    ) -> Option<Captured> {
         self.finish(ctx);
         match r {
-            Ok(Some(image)) => Some(Captured { image, source, options: self.options }),
+            Ok(Some(image)) => Some(Captured {
+                image,
+                source,
+                options: self.options,
+            }),
             Ok(None) => None,
             Err(e) => {
                 self.error = Some(e);
@@ -256,12 +327,15 @@ impl CaptureController {
     }
 
     fn logic_grab(&mut self, ctx: &Context) -> Option<Captured> {
-        let State::Waiting { until, started, rx } = &mut self.state else { return None };
+        let State::Waiting { until, started, rx } = &mut self.state else {
+            return None;
+        };
         if rx.is_none() && Instant::now() >= *until {
             let (tx, r) = channel();
             let ctx2 = ctx.clone();
             std::thread::spawn(move || {
-                let shot = snapcraft_capture::capture_desktop(Some(TITLE_PREFIX)).map_err(|e| e.to_string());
+                let shot = snapcraft_capture::capture_desktop(Some(TITLE_PREFIX))
+                    .map_err(|e| e.to_string());
                 let _ = tx.send(shot);
                 ctx2.request_repaint();
             });
@@ -278,7 +352,11 @@ impl CaptureController {
                     let source = shot.active_monitor().map(|m| m.name.clone());
                     self.finish(ctx);
                     let options = self.options;
-                    return img.map(|image| Captured { image, source, options });
+                    return img.map(|image| Captured {
+                        image,
+                        source,
+                        options,
+                    });
                 }
                 self.become_overlay(ctx, &shot);
                 let ov = Overlay::new(ctx, shot, self.options.magnifier);
@@ -316,7 +394,12 @@ impl CaptureController {
                     }
                 }
             }
-            State::Panoramic { rect, job, stopping, .. } => {
+            State::Panoramic {
+                rect,
+                job,
+                stopping,
+                ..
+            } => {
                 match capture_stitch::panoramic_panel(ui, job.as_ref(), *stopping)? {
                     PanelAction::Start => {
                         if !self.excluded {
@@ -351,8 +434,15 @@ impl CaptureController {
     }
 
     /// A region / window was picked in the overlay.
-    fn selected(&mut self, ctx: &Context, rect: PxRect, source: Option<String>) -> Option<Captured> {
-        let State::Selecting(ov) = &self.state else { return None };
+    fn selected(
+        &mut self,
+        ctx: &Context,
+        rect: PxRect,
+        source: Option<String>,
+    ) -> Option<Captured> {
+        let State::Selecting(ov) = &self.state else {
+            return None;
+        };
         match self.options.mode {
             CaptureMode::Scrolling => {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -370,14 +460,23 @@ impl CaptureController {
                     _ => return None,
                 };
                 self.become_panel(ctx, &shot, rect);
-                self.state = State::Panoramic { rect, source, job: None, stopping: false };
+                self.state = State::Panoramic {
+                    rect,
+                    source,
+                    job: None,
+                    stopping: false,
+                };
                 None
             }
             _ => {
                 let img = ov.shot.crop(rect);
                 self.finish(ctx);
                 let options = self.options;
-                img.map(|image| Captured { image, source, options })
+                img.map(|image| Captured {
+                    image,
+                    source,
+                    options,
+                })
             }
         }
     }
@@ -519,12 +618,19 @@ impl CaptureController {
 /// The delay countdown widget. Returns true when cancelled.
 fn countdown_ui(ui: &mut egui::Ui, secs: u32) -> bool {
     let mut cancel = false;
-    let frame = egui::Frame::new().fill(Color32::from_rgb(40, 42, 46)).inner_margin(10);
+    let frame = egui::Frame::new()
+        .fill(Color32::from_rgb(40, 42, 46))
+        .inner_margin(10);
     egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new(format!("Capturing in {secs}…")).size(20.0).color(Color32::WHITE));
+            ui.label(
+                egui::RichText::new(format!("Capturing in {secs}…"))
+                    .size(20.0)
+                    .color(Color32::WHITE),
+            );
             ui.add_space(4.0);
-            let b = egui::Button::new(egui::RichText::new("Cancel").color(Color32::WHITE)).fill(Color32::from_rgb(70, 72, 78));
+            let b = egui::Button::new(egui::RichText::new("Cancel").color(Color32::WHITE))
+                .fill(Color32::from_rgb(70, 72, 78));
             if ui.add(b).clicked() {
                 cancel = true;
             }
@@ -540,7 +646,10 @@ fn countdown_ui(ui: &mut egui::Ui, secs: u32) -> bool {
 // -------------------------------------------------------------------- overlay
 
 enum OverlayOutcome {
-    Done { rect: PxRect, source: Option<String> },
+    Done {
+        rect: PxRect,
+        source: Option<String>,
+    },
     Cancel,
 }
 
@@ -558,7 +667,12 @@ impl Overlay {
             shot.image.as_raw(),
         );
         let tex = ctx.load_texture("capture-overlay", ci, TextureOptions::NEAREST);
-        Self { shot, tex, magnifier, drag_start: None }
+        Self {
+            shot,
+            tex,
+            magnifier,
+            drag_start: None,
+        }
     }
 
     /// Selection captures immediately: a drag selects a region on release, a
@@ -571,11 +685,31 @@ impl Overlay {
         let b = self.shot.bounds;
         let sx = full.width() / b.width as f32;
         let sy = full.height() / b.height as f32;
-        let to_px = |p: Pos2| ((b.x as f32 + (p.x - full.min.x) / sx).round() as i32, (b.y as f32 + (p.y - full.min.y) / sy).round() as i32);
-        let to_pt = |x: i32, y: i32| pos2(full.min.x + (x - b.x) as f32 * sx, full.min.y + (y - b.y) as f32 * sy);
-        let px_rect_to_pt = |r: PxRect| Rect::from_min_max(to_pt(r.x, r.y), to_pt(r.x + r.width as i32, r.y + r.height as i32));
+        let to_px = |p: Pos2| {
+            (
+                (b.x as f32 + (p.x - full.min.x) / sx).round() as i32,
+                (b.y as f32 + (p.y - full.min.y) / sy).round() as i32,
+            )
+        };
+        let to_pt = |x: i32, y: i32| {
+            pos2(
+                full.min.x + (x - b.x) as f32 * sx,
+                full.min.y + (y - b.y) as f32 * sy,
+            )
+        };
+        let px_rect_to_pt = |r: PxRect| {
+            Rect::from_min_max(
+                to_pt(r.x, r.y),
+                to_pt(r.x + r.width as i32, r.y + r.height as i32),
+            )
+        };
 
-        painter.image(self.tex.id(), full, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        painter.image(
+            self.tex.id(),
+            full,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
 
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             return Some(OverlayOutcome::Cancel);
@@ -583,19 +717,31 @@ impl Overlay {
         let hover = ctx.pointer_hover_pos();
         let hover_px = hover.map(to_px);
 
-        let current: Option<(PxRect, Option<String>)> = if let (Some(start), Some(h)) = (self.drag_start, hover_px) {
-            let (x0, y0) = (start.0.min(h.0), start.1.min(h.1));
-            let (x1, y1) = (start.0.max(h.0), start.1.max(h.1));
-            Some((PxRect { x: x0, y: y0, width: (x1 - x0).max(1) as u32, height: (y1 - y0).max(1) as u32 }, None))
-        } else if let Some((x, y)) = hover_px {
-            // Auto-detect the window (or monitor) under the cursor.
-            match self.shot.window_at(x, y) {
-                Some(w) => w.rect.intersect(&b).map(|r| (r, Some(w.title.clone()))),
-                None => self.shot.monitor_at(x, y).map(|m| (m.rect, Some(m.name.clone()))),
-            }
-        } else {
-            None
-        };
+        let current: Option<(PxRect, Option<String>)> =
+            if let (Some(start), Some(h)) = (self.drag_start, hover_px) {
+                let (x0, y0) = (start.0.min(h.0), start.1.min(h.1));
+                let (x1, y1) = (start.0.max(h.0), start.1.max(h.1));
+                Some((
+                    PxRect {
+                        x: x0,
+                        y: y0,
+                        width: (x1 - x0).max(1) as u32,
+                        height: (y1 - y0).max(1) as u32,
+                    },
+                    None,
+                ))
+            } else if let Some((x, y)) = hover_px {
+                // Auto-detect the window (or monitor) under the cursor.
+                match self.shot.window_at(x, y) {
+                    Some(w) => w.rect.intersect(&b).map(|r| (r, Some(w.title.clone()))),
+                    None => self
+                        .shot
+                        .monitor_at(x, y)
+                        .map(|m| (m.rect, Some(m.name.clone()))),
+                }
+            } else {
+                None
+            };
 
         // Dim everything except the selection.
         let dim = Color32::from_black_alpha(110);
@@ -616,8 +762,15 @@ impl Overlay {
                 painter.rect_stroke(sr, 0, Stroke::new(2.0, col), StrokeKind::Outside);
                 let label = format!("{} × {}", r.width, r.height);
                 let g = painter.layout_no_wrap(label, FontId::proportional(13.0), Color32::WHITE);
-                let lr = Rect::from_min_size(sr.left_top() - vec2(0.0, g.size().y + 8.0), g.size() + vec2(10.0, 6.0));
-                let lr = if lr.min.y < full.min.y { lr.translate(vec2(0.0, g.size().y + 12.0)) } else { lr };
+                let lr = Rect::from_min_size(
+                    sr.left_top() - vec2(0.0, g.size().y + 8.0),
+                    g.size() + vec2(10.0, 6.0),
+                );
+                let lr = if lr.min.y < full.min.y {
+                    lr.translate(vec2(0.0, g.size().y + 12.0))
+                } else {
+                    lr
+                };
                 painter.rect_filled(lr, 4, Color32::from_black_alpha(200));
                 painter.galley(lr.min + vec2(5.0, 3.0), g, Color32::WHITE);
             }
@@ -657,7 +810,9 @@ impl Overlay {
         if resp.secondary_clicked() && ctx.input(|i| i.modifiers.shift) {
             self.drag_start = None;
             if let Some((x, y)) = hover_px {
-                return self.window_or_screen(x, y).map(|(rect, source)| OverlayOutcome::Done { rect, source });
+                return self
+                    .window_or_screen(x, y)
+                    .map(|(rect, source)| OverlayOutcome::Done { rect, source });
             }
         }
         None
@@ -666,20 +821,25 @@ impl Overlay {
     fn window_or_screen(&self, x: i32, y: i32) -> Option<(PxRect, Option<String>)> {
         let monitor = self.shot.monitor_at(x, y).or(self.shot.primary_monitor());
         let screen = || monitor.map(|m| (m.rect, Some(m.name.clone())));
-        let Some(w) = self.shot.window_at(x, y) else { return screen() };
+        let Some(w) = self.shot.window_at(x, y) else {
+            return screen();
+        };
         let title = w.title.to_lowercase();
         let looks_like_taskbar = title.contains("taskbar")
             || title.contains("taskleiste")
             || monitor.is_some_and(|m| {
                 // A strip spanning (almost) the full width or height of the screen.
                 let thin = w.rect.height < 120 || w.rect.width < 120;
-                let spans = w.rect.width as f32 >= m.rect.width as f32 * 0.9 || w.rect.height as f32 >= m.rect.height as f32 * 0.9;
+                let spans = w.rect.width as f32 >= m.rect.width as f32 * 0.9
+                    || w.rect.height as f32 >= m.rect.height as f32 * 0.9;
                 thin && spans
             });
         if looks_like_taskbar {
             return screen();
         }
-        w.rect.intersect(&self.shot.bounds).map(|r| (r, Some(w.title.clone())))
+        w.rect
+            .intersect(&self.shot.bounds)
+            .map(|r| (r, Some(w.title.clone())))
     }
 
     fn loupe(&self, painter: &egui::Painter, full: Rect, at: Pos2, (px, py): (i32, i32)) {
@@ -702,10 +862,26 @@ impl Overlay {
         painter.image(self.tex.id(), r, uv, Color32::WHITE);
         let cell = size / n;
         let c = r.center();
-        painter.rect_stroke(Rect::from_center_size(c, vec2(cell, cell)), 0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Middle);
-        painter.rect_stroke(r, 0, Stroke::new(2.0, Color32::from_rgb(255, 160, 0)), StrokeKind::Outside);
+        painter.rect_stroke(
+            Rect::from_center_size(c, vec2(cell, cell)),
+            0,
+            Stroke::new(1.0, Color32::WHITE),
+            StrokeKind::Middle,
+        );
+        painter.rect_stroke(
+            r,
+            0,
+            Stroke::new(2.0, Color32::from_rgb(255, 160, 0)),
+            StrokeKind::Outside,
+        );
         let info = Rect::from_min_size(r.left_bottom() + vec2(0.0, 2.0), vec2(size, 20.0));
         painter.rect_filled(info, 0, Color32::from_black_alpha(200));
-        painter.text(info.center(), Align2::CENTER_CENTER, format!("{px}, {py}"), FontId::monospace(12.0), Color32::WHITE);
+        painter.text(
+            info.center(),
+            Align2::CENTER_CENTER,
+            format!("{px}, {py}"),
+            FontId::monospace(12.0),
+            Color32::WHITE,
+        );
     }
 }

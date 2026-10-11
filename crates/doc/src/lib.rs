@@ -9,7 +9,9 @@ mod object;
 mod style;
 
 pub use object::{HandleId, Object, ObjectKind};
-pub use style::{ArrowCap, BlurMode, CalloutShape, Color, PointerStyle, ShapeKind, StampKind, Style};
+pub use style::{
+    ArrowCap, BlurMode, CalloutShape, Color, PointerStyle, ShapeKind, StampKind, Style,
+};
 
 pub use image::RgbaImage;
 pub use snapcraft_geom::{Handle, Pt, Rect};
@@ -20,15 +22,37 @@ use std::sync::Arc;
 /// Whole-image effects, applied after annotations are composited.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Effect {
-    Border { width: f32, color: Color },
-    Shadow { offset: f32, blur: f32, color: Color },
-    TornEdge { size: f32, top: bool, right: bool, bottom: bool, left: bool },
+    Border {
+        width: f32,
+        color: Color,
+    },
+    Shadow {
+        offset: f32,
+        blur: f32,
+        color: Color,
+    },
+    TornEdge {
+        size: f32,
+        top: bool,
+        right: bool,
+        bottom: bool,
+        left: bool,
+    },
     Grayscale,
     Sepia,
     Invert,
-    ColorAdjust { brightness: f32, contrast: f32, saturation: f32 },
-    CaptureInfo { text: String },
-    Watermark { text: String, opacity: f32 },
+    ColorAdjust {
+        brightness: f32,
+        contrast: f32,
+        saturation: f32,
+    },
+    CaptureInfo {
+        text: String,
+    },
+    Watermark {
+        text: String,
+        opacity: f32,
+    },
 }
 
 impl Effect {
@@ -91,7 +115,11 @@ fn empty_image() -> Arc<RgbaImage> {
 
 impl Default for Document {
     fn default() -> Self {
-        Self::new(RgbaImage::from_pixel(800, 600, image::Rgba([255, 255, 255, 255])))
+        Self::new(RgbaImage::from_pixel(
+            800,
+            600,
+            image::Rgba([255, 255, 255, 255]),
+        ))
     }
 }
 
@@ -152,7 +180,11 @@ impl Document {
 
     /// Topmost object under `p`, with hit tolerance `tol` (document pixels).
     pub fn hit_test(&self, p: Pt, tol: f32) -> Option<u64> {
-        self.objects.iter().rev().find(|o| o.hit_test(p, tol)).map(|o| o.id)
+        self.objects
+            .iter()
+            .rev()
+            .find(|o| o.hit_test(p, tol))
+            .map(|o| o.id)
     }
 
     /// Next number for the Step tool.
@@ -199,11 +231,15 @@ mod tests {
     fn ids_are_unique_and_hit_test_finds_topmost() {
         let mut doc = Document::default();
         let a = doc.add(
-            ObjectKind::Shape { rect: Rect::from_xywh(0.0, 0.0, 100.0, 100.0) },
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+            },
             Style::default_for_fill(),
         );
         let b = doc.add(
-            ObjectKind::Shape { rect: Rect::from_xywh(50.0, 50.0, 100.0, 100.0) },
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(50.0, 50.0, 100.0, 100.0),
+            },
             Style::default_for_fill(),
         );
         assert_ne!(a, b);
@@ -217,8 +253,20 @@ mod tests {
     fn step_numbers_increment() {
         let mut doc = Document::default();
         assert_eq!(doc.next_step_number(), 1);
-        doc.add(ObjectKind::Step { center: Pt::ZERO, number: 1 }, Style::default());
-        doc.add(ObjectKind::Step { center: Pt::ZERO, number: 2 }, Style::default());
+        doc.add(
+            ObjectKind::Step {
+                center: Pt::ZERO,
+                number: 1,
+            },
+            Style::default(),
+        );
+        doc.add(
+            ObjectKind::Step {
+                center: Pt::ZERO,
+                number: 2,
+            },
+            Style::default(),
+        );
         assert_eq!(doc.next_step_number(), 3);
     }
 
@@ -226,10 +274,16 @@ mod tests {
     fn serde_round_trip() {
         let mut doc = Document::default();
         doc.add(
-            ObjectKind::Arrow { a: Pt::new(1.0, 2.0), b: Pt::new(3.0, 4.0) },
+            ObjectKind::Arrow {
+                a: Pt::new(1.0, 2.0),
+                b: Pt::new(3.0, 4.0),
+            },
             Style::default(),
         );
-        doc.effects.push(Effect::Border { width: 4.0, color: Color::BLACK });
+        doc.effects.push(Effect::Border {
+            width: 4.0,
+            color: Color::BLACK,
+        });
         let json = serde_json::to_string(&doc).unwrap();
         let back: Document = serde_json::from_str(&json).unwrap();
         assert_eq!(back.objects, doc.objects);

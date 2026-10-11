@@ -171,15 +171,25 @@ impl Tool {
     pub fn has_style(&self) -> bool {
         !matches!(
             self,
-            Tool::Move | Tool::Selection | Tool::Crop | Tool::CutOut | Tool::MagicWand
-                | Tool::GrabText | Tool::Simplify | Tool::SmartMove
+            Tool::Move
+                | Tool::Selection
+                | Tool::Crop
+                | Tool::CutOut
+                | Tool::MagicWand
+                | Tool::GrabText
+                | Tool::Simplify
+                | Tool::SmartMove
         )
     }
 
     pub fn default_style(&self) -> Style {
         let base = Style::default();
         match self {
-            Tool::Arrow => Style { stroke: Color::RED, width: 8.0, ..base },
+            Tool::Arrow => Style {
+                stroke: Color::RED,
+                width: 8.0,
+                ..base
+            },
             Tool::Line => Style {
                 stroke: Color::RED,
                 width: 6.0,
@@ -204,10 +214,26 @@ impl Tool {
                 bold: true,
                 ..base
             },
-            Tool::Shape => Style { stroke: Color::RED, width: 6.0, ..base },
-            Tool::Stamp => Style { shadow: true, ..base },
-            Tool::Fill => Style { fill: Color::YELLOW, intensity: 24.0, ..base },
-            Tool::Blur => Style { blur: BlurMode::Gaussian, intensity: 10.0, shadow: false, ..base },
+            Tool::Shape => Style {
+                stroke: Color::RED,
+                width: 6.0,
+                ..base
+            },
+            Tool::Stamp => Style {
+                shadow: true,
+                ..base
+            },
+            Tool::Fill => Style {
+                fill: Color::YELLOW,
+                intensity: 24.0,
+                ..base
+            },
+            Tool::Blur => Style {
+                blur: BlurMode::Gaussian,
+                intensity: 10.0,
+                shadow: false,
+                ..base
+            },
             Tool::Step => Style {
                 stroke: Color::WHITE,
                 fill: Color::RED,
@@ -232,7 +258,12 @@ impl Tool {
                 shadow: false,
                 ..base
             },
-            Tool::Pen => Style { stroke: Color::RED, width: 5.0, shadow: false, ..base },
+            Tool::Pen => Style {
+                stroke: Color::RED,
+                width: 5.0,
+                shadow: false,
+                ..base
+            },
             Tool::Highlight => Style {
                 stroke: Color::YELLOW,
                 width: 24.0,
@@ -240,7 +271,10 @@ impl Tool {
                 shadow: false,
                 ..base
             },
-            Tool::Eraser => Style { width: 20.0, ..base },
+            Tool::Eraser => Style {
+                width: 20.0,
+                ..base
+            },
             _ => base,
         }
     }
@@ -251,44 +285,110 @@ impl Tool {
         let colors = |f: &dyn Fn(Color) -> Style| PALETTE.iter().map(|c| f(*c)).collect::<Vec<_>>();
         match self {
             Tool::Arrow => {
-                let mut v = colors(&|c| Style { stroke: c, ..d.clone() });
-                v.push(Style { start_cap: ArrowCap::Arrow, ..d.clone() });
-                v.push(Style { end_cap: ArrowCap::Circle, ..d.clone() });
-                v.push(Style { dashed: true, width: 5.0, ..d.clone() });
-                v.push(Style { stroke: Color::BLUE, width: 4.0, shadow: false, ..d.clone() });
+                let mut v = colors(&|c| Style {
+                    stroke: c,
+                    ..d.clone()
+                });
+                v.push(Style {
+                    start_cap: ArrowCap::Arrow,
+                    ..d.clone()
+                });
+                v.push(Style {
+                    end_cap: ArrowCap::Circle,
+                    ..d.clone()
+                });
+                v.push(Style {
+                    dashed: true,
+                    width: 5.0,
+                    ..d.clone()
+                });
+                v.push(Style {
+                    stroke: Color::BLUE,
+                    width: 4.0,
+                    shadow: false,
+                    ..d.clone()
+                });
                 v
             }
-            Tool::Line | Tool::Pen => colors(&|c| Style { stroke: c, ..d.clone() }),
+            Tool::Line | Tool::Pen => colors(&|c| Style {
+                stroke: c,
+                ..d.clone()
+            }),
             Tool::Shape => {
                 // Rows: outlined rectangles; ellipses + rounded rectangles; solid / plain.
                 let four = [Color::RED, Color::PURPLE, TEAL, GOLD];
-                let mut v: Vec<Style> = four.iter().map(|c| Style { stroke: *c, ..d.clone() }).collect();
+                let mut v: Vec<Style> = four
+                    .iter()
+                    .map(|c| Style {
+                        stroke: *c,
+                        ..d.clone()
+                    })
+                    .collect();
                 v.extend(four.iter().enumerate().map(|(i, c)| Style {
                     stroke: *c,
-                    shape: if i < 2 { ShapeKind::Ellipse } else { ShapeKind::RoundedRectangle },
+                    shape: if i < 2 {
+                        ShapeKind::Ellipse
+                    } else {
+                        ShapeKind::RoundedRectangle
+                    },
                     ..d.clone()
                 }));
-                v.push(Style { fill: Color::BLACK, stroke: Color::BLACK, shadow: false, ..d.clone() });
-                v.push(Style { fill: Color::WHITE, stroke: Color::WHITE, shadow: false, ..d.clone() });
-                v.push(Style { stroke: Color::BLACK, ..d.clone() });
-                v.push(Style { stroke: Color::rgb(235, 235, 235), ..d.clone() });
+                v.push(Style {
+                    fill: Color::BLACK,
+                    stroke: Color::BLACK,
+                    shadow: false,
+                    ..d.clone()
+                });
+                v.push(Style {
+                    fill: Color::WHITE,
+                    stroke: Color::WHITE,
+                    shadow: false,
+                    ..d.clone()
+                });
+                v.push(Style {
+                    stroke: Color::BLACK,
+                    ..d.clone()
+                });
+                v.push(Style {
+                    stroke: Color::rgb(235, 235, 235),
+                    ..d.clone()
+                });
                 v
             }
             Tool::Text => {
-                let mut v = colors(&|c| Style { text_color: c, ..d.clone() });
-                v.push(Style { fill: Color::YELLOW, text_color: Color::BLACK, ..d.clone() });
-                v.push(Style { fill: Color::BLACK, text_color: Color::WHITE, ..d.clone() });
+                let mut v = colors(&|c| Style {
+                    text_color: c,
+                    ..d.clone()
+                });
+                v.push(Style {
+                    fill: Color::YELLOW,
+                    text_color: Color::BLACK,
+                    ..d.clone()
+                });
+                v.push(Style {
+                    fill: Color::BLACK,
+                    text_color: Color::WHITE,
+                    ..d.clone()
+                });
                 v
             }
             Tool::Callout => {
                 // Rows: one pointer; two pointers; arrow-shaped.
                 let four = [Color::RED, Color::GREEN, Color::BLUE, Color::YELLOW];
                 let mut v = Vec::new();
-                for (shape, tails) in [(CalloutShape::Rounded, 1), (CalloutShape::Rounded, 2), (CalloutShape::Arrow, 1)] {
+                for (shape, tails) in [
+                    (CalloutShape::Rounded, 1),
+                    (CalloutShape::Rounded, 2),
+                    (CalloutShape::Arrow, 1),
+                ] {
                     v.extend(four.iter().map(|c| Style {
                         fill: *c,
                         stroke: *c,
-                        text_color: if *c == Color::YELLOW { Color::BLACK } else { Color::WHITE },
+                        text_color: if *c == Color::YELLOW {
+                            Color::BLACK
+                        } else {
+                            Color::WHITE
+                        },
                         callout: shape,
                         callout_tails: tails,
                         ..d.clone()
@@ -305,38 +405,119 @@ impl Tool {
                 },
                 ..d.clone()
             }),
-            Tool::Stamp => StampKind::ALL.iter().map(|k| Style { stamp: *k, ..d.clone() }).collect(),
-            Tool::Fill => colors(&|c| Style { fill: c, ..d.clone() }),
-            Tool::Blur => vec![
-                Style { blur: BlurMode::Gaussian, intensity: 6.0, ..d.clone() },
-                Style { blur: BlurMode::Gaussian, intensity: 14.0, ..d.clone() },
-                Style { blur: BlurMode::Pixelate, intensity: 8.0, ..d.clone() },
-                Style { blur: BlurMode::Pixelate, intensity: 16.0, ..d.clone() },
-                Style { blur: BlurMode::Solid, fill: Color::BLACK, ..d.clone() },
-                Style { blur: BlurMode::Solid, fill: Color::WHITE, ..d.clone() },
-            ],
-            Tool::Highlight => [Color::YELLOW, Color::GREEN, Color::rgb(255, 120, 200), Color::rgb(80, 200, 255)]
+            Tool::Stamp => StampKind::ALL
                 .iter()
-                .map(|c| Style { stroke: *c, ..d.clone() })
+                .map(|k| Style {
+                    stamp: *k,
+                    ..d.clone()
+                })
                 .collect(),
+            Tool::Fill => colors(&|c| Style {
+                fill: c,
+                ..d.clone()
+            }),
+            Tool::Blur => vec![
+                Style {
+                    blur: BlurMode::Gaussian,
+                    intensity: 6.0,
+                    ..d.clone()
+                },
+                Style {
+                    blur: BlurMode::Gaussian,
+                    intensity: 14.0,
+                    ..d.clone()
+                },
+                Style {
+                    blur: BlurMode::Pixelate,
+                    intensity: 8.0,
+                    ..d.clone()
+                },
+                Style {
+                    blur: BlurMode::Pixelate,
+                    intensity: 16.0,
+                    ..d.clone()
+                },
+                Style {
+                    blur: BlurMode::Solid,
+                    fill: Color::BLACK,
+                    ..d.clone()
+                },
+                Style {
+                    blur: BlurMode::Solid,
+                    fill: Color::WHITE,
+                    ..d.clone()
+                },
+            ],
+            Tool::Highlight => [
+                Color::YELLOW,
+                Color::GREEN,
+                Color::rgb(255, 120, 200),
+                Color::rgb(80, 200, 255),
+            ]
+            .iter()
+            .map(|c| Style {
+                stroke: *c,
+                ..d.clone()
+            })
+            .collect(),
             Tool::Spotlight => vec![
-                Style { dim: 0.4, ..d.clone() },
-                Style { dim: 0.6, ..d.clone() },
-                Style { dim: 0.8, ..d.clone() },
-                Style { shape: ShapeKind::Ellipse, ..d.clone() },
-                Style { stroke: Color::RED, width: 4.0, ..d.clone() },
+                Style {
+                    dim: 0.4,
+                    ..d.clone()
+                },
+                Style {
+                    dim: 0.6,
+                    ..d.clone()
+                },
+                Style {
+                    dim: 0.8,
+                    ..d.clone()
+                },
+                Style {
+                    shape: ShapeKind::Ellipse,
+                    ..d.clone()
+                },
+                Style {
+                    stroke: Color::RED,
+                    width: 4.0,
+                    ..d.clone()
+                },
             ],
             Tool::Magnify => vec![
-                Style { zoom: 1.5, ..d.clone() },
-                Style { zoom: 2.0, ..d.clone() },
-                Style { zoom: 3.0, ..d.clone() },
-                Style { shape: ShapeKind::Rectangle, ..d.clone() },
-                Style { stroke: Color::RED, ..d.clone() },
+                Style {
+                    zoom: 1.5,
+                    ..d.clone()
+                },
+                Style {
+                    zoom: 2.0,
+                    ..d.clone()
+                },
+                Style {
+                    zoom: 3.0,
+                    ..d.clone()
+                },
+                Style {
+                    shape: ShapeKind::Rectangle,
+                    ..d.clone()
+                },
+                Style {
+                    stroke: Color::RED,
+                    ..d.clone()
+                },
             ],
             Tool::Eraser => vec![
-                Style { width: 8.0, ..d.clone() },
-                Style { width: 20.0, ..d.clone() },
-                Style { width: 48.0, ..d.clone() },
+                Style {
+                    width: 8.0,
+                    ..d.clone()
+                },
+                Style {
+                    width: 20.0,
+                    ..d.clone()
+                },
+                Style {
+                    width: 48.0,
+                    ..d.clone()
+                },
             ],
             _ => Vec::new(),
         }
@@ -359,7 +540,10 @@ mod tests {
 
     #[test]
     fn styled_tools_have_quick_styles() {
-        for t in Tool::ALL.iter().filter(|t| t.has_style() && t.implemented()) {
+        for t in Tool::ALL
+            .iter()
+            .filter(|t| t.has_style() && t.implemented())
+        {
             assert!(!t.quick_styles().is_empty(), "{t:?}");
         }
     }

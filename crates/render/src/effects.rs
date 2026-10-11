@@ -11,7 +11,11 @@ use tiny_skia::{FillRule, Mask, Pixmap, PixmapPaint, Transform};
 
 /// Apply `effects` to a flattened canvas. Returns the new image and where
 /// the original canvas origin ended up.
-pub fn apply_effects(mut img: RgbaImage, corner_radius: f32, effects: &[Effect]) -> (RgbaImage, Pt) {
+pub fn apply_effects(
+    mut img: RgbaImage,
+    corner_radius: f32,
+    effects: &[Effect],
+) -> (RgbaImage, Pt) {
     let mut origin = Pt::ZERO;
 
     for e in effects.iter().filter(|e| e.is_color_filter()) {
@@ -22,7 +26,13 @@ pub fn apply_effects(mut img: RgbaImage, corner_radius: f32, effects: &[Effect])
     }
     for e in effects {
         match e {
-            Effect::TornEdge { size, top, right, bottom, left } => {
+            Effect::TornEdge {
+                size,
+                top,
+                right,
+                bottom,
+                left,
+            } => {
                 torn_edge(&mut img, *size, [*top, *right, *bottom, *left]);
             }
             Effect::Watermark { text, opacity } => img = watermark(img, text, *opacity),
@@ -37,7 +47,11 @@ pub fn apply_effects(mut img: RgbaImage, corner_radius: f32, effects: &[Effect])
                 img = border(img, b, *color, corner_radius);
                 origin = origin + Pt::new(b, b);
             }
-            Effect::Shadow { offset, blur, color } => {
+            Effect::Shadow {
+                offset,
+                blur,
+                color,
+            } => {
                 let (out, d) = shadow(img, *offset, *blur, *color);
                 img = out;
                 origin = origin + d;
@@ -62,18 +76,20 @@ fn color_filter(img: &mut RgbaImage, e: &Effect) {
             ]
         }),
         Effect::Invert => Box::new(|[r, g, b]| [255.0 - r, 255.0 - g, 255.0 - b]),
-        Effect::ColorAdjust { brightness, contrast, saturation } => {
-            Box::new(move |[r, g, b]| {
-                let l = 0.299 * r + 0.587 * g + 0.114 * b;
-                let s = 1.0 + saturation;
-                let c = 1.0 + contrast;
-                let adj = |v: f32| {
-                    let v = l + (v - l) * s;
-                    (v - 128.0) * c + 128.0 + brightness * 255.0
-                };
-                [adj(r), adj(g), adj(b)]
-            })
-        }
+        Effect::ColorAdjust {
+            brightness,
+            contrast,
+            saturation,
+        } => Box::new(move |[r, g, b]| {
+            let l = 0.299 * r + 0.587 * g + 0.114 * b;
+            let s = 1.0 + saturation;
+            let c = 1.0 + contrast;
+            let adj = |v: f32| {
+                let v = l + (v - l) * s;
+                (v - 128.0) * c + 128.0 + brightness * 255.0
+            };
+            [adj(r), adj(g), adj(b)]
+        }),
         _ => return,
     };
     img.as_mut().par_chunks_exact_mut(4).for_each(|p| {
@@ -86,14 +102,26 @@ fn color_filter(img: &mut RgbaImage, e: &Effect) {
 
 fn round_corners(img: RgbaImage, radius: f32) -> RgbaImage {
     let (w, h) = img.dimensions();
-    let Some(mut mask) = Mask::new(w, h) else { return img };
-    let Some(path) = rounded_rect_path(Rect::from_xywh(0.0, 0.0, w as f32, h as f32), radius) else {
+    let Some(mut mask) = Mask::new(w, h) else {
+        return img;
+    };
+    let Some(path) = rounded_rect_path(Rect::from_xywh(0.0, 0.0, w as f32, h as f32), radius)
+    else {
         return img;
     };
     mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
-    let Some(mut out) = Pixmap::new(w, h) else { return img };
+    let Some(mut out) = Pixmap::new(w, h) else {
+        return img;
+    };
     let src = image_to_pixmap(&img);
-    out.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint::default(), Transform::identity(), Some(&mask));
+    out.draw_pixmap(
+        0,
+        0,
+        src.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        Some(&mask),
+    );
     pixmap_to_image(&out)
 }
 
@@ -102,7 +130,10 @@ struct Lcg(u64);
 
 impl Lcg {
     fn next(&mut self) -> f32 {
-        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         ((self.0 >> 33) as f32) / (u32::MAX >> 1) as f32
     }
 }
@@ -172,16 +203,31 @@ fn border(img: RgbaImage, b: f32, color: Color, radius: f32) -> RgbaImage {
     }
     let (w, h) = img.dimensions();
     let bi = b as u32;
-    let Some(mut out) = Pixmap::new(w + 2 * bi, h + 2 * bi) else { return img };
+    let Some(mut out) = Pixmap::new(w + 2 * bi, h + 2 * bi) else {
+        return img;
+    };
     let outer = Rect::from_xywh(0.0, 0.0, out.width() as f32, out.height() as f32);
     let r = if radius > 0.5 { radius + b } else { 0.0 };
     if let Some(path) = rounded_rect_path(outer, r) {
-        out.fill_path(&path, &paint(color), FillRule::Winding, Transform::identity(), None);
+        out.fill_path(
+            &path,
+            &paint(color),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
     // The inner image replaces the border pixels underneath it (including
     // transparent pixels, so torn edges show the border color only outside).
     let src = image_to_pixmap(&img);
-    out.draw_pixmap(bi as i32, bi as i32, src.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    out.draw_pixmap(
+        bi as i32,
+        bi as i32,
+        src.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
     pixmap_to_image(&out)
 }
 
@@ -191,7 +237,9 @@ fn shadow(img: RgbaImage, offset: f32, blur: f32, color: Color) -> (RgbaImage, P
     let pad = (blur * 2.0).ceil() as u32;
     let off = offset.max(0.0).round() as u32;
     let (ow, oh) = (w + pad * 2 + off, h + pad * 2 + off);
-    let Some(mut out) = Pixmap::new(ow, oh) else { return (img, Pt::ZERO) };
+    let Some(mut out) = Pixmap::new(ow, oh) else {
+        return (img, Pt::ZERO);
+    };
     // Shadow silhouette from the image alpha.
     let mut sh = vec![0u8; (ow * oh * 4) as usize];
     for (x, y, p) in img.enumerate_pixels() {
@@ -205,7 +253,14 @@ fn shadow(img: RgbaImage, offset: f32, blur: f32, color: Color) -> (RgbaImage, P
     box_blur_rgba(&mut sh, ow, (0, 0, ow, oh), (blur * 0.5).round() as u32);
     out.data_mut().copy_from_slice(&sh);
     let src = image_to_pixmap(&img);
-    out.draw_pixmap(pad as i32, pad as i32, src.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    out.draw_pixmap(
+        pad as i32,
+        pad as i32,
+        src.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
     (pixmap_to_image(&out), Pt::new(pad as f32, pad as f32))
 }
 
@@ -213,13 +268,33 @@ fn capture_info(img: RgbaImage, text: &str) -> RgbaImage {
     let (w, h) = img.dimensions();
     let fs = 14.0_f32.max(w.min(h) as f32 / 60.0);
     let strip = (fs * 2.2).ceil() as u32;
-    let Some(mut out) = Pixmap::new(w, h + strip) else { return img };
+    let Some(mut out) = Pixmap::new(w, h + strip) else {
+        return img;
+    };
     out.fill(tiny_skia::Color::from_rgba8(245, 245, 245, 255));
     let src = image_to_pixmap(&img);
-    out.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
-    let style = Style { font_size: fs, opacity: 1.0, ..Style::default() };
+    out.draw_pixmap(
+        0,
+        0,
+        src.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    let style = Style {
+        font_size: fs,
+        opacity: 1.0,
+        ..Style::default()
+    };
     let r = Rect::from_xywh(fs * 0.6, h as f32, w as f32 - fs * 1.2, strip as f32);
-    draw_text_color(&mut out, text, r, &style, TextAlign::Center, Color::rgb(60, 60, 60));
+    draw_text_color(
+        &mut out,
+        text,
+        r,
+        &style,
+        TextAlign::Center,
+        Color::rgb(60, 60, 60),
+    );
     pixmap_to_image(&out)
 }
 
@@ -233,6 +308,13 @@ fn watermark(img: RgbaImage, text: &str, opacity: f32) -> RgbaImage {
         ..Style::default()
     };
     let r = Rect::from_xywh(0.0, 0.0, w as f32, h as f32);
-    draw_text_color(&mut pm, text, r, &style, TextAlign::Center, Color::rgb(128, 128, 128));
+    draw_text_color(
+        &mut pm,
+        text,
+        r,
+        &style,
+        TextAlign::Center,
+        Color::rgb(128, 128, 128),
+    );
     pixmap_to_image(&pm)
 }

@@ -30,7 +30,11 @@ pub struct Palette {
 
 impl Palette {
     pub fn get(ctx: &Context) -> Palette {
-        if ctx.global_style().visuals.dark_mode { Self::DARK } else { Self::LIGHT }
+        if ctx.global_style().visuals.dark_mode {
+            Self::DARK
+        } else {
+            Self::LIGHT
+        }
     }
 
     pub const LIGHT: Palette = Palette {
@@ -73,7 +77,11 @@ pub fn apply(ctx: &Context, choice: ThemeChoice) {
     };
     v.panel_fill = p.chrome;
     v.window_fill = p.panel;
-    v.extreme_bg_color = if choice == ThemeChoice::Light { Color32::WHITE } else { Color32::from_rgb(30, 31, 34) };
+    v.extreme_bg_color = if choice == ThemeChoice::Light {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(30, 31, 34)
+    };
     v.selection.bg_fill = p.accent;
     v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
     v.hyperlink_color = p.accent;
@@ -92,17 +100,31 @@ pub fn apply(ctx: &Context, choice: ThemeChoice) {
     ] {
         w.corner_radius = CornerRadius::same(5);
     }
-    let theme = if choice == ThemeChoice::Light { egui::Theme::Light } else { egui::Theme::Dark };
+    let theme = if choice == ThemeChoice::Light {
+        egui::Theme::Light
+    } else {
+        egui::Theme::Dark
+    };
     ctx.set_theme(theme);
     ctx.set_visuals_of(theme, v);
     ctx.style_mut_of(theme, |s| {
         s.spacing.item_spacing = egui::vec2(6.0, 5.0);
         s.spacing.button_padding = egui::vec2(8.0, 4.0);
         s.spacing.interact_size.y = 24.0;
-        s.text_styles.insert(TextStyle::Body, FontId::new(13.5, FontFamily::Proportional));
-        s.text_styles.insert(TextStyle::Button, FontId::new(13.5, FontFamily::Proportional));
-        s.text_styles.insert(TextStyle::Small, FontId::new(11.0, FontFamily::Proportional));
-        s.text_styles.insert(TextStyle::Heading, FontId::new(17.0, FontFamily::Proportional));
+        s.text_styles
+            .insert(TextStyle::Body, FontId::new(13.5, FontFamily::Proportional));
+        s.text_styles.insert(
+            TextStyle::Button,
+            FontId::new(13.5, FontFamily::Proportional),
+        );
+        s.text_styles.insert(
+            TextStyle::Small,
+            FontId::new(11.0, FontFamily::Proportional),
+        );
+        s.text_styles.insert(
+            TextStyle::Heading,
+            FontId::new(17.0, FontFamily::Proportional),
+        );
     });
 }
 
@@ -113,9 +135,14 @@ pub fn install_system_font(ctx: &Context) {
         "/System/Library/Fonts/SFNS.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ];
-    let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) else { return };
+    let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) else {
+        return;
+    };
     let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert("system-ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+    fonts.font_data.insert(
+        "system-ui".into(),
+        std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+    );
     if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
         list.insert(0, "system-ui".into());
     }

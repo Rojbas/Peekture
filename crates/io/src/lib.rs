@@ -136,7 +136,8 @@ pub fn open(path: &Path) -> Result<Document> {
 }
 
 pub fn is_snapcraft(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
 }
 
 /// Image formats offered by File ▸ Export / Save As.
@@ -150,8 +151,18 @@ pub const EXPORT_FORMATS: &[(&str, &[&str])] = &[
 ];
 
 /// Image extensions accepted by File ▸ Open.
-pub const OPEN_EXTENSIONS: &[&str] =
-    &["snapcraft", "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "ico"];
+pub const OPEN_EXTENSIONS: &[&str] = &[
+    "snapcraft",
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "bmp",
+    "webp",
+    "tif",
+    "tiff",
+    "ico",
+];
 
 /// Flatten with effects and write a raster image; format from the extension.
 pub fn export(doc: &Document, path: &Path) -> Result<()> {
@@ -160,7 +171,10 @@ pub fn export(doc: &Document, path: &Path) -> Result<()> {
 }
 
 pub fn write_image(img: &RgbaImage, path: &Path) -> Result<()> {
-    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
     let format = ImageFormat::from_extension(&ext).ok_or_else(|| IoError::Format(ext.clone()))?;
     match format {
         // No alpha channel: composite on white.
@@ -190,7 +204,13 @@ mod tests {
     #[test]
     fn container_round_trip() {
         let mut doc = Document::new(RgbaImage::from_pixel(8, 6, image::Rgba([1, 2, 3, 255])));
-        doc.add(ObjectKind::Arrow { a: Pt::ZERO, b: Pt::new(5.0, 5.0) }, Style::default());
+        doc.add(
+            ObjectKind::Arrow {
+                a: Pt::ZERO,
+                b: Pt::new(5.0, 5.0),
+            },
+            Style::default(),
+        );
         doc.add(
             ObjectKind::Image {
                 rect: Rect::from_xywh(0.0, 0.0, 2.0, 2.0),
@@ -207,7 +227,10 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        assert!(matches!(from_bytes(b"NOTSNAPCxxxxxxxx"), Err(IoError::BadMagic)));
+        assert!(matches!(
+            from_bytes(b"NOTSNAPCxxxxxxxx"),
+            Err(IoError::BadMagic)
+        ));
         assert!(from_bytes(b"SNAP").is_err());
     }
 }

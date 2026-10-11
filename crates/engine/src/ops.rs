@@ -39,7 +39,14 @@ pub fn resize(doc: &mut Document, w: u32, h: u32) {
 
 /// Grow (positive) or shrink (negative) each canvas side, filling new area
 /// with `fill`. Objects keep their place on the image.
-fn resize_canvas(doc: &mut Document, left: i32, top: i32, right: i32, bottom: i32, fill: Color) -> bool {
+fn resize_canvas(
+    doc: &mut Document,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    fill: Color,
+) -> bool {
     let nw = doc.width() as i32 + left + right;
     let nh = doc.height() as i32 + top + bottom;
     if nw <= 0 || nh <= 0 {
@@ -123,7 +130,11 @@ pub fn flatten_objects(doc: &mut Document, ids: &[u64]) {
 /// Ids of objects whose bounds overlap `r`.
 pub fn objects_overlapping(doc: &Document, r: Rect) -> Vec<u64> {
     let r = r.normalized();
-    doc.objects.iter().filter(|o| !o.bounds().intersect(&r).is_empty()).map(|o| o.id).collect()
+    doc.objects
+        .iter()
+        .filter(|o| !o.bounds().intersect(&r).is_empty())
+        .map(|o| o.id)
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,17 +218,41 @@ pub fn cut_out(doc: &mut Document, vertical: bool, from: f32, to: f32) -> bool {
     let src = &*doc.base;
     let img = if vertical {
         let mut out = RgbaImage::new(w - band, h);
-        imageops::replace(&mut out, &imageops::crop_imm(src, 0, 0, a, h).to_image(), 0, 0);
-        imageops::replace(&mut out, &imageops::crop_imm(src, b, 0, w - b, h).to_image(), a as i64, 0);
+        imageops::replace(
+            &mut out,
+            &imageops::crop_imm(src, 0, 0, a, h).to_image(),
+            0,
+            0,
+        );
+        imageops::replace(
+            &mut out,
+            &imageops::crop_imm(src, b, 0, w - b, h).to_image(),
+            a as i64,
+            0,
+        );
         out
     } else {
         let mut out = RgbaImage::new(w, h - band);
-        imageops::replace(&mut out, &imageops::crop_imm(src, 0, 0, w, a).to_image(), 0, 0);
-        imageops::replace(&mut out, &imageops::crop_imm(src, 0, b, w, h - b).to_image(), 0, a as i64);
+        imageops::replace(
+            &mut out,
+            &imageops::crop_imm(src, 0, 0, w, a).to_image(),
+            0,
+            0,
+        );
+        imageops::replace(
+            &mut out,
+            &imageops::crop_imm(src, 0, b, w, h - b).to_image(),
+            0,
+            a as i64,
+        );
         out
     };
     doc.base = Arc::new(img);
-    let shift = if vertical { Pt::new(-(band as f32), 0.0) } else { Pt::new(0.0, -(band as f32)) };
+    let shift = if vertical {
+        Pt::new(-(band as f32), 0.0)
+    } else {
+        Pt::new(0.0, -(band as f32))
+    };
     for o in &mut doc.objects {
         let c = o.bounds().center();
         let pos = if vertical { c.x } else { c.y };
@@ -307,8 +342,17 @@ pub fn lift_selection(doc: &mut Document, rect: Rect) -> Option<u64> {
     let hole = RgbaImage::from_pixel(w, h, rgba(doc.canvas_color));
     imageops::replace(doc.base_mut(), &hole, x as i64, y as i64);
     let r = Rect::from_xywh(x as f32, y as f32, w as f32, h as f32);
-    let style = Style { shadow: false, ..Style::default() };
-    Some(doc.add(ObjectKind::Image { rect: r, pixels: Arc::new(pixels) }, style))
+    let style = Style {
+        shadow: false,
+        ..Style::default()
+    };
+    Some(doc.add(
+        ObjectKind::Image {
+            rect: r,
+            pixels: Arc::new(pixels),
+        },
+        style,
+    ))
 }
 
 /// Copy the flattened pixels under `rect`.
@@ -323,8 +367,17 @@ pub fn paste_image(doc: &mut Document, img: RgbaImage, at: Option<Pt>) -> u64 {
     let c = at.unwrap_or_else(|| doc.bounds().center());
     let (w, h) = (img.width() as f32, img.height() as f32);
     let r = Rect::from_center(c, w * 0.5, h * 0.5);
-    let style = Style { shadow: false, ..Style::default() };
-    doc.add(ObjectKind::Image { rect: r, pixels: Arc::new(img) }, style)
+    let style = Style {
+        shadow: false,
+        ..Style::default()
+    };
+    doc.add(
+        ObjectKind::Image {
+            rect: r,
+            pixels: Arc::new(img),
+        },
+        style,
+    )
 }
 
 #[cfg(test)]
@@ -338,10 +391,18 @@ mod tests {
     #[test]
     fn crop_moves_objects() {
         let mut d = doc(100, 100);
-        let id = d.add(ObjectKind::Step { center: Pt::new(50.0, 50.0), number: 1 }, Style::default());
+        let id = d.add(
+            ObjectKind::Step {
+                center: Pt::new(50.0, 50.0),
+                number: 1,
+            },
+            Style::default(),
+        );
         assert!(crop(&mut d, Rect::from_xywh(10.0, 20.0, 50.0, 50.0)));
         assert_eq!((d.width(), d.height()), (50, 50));
-        let ObjectKind::Step { center, .. } = d.get(id).unwrap().kind else { unreachable!() };
+        let ObjectKind::Step { center, .. } = d.get(id).unwrap().kind else {
+            unreachable!()
+        };
         assert_eq!(center, Pt::new(40.0, 30.0));
     }
 
@@ -385,13 +446,30 @@ mod tests {
     #[test]
     fn cut_out_cuts_through_overlapping_objects_only() {
         let mut d = doc(100, 100);
-        let plain = Style { shadow: false, fill: Color::RED, ..Style::default() };
-        let crossing = d.add(ObjectKind::Shape { rect: Rect::from_xywh(10.0, 10.0, 20.0, 50.0) }, plain.clone());
-        let below = d.add(ObjectKind::Shape { rect: Rect::from_xywh(10.0, 80.0, 10.0, 10.0) }, plain);
+        let plain = Style {
+            shadow: false,
+            fill: Color::RED,
+            ..Style::default()
+        };
+        let crossing = d.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(10.0, 10.0, 20.0, 50.0),
+            },
+            plain.clone(),
+        );
+        let below = d.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(10.0, 80.0, 10.0, 10.0),
+            },
+            plain,
+        );
         assert!(cut_out(&mut d, false, 30.0, 40.0));
         assert!(d.get(crossing).is_none(), "crossing object was flattened");
         assert_eq!(d.base.get_pixel(15, 15).0, Color::RED.to_array());
-        let b = d.get(below).expect("object outside the band stays editable").bounds();
+        let b = d
+            .get(below)
+            .expect("object outside the band stays editable")
+            .bounds();
         assert_eq!(b.min.y, 70.0);
     }
 
@@ -399,12 +477,21 @@ mod tests {
     fn canvas_shrinks_back_but_not_below_original() {
         let mut d = doc(100, 100);
         let id = d.add(
-            ObjectKind::Shape { rect: Rect::from_xywh(80.0, 80.0, 60.0, 60.0) },
-            Style { shadow: false, ..Style::default() },
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(80.0, 80.0, 60.0, 60.0),
+            },
+            Style {
+                shadow: false,
+                ..Style::default()
+            },
         );
         fit_canvas_to_objects(&mut d);
         assert!(d.width() > 100 && d.height() > 100);
-        assert_eq!(d.base.get_pixel(d.width() - 1, d.height() - 1).0[3], 0, "extension is transparent");
+        assert_eq!(
+            d.base.get_pixel(d.width() - 1, d.height() - 1).0[3],
+            0,
+            "extension is transparent"
+        );
         // Move the object back inside the original area: canvas returns to 100x100.
         d.get_mut(id).unwrap().translate(Pt::new(-60.0, -60.0));
         fit_canvas_to_objects(&mut d);
@@ -425,7 +512,11 @@ mod tests {
     fn flatten_keeps_extended_area() {
         // 1×1 canvas, a pasted 50×40 image extends it; flattening must keep it.
         let mut d = doc(1, 1);
-        paste_image(&mut d, RgbaImage::from_pixel(50, 40, Rgba([9, 9, 9, 255])), Some(Pt::new(0.0, 0.0)));
+        paste_image(
+            &mut d,
+            RgbaImage::from_pixel(50, 40, Rgba([9, 9, 9, 255])),
+            Some(Pt::new(0.0, 0.0)),
+        );
         fit_canvas_to_objects(&mut d);
         assert!(d.width() >= 50 && d.height() >= 40);
         let size = (d.width(), d.height());
@@ -451,12 +542,20 @@ mod tests {
         for i in 0..10 {
             o.drag_handle(HandleId::AddTail, Pt::new(250.0, 200.0 + i as f32));
         }
-        let ObjectKind::Callout { extra_tails, .. } = &o.kind else { unreachable!() };
-        assert_eq!(extra_tails.len(), Object::MAX_POINTERS - 1, "capped at 5 pointers");
+        let ObjectKind::Callout { extra_tails, .. } = &o.kind else {
+            unreachable!()
+        };
+        assert_eq!(
+            extra_tails.len(),
+            Object::MAX_POINTERS - 1,
+            "capped at 5 pointers"
+        );
         // Drop the second pointer inside the box: it disappears.
         o.drag_handle(HandleId::TailN(1), Pt::new(150.0, 120.0));
         assert!(o.drop_pointer_if_inside(HandleId::TailN(1)));
-        let ObjectKind::Callout { extra_tails, .. } = &o.kind else { unreachable!() };
+        let ObjectKind::Callout { extra_tails, .. } = &o.kind else {
+            unreachable!()
+        };
         assert_eq!(extra_tails.len(), Object::MAX_POINTERS - 2);
     }
 
@@ -464,13 +563,21 @@ mod tests {
     fn canvas_grows_to_fit_objects() {
         let mut d = doc(100, 100);
         let id = d.add(
-            ObjectKind::Shape { rect: Rect::from_xywh(-30.0, 50.0, 40.0, 80.0) },
-            Style { shadow: false, ..Style::default() },
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(-30.0, 50.0, 40.0, 80.0),
+            },
+            Style {
+                shadow: false,
+                ..Style::default()
+            },
         );
         assert!(fit_canvas_to_objects(&mut d).is_some());
         let b = d.get(id).unwrap().bounds();
         assert!(d.bounds().contains(b.min) && d.bounds().contains(b.max));
-        assert!(fit_canvas_to_objects(&mut d).is_none(), "second call is a no-op");
+        assert!(
+            fit_canvas_to_objects(&mut d).is_none(),
+            "second call is a no-op"
+        );
     }
 
     #[test]

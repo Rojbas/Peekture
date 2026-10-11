@@ -17,7 +17,10 @@ impl TextEngine {
     pub fn global() -> &'static Mutex<TextEngine> {
         static ENGINE: OnceLock<Mutex<TextEngine>> = OnceLock::new();
         ENGINE.get_or_init(|| {
-            Mutex::new(TextEngine { fonts: FontSystem::new(), cache: SwashCache::new() })
+            Mutex::new(TextEngine {
+                fonts: FontSystem::new(),
+                cache: SwashCache::new(),
+            })
         })
     }
 
@@ -63,7 +66,9 @@ fn buffer_size(buffer: &Buffer) -> (f32, f32) {
 
 /// Size of `text` laid out with `style`, wrapping at `max_width` if given.
 pub fn measure_text(text: &str, style: &Style, max_width: Option<f32>) -> (f32, f32) {
-    let mut eng = TextEngine::global().lock().unwrap_or_else(|e| e.into_inner());
+    let mut eng = TextEngine::global()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let buffer = eng.layout(text, style, max_width, Align::Left);
     buffer_size(&buffer)
 }
@@ -90,11 +95,17 @@ pub(crate) fn draw_text_color(
     if text.is_empty() || color.a == 0 {
         return;
     }
-    let mut guard = TextEngine::global().lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = TextEngine::global()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let eng = &mut *guard;
     let r = rect.normalized();
     let width = r.width().max(1.0);
-    let h_align = if align == TextAlign::Center { Align::Center } else { Align::Left };
+    let h_align = if align == TextAlign::Center {
+        Align::Center
+    } else {
+        Align::Left
+    };
     let mut buffer = eng.layout(text, style, Some(width), h_align);
     let (_, th) = buffer_size(&buffer);
     // Centered text that does not fit starts at the top, so its beginning
@@ -112,19 +123,24 @@ pub(crate) fn draw_text_color(
     let text_color = cosmic_text::Color::rgba(color.r, color.g, color.b, 255);
     let (pw, ph) = (pm.width() as i32, pm.height() as i32);
     let data = pm.data_mut();
-    buffer.draw(&mut eng.fonts, &mut eng.cache, text_color, |x, y, w, h, c| {
-        let cov = c.a();
-        if cov == 0 {
-            return;
-        }
-        let rgba = [c.r(), c.g(), c.b(), alpha];
-        let bx = ox.round() as i32 + x;
-        let by = oy.round() as i32 + y;
-        for yy in by.max(0).max(cy0)..(by + h as i32).min(ph).min(cy1) {
-            for xx in bx.max(0).max(cx0)..(bx + w as i32).min(pw).min(cx1) {
-                let i = (yy * pw + xx) as usize * 4;
-                blend_premul(&mut data[i..i + 4], rgba, cov);
+    buffer.draw(
+        &mut eng.fonts,
+        &mut eng.cache,
+        text_color,
+        |x, y, w, h, c| {
+            let cov = c.a();
+            if cov == 0 {
+                return;
             }
-        }
-    });
+            let rgba = [c.r(), c.g(), c.b(), alpha];
+            let bx = ox.round() as i32 + x;
+            let by = oy.round() as i32 + y;
+            for yy in by.max(0).max(cy0)..(by + h as i32).min(ph).min(cy1) {
+                for xx in bx.max(0).max(cx0)..(bx + w as i32).min(pw).min(cx1) {
+                    let i = (yy * pw + xx) as usize * 4;
+                    blend_premul(&mut data[i..i + 4], rgba, cov);
+                }
+            }
+        },
+    );
 }

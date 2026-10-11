@@ -25,7 +25,11 @@ pub struct ViewState {
 
 impl Default for ViewState {
     fn default() -> Self {
-        Self { zoom: 1.0, pan: Vec2::ZERO, fit_pending: true }
+        Self {
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+            fit_pending: true,
+        }
     }
 }
 
@@ -70,20 +74,62 @@ impl Tab {
 pub enum Drag {
     None,
     /// Mouse pressed with a creation tool; the object appears once dragged.
-    Pending { before: Document, kind: ObjectKind, style: Style, start: Pt, threshold: f32 },
-    Create { before: Document, id: u64, start: Pt },
-    Move { before: Document, id: u64, last: Pt, moved: bool },
-    Handle { before: Document, id: u64, handle: HandleId },
+    Pending {
+        before: Document,
+        kind: ObjectKind,
+        style: Style,
+        start: Pt,
+        threshold: f32,
+    },
+    Create {
+        before: Document,
+        id: u64,
+        start: Pt,
+    },
+    Move {
+        before: Document,
+        id: u64,
+        last: Pt,
+        moved: bool,
+    },
+    Handle {
+        before: Document,
+        id: u64,
+        handle: HandleId,
+    },
     /// Moving only a callout's box (its tail tip stays).
-    BoxMove { before: Document, id: u64, last: Pt },
-    Stroke { before: Document, id: u64 },
-    Erase { before: Document, last: Pt },
-    Crop { start: Pt },
-    CropHandle { handle: snapcraft_doc::Handle },
-    CutOut { start: Pt, cur: Pt },
-    Marquee { start: Pt, cur: Pt },
+    BoxMove {
+        before: Document,
+        id: u64,
+        last: Pt,
+    },
+    Stroke {
+        before: Document,
+        id: u64,
+    },
+    Erase {
+        before: Document,
+        last: Pt,
+    },
+    Crop {
+        start: Pt,
+    },
+    CropHandle {
+        handle: snapcraft_doc::Handle,
+    },
+    CutOut {
+        start: Pt,
+        cur: Pt,
+    },
+    Marquee {
+        start: Pt,
+        cur: Pt,
+    },
     /// Rubber-band selection of objects (Move tool).
-    SelectBox { start: Pt, cur: Pt },
+    SelectBox {
+        start: Pt,
+        cur: Pt,
+    },
     Pan,
 }
 
@@ -301,17 +347,28 @@ impl Editor {
     pub fn begin_text_edit(&mut self, id: u64) {
         self.commit_text_edit();
         let Some(t) = self.tab() else { return };
-        let Some(text) = t.doc.get(id).and_then(|o| o.text()).map(str::to_owned) else { return };
+        let Some(text) = t.doc.get(id).and_then(|o| o.text()).map(str::to_owned) else {
+            return;
+        };
         let before = t.doc.clone();
         self.select_only(id);
-        self.text_edit = Some(TextEditState { id, before, buffer: text, focus_requested: false });
+        self.text_edit = Some(TextEditState {
+            id,
+            before,
+            buffer: text,
+            focus_requested: false,
+        });
         self.touch();
     }
 
     pub fn commit_text_edit(&mut self) {
-        let Some(te) = self.text_edit.take() else { return };
+        let Some(te) = self.text_edit.take() else {
+            return;
+        };
         let Some(tab) = self.tab_mut() else { return };
-        let Some(obj) = tab.doc.get_mut(te.id) else { return };
+        let Some(obj) = tab.doc.get_mut(te.id) else {
+            return;
+        };
         let changed = te.before.get(te.id).and_then(|o| o.text()) != Some(te.buffer.as_str());
         if let Some(t) = obj.text_mut() {
             *t = te.buffer.clone();
@@ -350,7 +407,9 @@ impl Editor {
 
     /// All selected object ids (primary first).
     pub fn selection(&self) -> Vec<u64> {
-        let Some(doc) = self.doc() else { return Vec::new() };
+        let Some(doc) = self.doc() else {
+            return Vec::new();
+        };
         self.selected
             .iter()
             .chain(self.extra.iter())
@@ -386,7 +445,9 @@ impl Editor {
 
     /// Clicking an object activates the tool that made it (Image layers: Move).
     fn sync_tool_to_selection(&mut self) {
-        let kind_tool = self.selected_object().map(|o| tool_for_kind(&o.kind).unwrap_or(Tool::Move));
+        let kind_tool = self
+            .selected_object()
+            .map(|o| tool_for_kind(&o.kind).unwrap_or(Tool::Move));
         if let Some(t) = kind_tool {
             if self.tool != t {
                 self.tool = t;
@@ -397,7 +458,10 @@ impl Editor {
     }
 
     pub fn select_all(&mut self) {
-        let ids: Vec<u64> = self.doc().map(|d| d.objects.iter().map(|o| o.id).collect()).unwrap_or_default();
+        let ids: Vec<u64> = self
+            .doc()
+            .map(|d| d.objects.iter().map(|o| o.id).collect())
+            .unwrap_or_default();
         self.extra = ids.iter().skip(1).copied().collect();
         self.selected = ids.first().copied();
     }
@@ -410,7 +474,9 @@ impl Editor {
         }
         self.finish_interactions();
         self.clear_selection();
-        self.edit("Flatten", |d| snapcraft_engine::ops::flatten_objects(d, &ids));
+        self.edit("Flatten", |d| {
+            snapcraft_engine::ops::flatten_objects(d, &ids)
+        });
     }
 
     pub fn flatten_all(&mut self) {
@@ -436,7 +502,12 @@ impl Editor {
     pub fn copy_selected(&mut self) -> bool {
         let ids = self.selection();
         let Some(doc) = self.doc() else { return false };
-        let objs: Vec<Object> = doc.objects.iter().filter(|o| ids.contains(&o.id)).cloned().collect();
+        let objs: Vec<Object> = doc
+            .objects
+            .iter()
+            .filter(|o| ids.contains(&o.id))
+            .cloned()
+            .collect();
         if objs.is_empty() {
             return false;
         }
@@ -497,7 +568,8 @@ pub fn grow_text_box(obj: &mut Object) {
     let style = obj.style.clone();
     if let ObjectKind::Text { rect, text } = &mut obj.kind {
         let r = rect.normalized();
-        let (_, h) = snapcraft_render::measure_text(text, &style, Some((r.width() - 8.0).max(10.0)));
+        let (_, h) =
+            snapcraft_render::measure_text(text, &style, Some((r.width() - 8.0).max(10.0)));
         if h + 8.0 > r.height() {
             *rect = Rect::new(r.min, Pt::new(r.max.x, r.min.y + h + 10.0));
         }
@@ -520,7 +592,12 @@ pub fn default_rect(kind_tool: Tool, at: Pt, style: &Style) -> Rect {
 }
 
 /// Load an image into a texture.
-pub fn to_texture(ctx: &Context, name: &str, img: &image::RgbaImage, opts: TextureOptions) -> TextureHandle {
+pub fn to_texture(
+    ctx: &Context,
+    name: &str,
+    img: &image::RgbaImage,
+    opts: TextureOptions,
+) -> TextureHandle {
     let ci = egui::ColorImage::from_rgba_unmultiplied(
         [img.width() as usize, img.height() as usize],
         img.as_raw(),
@@ -539,8 +616,19 @@ mod tests {
         ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
         let (a, b) = {
             let d = &mut ed.tab_mut().unwrap().doc;
-            let a = d.add(ObjectKind::Shape { rect: Rect::from_xywh(10.0, 10.0, 30.0, 30.0) }, Style::default());
-            let b = d.add(ObjectKind::Arrow { a: Pt::new(0.0, 0.0), b: Pt::new(50.0, 50.0) }, Style::default());
+            let a = d.add(
+                ObjectKind::Shape {
+                    rect: Rect::from_xywh(10.0, 10.0, 30.0, 30.0),
+                },
+                Style::default(),
+            );
+            let b = d.add(
+                ObjectKind::Arrow {
+                    a: Pt::new(0.0, 0.0),
+                    b: Pt::new(50.0, 50.0),
+                },
+                Style::default(),
+            );
             (a, b)
         };
         ed.select_only(a);
@@ -560,7 +648,11 @@ mod tests {
     #[test]
     fn typing_into_callout() {
         for tool in [Tool::Callout, Tool::Text] {
-            for style in tool.quick_styles().into_iter().chain([tool.default_style()]) {
+            for style in tool
+                .quick_styles()
+                .into_iter()
+                .chain([tool.default_style()])
+            {
                 let mut ed = Editor::default();
                 ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
                 let kind = if tool == Tool::Callout {
@@ -571,14 +663,21 @@ mod tests {
                         extra_tails: Vec::new(),
                     }
                 } else {
-                    ObjectKind::Text { rect: Rect::from_xywh(50.0, 50.0, 120.0, 30.0), text: String::new() }
+                    ObjectKind::Text {
+                        rect: Rect::from_xywh(50.0, 50.0, 120.0, 30.0),
+                        text: String::new(),
+                    }
                 };
                 let before = ed.doc().unwrap().clone();
                 let id = ed.tab_mut().unwrap().doc.add(kind, style);
                 ed.commit("Add", before);
                 ed.begin_text_edit(id);
                 let mut cache = RenderCache::new();
-                for text in ["H", "Hello", "Hello world, this is a long line of text\nand a second line\n\n"] {
+                for text in [
+                    "H",
+                    "Hello",
+                    "Hello world, this is a long line of text\nand a second line\n\n",
+                ] {
                     ed.text_edit.as_mut().unwrap().buffer = text.into();
                     let obj = ed.tab_mut().unwrap().doc.get_mut(id).unwrap();
                     *obj.text_mut().unwrap() = text.into();

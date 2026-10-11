@@ -27,7 +27,11 @@ fn main() -> Result<()> {
     snapcraft_capture::init_dpi_awareness();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else { usage() };
-    let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
+    let opt = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+    };
     let output = || opt("-o").map(PathBuf::from).context("missing -o FILE");
 
     match cmd.as_str() {
@@ -38,10 +42,20 @@ fn main() -> Result<()> {
             }
             let shot = snapcraft_capture::capture_desktop(None)?;
             let img = if let Some(r) = opt("--region") {
-                let v: Vec<i64> = r.split(',').map(|s| s.trim().parse()).collect::<Result<_, _>>()?;
-                let [x, y, w, h] = v[..] else { bail!("--region expects X,Y,W,H") };
-                shot.crop(PxRect { x: x as i32, y: y as i32, width: w as u32, height: h as u32 })
-                    .context("region is outside the desktop")?
+                let v: Vec<i64> = r
+                    .split(',')
+                    .map(|s| s.trim().parse())
+                    .collect::<Result<_, _>>()?;
+                let [x, y, w, h] = v[..] else {
+                    bail!("--region expects X,Y,W,H")
+                };
+                shot.crop(PxRect {
+                    x: x as i32,
+                    y: y as i32,
+                    width: w as u32,
+                    height: h as u32,
+                })
+                .context("region is outside the desktop")?
             } else if let Some(n) = opt("--monitor") {
                 let n: usize = n.parse()?;
                 let m = shot.monitors.get(n).context("no such monitor")?;
@@ -71,12 +85,25 @@ fn main() -> Result<()> {
                 std::thread::sleep(std::time::Duration::from_secs_f64(secs));
             }
             let rect = if let Some(r) = opt("--region") {
-                let v: Vec<i64> = r.split(',').map(|s| s.trim().parse()).collect::<Result<_, _>>()?;
-                let [x, y, w, h] = v[..] else { bail!("--region expects X,Y,W,H") };
-                PxRect { x: x as i32, y: y as i32, width: w as u32, height: h as u32 }
+                let v: Vec<i64> = r
+                    .split(',')
+                    .map(|s| s.trim().parse())
+                    .collect::<Result<_, _>>()?;
+                let [x, y, w, h] = v[..] else {
+                    bail!("--region expects X,Y,W,H")
+                };
+                PxRect {
+                    x: x as i32,
+                    y: y as i32,
+                    width: w as u32,
+                    height: h as u32,
+                }
             } else {
-                let (cx, cy) = snapcraft_capture::cursor_position().context("no cursor position")?;
-                let w = snapcraft_capture::windows(None).into_iter().find(|w| w.rect.contains(cx, cy));
+                let (cx, cy) =
+                    snapcraft_capture::cursor_position().context("no cursor position")?;
+                let w = snapcraft_capture::windows(None)
+                    .into_iter()
+                    .find(|w| w.rect.contains(cx, cy));
                 let w = w.context("no window under the cursor")?;
                 eprintln!("window: {}", w.title);
                 w.rect
@@ -89,7 +116,10 @@ fn main() -> Result<()> {
             if let Some(m) = opt("--max") {
                 opts.stitch.max_length = m.parse().context("--max expects pixels")?;
             }
-            let (cx, cy) = (rect.x + rect.width as i32 / 2, rect.y + rect.height as i32 / 2);
+            let (cx, cy) = (
+                rect.x + rect.width as i32 / 2,
+                rect.y + rect.height as i32 / 2,
+            );
             let restore = snapcraft_capture::cursor_position();
             let result = snapcraft_engine::stitch::auto_scroll(
                 || snapcraft_capture::capture_region(rect),
@@ -128,7 +158,10 @@ fn main() -> Result<()> {
             for o in &doc.objects {
                 println!("  #{} {}", o.id, o.kind.name());
             }
-            println!("effects: {:?}", doc.effects.iter().map(|e| e.name()).collect::<Vec<_>>());
+            println!(
+                "effects: {:?}",
+                doc.effects.iter().map(|e| e.name()).collect::<Vec<_>>()
+            );
         }
         "icon" => {
             let out = output()?;
@@ -141,32 +174,57 @@ fn main() -> Result<()> {
             use snapcraft_engine::Tool as T;
             let tools = [T::Arrow, T::Shape, T::Callout, T::Step, T::Text];
             let (cw, ch, cols) = (120.0_f32, 80.0_f32, 4usize);
-            let rows: usize = tools.iter().map(|t| t.quick_styles().len().div_ceil(cols)).sum();
-            let mut doc = Document::new(image::RgbaImage::from_pixel((cw * cols as f32) as u32, (ch * rows as f32) as u32, image::Rgba([235, 236, 240, 255])));
+            let rows: usize = tools
+                .iter()
+                .map(|t| t.quick_styles().len().div_ceil(cols))
+                .sum();
+            let mut doc = Document::new(image::RgbaImage::from_pixel(
+                (cw * cols as f32) as u32,
+                (ch * rows as f32) as u32,
+                image::Rgba([235, 236, 240, 255]),
+            ));
             let mut row = 0usize;
             for t in tools {
                 for (i, s) in t.quick_styles().into_iter().enumerate() {
                     let (x, y) = ((i % cols) as f32 * cw, (row + i / cols) as f32 * ch);
                     let r = Rect::from_xywh(x + 20.0, y + 14.0, cw - 40.0, ch - 34.0);
                     let kind = match t {
-                        T::Arrow => K::Arrow { a: Pt::new(x + 15.0, y + ch - 15.0), b: Pt::new(x + cw - 15.0, y + 15.0) },
-                        T::Shape => K::Shape { rect: r },
-                        T::Callout if s.callout == snapcraft_doc::CalloutShape::Arrow => K::Callout {
-                            rect: Rect::from_xywh(x + 12.0, y + 20.0, cw * 0.55, ch * 0.5),
-                            tail: Pt::new(x + cw - 5.0, y + ch * 0.5),
-                            text: "A".into(),
-                            extra_tails: Vec::new(),
+                        T::Arrow => K::Arrow {
+                            a: Pt::new(x + 15.0, y + ch - 15.0),
+                            b: Pt::new(x + cw - 15.0, y + 15.0),
                         },
+                        T::Shape => K::Shape { rect: r },
+                        T::Callout if s.callout == snapcraft_doc::CalloutShape::Arrow => {
+                            K::Callout {
+                                rect: Rect::from_xywh(x + 12.0, y + 20.0, cw * 0.55, ch * 0.5),
+                                tail: Pt::new(x + cw - 5.0, y + ch * 0.5),
+                                text: "A".into(),
+                                extra_tails: Vec::new(),
+                            }
+                        }
                         T::Callout => K::Callout {
                             rect: Rect::from_xywh(x + 20.0, y + 6.0, cw - 40.0, ch * 0.5),
                             tail: Pt::new(x + 28.0, y + ch - 6.0),
                             text: "A".into(),
                             extra_tails: Vec::new(),
                         },
-                        T::Step => K::Step { center: Pt::new(x + cw / 2.0, y + ch / 2.0), number: i as u32 + 1 },
-                        _ => K::Text { rect: r, text: "Text".into() },
+                        T::Step => K::Step {
+                            center: Pt::new(x + cw / 2.0, y + ch / 2.0),
+                            number: i as u32 + 1,
+                        },
+                        _ => K::Text {
+                            rect: r,
+                            text: "Text".into(),
+                        },
                     };
-                    doc.add(kind, snapcraft_doc::Style { width: s.width.min(6.0), font_size: s.font_size.min(20.0), ..s });
+                    doc.add(
+                        kind,
+                        snapcraft_doc::Style {
+                            width: s.width.min(6.0),
+                            font_size: s.font_size.min(20.0),
+                            ..s
+                        },
+                    );
                 }
                 row += t.quick_styles().len().div_ceil(cols);
             }
@@ -178,14 +236,29 @@ fn main() -> Result<()> {
             // Interactive-render benchmark: many callouts/arrows, one being dragged.
             use snapcraft_doc::{ObjectKind as K, Pt, Rect};
             use snapcraft_engine::Tool as T;
-            let mut doc = Document::new(image::RgbaImage::from_pixel(1920, 1080, image::Rgba([240, 240, 240, 255])));
+            let mut doc = Document::new(image::RgbaImage::from_pixel(
+                1920,
+                1080,
+                image::Rgba([240, 240, 240, 255]),
+            ));
             for i in 0..30 {
                 let (x, y) = (40.0 + (i % 6) as f32 * 300.0, 40.0 + (i / 6) as f32 * 200.0);
                 doc.add(
-                    K::Callout { rect: Rect::from_xywh(x, y, 180.0, 70.0), tail: Pt::new(x + 20.0, y + 140.0), text: format!("Callout {i}"), extra_tails: Vec::new() },
+                    K::Callout {
+                        rect: Rect::from_xywh(x, y, 180.0, 70.0),
+                        tail: Pt::new(x + 20.0, y + 140.0),
+                        text: format!("Callout {i}"),
+                        extra_tails: Vec::new(),
+                    },
                     T::Callout.default_style(),
                 );
-                doc.add(K::Arrow { a: Pt::new(x, y + 180.0), b: Pt::new(x + 200.0, y + 100.0) }, T::Arrow.default_style());
+                doc.add(
+                    K::Arrow {
+                        a: Pt::new(x, y + 180.0),
+                        b: Pt::new(x + 200.0, y + 100.0),
+                    },
+                    T::Arrow.default_style(),
+                );
             }
             let moving = doc.objects[0].id;
             let opts = snapcraft_render::RenderOptions::default();
@@ -204,7 +277,9 @@ fn main() -> Result<()> {
                 let _ = cache.render_display(&doc, &opts);
             }
             let cached = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
-            println!("60 objects on 1920x1080, per frame: uncached {uncached:.1} ms, cached {cached:.1} ms");
+            println!(
+                "60 objects on 1920x1080, per frame: uncached {uncached:.1} ms, cached {cached:.1} ms"
+            );
         }
         "demo" => {
             let doc = demo_document();
@@ -232,7 +307,10 @@ fn main() -> Result<()> {
         }
         "windows" => {
             for w in snapcraft_capture::windows(None) {
-                println!("{:>5},{:<5} {:>5}x{:<5} [{}] {}", w.rect.x, w.rect.y, w.rect.width, w.rect.height, w.app, w.title);
+                println!(
+                    "{:>5},{:<5} {:>5}x{:<5} [{}] {}",
+                    w.rect.x, w.rect.y, w.rect.width, w.rect.height, w.app, w.title
+                );
             }
         }
         _ => usage(),
@@ -243,7 +321,9 @@ fn main() -> Result<()> {
 /// A document exercising every annotation type and a few effects
 /// (used for visual regression checks).
 fn demo_document() -> Document {
-    use snapcraft_doc::{BlurMode, Color, Effect, ObjectKind as K, Pt, Rect, ShapeKind, StampKind, Style};
+    use snapcraft_doc::{
+        BlurMode, Color, Effect, ObjectKind as K, Pt, Rect, ShapeKind, StampKind, Style,
+    };
     let base = image::RgbaImage::from_fn(900, 600, |x, y| {
         let stripe = ((x / 40 + y / 40) % 2) as u8;
         image::Rgba([230 - stripe * 30, 236 - stripe * 20, 245 - stripe * 10, 255])
@@ -251,38 +331,130 @@ fn demo_document() -> Document {
     let mut d = Document::new(base);
     let tool = snapcraft_engine::Tool::default_style;
     use snapcraft_engine::Tool as T;
-    d.add(K::Arrow { a: Pt::new(40.0, 40.0), b: Pt::new(260.0, 160.0) }, tool(&T::Arrow));
-    d.add(K::Line { a: Pt::new(40.0, 200.0), b: Pt::new(260.0, 200.0) }, Style { dashed: true, ..tool(&T::Line) });
-    d.add(K::Shape { rect: Rect::from_xywh(300.0, 30.0, 180.0, 110.0) }, tool(&T::Shape));
     d.add(
-        K::Shape { rect: Rect::from_xywh(520.0, 30.0, 150.0, 110.0) },
-        Style { shape: ShapeKind::Ellipse, fill: Color::BLUE.with_alpha(90), stroke: Color::BLUE, ..tool(&T::Shape) },
+        K::Arrow {
+            a: Pt::new(40.0, 40.0),
+            b: Pt::new(260.0, 160.0),
+        },
+        tool(&T::Arrow),
     );
     d.add(
-        K::Text { rect: Rect::from_xywh(40.0, 230.0, 260.0, 80.0), text: "Hello SnapCraft".into() },
+        K::Line {
+            a: Pt::new(40.0, 200.0),
+            b: Pt::new(260.0, 200.0),
+        },
+        Style {
+            dashed: true,
+            ..tool(&T::Line)
+        },
+    );
+    d.add(
+        K::Shape {
+            rect: Rect::from_xywh(300.0, 30.0, 180.0, 110.0),
+        },
+        tool(&T::Shape),
+    );
+    d.add(
+        K::Shape {
+            rect: Rect::from_xywh(520.0, 30.0, 150.0, 110.0),
+        },
+        Style {
+            shape: ShapeKind::Ellipse,
+            fill: Color::BLUE.with_alpha(90),
+            stroke: Color::BLUE,
+            ..tool(&T::Shape)
+        },
+    );
+    d.add(
+        K::Text {
+            rect: Rect::from_xywh(40.0, 230.0, 260.0, 80.0),
+            text: "Hello SnapCraft".into(),
+        },
         tool(&T::Text),
     );
     d.add(
-        K::Callout { rect: Rect::from_xywh(330.0, 200.0, 220.0, 90.0), tail: Pt::new(300.0, 340.0), text: "Click here".into(), extra_tails: vec![Pt::new(470.0, 360.0), Pt::new(590.0, 300.0)] },
-        Style { pointer: snapcraft_doc::PointerStyle::Arrow, ..tool(&T::Callout) },
+        K::Callout {
+            rect: Rect::from_xywh(330.0, 200.0, 220.0, 90.0),
+            tail: Pt::new(300.0, 340.0),
+            text: "Click here".into(),
+            extra_tails: vec![Pt::new(470.0, 360.0), Pt::new(590.0, 300.0)],
+        },
+        Style {
+            pointer: snapcraft_doc::PointerStyle::Arrow,
+            ..tool(&T::Callout)
+        },
     );
     for (i, x) in [600.0, 660.0, 720.0].iter().enumerate() {
-        d.add(K::Step { center: Pt::new(*x, 230.0), number: i as u32 + 1 }, tool(&T::Step));
+        d.add(
+            K::Step {
+                center: Pt::new(*x, 230.0),
+                number: i as u32 + 1,
+            },
+            tool(&T::Step),
+        );
     }
     for (i, k) in StampKind::ALL.iter().enumerate() {
         let r = Rect::from_xywh(40.0 + i as f32 * 70.0, 360.0, 56.0, 56.0);
-        d.add(K::Stamp { rect: r }, Style { stamp: *k, ..tool(&T::Stamp) });
+        d.add(
+            K::Stamp { rect: r },
+            Style {
+                stamp: *k,
+                ..tool(&T::Stamp)
+            },
+        );
     }
     d.add(
-        K::Pen { points: (0..30).map(|i| Pt::new(600.0 + i as f32 * 8.0, 330.0 + (i as f32 * 0.6).sin() * 30.0)).collect() },
+        K::Pen {
+            points: (0..30)
+                .map(|i| {
+                    Pt::new(
+                        600.0 + i as f32 * 8.0,
+                        330.0 + (i as f32 * 0.6).sin() * 30.0,
+                    )
+                })
+                .collect(),
+        },
         tool(&T::Pen),
     );
-    d.add(K::Highlight { points: vec![Pt::new(40.0, 460.0), Pt::new(400.0, 460.0)] }, tool(&T::Highlight));
-    d.add(K::Blur { rect: Rect::from_xywh(440.0, 430.0, 120.0, 70.0) }, Style { blur: BlurMode::Pixelate, ..tool(&T::Blur) });
-    d.add(K::Magnify { rect: Rect::from_xywh(600.0, 420.0, 140.0, 140.0) }, tool(&T::Magnify));
-    d.add(K::Spotlight { rect: Rect::from_xywh(20.0, 20.0, 860.0, 560.0) }, Style { dim: 0.25, ..tool(&T::Spotlight) });
+    d.add(
+        K::Highlight {
+            points: vec![Pt::new(40.0, 460.0), Pt::new(400.0, 460.0)],
+        },
+        tool(&T::Highlight),
+    );
+    d.add(
+        K::Blur {
+            rect: Rect::from_xywh(440.0, 430.0, 120.0, 70.0),
+        },
+        Style {
+            blur: BlurMode::Pixelate,
+            ..tool(&T::Blur)
+        },
+    );
+    d.add(
+        K::Magnify {
+            rect: Rect::from_xywh(600.0, 420.0, 140.0, 140.0),
+        },
+        tool(&T::Magnify),
+    );
+    d.add(
+        K::Spotlight {
+            rect: Rect::from_xywh(20.0, 20.0, 860.0, 560.0),
+        },
+        Style {
+            dim: 0.25,
+            ..tool(&T::Spotlight)
+        },
+    );
     d.corner_radius = 16.0;
-    d.effects.push(Effect::Border { width: 4.0, color: Color::rgb(60, 60, 60) });
-    d.effects.push(Effect::Shadow { offset: 8.0, blur: 14.0, color: Color::rgba(0, 0, 0, 140) });
+    d.effects.push(Effect::Border {
+        width: 4.0,
+        color: Color::rgb(60, 60, 60),
+    });
+    d.effects.push(Effect::Shadow {
+        offset: 8.0,
+        blur: 14.0,
+        color: Color::rgba(0, 0, 0, 140),
+    });
     d
 }

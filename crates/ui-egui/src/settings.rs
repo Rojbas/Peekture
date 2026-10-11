@@ -20,14 +20,22 @@ pub struct Paths {
 
 impl Paths {
     pub fn detect() -> Self {
-        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
         if let Some(dir) = exe_dir.filter(|d| d.join("portable.txt").exists()) {
-            return Self { root: dir.join("data"), portable: true };
+            return Self {
+                root: dir.join("data"),
+                portable: true,
+            };
         }
         let root = directories::ProjectDirs::from("app", "SnapCraft", "SnapCraft")
             .map(|d| d.data_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from("snapcraft-data"));
-        Self { root, portable: false }
+        Self {
+            root,
+            portable: false,
+        }
     }
 
     pub fn settings_file(&self) -> PathBuf {
@@ -168,7 +176,10 @@ impl Default for Settings {
                 preset("Fullscreen", CaptureMode::Fullscreen),
                 preset("Scrolling Window", CaptureMode::Scrolling),
                 preset("Panoramic", CaptureMode::Panoramic),
-                Preset { delay_secs: 3, ..preset("Menu with Time Delay", CaptureMode::AllInOne) },
+                Preset {
+                    delay_secs: 3,
+                    ..preset("Menu with Time Delay", CaptureMode::AllInOne)
+                },
             ],
             capture_hotkey: "PrintScreen".into(),
             auto_save_to_library: true,
@@ -210,7 +221,10 @@ impl Settings {
     }
 
     pub fn style_for(&self, tool: Tool) -> Style {
-        self.tool_styles.get(&tool).cloned().unwrap_or_else(|| tool.default_style())
+        self.tool_styles
+            .get(&tool)
+            .cloned()
+            .unwrap_or_else(|| tool.default_style())
     }
 
     pub fn push_recent(&mut self, p: PathBuf) {

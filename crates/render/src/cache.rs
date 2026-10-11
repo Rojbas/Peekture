@@ -67,7 +67,11 @@ impl RenderCache {
         if self.base.as_ref().is_none_or(|(p, _)| *p != ptr) {
             self.base = Some((ptr, image_to_pixmap(&doc.base)));
         }
-        let mut pm = self.base.as_ref().map(|(_, b)| b.clone()).expect("base cached above");
+        let mut pm = self
+            .base
+            .as_ref()
+            .map(|(_, b)| b.clone())
+            .expect("base cached above");
         for l in self.layers.values_mut() {
             l.used = false;
         }
@@ -85,14 +89,28 @@ impl RenderCache {
             if !hit {
                 match rasterize_layer(&local) {
                     Some(layer) => {
-                        self.layers.insert(obj.id, CachedLayer { key, pm: layer, used: true });
+                        self.layers.insert(
+                            obj.id,
+                            CachedLayer {
+                                key,
+                                pm: layer,
+                                used: true,
+                            },
+                        );
                     }
                     None => continue,
                 }
             }
             if let Some(l) = self.layers.get_mut(&obj.id) {
                 l.used = true;
-                pm.draw_pixmap(ox, oy, l.pm.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                pm.draw_pixmap(
+                    ox,
+                    oy,
+                    l.pm.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
             }
         }
         // Forget layers of deleted objects.
@@ -106,10 +124,22 @@ impl RenderCache {
         let pm = self.render_canvas(doc, opts);
         let (w, h) = (pm.width(), pm.height());
         if opts.canvas_only || (doc.effects.is_empty() && doc.corner_radius < 0.5) {
-            return DisplayImage { width: w, height: h, data: pm.take(), premultiplied: true, origin: Pt::ZERO };
+            return DisplayImage {
+                width: w,
+                height: h,
+                data: pm.take(),
+                premultiplied: true,
+                origin: Pt::ZERO,
+            };
         }
         let (img, origin) = apply_effects(pixmap_to_image(&pm), doc.corner_radius, &doc.effects);
-        DisplayImage { width: img.width(), height: img.height(), data: img.into_raw(), premultiplied: false, origin }
+        DisplayImage {
+            width: img.width(),
+            height: img.height(),
+            data: img.into_raw(),
+            premultiplied: false,
+            origin,
+        }
     }
 }
 
@@ -130,10 +160,33 @@ mod tests {
 
     #[test]
     fn cached_render_matches_uncached() {
-        let mut doc = Document::new(image::RgbaImage::from_pixel(120, 90, image::Rgba([250, 250, 250, 255])));
-        doc.add(ObjectKind::Shape { rect: Rect::from_xywh(10.0, 10.0, 40.0, 30.0) }, Style { fill: Color::BLUE, ..Style::default() });
-        doc.add(ObjectKind::Arrow { a: Pt::new(5.0, 80.0), b: Pt::new(100.0, 20.0) }, Style::default());
-        doc.add(ObjectKind::Blur { rect: Rect::from_xywh(0.0, 0.0, 60.0, 60.0) }, Style::default());
+        let mut doc = Document::new(image::RgbaImage::from_pixel(
+            120,
+            90,
+            image::Rgba([250, 250, 250, 255]),
+        ));
+        doc.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(10.0, 10.0, 40.0, 30.0),
+            },
+            Style {
+                fill: Color::BLUE,
+                ..Style::default()
+            },
+        );
+        doc.add(
+            ObjectKind::Arrow {
+                a: Pt::new(5.0, 80.0),
+                b: Pt::new(100.0, 20.0),
+            },
+            Style::default(),
+        );
+        doc.add(
+            ObjectKind::Blur {
+                rect: Rect::from_xywh(0.0, 0.0, 60.0, 60.0),
+            },
+            Style::default(),
+        );
         let reference = crate::render_canvas(&doc, &RenderOptions::default());
         let mut cache = RenderCache::new();
         let first = cache.render_canvas(&doc, &RenderOptions::default());
@@ -145,7 +198,12 @@ mod tests {
     #[test]
     fn moving_by_whole_pixels_reuses_layer() {
         let mut doc = Document::new(image::RgbaImage::new(200, 200));
-        let id = doc.add(ObjectKind::Shape { rect: Rect::from_xywh(10.0, 10.0, 40.0, 30.0) }, Style::default());
+        let id = doc.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(10.0, 10.0, 40.0, 30.0),
+            },
+            Style::default(),
+        );
         let mut cache = RenderCache::new();
         cache.render_canvas(&doc, &RenderOptions::default());
         let key = cache.layers[&id].key;
@@ -153,6 +211,9 @@ mod tests {
         cache.render_canvas(&doc, &RenderOptions::default());
         assert_eq!(cache.layers[&id].key, key);
         let fresh = crate::render_canvas(&doc, &RenderOptions::default());
-        assert_eq!(cache.render_canvas(&doc, &RenderOptions::default()).data(), fresh.data());
+        assert_eq!(
+            cache.render_canvas(&doc, &RenderOptions::default()).data(),
+            fresh.data()
+        );
     }
 }

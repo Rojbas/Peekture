@@ -27,19 +27,37 @@ pub enum AppEvent {
 }
 
 enum Dialog {
-    Resize { w: u32, h: u32, keep: bool, ratio: f32 },
-    Canvas { l: i32, t: i32, r: i32, b: i32 },
+    Resize {
+        w: u32,
+        h: u32,
+        keep: bool,
+        ratio: f32,
+    },
+    Canvas {
+        l: i32,
+        t: i32,
+        r: i32,
+        b: i32,
+    },
     About,
     Shortcuts,
     CustomizeToolbar,
     Preferences,
     Message(String),
-    NewImage { w: u32, h: u32, color: egui::Color32 },
+    NewImage {
+        w: u32,
+        h: u32,
+        color: egui::Color32,
+    },
 }
 
 impl Dialog {
     fn new_image() -> Self {
-        Dialog::NewImage { w: 1280, h: 720, color: egui::Color32::WHITE }
+        Dialog::NewImage {
+            w: 1280,
+            h: 720,
+            color: egui::Color32::WHITE,
+        }
     }
 }
 
@@ -67,7 +85,11 @@ pub struct SnapCraftApp {
 }
 
 impl SnapCraftApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, events: Option<Receiver<AppEvent>>, open: Vec<PathBuf>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        events: Option<Receiver<AppEvent>>,
+        open: Vec<PathBuf>,
+    ) -> Self {
         let paths = Paths::detect();
         let settings = Settings::load(&paths);
         theme::install_system_font(&cc.egui_ctx);
@@ -105,7 +127,12 @@ impl SnapCraftApp {
         app.editor.ocr.models_dir = app.paths.root.join("models");
         // Fill the tray with the most recent captures.
         if let Some(lib) = &app.library {
-            let recent: Vec<PathBuf> = lib.entries().iter().take(6).map(|e| lib.path_of(e)).collect();
+            let recent: Vec<PathBuf> = lib
+                .entries()
+                .iter()
+                .take(6)
+                .map(|e| lib.path_of(e))
+                .collect();
             for p in recent.into_iter().rev() {
                 if let Ok(doc) = snapcraft_io::load(&p) {
                     app.editor.open(doc, Some(p));
@@ -128,7 +155,12 @@ impl SnapCraftApp {
                 self.settings.push_recent(p.to_path_buf());
                 self.view = MainView::Editor;
             }
-            Err(e) => self.dialog = Some(Dialog::Message(format!("Could not open {}:\n{e}", p.display()))),
+            Err(e) => {
+                self.dialog = Some(Dialog::Message(format!(
+                    "Could not open {}:\n{e}",
+                    p.display()
+                )))
+            }
         }
     }
 
@@ -148,7 +180,9 @@ impl SnapCraftApp {
 
     /// Persist tab `i` if it belongs to the library (auto-save).
     fn autosave(&mut self, i: usize) {
-        let Some(tab) = self.editor.tabs.get(i) else { return };
+        let Some(tab) = self.editor.tabs.get(i) else {
+            return;
+        };
         let Some(path) = tab.path.clone() else { return };
         if !tab.dirty || !self.is_library_path(&path) {
             return;
@@ -199,7 +233,9 @@ impl SnapCraftApp {
         if let Some(dir) = &self.settings.last_export_dir {
             dlg = dlg.set_directory(dir);
         }
-        let Some(mut path) = dlg.save_file() else { return };
+        let Some(mut path) = dlg.save_file() else {
+            return;
+        };
         if path.extension().is_none() {
             path.set_extension("png");
         }
@@ -225,7 +261,10 @@ impl SnapCraftApp {
 
     fn close_tab(&mut self, i: usize) {
         self.autosave(i);
-        let dirty_external = self.editor.tabs.get(i).is_some_and(|t| t.dirty && !t.path.as_ref().is_some_and(|p| self.is_library_path(p)));
+        let dirty_external =
+            self.editor.tabs.get(i).is_some_and(|t| {
+                t.dirty && !t.path.as_ref().is_some_and(|p| self.is_library_path(p))
+            });
         if dirty_external {
             let r = rfd::MessageDialog::new()
                 .set_title(TITLE_PREFIX)
@@ -281,7 +320,8 @@ impl SnapCraftApp {
         if let Some(img) = Self::clipboard_image() {
             if self.editor.active.is_some() {
                 let mut id = 0;
-                self.editor.edit("Paste Image", |d| id = ops::paste_image(d, img, None));
+                self.editor
+                    .edit("Paste Image", |d| id = ops::paste_image(d, img, None));
                 self.editor.select_only(id);
                 self.editor.tool = Tool::Move;
             } else {
@@ -422,8 +462,18 @@ impl SnapCraftApp {
                     egui::Event::Copy => c.0 = true,
                     egui::Event::Cut => c.1 = true,
                     egui::Event::Paste(_) => c.2 = true,
-                    egui::Event::Key { key: Key::V, pressed: true, modifiers, .. } if modifiers.command => c.2 = true,
-                    egui::Event::Key { key: Key::C, pressed: true, modifiers, .. } if modifiers.command && modifiers.shift => c.3 = true,
+                    egui::Event::Key {
+                        key: Key::V,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.command => c.2 = true,
+                    egui::Event::Key {
+                        key: Key::C,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.command && modifiers.shift => c.3 = true,
                     _ => {}
                 }
             }
@@ -686,7 +736,9 @@ impl SnapCraftApp {
     // ------------------------------------------------------------- dialogs
 
     fn dialogs(&mut self, ctx: &Context) {
-        let Some(dialog) = &mut self.dialog else { return };
+        let Some(dialog) = &mut self.dialog else {
+            return;
+        };
         let mut close = false;
         let mut apply: Option<Box<dyn FnOnce(&mut SnapCraftApp)>> = None;
         let modal = egui::Modal::new(egui::Id::new("snapcraft-dialog")).show(ctx, |ui| {
@@ -697,12 +749,20 @@ impl SnapCraftApp {
                     ui.add_space(6.0);
                     egui::Grid::new("resize").num_columns(2).show(ui, |ui| {
                         ui.label("Width");
-                        if ui.add(egui::DragValue::new(w).range(1..=20000).suffix(" px")).changed() && *keep {
+                        if ui
+                            .add(egui::DragValue::new(w).range(1..=20000).suffix(" px"))
+                            .changed()
+                            && *keep
+                        {
                             *h = ((*w as f32) / *ratio).round().max(1.0) as u32;
                         }
                         ui.end_row();
                         ui.label("Height");
-                        if ui.add(egui::DragValue::new(h).range(1..=20000).suffix(" px")).changed() && *keep {
+                        if ui
+                            .add(egui::DragValue::new(h).range(1..=20000).suffix(" px"))
+                            .changed()
+                            && *keep
+                        {
                             *w = ((*h as f32) * *ratio).round().max(1.0) as u32;
                         }
                         ui.end_row();
@@ -727,7 +787,12 @@ impl SnapCraftApp {
                     ui.heading("Canvas Size");
                     ui.label("Add (or remove, with negative values) space around the image.");
                     egui::Grid::new("canvas").num_columns(2).show(ui, |ui| {
-                        for (name, v) in [("Left", &mut *l), ("Top", &mut *t), ("Right", &mut *r), ("Bottom", &mut *b)] {
+                        for (name, v) in [
+                            ("Left", &mut *l),
+                            ("Top", &mut *t),
+                            ("Right", &mut *r),
+                            ("Bottom", &mut *b),
+                        ] {
                             ui.label(name);
                             ui.add(egui::DragValue::new(v).range(-5000..=5000).suffix(" px"));
                             ui.end_row();
@@ -737,7 +802,8 @@ impl SnapCraftApp {
                         if ui.button("Apply").clicked() {
                             let (l, t, r, b) = (*l, *t, *r, *b);
                             apply = Some(Box::new(move |app| {
-                                app.editor.edit("Canvas Size", |d| ops::expand_canvas(d, l, t, r, b));
+                                app.editor
+                                    .edit("Canvas Size", |d| ops::expand_canvas(d, l, t, r, b));
                                 app.refit();
                             }));
                             close = true;
@@ -759,32 +825,38 @@ impl SnapCraftApp {
                 }
                 Dialog::Shortcuts => {
                     ui.heading("Keyboard Shortcuts");
-                    egui::Grid::new("keys").num_columns(2).striped(true).show(ui, |ui| {
-                        for (k, d) in [
-                            ("Print Screen", "New capture (global)"),
-                            ("Ctrl+N", "New capture"),
-                            ("Ctrl+O / Ctrl+S", "Open / Save"),
-                            ("Ctrl+Shift+S", "Save As / Export"),
-                            ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
-                            ("Ctrl+C / Ctrl+V", "Copy / Paste"),
-                            ("Ctrl+Shift+C", "Copy All"),
-                            ("Ctrl+D", "Duplicate"),
-                            ("Delete", "Delete selection"),
-                            ("Arrows (+Shift)", "Nudge selection 1 px (10 px)"),
-                            ("Ctrl+0 / Ctrl+1", "Zoom to fit / 100%"),
-                            ("Ctrl+wheel", "Zoom"),
-                            ("Space+drag, middle drag", "Pan"),
-                            ("Shift while drawing", "Constrain angle / square"),
-                            ("Enter / Esc", "Apply / cancel crop"),
-                        ] {
-                            ui.label(RichText::new(k).strong());
-                            ui.label(d);
-                            ui.end_row();
-                        }
-                    });
+                    egui::Grid::new("keys")
+                        .num_columns(2)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for (k, d) in [
+                                ("Print Screen", "New capture (global)"),
+                                ("Ctrl+N", "New capture"),
+                                ("Ctrl+O / Ctrl+S", "Open / Save"),
+                                ("Ctrl+Shift+S", "Save As / Export"),
+                                ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
+                                ("Ctrl+C / Ctrl+V", "Copy / Paste"),
+                                ("Ctrl+Shift+C", "Copy All"),
+                                ("Ctrl+D", "Duplicate"),
+                                ("Delete", "Delete selection"),
+                                ("Arrows (+Shift)", "Nudge selection 1 px (10 px)"),
+                                ("Ctrl+0 / Ctrl+1", "Zoom to fit / 100%"),
+                                ("Ctrl+wheel", "Zoom"),
+                                ("Space+drag, middle drag", "Pan"),
+                                ("Shift while drawing", "Constrain angle / square"),
+                                ("Enter / Esc", "Apply / cancel crop"),
+                            ] {
+                                ui.label(RichText::new(k).strong());
+                                ui.label(d);
+                                ui.end_row();
+                            }
+                        });
                     ui.add_space(4.0);
                     ui.label(RichText::new("Tool keys").strong());
-                    let tools: Vec<String> = Tool::ALL.iter().filter_map(|t| t.shortcut().map(|c| format!("{c} {}", t.name()))).collect();
+                    let tools: Vec<String> = Tool::ALL
+                        .iter()
+                        .filter_map(|t| t.shortcut().map(|c| format!("{c} {}", t.name())))
+                        .collect();
                     ui.label(tools.join(" · "));
                     if ui.button("Close").clicked() {
                         close = true;
@@ -797,7 +869,13 @@ impl SnapCraftApp {
                     egui::Grid::new("tb").num_columns(3).show(ui, |ui| {
                         for (n, t) in Tool::ALL.iter().enumerate() {
                             let mut on = toolbar.contains(t);
-                            if ui.add_enabled(t.implemented(), egui::Checkbox::new(&mut on, t.name())).changed() {
+                            if ui
+                                .add_enabled(
+                                    t.implemented(),
+                                    egui::Checkbox::new(&mut on, t.name()),
+                                )
+                                .changed()
+                            {
                                 if on {
                                     toolbar.push(*t);
                                 } else {
@@ -821,26 +899,47 @@ impl SnapCraftApp {
                 }
                 Dialog::Preferences => {
                     ui.heading("Preferences");
-                    egui::Grid::new("prefs").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-                        ui.label("Theme");
-                        ui.horizontal(|ui| {
-                            ui.radio_value(&mut self.settings.theme, ThemeChoice::Light, "Light");
-                            ui.radio_value(&mut self.settings.theme, ThemeChoice::Dark, "Dark");
+                    egui::Grid::new("prefs")
+                        .num_columns(2)
+                        .spacing([16.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("Theme");
+                            ui.horizontal(|ui| {
+                                ui.radio_value(
+                                    &mut self.settings.theme,
+                                    ThemeChoice::Light,
+                                    "Light",
+                                );
+                                ui.radio_value(&mut self.settings.theme, ThemeChoice::Dark, "Dark");
+                            });
+                            ui.end_row();
+                            ui.label("Capture hotkey");
+                            ui.label(RichText::new(&self.settings.capture_hotkey).monospace());
+                            ui.end_row();
+                            ui.label("Library");
+                            ui.checkbox(
+                                &mut self.settings.auto_save_to_library,
+                                "Automatically save captures to the Library",
+                            );
+                            ui.end_row();
+                            ui.label("Startup");
+                            ui.checkbox(
+                                &mut self.settings.show_capture_window_on_start,
+                                "Show Capture Window on start",
+                            );
+                            ui.end_row();
+                            ui.label("Data folder");
+                            ui.label(format!(
+                                "{}{}",
+                                self.paths.root.display(),
+                                if self.paths.portable {
+                                    " (portable)"
+                                } else {
+                                    ""
+                                }
+                            ));
+                            ui.end_row();
                         });
-                        ui.end_row();
-                        ui.label("Capture hotkey");
-                        ui.label(RichText::new(&self.settings.capture_hotkey).monospace());
-                        ui.end_row();
-                        ui.label("Library");
-                        ui.checkbox(&mut self.settings.auto_save_to_library, "Automatically save captures to the Library");
-                        ui.end_row();
-                        ui.label("Startup");
-                        ui.checkbox(&mut self.settings.show_capture_window_on_start, "Show Capture Window on start");
-                        ui.end_row();
-                        ui.label("Data folder");
-                        ui.label(format!("{}{}", self.paths.root.display(), if self.paths.portable { " (portable)" } else { "" }));
-                        ui.end_row();
-                    });
                     if ui.button("Close").clicked() {
                         close = true;
                     }
@@ -848,25 +947,32 @@ impl SnapCraftApp {
                 Dialog::NewImage { w, h, color } => {
                     ui.heading("New Image");
                     ui.add_space(6.0);
-                    egui::Grid::new("new-image").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-                        ui.label("Width");
-                        ui.add(egui::DragValue::new(w).range(1..=20000).suffix(" px"));
-                        ui.end_row();
-                        ui.label("Height");
-                        ui.add(egui::DragValue::new(h).range(1..=20000).suffix(" px"));
-                        ui.end_row();
-                        ui.label("Background");
-                        ui.horizontal(|ui| {
-                            egui::color_picker::color_edit_button_srgba(ui, color, egui::color_picker::Alpha::OnlyBlend);
-                            if ui.small_button("White").clicked() {
-                                *color = egui::Color32::WHITE;
-                            }
-                            if ui.small_button("Transparent").clicked() {
-                                *color = egui::Color32::TRANSPARENT;
-                            }
+                    egui::Grid::new("new-image")
+                        .num_columns(2)
+                        .spacing([16.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("Width");
+                            ui.add(egui::DragValue::new(w).range(1..=20000).suffix(" px"));
+                            ui.end_row();
+                            ui.label("Height");
+                            ui.add(egui::DragValue::new(h).range(1..=20000).suffix(" px"));
+                            ui.end_row();
+                            ui.label("Background");
+                            ui.horizontal(|ui| {
+                                egui::color_picker::color_edit_button_srgba(
+                                    ui,
+                                    color,
+                                    egui::color_picker::Alpha::OnlyBlend,
+                                );
+                                if ui.small_button("White").clicked() {
+                                    *color = egui::Color32::WHITE;
+                                }
+                                if ui.small_button("Transparent").clicked() {
+                                    *color = egui::Color32::TRANSPARENT;
+                                }
+                            });
+                            ui.end_row();
                         });
-                        ui.end_row();
-                    });
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Presets:");
                         for (pw, ph) in [(800, 600), (1280, 720), (1920, 1080), (1080, 1080)] {
@@ -909,7 +1015,11 @@ impl SnapCraftApp {
     // ------------------------------------------------------------- events
 
     fn poll_events(&mut self, ctx: &Context) {
-        let events: Vec<AppEvent> = self.events.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        let events: Vec<AppEvent> = self
+            .events
+            .as_ref()
+            .map(|rx| rx.try_iter().collect())
+            .unwrap_or_default();
         for e in events {
             match e {
                 AppEvent::Capture => self.start_capture(ctx, None),
@@ -934,17 +1044,29 @@ impl SnapCraftApp {
         ui.horizontal(|ui| {
             if let Some(t) = self.editor.tab_mut() {
                 let pct = (t.view.zoom * 100.0).round();
-                egui::ComboBox::from_id_salt("zoom").width(80.0).selected_text(format!("{pct}%")).show_ui(ui, |ui| {
-                    if ui.button("Fit").clicked() {
-                        t.view.fit_pending = true;
-                    }
-                    for z in [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0] {
-                        if ui.selectable_label((t.view.zoom - z).abs() < 0.001, format!("{}%", z * 100.0)).clicked() {
-                            t.view.zoom = z;
+                egui::ComboBox::from_id_salt("zoom")
+                    .width(80.0)
+                    .selected_text(format!("{pct}%"))
+                    .show_ui(ui, |ui| {
+                        if ui.button("Fit").clicked() {
+                            t.view.fit_pending = true;
                         }
-                    }
-                });
-                ui.label(RichText::new(format!("{} × {} px", t.doc.width(), t.doc.height())).color(pal.text_dim));
+                        for z in [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0] {
+                            if ui
+                                .selectable_label(
+                                    (t.view.zoom - z).abs() < 0.001,
+                                    format!("{}%", z * 100.0),
+                                )
+                                .clicked()
+                            {
+                                t.view.zoom = z;
+                            }
+                        }
+                    });
+                ui.label(
+                    RichText::new(format!("{} × {} px", t.doc.width(), t.doc.height()))
+                        .color(pal.text_dim),
+                );
                 ui.label(RichText::new(t.title()).color(pal.text_dim));
             }
             if let Some((msg, at)) = &self.editor.status {
@@ -954,7 +1076,11 @@ impl SnapCraftApp {
             }
             crate::ocr_ui::status_ui(ui, &self.editor);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if self.settings.show_tray { "Hide Recent" } else { "Show Recent" };
+                let label = if self.settings.show_tray {
+                    "Hide Recent"
+                } else {
+                    "Show Recent"
+                };
                 if ui.small_button(label).clicked() {
                     self.settings.show_tray = !self.settings.show_tray;
                 }
@@ -1004,20 +1130,43 @@ impl eframe::App for SnapCraftApp {
         }
 
         // Files dropped onto the window.
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
         for p in dropped {
             self.open_path(&p);
         }
 
         let pal = Palette::get(ctx);
-        egui::Panel::top("menu").frame(egui::Frame::new().fill(pal.chrome).inner_margin(egui::Margin::symmetric(6, 2))).show(root, |ui| {
-            self.menu_bar(ui, ctx);
-        });
-        egui::Panel::top("toolbar")
-            .frame(egui::Frame::new().fill(pal.toolbar).inner_margin(egui::Margin::symmetric(8, 4)).stroke(egui::Stroke::new(1.0, pal.border)))
-            .exact_size(if self.settings.show_tool_labels { 64.0 } else { 48.0 })
+        egui::Panel::top("menu")
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.chrome)
+                    .inner_margin(egui::Margin::symmetric(6, 2)),
+            )
             .show(root, |ui| {
-                if let Some(a) = toolbar::show(ui, &mut self.editor, &mut self.settings, &mut self.view) {
+                self.menu_bar(ui, ctx);
+            });
+        egui::Panel::top("toolbar")
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.toolbar)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .stroke(egui::Stroke::new(1.0, pal.border)),
+            )
+            .exact_size(if self.settings.show_tool_labels {
+                64.0
+            } else {
+                48.0
+            })
+            .show(root, |ui| {
+                if let Some(a) =
+                    toolbar::show(ui, &mut self.editor, &mut self.settings, &mut self.view)
+                {
                     match a {
                         ToolbarAction::Capture => self.start_capture(ctx, None),
                         ToolbarAction::CopyAll => self.copy_all(),
@@ -1026,7 +1175,9 @@ impl eframe::App for SnapCraftApp {
                         ToolbarAction::ShareLibraryFolder => {
                             reveal_folder(&self.paths.library_dir());
                         }
-                        ToolbarAction::CustomizeToolbar => self.dialog = Some(Dialog::CustomizeToolbar),
+                        ToolbarAction::CustomizeToolbar => {
+                            self.dialog = Some(Dialog::CustomizeToolbar)
+                        }
                     }
                 }
             });
@@ -1034,7 +1185,11 @@ impl eframe::App for SnapCraftApp {
         match self.view {
             MainView::Editor => {
                 egui::Panel::bottom("tray")
-                    .frame(egui::Frame::new().fill(pal.tray).inner_margin(egui::Margin::symmetric(8, 4)))
+                    .frame(
+                        egui::Frame::new()
+                            .fill(pal.tray)
+                            .inner_margin(egui::Margin::symmetric(8, 4)),
+                    )
                     .show(root, |ui| {
                         self.status_bar(ui);
                         if self.settings.show_tray {
@@ -1046,9 +1201,14 @@ impl eframe::App for SnapCraftApp {
                                     TrayAction::NewImage => self.dialog = Some(Dialog::new_image()),
                                     TrayAction::FromClipboard => self.new_from_clipboard(),
                                     TrayAction::Combine(src) => {
-                                        if let Some(img) = self.editor.tabs.get(src).map(|t| snapcraft_render::render(&t.doc, &Default::default()).image) {
+                                        if let Some(img) = self.editor.tabs.get(src).map(|t| {
+                                            snapcraft_render::render(&t.doc, &Default::default())
+                                                .image
+                                        }) {
                                             let mut id = 0;
-                                            self.editor.edit("Combine Images", |d| id = ops::paste_image(d, img, None));
+                                            self.editor.edit("Combine Images", |d| {
+                                                id = ops::paste_image(d, img, None)
+                                            });
                                             self.editor.select_only(id);
                                             self.editor.tool = Tool::Move;
                                         }
@@ -1058,13 +1218,22 @@ impl eframe::App for SnapCraftApp {
                         }
                     });
                 egui::Panel::right("properties")
-                    .frame(egui::Frame::new().fill(pal.panel).inner_margin(egui::Margin::symmetric(10, 4)))
+                    .frame(
+                        egui::Frame::new()
+                            .fill(pal.panel)
+                            .inner_margin(egui::Margin::symmetric(10, 4)),
+                    )
                     .default_size(panels::PANEL_MIN_WIDTH)
                     // Exactly one row of Quick Styles plus the 10 px side margins.
                     .min_size(panels::PANEL_MIN_WIDTH)
                     .max_size(380.0)
                     .show(root, |ui| {
-                        panels::show(ui, &mut self.editor, &mut self.settings, &mut self.right_tab);
+                        panels::show(
+                            ui,
+                            &mut self.editor,
+                            &mut self.settings,
+                            &mut self.right_tab,
+                        );
                     });
                 egui::CentralPanel::no_frame().show(root, |ui| {
                     canvas::show(ui, &mut self.editor, &mut self.settings);
@@ -1075,7 +1244,12 @@ impl eframe::App for SnapCraftApp {
                     if let Some(a) = self.library_view.show(ui, self.library.as_ref()) {
                         match a {
                             LibraryAction::Open(p) => {
-                                if let Some(i) = self.editor.tabs.iter().position(|t| t.path.as_ref() == Some(&p)) {
+                                if let Some(i) = self
+                                    .editor
+                                    .tabs
+                                    .iter()
+                                    .position(|t| t.path.as_ref() == Some(&p))
+                                {
                                     self.editor.activate(i);
                                     self.view = MainView::Editor;
                                 } else {
@@ -1083,7 +1257,12 @@ impl eframe::App for SnapCraftApp {
                                 }
                             }
                             LibraryAction::Delete(p) => {
-                                if let Some(i) = self.editor.tabs.iter().position(|t| t.path.as_ref() == Some(&p)) {
+                                if let Some(i) = self
+                                    .editor
+                                    .tabs
+                                    .iter()
+                                    .position(|t| t.path.as_ref() == Some(&p))
+                                {
                                     self.editor.tabs[i].dirty = false;
                                     self.editor.close(i);
                                 }
@@ -1105,7 +1284,11 @@ impl eframe::App for SnapCraftApp {
         crate::ocr_ui::show(ctx, &mut self.editor);
 
         let title = match self.editor.tab() {
-            Some(t) => format!("{TITLE_PREFIX} Editor — {}{}", t.title(), if t.dirty { " •" } else { "" }),
+            Some(t) => format!(
+                "{TITLE_PREFIX} Editor — {}{}",
+                t.title(),
+                if t.dirty { " •" } else { "" }
+            ),
             None => format!("{TITLE_PREFIX} Editor"),
         };
         // Only on change: setting the title makes Windows request another frame,

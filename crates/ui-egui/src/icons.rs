@@ -45,7 +45,10 @@ struct Pen<'a> {
 
 impl Pen<'_> {
     fn p(&self, x: f32, y: f32) -> Pos2 {
-        pos2(self.rect.left() + x * self.rect.width(), self.rect.top() + y * self.rect.height())
+        pos2(
+            self.rect.left() + x * self.rect.width(),
+            self.rect.top() + y * self.rect.height(),
+        )
     }
     fn s(&self) -> Stroke {
         Stroke::new(self.w, self.color)
@@ -71,13 +74,16 @@ impl Pen<'_> {
         );
     }
     fn rect_fill(&self, x0: f32, y0: f32, x1: f32, y1: f32, r: u8, c: Color32) {
-        self.painter.rect_filled(Rect::from_two_pos(self.p(x0, y0), self.p(x1, y1)), r, c);
+        self.painter
+            .rect_filled(Rect::from_two_pos(self.p(x0, y0), self.p(x1, y1)), r, c);
     }
     fn circle(&self, x: f32, y: f32, r: f32) {
-        self.painter.circle_stroke(self.p(x, y), r * self.rect.width(), self.s());
+        self.painter
+            .circle_stroke(self.p(x, y), r * self.rect.width(), self.s());
     }
     fn circle_fill(&self, x: f32, y: f32, r: f32, c: Color32) {
-        self.painter.circle_filled(self.p(x, y), r * self.rect.width(), c);
+        self.painter
+            .circle_filled(self.p(x, y), r * self.rect.width(), c);
     }
     fn text(&self, x: f32, y: f32, t: &str, size: f32) {
         self.painter.text(
@@ -94,7 +100,12 @@ impl Pen<'_> {
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let side = rect.width().min(rect.height());
     let rect = Rect::from_center_size(rect.center(), vec2(side, side));
-    let pen = Pen { painter, rect, color, w: (side / 13.0).max(1.3) };
+    let pen = Pen {
+        painter,
+        rect,
+        color,
+        w: (side / 13.0).max(1.3),
+    };
     let red = Color32::from_rgb(226, 54, 45);
     match icon {
         Icon::Tool(t) => tool_icon(&pen, t),
@@ -111,11 +122,24 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Share => {
             pen.line(&[(0.5, 0.62), (0.5, 0.12)]);
             pen.line(&[(0.3, 0.3), (0.5, 0.12), (0.7, 0.3)]);
-            pen.line(&[(0.25, 0.48), (0.15, 0.48), (0.15, 0.88), (0.85, 0.88), (0.85, 0.48), (0.75, 0.48)]);
+            pen.line(&[
+                (0.25, 0.48),
+                (0.15, 0.48),
+                (0.15, 0.88),
+                (0.85, 0.88),
+                (0.85, 0.48),
+                (0.75, 0.48),
+            ]);
         }
         Icon::CopyAll | Icon::Clipboard => {
             pen.rect(0.3, 0.12, 0.85, 0.7, 2);
-            pen.line(&[(0.18, 0.3), (0.15, 0.3), (0.15, 0.88), (0.7, 0.88), (0.7, 0.82)]);
+            pen.line(&[
+                (0.18, 0.3),
+                (0.15, 0.3),
+                (0.15, 0.88),
+                (0.7, 0.88),
+                (0.7, 0.82),
+            ]);
         }
         Icon::More => {
             for x in [0.25, 0.5, 0.75] {
@@ -123,11 +147,25 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             }
         }
         Icon::Undo => {
-            pen.line(&[(0.2, 0.42), (0.65, 0.42), (0.8, 0.52), (0.8, 0.7), (0.65, 0.8), (0.4, 0.8)]);
+            pen.line(&[
+                (0.2, 0.42),
+                (0.65, 0.42),
+                (0.8, 0.52),
+                (0.8, 0.7),
+                (0.65, 0.8),
+                (0.4, 0.8),
+            ]);
             pen.line(&[(0.35, 0.25), (0.18, 0.42), (0.35, 0.58)]);
         }
         Icon::Redo => {
-            pen.line(&[(0.8, 0.42), (0.35, 0.42), (0.2, 0.52), (0.2, 0.7), (0.35, 0.8), (0.6, 0.8)]);
+            pen.line(&[
+                (0.8, 0.42),
+                (0.35, 0.42),
+                (0.2, 0.52),
+                (0.2, 0.7),
+                (0.35, 0.8),
+                (0.6, 0.8),
+            ]);
             pen.line(&[(0.65, 0.25), (0.82, 0.42), (0.65, 0.58)]);
         }
         Icon::Region => {
@@ -154,7 +192,13 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Panoramic => {
             pen.rect(0.08, 0.3, 0.92, 0.7, 2);
-            pen.line(&[(0.2, 0.62), (0.4, 0.45), (0.55, 0.58), (0.68, 0.48), (0.82, 0.62)]);
+            pen.line(&[
+                (0.2, 0.62),
+                (0.4, 0.45),
+                (0.55, 0.58),
+                (0.68, 0.48),
+                (0.82, 0.62),
+            ]);
         }
         Icon::Video => {
             pen.rect(0.1, 0.25, 0.65, 0.75, 3);
@@ -162,7 +206,13 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Image => {
             pen.rect(0.1, 0.18, 0.9, 0.82, 3);
-            pen.line(&[(0.15, 0.75), (0.4, 0.48), (0.58, 0.65), (0.7, 0.55), (0.88, 0.74)]);
+            pen.line(&[
+                (0.15, 0.75),
+                (0.4, 0.48),
+                (0.58, 0.65),
+                (0.7, 0.55),
+                (0.88, 0.74),
+            ]);
             pen.circle_fill(0.68, 0.36, 0.07, color);
         }
         Icon::AllInOne => {
@@ -193,12 +243,25 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(0.75, 0.25), (0.25, 0.75)]);
         }
         Icon::Save => {
-            pen.closed(&[(0.15, 0.12), (0.72, 0.12), (0.88, 0.28), (0.88, 0.88), (0.15, 0.88)]);
+            pen.closed(&[
+                (0.15, 0.12),
+                (0.72, 0.12),
+                (0.88, 0.28),
+                (0.88, 0.88),
+                (0.15, 0.88),
+            ]);
             pen.rect(0.3, 0.12, 0.65, 0.35, 1);
             pen.rect(0.28, 0.55, 0.72, 0.88, 1);
         }
         Icon::Open | Icon::Folder => {
-            pen.closed(&[(0.1, 0.22), (0.38, 0.22), (0.46, 0.32), (0.9, 0.32), (0.9, 0.82), (0.1, 0.82)]);
+            pen.closed(&[
+                (0.1, 0.22),
+                (0.38, 0.22),
+                (0.46, 0.32),
+                (0.9, 0.32),
+                (0.9, 0.82),
+                (0.1, 0.82),
+            ]);
         }
         Icon::Menu => {
             pen.rect(0.15, 0.15, 0.85, 0.85, 2);
@@ -221,7 +284,12 @@ fn dashed_rect(pen: &Pen, x0: f32, y0: f32, x1: f32, y1: f32) {
     for w in corners.windows(2) {
         let a = pen.p(w[0].0, w[0].1);
         let b = pen.p(w[1].0, w[1].1);
-        pen.painter.extend(Shape::dashed_line(&[a, b], pen.s(), pen.w * 2.0, pen.w * 1.5));
+        pen.painter.extend(Shape::dashed_line(
+            &[a, b],
+            pen.s(),
+            pen.w * 2.0,
+            pen.w * 1.5,
+        ));
     }
 }
 
@@ -239,9 +307,20 @@ fn star(pen: &Pen, cx: f32, cy: f32, r: f32, c: Color32) {
 }
 
 fn cursor_shape(pen: &Pen, color: Color32) {
-    let pts = [(0.3, 0.1), (0.3, 0.8), (0.46, 0.64), (0.58, 0.9), (0.68, 0.85), (0.56, 0.6), (0.78, 0.6)];
+    let pts = [
+        (0.3, 0.1),
+        (0.3, 0.8),
+        (0.46, 0.64),
+        (0.58, 0.9),
+        (0.68, 0.85),
+        (0.56, 0.6),
+        (0.78, 0.6),
+    ];
     pen.closed(&pts);
-    pen.fill(&[(0.3, 0.1), (0.3, 0.8), (0.46, 0.64), (0.78, 0.6)], color.gamma_multiply(0.35));
+    pen.fill(
+        &[(0.3, 0.1), (0.3, 0.8), (0.46, 0.64), (0.78, 0.6)],
+        color.gamma_multiply(0.35),
+    );
 }
 
 fn tool_icon(pen: &Pen, t: Tool) {
@@ -250,7 +329,10 @@ fn tool_icon(pen: &Pen, t: Tool) {
         Tool::Move => {
             pen.line(&[(0.5, 0.1), (0.5, 0.9)]);
             pen.line(&[(0.1, 0.5), (0.9, 0.5)]);
-            for (a, b, d) in [((0.38, 0.22), (0.5, 0.1), (0.62, 0.22)), ((0.38, 0.78), (0.5, 0.9), (0.62, 0.78))] {
+            for (a, b, d) in [
+                ((0.38, 0.22), (0.5, 0.1), (0.62, 0.22)),
+                ((0.38, 0.78), (0.5, 0.9), (0.62, 0.78)),
+            ] {
                 pen.line(&[a, b, d]);
             }
             pen.line(&[(0.22, 0.38), (0.1, 0.5), (0.22, 0.62)]);
@@ -298,7 +380,10 @@ fn tool_icon(pen: &Pen, t: Tool) {
         }
         Tool::Step => {
             pen.circle_fill(0.5, 0.5, 0.4, c);
-            let inv = Pen { color: Color32::WHITE, ..*pen };
+            let inv = Pen {
+                color: Color32::WHITE,
+                ..*pen
+            };
             inv.text(0.5, 0.5, "1", 0.55);
         }
         Tool::Magnify => {
@@ -323,15 +408,40 @@ fn tool_icon(pen: &Pen, t: Tool) {
             pen.line(&[(0.35, 0.37), (0.9, 0.78)]);
         }
         Tool::Pen => {
-            pen.closed(&[(0.2, 0.8), (0.25, 0.62), (0.7, 0.17), (0.83, 0.3), (0.38, 0.75)]);
+            pen.closed(&[
+                (0.2, 0.8),
+                (0.25, 0.62),
+                (0.7, 0.17),
+                (0.83, 0.3),
+                (0.38, 0.75),
+            ]);
             pen.line(&[(0.62, 0.25), (0.75, 0.38)]);
         }
         Tool::Highlight => {
-            pen.rect_fill(0.1, 0.62, 0.9, 0.85, 2, Color32::from_rgba_unmultiplied(255, 214, 0, 200));
-            pen.closed(&[(0.3, 0.62), (0.35, 0.45), (0.7, 0.1), (0.85, 0.25), (0.5, 0.6)]);
+            pen.rect_fill(
+                0.1,
+                0.62,
+                0.9,
+                0.85,
+                2,
+                Color32::from_rgba_unmultiplied(255, 214, 0, 200),
+            );
+            pen.closed(&[
+                (0.3, 0.62),
+                (0.35, 0.45),
+                (0.7, 0.1),
+                (0.85, 0.25),
+                (0.5, 0.6),
+            ]);
         }
         Tool::Eraser => {
-            pen.closed(&[(0.15, 0.6), (0.5, 0.25), (0.82, 0.55), (0.55, 0.82), (0.35, 0.82)]);
+            pen.closed(&[
+                (0.15, 0.6),
+                (0.5, 0.25),
+                (0.82, 0.55),
+                (0.55, 0.82),
+                (0.35, 0.82),
+            ]);
             pen.line(&[(0.32, 0.43), (0.66, 0.72)]);
             pen.line(&[(0.35, 0.82), (0.9, 0.82)]);
         }

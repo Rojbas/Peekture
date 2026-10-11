@@ -53,7 +53,10 @@ pub fn render_canvas(doc: &Document, opts: &RenderOptions) -> Pixmap {
 pub fn render(doc: &Document, opts: &RenderOptions) -> Rendered {
     let pm = render_canvas(doc, opts);
     if opts.canvas_only {
-        return Rendered { image: pixmap_to_image(&pm), origin: Pt::ZERO };
+        return Rendered {
+            image: pixmap_to_image(&pm),
+            origin: Pt::ZERO,
+        };
     }
     let (image, origin) = apply_effects(pixmap_to_image(&pm), doc.corner_radius, &doc.effects);
     Rendered { image, origin }
@@ -61,7 +64,14 @@ pub fn render(doc: &Document, opts: &RenderOptions) -> Rendered {
 
 /// Flatten annotations into the pixels (no effects).
 pub fn flatten(doc: &Document) -> RgbaImage {
-    render(doc, &RenderOptions { canvas_only: true, ..Default::default() }).image
+    render(
+        doc,
+        &RenderOptions {
+            canvas_only: true,
+            ..Default::default()
+        },
+    )
+    .image
 }
 
 /// Preview a raster-effect object (blur, spotlight, magnify) on top of a
@@ -85,15 +95,25 @@ mod tests {
     use snapcraft_doc::{Color, Effect, ObjectKind, Rect, Style};
 
     fn white(w: u32, h: u32) -> Document {
-        Document::new(RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255])))
+        Document::new(RgbaImage::from_pixel(
+            w,
+            h,
+            image::Rgba([255, 255, 255, 255]),
+        ))
     }
 
     #[test]
     fn filled_shape_paints_pixels() {
         let mut doc = white(100, 100);
         doc.add(
-            ObjectKind::Shape { rect: Rect::from_xywh(10.0, 10.0, 50.0, 50.0) },
-            Style { fill: Color::BLUE, shadow: false, ..Style::default() },
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(10.0, 10.0, 50.0, 50.0),
+            },
+            Style {
+                fill: Color::BLUE,
+                shadow: false,
+                ..Style::default()
+            },
         );
         let img = flatten(&doc);
         let p = img.get_pixel(35, 35).0;
@@ -104,7 +124,10 @@ mod tests {
     #[test]
     fn border_grows_output() {
         let mut doc = white(40, 30);
-        doc.effects.push(Effect::Border { width: 5.0, color: Color::BLACK });
+        doc.effects.push(Effect::Border {
+            width: 5.0,
+            color: Color::BLACK,
+        });
         let r = render(&doc, &RenderOptions::default());
         assert_eq!(r.image.dimensions(), (50, 40));
         assert_eq!(r.origin, Pt::new(5.0, 5.0));
@@ -119,8 +142,14 @@ mod tests {
         }
         let mut doc = Document::new(base.clone());
         doc.add(
-            ObjectKind::Blur { rect: Rect::from_xywh(0.0, 0.0, 32.0, 32.0) },
-            Style { blur: snapcraft_doc::BlurMode::Pixelate, intensity: 8.0, ..Style::default() },
+            ObjectKind::Blur {
+                rect: Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+            },
+            Style {
+                blur: snapcraft_doc::BlurMode::Pixelate,
+                intensity: 8.0,
+                ..Style::default()
+            },
         );
         let img = flatten(&doc);
         assert_eq!(img.get_pixel(0, 0), img.get_pixel(7, 7));
@@ -138,7 +167,13 @@ mod tests {
                 text: long,
                 extra_tails: Vec::new(),
             },
-            Style { fill: Color::WHITE, stroke: Color::TRANSPARENT, text_color: Color::BLACK, shadow: false, ..Style::default() },
+            Style {
+                fill: Color::WHITE,
+                stroke: Color::TRANSPARENT,
+                text_color: Color::BLACK,
+                shadow: false,
+                ..Style::default()
+            },
         );
         let img = flatten(&doc);
         // Nothing dark may appear below the bubble.
@@ -156,15 +191,36 @@ mod tests {
         let mut doc = white(200, 200);
         let r = Rect::from_xywh(20.0, 20.0, 80.0, 60.0);
         let kinds = vec![
-            ObjectKind::Arrow { a: P::new(10.0, 10.0), b: P::new(150.0, 150.0) },
-            ObjectKind::Line { a: P::new(10.0, 150.0), b: P::new(150.0, 10.0) },
+            ObjectKind::Arrow {
+                a: P::new(10.0, 10.0),
+                b: P::new(150.0, 150.0),
+            },
+            ObjectKind::Line {
+                a: P::new(10.0, 150.0),
+                b: P::new(150.0, 10.0),
+            },
             ObjectKind::Shape { rect: r },
-            ObjectKind::Text { rect: r, text: "Hello".into() },
-            ObjectKind::Callout { rect: r, tail: P::new(180.0, 180.0), text: "Hi".into(), extra_tails: Vec::new() },
-            ObjectKind::Step { center: P::new(100.0, 100.0), number: 3 },
+            ObjectKind::Text {
+                rect: r,
+                text: "Hello".into(),
+            },
+            ObjectKind::Callout {
+                rect: r,
+                tail: P::new(180.0, 180.0),
+                text: "Hi".into(),
+                extra_tails: Vec::new(),
+            },
+            ObjectKind::Step {
+                center: P::new(100.0, 100.0),
+                number: 3,
+            },
             ObjectKind::Stamp { rect: r },
-            ObjectKind::Pen { points: vec![P::new(0.0, 0.0), P::new(50.0, 80.0)] },
-            ObjectKind::Highlight { points: vec![P::new(0.0, 100.0), P::new(150.0, 100.0)] },
+            ObjectKind::Pen {
+                points: vec![P::new(0.0, 0.0), P::new(50.0, 80.0)],
+            },
+            ObjectKind::Highlight {
+                points: vec![P::new(0.0, 100.0), P::new(150.0, 100.0)],
+            },
             ObjectKind::Blur { rect: r },
             ObjectKind::Spotlight { rect: r },
             ObjectKind::Magnify { rect: r },
