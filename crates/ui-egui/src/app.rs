@@ -52,10 +52,11 @@ enum Dialog {
 }
 
 impl Dialog {
-    fn new_image() -> Self {
+    fn new_image(settings: &Settings) -> Self {
+        let [w, h] = settings.new_image_size;
         Dialog::NewImage {
-            w: 1280,
-            h: 720,
+            w: w.clamp(1, 20000),
+            h: h.clamp(1, 20000),
             color: egui::Color32::WHITE,
         }
     }
@@ -72,7 +73,8 @@ pub struct SnapCraftApp {
     capture: CaptureController,
     events: Option<Receiver<AppEvent>>,
     dialog: Option<Dialog>,
-    applied_theme: Option<ThemeChoice>,
+    /// Whether the dark theme is the one applied (`None` before the first frame).
+    applied_dark: Option<bool>,
     quitting: bool,
     /// Ctrl+V state last frame (image-only pastes never reach egui as events).
     paste_chord_down: bool,
@@ -125,7 +127,7 @@ impl SnapCraftApp {
             capture: CaptureController::default(),
             events,
             dialog: None,
-            applied_theme: None,
+            applied_dark: None,
             quitting: false,
             paste_chord_down: false,
             focus_requested: false,
@@ -428,7 +430,7 @@ impl SnapCraftApp {
             self.save();
         }
         if pressed(sc(cmd_shift, Key::N)) {
-            self.dialog = Some(Dialog::new_image());
+            self.dialog = Some(Dialog::new_image(&self.settings));
         }
         if pressed(sc(cmd_shift, Key::V)) {
             self.new_from_clipboard();
@@ -536,7 +538,7 @@ impl SnapCraftApp {
             let mut bar: Vec<egui::Response> = Vec::new();
             bar.push(ui.menu_button("File", |ui| {
                 if ui.button("New…\tCtrl+Shift+N").clicked() {
-                    self.dialog = Some(Dialog::new_image());
+                    self.dialog = Some(Dialog::new_image(&self.settings));
                 }
                 if ui.button("New Capture\tCtrl+N").clicked() {
                     self.start_capture(ctx, None);
@@ -705,6 +707,7 @@ impl SnapCraftApp {
                 ui.separator();
                 ui.radio_value(&mut self.settings.theme, ThemeChoice::Light, "Light Theme");
                 ui.radio_value(&mut self.settings.theme, ThemeChoice::Dark, "Dark Theme");
+                ui.radio_value(&mut self.settings.theme, ThemeChoice::System, "System Theme");
                 ui.separator();
                 if ui.button("Library").clicked() {
                     self.view = MainView::Library;
@@ -930,6 +933,12 @@ impl SnapCraftApp {
                                     "Light",
                                 );
                                 ui.radio_value(&mut self.settings.theme, ThemeChoice::Dark, "Dark");
+                                ui.radio_value(
+                                    &mut self.settings.theme,
+                                    ThemeChoice::System,
+                                    "System",
+                                )
+                                .on_hover_text("Follow the Windows light / dark setting");
                             });
                             ui.end_row();
                             ui.label("Capture hotkey");
@@ -1004,7 +1013,10 @@ impl SnapCraftApp {
                     ui.horizontal(|ui| {
                         if ui.button("Create").clicked() {
                             let (w, h, c) = (*w, *h, *color);
-                            apply = Some(Box::new(move |app| app.new_blank(w, h, c)));
+                            apply = Some(Box::new(move |app| {
+                                app.settings.new_image_size = [w, h];
+                                app.new_blank(w, h, c)
+                            }));
                             close = true;
                         }
                         if ui.button("Cancel").clicked() {
@@ -1122,9 +1134,11 @@ impl eframe::App for SnapCraftApp {
 
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
-        if self.applied_theme != Some(self.settings.theme) {
-            theme::apply(ctx, self.settings.theme);
-            self.applied_theme = Some(self.settings.theme);
+        // Checked every frame so "System" follows the OS setting while running.
+        let dark = self.settings.theme.is_dark(ctx);
+        if self.applied_dark != Some(dark) {
+            theme::apply(ctx, dark);
+            self.applied_dark = Some(dark);
         }
         // Windows can activate our window without giving it keyboard focus
         // (e.g. when launched from a background process); keys then arrive as
@@ -1217,7 +1231,9 @@ impl eframe::App for SnapCraftApp {
                                 match a {
                                     TrayAction::Close(i) => self.close_tab(i),
                                     TrayAction::Open => self.open_dialog(),
-                                    TrayAction::NewImage => self.dialog = Some(Dialog::new_image()),
+                                    TrayAction::NewImage => {
+                                        self.dialog = Some(Dialog::new_image(&self.settings))
+                                    }
                                     TrayAction::FromClipboard => self.new_from_clipboard(),
                                     TrayAction::Combine(src) => {
                                         if let Some(img) = self.editor.tabs.get(src).map(|t| {

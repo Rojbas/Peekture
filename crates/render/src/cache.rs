@@ -13,6 +13,7 @@
 use crate::objects::{draw_object, is_layered, rasterize_layer};
 use crate::pixels::{image_to_pixmap, pixmap_to_image};
 use crate::{RenderOptions, apply_effects};
+use image::RgbaImage;
 use snapcraft_doc::{Document, Object, ObjectKind, Pt};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -59,6 +60,42 @@ fn layer_key(local: &Object) -> u64 {
 impl RenderCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The base pixels were edited in place inside `region` (x, y, width,
+    /// height), as the eraser does while it is dragged. The base is cached by
+    /// its allocation, which such an edit does not change, so without this the
+    /// canvas would keep showing the old pixels. Only the region is converted.
+    pub fn base_edited(&mut self, base: &Arc<RgbaImage>, region: (u32, u32, u32, u32)) {
+        let Some((ptr, pm)) = &mut self.base else {
+            return;
+        };
+        if (pm.width(), pm.height()) != base.dimensions() {
+            self.base = None;
+            return;
+        }
+        *ptr = Arc::as_ptr(base) as usize;
+        let (x, y, w, h) = region;
+        let stride = base.width() as usize * 4;
+        let (x0, x1) = (
+            x.min(base.width()) as usize * 4,
+            (x + w).min(base.width()) as usize * 4,
+        );
+        let (src, dst) = (base.as_raw(), pm.data_mut());
+        for row in y.min(base.height())..(y + h).min(base.height()) {
+            let at = row as usize * stride;
+            let (Some(s), Some(d)) = (src.get(at + x0..at + x1), dst.get_mut(at + x0..at + x1))
+            else {
+                continue;
+            };
+            for (s, d) in s.chunks_exact(4).zip(d.chunks_exact_mut(4)) {
+                let a = s[3] as u32;
+                for c in 0..3 {
+                    d[c] = ((s[c] as u32 * a + 127) / 255) as u8;
+                }
+                d[3] = s[3];
+            }
+        }
     }
 
     /// Composite base + annotations, reusing cached work where possible.
@@ -193,6 +230,39 @@ mod tests {
         let second = cache.render_canvas(&doc, &RenderOptions::default());
         assert_eq!(first.data(), reference.data());
         assert_eq!(second.data(), reference.data());
+    }
+
+    #[test]
+    fn an_in_place_edit_shows_after_base_edited() {
+        let mut doc = Document::new(image::RgbaImage::from_pixel(
+            60,
+            40,
+            image::Rgba([250, 250, 250, 255]),
+        ));
+        let mut cache = RenderCache::new();
+        cache.render_canvas(&doc, &RenderOptions::default());
+        // Edit in place, as the eraser does after its first dab: the
+        // allocation stays the same, so the cache cannot notice by itself.
+        let before = Arc::as_ptr(&doc.base);
+        for (x, y) in [(10, 10), (11, 10), (59, 39)] {
+            doc.base_mut()
+                .put_pixel(x, y, image::Rgba([200, 0, 0, 128]));
+        }
+        assert_eq!(Arc::as_ptr(&doc.base), before);
+        let stale = cache.render_canvas(&doc, &RenderOptions::default());
+        assert_ne!(
+            stale.data(),
+            crate::render_canvas(&doc, &RenderOptions::default()).data()
+        );
+
+        cache.base_edited(&doc.base, (10, 10, 2, 1));
+        // A region reaching past the image is clipped, not a crash.
+        cache.base_edited(&doc.base, (58, 38, 10, 10));
+        let fresh = cache.render_canvas(&doc, &RenderOptions::default());
+        assert_eq!(
+            fresh.data(),
+            crate::render_canvas(&doc, &RenderOptions::default()).data()
+        );
     }
 
     #[test]

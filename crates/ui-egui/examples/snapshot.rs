@@ -8,7 +8,7 @@
 //! * `--out FILE`          PNG to write (default `target/check/ui.png`)
 //! * `--size WxH`          window size in points (default `1360x860`, the app's own)
 //! * `--scale N`           pixels per point: 1 = 100 % display scaling, 1.5 = 150 %, …
-//! * `--theme light|dark`
+//! * `--theme light|dark|system`
 //! * `--tool NAME`         active tool, by its name in the toolbar (`arrow`, `cut out`, …)
 //! * `--open FILE`         image or `.snapcraft` file to show instead of the demo document
 //! * `--empty`             start without a document
@@ -17,10 +17,13 @@
 //!
 //! * `--click-label TEXT`  click the first widget labelled TEXT (a menu, button or tab)
 //! * `--click X,Y`, `--right-click X,Y`, `--hover X,Y`   pointer input at a point
+//! * `--drag X1,Y1:X2,Y2`  press at the first point, move to the second, release
 //!
 //! * `--rects TEXT`        after the last frame, print role, label and rectangle (points)
 //!   of every widget whose label contains TEXT (`--rects ""` lists all): measured
 //!   positions and sizes to compare against a reference.
+//!
+//! * `--objects`           after the last frame, print the document size and its objects
 //!
 //! Settings and the capture library live in a temporary folder, so the picture does not
 //! depend on (or change) the user's own data.
@@ -45,6 +48,7 @@ enum Step {
     Click(Pos2),
     RightClick(Pos2),
     Hover(Pos2),
+    Drag(Pos2, Pos2),
 }
 
 struct Args {
@@ -57,6 +61,7 @@ struct Args {
     empty: bool,
     steps: Vec<Step>,
     rects: Option<String>,
+    objects: bool,
 }
 
 fn parse_pair(s: &str, sep: char) -> Result<(f32, f32)> {
@@ -88,11 +93,16 @@ fn parse_args() -> Result<Args> {
         empty: false,
         steps: Vec::new(),
         rects: None,
+        objects: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
         if flag == "--empty" {
             a.empty = true;
+            continue;
+        }
+        if flag == "--objects" {
+            a.objects = true;
             continue;
         }
         let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -108,6 +118,7 @@ fn parse_args() -> Result<Args> {
                 a.theme = match value.as_str() {
                     "light" => ThemeChoice::Light,
                     "dark" => ThemeChoice::Dark,
+                    "system" => ThemeChoice::System,
                     _ => return Err(format!("unknown theme `{value}`").into()),
                 }
             }
@@ -117,6 +128,12 @@ fn parse_args() -> Result<Args> {
             "--click" => a.steps.push(Step::Click(point(&value)?)),
             "--right-click" => a.steps.push(Step::RightClick(point(&value)?)),
             "--hover" => a.steps.push(Step::Hover(point(&value)?)),
+            "--drag" => {
+                let (from, to) = value
+                    .split_once(':')
+                    .ok_or_else(|| format!("expected X1,Y1:X2,Y2, got `{value}`"))?;
+                a.steps.push(Step::Drag(point(from)?, point(to)?));
+            }
             "--rects" => a.rects = Some(value),
             _ => {
                 return Err(format!("unknown option `{flag}` (see the top of snapshot.rs)").into());
@@ -198,6 +215,24 @@ fn run_step(harness: &mut Harness<'_, SnapCraftApp>, step: &Step) -> Result<()> 
         Step::Click(p) => click(harness, *p, PointerButton::Primary),
         Step::RightClick(p) => click(harness, *p, PointerButton::Secondary),
         Step::Hover(p) => harness.hover_at(*p),
+        Step::Drag(from, to) => {
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            harness.hover_at(*from);
+            harness.run_steps(1);
+            harness.event(button(*from, true));
+            harness.run_steps(1);
+            // Through the midpoint, as a real drag arrives in several moves.
+            for pos in [from.lerp(*to, 0.5), *to] {
+                harness.hover_at(pos);
+                harness.run_steps(1);
+            }
+            harness.event(button(*to, false));
+        }
     }
     harness.run_steps(SETTLE_FRAMES);
     Ok(())
@@ -272,6 +307,14 @@ fn run(args: &Args) -> Result<()> {
     );
     if let Some(contains) = &args.rects {
         print_rects(&harness, contains, args.scale);
+    }
+    if args.objects {
+        if let Some(doc) = harness.state_mut().editor_mut().doc() {
+            println!("document {}x{}", doc.width(), doc.height());
+            for o in &doc.objects {
+                println!("{:?}", o.kind);
+            }
+        }
     }
     drop(harness);
     let _ = std::fs::remove_dir_all(&data);

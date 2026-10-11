@@ -14,6 +14,7 @@ mod text;
 pub use cache::{DisplayImage, RenderCache};
 pub use effects::apply_effects;
 pub use icon::{app_icon, app_icon_ico};
+pub use objects::SHADOW_REACH;
 pub use pixels::{box_blur_rgba, image_to_pixmap, pixmap_to_image};
 pub use text::{TextEngine, measure_text};
 
@@ -100,6 +101,52 @@ mod tests {
             h,
             image::Rgba([255, 255, 255, 255]),
         ))
+    }
+
+    /// Every pixel is either untouched white or exactly one of `colors`.
+    fn assert_only(img: &RgbaImage, colors: &[Color]) {
+        for (x, y, p) in img.enumerate_pixels() {
+            let ok =
+                p.0 == [255, 255, 255, 255] || colors.iter().any(|c| p.0 == [c.r, c.g, c.b, 255]);
+            assert!(
+                ok,
+                "blended pixel {:?} at ({x}, {y}) of {}x{}",
+                p.0,
+                img.width(),
+                img.height()
+            );
+        }
+    }
+
+    #[test]
+    fn rectangle_edges_cover_whole_pixels() {
+        // Between pixels on every side, with odd and even outline widths.
+        for width in [0.0, 1.0, 2.0, 3.0, 8.0] {
+            let mut doc = white(100, 100);
+            doc.add(
+                ObjectKind::Shape {
+                    rect: Rect::from_xywh(10.4, 12.6, 50.3, 40.7),
+                },
+                Style {
+                    shape: snapcraft_doc::ShapeKind::Rectangle,
+                    fill: Color::RED,
+                    stroke: Color::BLUE,
+                    width,
+                    shadow: false,
+                    ..Style::default()
+                },
+            );
+            let img = flatten(&doc);
+            assert_only(&img, &[Color::RED, Color::BLUE]);
+            // The fill reaches the rounded edges: (10, 13) to (61, 53).
+            if width == 0.0 {
+                let red = [Color::RED.r, Color::RED.g, Color::RED.b, 255];
+                assert_eq!(img.get_pixel(10, 13).0, red);
+                assert_eq!(img.get_pixel(60, 52).0, red);
+                assert_eq!(img.get_pixel(9, 13).0, [255, 255, 255, 255]);
+                assert_eq!(img.get_pixel(61, 53).0, [255, 255, 255, 255]);
+            }
+        }
     }
 
     #[test]

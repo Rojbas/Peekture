@@ -8,6 +8,20 @@ pub enum ThemeChoice {
     #[default]
     Light,
     Dark,
+    /// Follow the operating system's light / dark setting.
+    System,
+}
+
+impl ThemeChoice {
+    /// Whether this choice currently means the dark theme. `System` asks the
+    /// operating system and falls back to light when it does not say.
+    pub fn is_dark(self, ctx: &Context) -> bool {
+        match self {
+            ThemeChoice::Light => false,
+            ThemeChoice::Dark => true,
+            ThemeChoice::System => ctx.system_theme() == Some(egui::Theme::Dark),
+        }
+    }
 }
 
 /// Semantic colors used by custom-painted widgets.
@@ -70,17 +84,18 @@ impl Palette {
     };
 }
 
-pub fn apply(ctx: &Context, choice: ThemeChoice) {
-    let (mut v, p) = match choice {
-        ThemeChoice::Light => (Visuals::light(), Palette::LIGHT),
-        ThemeChoice::Dark => (Visuals::dark(), Palette::DARK),
+pub fn apply(ctx: &Context, dark: bool) {
+    let (mut v, p) = if dark {
+        (Visuals::dark(), Palette::DARK)
+    } else {
+        (Visuals::light(), Palette::LIGHT)
     };
     v.panel_fill = p.chrome;
     v.window_fill = p.panel;
-    v.extreme_bg_color = if choice == ThemeChoice::Light {
-        Color32::WHITE
-    } else {
+    v.extreme_bg_color = if dark {
         Color32::from_rgb(30, 31, 34)
+    } else {
+        Color32::WHITE
     };
     v.selection.bg_fill = p.accent;
     v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
@@ -100,10 +115,10 @@ pub fn apply(ctx: &Context, choice: ThemeChoice) {
     ] {
         w.corner_radius = CornerRadius::same(5);
     }
-    let theme = if choice == ThemeChoice::Light {
-        egui::Theme::Light
-    } else {
+    let theme = if dark {
         egui::Theme::Dark
+    } else {
+        egui::Theme::Light
     };
     ctx.set_theme(theme);
     ctx.set_visuals_of(theme, v);

@@ -137,7 +137,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor) -> Option<TrayAction> {
                     resp.on_hover_text("New image, open a file, or paste from the clipboard");
                 egui::Popup::menu(&resp).show(|ui| {
                     ui.set_min_width(200.0);
-                    if ui.button("New Image…	Ctrl+Shift+N").clicked() {
+                    if ui.button("New…	Ctrl+Shift+N").clicked() {
                         action = Some(TrayAction::NewImage);
                     }
                     if ui.button("Open File…	Ctrl+O").clicked() {

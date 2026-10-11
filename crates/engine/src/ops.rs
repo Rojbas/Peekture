@@ -78,9 +78,25 @@ pub fn fit_canvas_to_objects(doc: &mut Document) -> Option<(i32, i32, i32, i32)>
         .objects
         .iter()
         .map(|o| {
-            // Leave room for drop shadows.
-            let margin = if o.style.shadow { 8.0 } else { 2.0 };
-            o.bounds().expand(margin)
+            // Exactly what is visible: the object with its outline, plus
+            // its drop shadow on the sides the shadow falls towards. No
+            // spare margin, so an object on the border leaves the canvas alone.
+            let mut r = o.bounds().expand(o.outline_outset());
+            if o.style.shadow {
+                let [dx, dy] = o.style.shadow_dir;
+                let reach = snapcraft_render::SHADOW_REACH;
+                match dx.signum() {
+                    1 => r.max.x += reach,
+                    -1 => r.min.x -= reach,
+                    _ => {}
+                }
+                match dy.signum() {
+                    1 => r.max.y += reach,
+                    -1 => r.min.y -= reach,
+                    _ => {}
+                }
+            }
+            r
         })
         .fold(original, |a, b| a.union(&b));
     let b = doc.bounds();
@@ -203,8 +219,11 @@ pub fn cut_out(doc: &mut Document, vertical: bool, from: f32, to: f32) -> bool {
     let limit = if vertical { w } else { h };
     let a = from.min(to).round().clamp(0.0, limit as f32) as u32;
     let b = from.max(to).round().clamp(0.0, limit as f32) as u32;
+    // A band across the whole image leaves its first row or column: an
+    // image cannot be empty.
+    let a = if a == 0 && b >= limit { 1.min(b) } else { a };
     let band = b - a;
-    if band == 0 || band >= limit {
+    if band == 0 || limit <= 1 {
         return false;
     }
     // Objects overlapping the band are cut too: flatten them first.
@@ -301,7 +320,15 @@ pub fn flood_fill(doc: &mut Document, p: Pt, color: Color, tolerance: i32) -> bo
 }
 
 /// Eraser: paint the canvas color along a segment with a round brush.
-pub fn erase_segment(doc: &mut Document, a: Pt, b: Pt, radius: f32) {
+///
+/// Returns the pixel rectangle (x, y, width, height) that may have changed,
+/// so the display can refresh just that part.
+pub fn erase_segment(
+    doc: &mut Document,
+    a: Pt,
+    b: Pt,
+    radius: f32,
+) -> Option<(u32, u32, u32, u32)> {
     let color = rgba(doc.canvas_color);
     let (w, h) = (doc.width() as i32, doc.height() as i32);
     let img = doc.base_mut();
@@ -311,6 +338,9 @@ pub fn erase_segment(doc: &mut Document, a: Pt, b: Pt, radius: f32) {
     let y0 = (bb.min.y.floor() as i32).max(0);
     let x1 = (bb.max.x.ceil() as i32).min(w);
     let y1 = (bb.max.y.ceil() as i32).min(h);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
     for y in y0..y1 {
         for x in x0..x1 {
             let p = Pt::new(x as f32 + 0.5, y as f32 + 0.5);
@@ -319,6 +349,7 @@ pub fn erase_segment(doc: &mut Document, a: Pt, b: Pt, radius: f32) {
             }
         }
     }
+    Some((x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32))
 }
 
 fn nearest(p: Pt, a: Pt, b: Pt) -> Pt {
@@ -389,6 +420,59 @@ mod tests {
     }
 
     #[test]
+    fn the_canvas_grows_by_what_is_visible_and_no_more() {
+        let rect = Rect::from_xywh(40.0, 40.0, 60.0, 60.0);
+        let plain = Style {
+            shadow: false,
+            width: 0.0,
+            ..Style::default()
+        };
+
+        // No shadow, exactly in the bottom right corner: nothing changes.
+        let mut d = doc(100, 100);
+        let id = d.add(ObjectKind::Shape { rect }, plain.clone());
+        assert_eq!(fit_canvas_to_objects(&mut d), None);
+        // Three pixels past the right border: three pixels more, on that side only.
+        if let Some(o) = d.get_mut(id) {
+            o.translate(Pt::new(3.0, 0.0));
+        }
+        assert_eq!(fit_canvas_to_objects(&mut d), Some((0, 0, 3, 0)));
+
+        // A shadow adds its reach on the sides it falls towards.
+        let reach = snapcraft_render::SHADOW_REACH as i32;
+        for (dir, grow) in [
+            ([1, 1], (0, 0, reach, reach)),
+            ([1, 0], (0, 0, reach, 0)),
+            ([0, 1], (0, 0, 0, reach)),
+            ([-1, -1], (0, 0, 0, 0)),
+        ] {
+            let mut d = doc(100, 100);
+            let style = Style {
+                shadow: true,
+                shadow_dir: dir,
+                ..plain.clone()
+            };
+            d.add(ObjectKind::Shape { rect }, style);
+            let expected = (grow != (0, 0, 0, 0)).then_some(grow);
+            assert_eq!(fit_canvas_to_objects(&mut d), expected, "shadow {dir:?}");
+        }
+
+        // An outline reaches outside the rectangle, so the rectangle stops short.
+        let mut d = doc(100, 100);
+        let outlined = Style {
+            width: 6.0,
+            ..plain
+        };
+        d.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(3.0, 3.0, 94.0, 94.0),
+            },
+            outlined,
+        );
+        assert_eq!(fit_canvas_to_objects(&mut d), None);
+    }
+
+    #[test]
     fn crop_moves_objects() {
         let mut d = doc(100, 100);
         let id = d.add(
@@ -404,6 +488,18 @@ mod tests {
             panic!("not a step")
         };
         assert_eq!(center, Pt::new(40.0, 30.0));
+    }
+
+    #[test]
+    fn cutting_from_side_to_side_leaves_one_row() {
+        let mut d = doc(100, 60);
+        assert!(cut_out(&mut d, false, 0.0, 60.0));
+        assert_eq!((d.width(), d.height()), (100, 1));
+        // Nothing is left to cut after that.
+        assert!(!cut_out(&mut d, false, 0.0, 1.0));
+        let mut d = doc(100, 60);
+        assert!(cut_out(&mut d, true, 100.0, 0.0));
+        assert_eq!((d.width(), d.height()), (1, 60));
     }
 
     #[test]

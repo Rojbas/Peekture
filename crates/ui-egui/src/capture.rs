@@ -359,7 +359,12 @@ impl CaptureController {
                     });
                 }
                 self.become_overlay(ctx, &shot);
-                let ov = Overlay::new(ctx, shot, self.options.magnifier);
+                // Only the modes that ask for a window offer the one under the cursor.
+                let pick_windows = matches!(
+                    self.options.mode,
+                    CaptureMode::Window | CaptureMode::Scrolling
+                );
+                let ov = Overlay::new(ctx, shot, self.options.magnifier, pick_windows);
                 self.state = State::Selecting(Box::new(ov));
             }
             Some(Err(e)) => {
@@ -657,11 +662,13 @@ struct Overlay {
     shot: DesktopShot,
     tex: TextureHandle,
     magnifier: bool,
+    /// Highlight the window under the cursor and take it on a click.
+    pick_windows: bool,
     drag_start: Option<(i32, i32)>,
 }
 
 impl Overlay {
-    fn new(ctx: &Context, shot: DesktopShot, magnifier: bool) -> Self {
+    fn new(ctx: &Context, shot: DesktopShot, magnifier: bool, pick_windows: bool) -> Self {
         let ci = egui::ColorImage::from_rgba_unmultiplied(
             [shot.image.width() as usize, shot.image.height() as usize],
             shot.image.as_raw(),
@@ -671,12 +678,15 @@ impl Overlay {
             shot,
             tex,
             magnifier,
+            pick_windows,
             drag_start: None,
         }
     }
 
-    /// Selection captures immediately: a drag selects a region on release, a
-    /// click takes the hovered window (or monitor).
+    /// Selection captures immediately: a drag selects a region on release.
+    /// Shift + right click takes the window under the cursor. In the Window
+    /// and Scrolling modes the hovered window is also highlighted and taken on
+    /// a plain click.
     fn ui(&mut self, ui: &mut egui::Ui) -> Option<OverlayOutcome> {
         let ctx = ui.ctx().clone();
         let full = ui.max_rect();
@@ -730,8 +740,7 @@ impl Overlay {
                     },
                     None,
                 ))
-            } else if let Some((x, y)) = hover_px {
-                // Auto-detect the window (or monitor) under the cursor.
+            } else if let Some((x, y)) = hover_px.filter(|_| self.pick_windows) {
                 match self.shot.window_at(x, y) {
                     Some(w) => w.rect.intersect(&b).map(|r| (r, Some(w.title.clone()))),
                     None => self

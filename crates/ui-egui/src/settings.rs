@@ -142,6 +142,8 @@ pub struct Settings {
     pub recent_files: Vec<PathBuf>,
     pub last_export_dir: Option<PathBuf>,
     pub show_capture_window_on_start: bool,
+    /// Width and height last used in File > New.
+    pub new_image_size: [u32; 2],
     /// Built-in presets added so far (see `PRESETS_VERSION`); 0 in settings
     /// files written before this field existed.
     #[serde(default)]
@@ -186,6 +188,7 @@ impl Default for Settings {
             recent_files: Vec::new(),
             last_export_dir: None,
             show_capture_window_on_start: false,
+            new_image_size: [1280, 720],
             presets_version: PRESETS_VERSION,
         }
     }
@@ -231,5 +234,25 @@ impl Settings {
         self.recent_files.retain(|r| r != &p);
         self.recent_files.insert(0, p);
         self.recent_files.truncate(10);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_new_image_size_survives_a_restart() {
+        let mut s = Settings::default();
+        assert_eq!(s.new_image_size, [1280, 720]);
+        s.new_image_size = [640, 480];
+        s.theme = ThemeChoice::System;
+        let json = serde_json::to_string(&s).expect("settings serialize");
+        let back: Settings = serde_json::from_str(&json).expect("settings parse");
+        assert_eq!(back.new_image_size, [640, 480]);
+        assert_eq!(back.theme, ThemeChoice::System);
+        // Settings written before the field existed get the default.
+        let old: Settings = serde_json::from_str("{}").expect("empty settings parse");
+        assert_eq!(old.new_image_size, [1280, 720]);
     }
 }

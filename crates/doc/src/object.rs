@@ -1,4 +1,4 @@
-use crate::style::Style;
+use crate::style::{ArrowCap, CalloutShape, PointerStyle, Style};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use snapcraft_geom::{Handle, Pt, Rect, bounds_of, distance_to_polyline, distance_to_segment};
@@ -131,12 +131,41 @@ impl Object {
         (style.font_size * 0.9).max(8.0)
     }
 
+    /// Put a box-shaped object's edges on whole pixels. Shapes and the
+    /// blur, spotlight and magnify boxes never sit between pixels: their
+    /// straight edges would otherwise blend with the image below.
+    pub fn align_to_pixels(&mut self) {
+        if let ObjectKind::Shape { rect }
+        | ObjectKind::Blur { rect }
+        | ObjectKind::Spotlight { rect }
+        | ObjectKind::Magnify { rect } = &mut self.kind
+        {
+            for p in [&mut rect.min, &mut rect.max] {
+                *p = Pt::new(p.x.round(), p.y.round());
+            }
+        }
+    }
+
+    /// How far an outline reaches outside the object's rectangle. It is
+    /// centred on the edge; for shapes the renderer also keeps its outer side
+    /// on whole pixels.
+    pub fn outline_outset(&self) -> f32 {
+        let visible = self.style.stroke.a > 0 && self.style.width > 0.0;
+        match self.kind {
+            ObjectKind::Shape { .. } if visible => (self.style.width.max(0.5) / 2.0).floor(),
+            ObjectKind::Text { .. } | ObjectKind::Callout { .. } if visible => {
+                self.style.width / 2.0
+            }
+            _ => 0.0,
+        }
+    }
+
     /// Bounding box in document coordinates (geometry only, without shadow).
     pub fn bounds(&self) -> Rect {
         let half = self.style.width * 0.5;
         match &self.kind {
             ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => {
-                Rect::from_points(*a, *b).expand(half.max(self.style.width * 2.0))
+                arrow_bounds(*a, *b, &self.style)
             }
             ObjectKind::Shape { rect }
             | ObjectKind::Text { rect, .. }
@@ -179,6 +208,15 @@ impl Object {
                 // Only the outline is grabbable, the inside stays clickable.
                 let r = rect.normalized();
                 r.expand(tol).contains(p) && !r.expand(-tol * 2.0).contains(p)
+            }
+            ObjectKind::Callout {
+                rect,
+                tail,
+                extra_tails,
+                ..
+            } => {
+                let tails = Self::callout_tails(rect, *tail, extra_tails, &self.style);
+                callout_hit(rect.normalized(), &tails, &self.style, p, tol)
             }
             _ => self.bounds().expand(tol).contains(p),
         }
@@ -427,9 +465,211 @@ impl Object {
     }
 }
 
+/// What an arrow or line covers: the line with its width, and each end's
+/// head or end shape. Mirrors the renderer's `draw_arrow`.
+fn arrow_bounds(a: Pt, b: Pt, s: &Style) -> Rect {
+    let half = s.width.max(0.5) * 0.5;
+    let dir = (b - a).normalized();
+    if dir == Pt::ZERO {
+        return Rect::from_points(a, b).expand(half);
+    }
+    let w = s.width.max(1.0);
+    let len = a.distance(b);
+    let head_len = |size: f32| (w * size.max(0.5) * 1.07).max(8.0);
+    let head_half = |size: f32| (w * size.max(0.5) * 0.6).max(4.0);
+    // The line stops short of an arrowhead's tip.
+    let trim = |cap: ArrowCap, size: f32| match cap {
+        ArrowCap::Arrow => (head_len(size) * 0.8).min(len * 0.5),
+        _ => 0.0,
+    };
+    let la = a + dir * trim(s.start_cap, s.start_size);
+    let lb = b - dir * trim(s.end_cap, s.end_size);
+    let mut r = Rect::from_points(la, lb).expand(half);
+    let ends = [
+        (b, dir, s.end_cap, s.end_size),
+        (a, dir * -1.0, s.start_cap, s.start_size),
+    ];
+    for (tip, d, cap, size) in ends {
+        let end = match cap {
+            ArrowCap::None => continue,
+            ArrowCap::Arrow => {
+                let base = tip - d * head_len(size).min(len * 0.6);
+                let n = d.perp() * head_half(size);
+                bounds_of(&[tip, base + n, base - n])
+            }
+            ArrowCap::Circle | ArrowCap::Square => {
+                Rect::from_center(tip, w * size * 0.53, w * size * 0.53)
+            }
+        };
+        r = r.union(&end);
+    }
+    r
+}
+
+/// Whether `p` is inside the triangle, or within `tol` of its edges.
+fn in_triangle(p: Pt, t: [Pt; 3], tol: f32) -> bool {
+    let side = |a: Pt, b: Pt| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    let d = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+    let inside = d.iter().all(|v| *v >= 0.0) || d.iter().all(|v| *v <= 0.0);
+    inside
+        || distance_to_segment(p, t[0], t[1]) <= tol
+        || distance_to_segment(p, t[1], t[2]) <= tol
+        || distance_to_segment(p, t[2], t[0]) <= tol
+}
+
+/// Whether `p` is on a callout: its box or one of its pointers, not the empty
+/// corners of the bounding box around them. Mirrors the renderer's `draw_callout`.
+fn callout_hit(r: Rect, tails: &[Pt], s: &Style, p: Pt, tol: f32) -> bool {
+    if r.expand(tol + s.width * 0.5).contains(p) {
+        return true;
+    }
+    let c = r.center();
+    if s.callout == CalloutShape::Arrow {
+        // The box carries one arrow point on the side facing the first tail.
+        let d = tails.first().map_or(Pt::ZERO, |t| *t - c);
+        let point = if d.x.abs() >= d.y.abs() {
+            let (edge, sign) = if d.x >= 0.0 {
+                (r.max.x, 1.0)
+            } else {
+                (r.min.x, -1.0)
+            };
+            [
+                Pt::new(edge, r.min.y - r.height() * 0.12),
+                Pt::new(edge + sign * r.height() * 0.55, c.y),
+                Pt::new(edge, r.max.y + r.height() * 0.12),
+            ]
+        } else {
+            let (edge, sign) = if d.y >= 0.0 {
+                (r.max.y, 1.0)
+            } else {
+                (r.min.y, -1.0)
+            };
+            let len = r.width().min(r.height() * 1.5) * 0.45;
+            [
+                Pt::new(r.min.x - r.width() * 0.06, edge),
+                Pt::new(c.x, edge + sign * len),
+                Pt::new(r.max.x + r.width() * 0.06, edge),
+            ]
+        };
+        return in_triangle(p, point, tol);
+    }
+    let side = r.width().min(r.height());
+    tails
+        .iter()
+        .filter(|t| !r.contains(**t))
+        .any(|&t| match s.pointer {
+            PointerStyle::Wedge => {
+                let n = (t - c).normalized().perp() * (side * 0.18).max(6.0);
+                in_triangle(p, [c + n, t, c - n], tol)
+            }
+            // A thin arrow from the box to the tip, three line widths across at its head.
+            PointerStyle::Arrow => {
+                distance_to_segment(p, c, t) <= (side * 0.07).clamp(3.0, 12.0) * 1.8 + tol
+            }
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boxes_go_to_whole_pixels_and_other_objects_stay() {
+        let mut shape = Object {
+            id: 1,
+            kind: ObjectKind::Shape {
+                rect: Rect::from_xywh(10.4, 12.6, 50.3, 40.7),
+            },
+            style: Style::default(),
+        };
+        shape.align_to_pixels();
+        let ObjectKind::Shape { rect } = shape.kind else {
+            panic!("not a shape")
+        };
+        assert_eq!(rect, Rect::new(Pt::new(10.0, 13.0), Pt::new(61.0, 53.0)));
+
+        let mut arrow = Object {
+            id: 2,
+            kind: ObjectKind::Arrow {
+                a: Pt::new(0.5, 0.5),
+                b: Pt::new(9.5, 9.5),
+            },
+            style: Style::default(),
+        };
+        let before = arrow.clone();
+        arrow.align_to_pixels();
+        assert_eq!(arrow, before);
+    }
+
+    #[test]
+    fn arrow_bounds_fit_the_arrow() {
+        // Horizontal, 6 px wide, head at the right end (size 3): the head is
+        // 10.8 px to each side and ends exactly at the tip.
+        let style = Style {
+            width: 6.0,
+            start_cap: ArrowCap::None,
+            end_cap: ArrowCap::Arrow,
+            end_size: 3.0,
+            ..Style::default()
+        };
+        let o = Object {
+            id: 1,
+            kind: ObjectKind::Arrow {
+                a: Pt::new(100.0, 50.0),
+                b: Pt::new(300.0, 50.0),
+            },
+            style: style.clone(),
+        };
+        let b = o.bounds();
+        assert_eq!((b.min.x, b.max.x), (97.0, 300.0));
+        assert!(
+            (b.min.y - 39.2).abs() < 0.01 && (b.max.y - 60.8).abs() < 0.01,
+            "{b:?}"
+        );
+        // A plain line is as wide as its stroke.
+        let line = Object {
+            id: 2,
+            kind: ObjectKind::Line {
+                a: Pt::new(100.0, 50.0),
+                b: Pt::new(300.0, 50.0),
+            },
+            style: Style {
+                end_cap: ArrowCap::None,
+                ..style
+            },
+        };
+        assert_eq!(
+            line.bounds(),
+            Rect::new(Pt::new(97.0, 47.0), Pt::new(303.0, 53.0))
+        );
+    }
+
+    #[test]
+    fn a_callout_is_hit_on_its_box_and_pointer_only() {
+        // Box at the top left, pointer down to the right.
+        let o = Object {
+            id: 1,
+            kind: ObjectKind::Callout {
+                rect: Rect::from_xywh(0.0, 0.0, 200.0, 100.0),
+                tail: Pt::new(300.0, 250.0),
+                text: String::new(),
+                extra_tails: Vec::new(),
+            },
+            style: Style {
+                callout: CalloutShape::Rounded,
+                pointer: PointerStyle::Wedge,
+                callout_tails: 1,
+                ..Style::default()
+            },
+        };
+        assert!(o.hit_test(Pt::new(100.0, 50.0), 2.0), "box");
+        assert!(o.hit_test(Pt::new(200.0, 150.0), 2.0), "pointer");
+        assert!(o.hit_test(Pt::new(299.0, 249.0), 2.0), "tip");
+        // Inside the bounding box but beside the pointer.
+        assert!(o.bounds().contains(Pt::new(60.0, 220.0)));
+        assert!(!o.hit_test(Pt::new(60.0, 220.0), 2.0), "below the box");
+        assert!(!o.hit_test(Pt::new(280.0, 60.0), 2.0), "right of the box");
+    }
 
     #[test]
     fn pen_resize_scales_points() {

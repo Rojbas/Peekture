@@ -99,7 +99,8 @@ fn checker_texture(ctx: &egui::Context, ed: &mut Editor) -> egui::TextureId {
                 ci,
                 TextureOptions {
                     magnification: egui::TextureFilter::Nearest,
-                    minification: egui::TextureFilter::Nearest,
+                    // Zoomed out, the checks blend to an even grey instead of moiré.
+                    minification: egui::TextureFilter::Linear,
                     wrap_mode: egui::TextureWrapMode::Repeat,
                     ..TextureOptions::NEAREST
                 },
@@ -175,12 +176,12 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     };
 
     // ---- image
+    // Transparency: one check per image pixel (the texture is 2×2 checks).
     let checker = checker_texture(&ctx, ed);
-    let tiles = img_rect.size() / 8.0;
     painter.image(
         checker,
         img_rect,
-        ERect::from_min_max(Pos2::ZERO, pos2(tiles.x / 2.0, tiles.y / 2.0)),
+        ERect::from_min_max(Pos2::ZERO, pos2(w / 2.0, h / 2.0)),
         Color32::WHITE,
     );
     if let Some(tex) = &ed.cache.tex {
@@ -413,7 +414,7 @@ fn handle_pointer(
     if pressed && resp.hovered() {
         on_press(ed, settings, p, pos, xf, mods);
     } else if down && !matches!(ed.drag, Drag::None) {
-        on_drag(ed, p, mods);
+        on_drag(ed, p, mods, snap_tolerance(xf, mods));
     }
     if released && !matches!(ed.drag, Drag::None) {
         on_release(ed);
@@ -695,14 +696,17 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             });
         }
         Tool::Eraser => {
-            if let Some(t) = ed.tab_mut() {
+            if let Some(i) = ed.active {
+                let t = &mut ed.tabs[i];
+                // The first dab copies the pixels (undo keeps the old ones),
+                // so the display picks it up as a new image by itself.
                 ops::erase_segment(&mut t.doc, p, p, style.width * 0.5);
                 t.version += 1;
             }
             ed.drag = Drag::Erase { before, last: p };
         }
         Tool::CutOut => {
-            let s = clamp_to(p, &before);
+            let s = snap_cut(p, &before, snap_tolerance(xf, mods));
             ed.drag = Drag::CutOut { start: s, cur: s };
         }
         Tool::GrabText => {
@@ -710,6 +714,97 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             ed.drag = Drag::Marquee { start: s, cur: s };
         }
         Tool::Crop | Tool::MagicWand | Tool::Simplify | Tool::SmartMove => {}
+    }
+}
+
+/// Screen distance (points) within which an edge snaps to the image border.
+const SNAP_DISTANCE: f32 = 6.0;
+
+/// The border snap distance in document pixels; Alt switches it off.
+fn snap_tolerance(xf: Xf, mods: Modifiers) -> f32 {
+    if mods.alt {
+        0.0
+    } else {
+        SNAP_DISTANCE / xf.scale
+    }
+}
+
+/// The capture inside the canvas: what shapes snap to. The canvas itself can
+/// be larger when an object reaches past the capture.
+fn image_area(d: &snapcraft_doc::Document) -> Rect {
+    d.original.unwrap_or_else(|| d.bounds())
+}
+
+/// `v` on a whole pixel, or `inset` inside the border (`lo` or `hi`) when it is
+/// within `tol` of the border or of that position.
+fn snap_coord(v: f32, lo: f32, hi: f32, tol: f32, inset: f32) -> f32 {
+    if tol > 0.0 && v >= lo - tol && v <= lo + inset + tol {
+        lo + inset
+    } else if tol > 0.0 && v <= hi + tol && v >= hi - inset - tol {
+        hi - inset
+    } else {
+        v.round()
+    }
+}
+
+/// A point on whole pixels that sticks to the border of `area` when it is
+/// within `tol` of it. Further out it is free, so objects can still extend
+/// past the image. With `tol` 0 it only goes to whole pixels.
+fn snap_to_border(p: Pt, area: Rect, tol: f32) -> Pt {
+    snap_corner(p, area, tol, 0.0)
+}
+
+/// Like [`snap_to_border`] for the corner of a shape whose outline reaches
+/// `outset` outside its rectangle: the outline's outer side lands on the border.
+fn snap_corner(p: Pt, area: Rect, tol: f32, outset: f32) -> Pt {
+    Pt::new(
+        snap_coord(p.x, area.min.x, area.max.x, tol, outset),
+        snap_coord(p.y, area.min.y, area.max.y, tol, outset),
+    )
+}
+
+/// Where a cut starts or ends: inside the canvas, on the border of the
+/// capture or of the canvas when close to one of them.
+fn snap_cut(p: Pt, d: &snapcraft_doc::Document, tol: f32) -> Pt {
+    let p = clamp_to(p, d);
+    let (free, image, canvas) = (
+        snap_to_border(p, d.bounds(), 0.0),
+        snap_to_border(p, image_area(d), tol),
+        snap_to_border(p, d.bounds(), tol),
+    );
+    let pick = |free: f32, image: f32, canvas: f32| if image != free { image } else { canvas };
+    Pt::new(
+        pick(free.x, image.x, canvas.x),
+        pick(free.y, image.y, canvas.y),
+    )
+}
+
+/// How far to move `r` so that an edge close to the border of `area` lies on it.
+fn snap_rect_offset(r: Rect, area: Rect, tol: f32) -> Pt {
+    let axis = |min: f32, max: f32, lo: f32, hi: f32| {
+        if (min - lo).abs() <= tol {
+            lo - min
+        } else if (max - hi).abs() <= tol {
+            hi - max
+        } else {
+            0.0
+        }
+    };
+    Pt::new(
+        axis(r.min.x, r.max.x, area.min.x, area.max.x),
+        axis(r.min.y, r.max.y, area.min.y, area.max.y),
+    )
+}
+
+/// The visible rectangle (outline included) of the box-shaped objects that
+/// snap to the image border.
+fn snap_rect(o: &snapcraft_doc::Object) -> Option<Rect> {
+    match &o.kind {
+        ObjectKind::Shape { rect }
+        | ObjectKind::Blur { rect }
+        | ObjectKind::Spotlight { rect }
+        | ObjectKind::Magnify { rect } => Some(rect.normalized().expand(o.outline_outset())),
+        _ => None,
     }
 }
 
@@ -776,7 +871,7 @@ fn square_from(start: Pt, p: Pt) -> Pt {
     start + Pt::new(s * d.x.signum(), s * d.y.signum())
 }
 
-fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
+fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
     if let Drag::Pending {
         start, threshold, ..
     } = &ed.drag
@@ -798,10 +893,12 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
     let Some(i) = ed.active else { return };
     let group = ed.selection();
     let tab = &mut ed.tabs[i];
+    let area = image_area(&tab.doc);
     match &mut ed.drag {
         Drag::Create { id, start, .. } => {
             let start = *start;
             if let Some(o) = tab.doc.get_mut(*id) {
+                let outset = o.outline_outset();
                 match &mut o.kind {
                     ObjectKind::Arrow { b, .. } | ObjectKind::Line { b, .. } => {
                         *b = if mods.shift { snap45(start, p) } else { p };
@@ -846,7 +943,13 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
                     | ObjectKind::Blur { rect }
                     | ObjectKind::Spotlight { rect }
                     | ObjectKind::Magnify { rect } => {
-                        let q = if mods.shift { square_from(start, p) } else { p };
+                        // Whole pixels, and onto the image border when close to it.
+                        let start = snap_corner(start, area, snap, outset);
+                        let q = if mods.shift {
+                            square_from(start, p)
+                        } else {
+                            snap_corner(p, area, snap, outset)
+                        };
                         *rect = Rect::from_points(start, q);
                     }
                     _ => {}
@@ -859,17 +962,26 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
         } => {
             // Whole-pixel steps keep the object's cached layer valid.
             let raw = p - *last;
-            let d = Pt::new(raw.x.round(), raw.y.round());
+            let mut d = Pt::new(raw.x.round(), raw.y.round());
+            // Drag the whole multi-selection when the grabbed object is part of it.
+            let ids = if group.contains(id) {
+                group.clone()
+            } else {
+                vec![*id]
+            };
+            // A single shape sticks to the image border while it is close.
+            // `last` follows the snapped position, so the pointer pulls it
+            // free again once it has moved further than the snap distance.
+            if let [only] = ids[..] {
+                if let Some(r) = tab.doc.get(only).and_then(snap_rect) {
+                    d = d + snap_rect_offset(r.translate(d), area, snap);
+                }
+            }
             if d != Pt::ZERO {
-                // Drag the whole multi-selection when the grabbed object is part of it.
-                let ids = if group.contains(id) {
-                    group.clone()
-                } else {
-                    vec![*id]
-                };
                 for oid in ids {
                     if let Some(o) = tab.doc.get_mut(oid) {
                         o.translate(d);
+                        o.align_to_pixels();
                         *moved = true;
                     }
                 }
@@ -890,6 +1002,12 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
         }
         Drag::Handle { id, handle, .. } => {
             if let Some(o) = tab.doc.get_mut(*id) {
+                let rect_handle = matches!(handle, HandleId::Rect(_));
+                let p = if rect_handle && snap_rect(o).is_some() {
+                    snap_corner(p, area, snap, o.outline_outset())
+                } else {
+                    p
+                };
                 o.drag_handle(*handle, p);
                 tab.version += 1;
             }
@@ -910,7 +1028,9 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
         }
         Drag::Erase { last, .. } => {
             let w = ERASER_WIDTH.with(|c| c.get());
-            ops::erase_segment(&mut tab.doc, *last, p, w * 0.5);
+            if let Some(region) = ops::erase_segment(&mut tab.doc, *last, p, w * 0.5) {
+                ed.cache.renderer.base_edited(&tab.doc.base, region);
+            }
             *last = p;
             tab.version += 1;
         }
@@ -924,7 +1044,7 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers) {
             }
         }
         // The cut snaps to the image border when the cursor goes past it.
-        Drag::CutOut { cur, .. } => *cur = clamp_to(p, &tab.doc),
+        Drag::CutOut { cur, .. } => *cur = snap_cut(p, &tab.doc, snap),
         Drag::Marquee { cur, .. } | Drag::SelectBox { cur, .. } => *cur = p,
         Drag::Pan | Drag::None | Drag::Pending { .. } => {}
     }
@@ -1117,7 +1237,14 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
         Drag::None if ed.tool == Tool::CutOut => {
             // Show where the cut would start before the mouse is pressed.
             if let (Some(dr), Some(hp)) = (doc_rect, ui.ctx().pointer_hover_pos()) {
-                if dr.contains(hp) {
+                // Beyond the image the cut starts at the border, as it will on press.
+                let over_canvas = painter.clip_rect().contains(hp);
+                let mods = ui.input(|i| i.modifiers);
+                let hp = match ed.doc() {
+                    Some(d) => xf.to_screen(snap_cut(xf.to_doc(hp), d, snap_tolerance(xf, mods))),
+                    None => hp,
+                };
+                if over_canvas {
                     let line = if ed.cut_vertical {
                         [pos2(hp.x, dr.min.y), pos2(hp.x, dr.max.y)]
                     } else {
@@ -1130,12 +1257,6 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
                         8.0,
                         5.0,
                     ));
-                    let hint = if ed.cut_vertical {
-                        "Drag left/right to cut out a vertical band"
-                    } else {
-                        "Drag up/down to cut out a horizontal band"
-                    };
-                    pill(painter, hp + vec2(0.0, -22.0), hint);
                 }
             }
         }
@@ -1418,4 +1539,94 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
             ed.clear_selection();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A capture of 800×600 that sits 2 px inside an enlarged canvas.
+    const AREA: Rect = Rect::new(Pt::new(2.0, 2.0), Pt::new(802.0, 602.0));
+
+    #[test]
+    fn points_stick_to_the_image_border_only_when_close() {
+        // Within 5 px of an edge: onto the edge, from inside and from outside.
+        assert_eq!(
+            snap_to_border(Pt::new(5.6, 598.2), AREA, 5.0),
+            Pt::new(2.0, 602.0)
+        );
+        assert_eq!(
+            snap_to_border(Pt::new(-2.0, 606.9), AREA, 5.0),
+            Pt::new(2.0, 602.0)
+        );
+        // The canvas edge 2 px further out is not a target.
+        assert_eq!(snap_to_border(Pt::new(0.2, 300.0), AREA, 5.0).x, 2.0);
+        // Further out the point is free (on whole pixels), also beyond the image.
+        assert_eq!(
+            snap_to_border(Pt::new(-30.4, 640.6), AREA, 5.0),
+            Pt::new(-30.0, 641.0)
+        );
+        assert_eq!(
+            snap_to_border(Pt::new(400.4, 300.5), AREA, 5.0),
+            Pt::new(400.0, 301.0)
+        );
+        // Alt: no border snapping, still whole pixels.
+        assert_eq!(
+            snap_to_border(Pt::new(5.6, 598.2), AREA, 0.0),
+            Pt::new(6.0, 598.0)
+        );
+    }
+
+    #[test]
+    fn an_outlined_shape_snaps_with_its_outline_on_the_border() {
+        // A 6 px outline reaches 3 px outside the rectangle.
+        assert_eq!(
+            snap_corner(Pt::new(3.0, 600.0), AREA, 5.0, 3.0),
+            Pt::new(5.0, 599.0)
+        );
+        // The pointer may be anywhere from the border to the snapped position.
+        assert_eq!(
+            snap_corner(Pt::new(-3.0, 607.0), AREA, 5.0, 3.0),
+            Pt::new(5.0, 599.0)
+        );
+        assert_eq!(
+            snap_corner(Pt::new(10.0, 594.0), AREA, 5.0, 3.0),
+            Pt::new(5.0, 599.0)
+        );
+        assert_eq!(
+            snap_corner(Pt::new(11.0, 593.0), AREA, 5.0, 3.0),
+            Pt::new(11.0, 593.0)
+        );
+    }
+
+    #[test]
+    fn a_moved_shape_sticks_to_the_nearest_edge() {
+        let r = Rect::from_xywh(5.0, 100.0, 200.0, 498.0);
+        // Left edge 3 px inside, bottom edge 4 px short of the image border.
+        assert_eq!(snap_rect_offset(r, AREA, 5.0), Pt::new(-3.0, 4.0));
+        // Not close to anything.
+        let free = Rect::from_xywh(50.0, 50.0, 100.0, 100.0);
+        assert_eq!(snap_rect_offset(free, AREA, 5.0), Pt::ZERO);
+        // Well past the border: left alone, so shapes can extend beyond it.
+        let beyond = Rect::from_xywh(700.0, 50.0, 200.0, 100.0);
+        assert_eq!(snap_rect_offset(beyond, AREA, 5.0), Pt::ZERO);
+    }
+
+    #[test]
+    fn a_cut_snaps_to_the_capture_and_to_the_canvas() {
+        let mut d = snapcraft_doc::Document::new(image::RgbaImage::new(804, 604));
+        d.original = Some(AREA);
+        // Beyond the canvas: clamped to it.
+        assert_eq!(
+            snap_cut(Pt::new(-50.0, 900.0), &d, 0.5),
+            Pt::new(0.0, 604.0)
+        );
+        // Near the capture's edge: onto it rather than the canvas edge.
+        assert_eq!(snap_cut(Pt::new(2.3, 601.8), &d, 0.5), Pt::new(2.0, 602.0));
+        // In the middle: whole pixels.
+        assert_eq!(
+            snap_cut(Pt::new(400.4, 300.6), &d, 5.0),
+            Pt::new(400.0, 301.0)
+        );
+    }
 }

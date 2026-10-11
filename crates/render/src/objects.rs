@@ -13,6 +13,8 @@ use tiny_skia::{
 
 const SHADOW_OFFSET: f32 = 3.0;
 const SHADOW_BLUR: u32 = 4;
+/// How far a drop shadow reaches past its object, in the shadow's direction.
+pub const SHADOW_REACH: f32 = SHADOW_OFFSET + SHADOW_BLUR as f32;
 
 pub(crate) fn draw_object(pm: &mut Pixmap, obj: &Object) {
     match &obj.kind {
@@ -107,11 +109,7 @@ fn draw_vector(pm: &mut Pixmap, obj: &Object) {
     let s = &obj.style;
     match &obj.kind {
         ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => draw_arrow(pm, *a, *b, s),
-        ObjectKind::Shape { rect } => {
-            if let Some(path) = shape_path(*rect, s.shape) {
-                fill_and_stroke(pm, &path, s);
-            }
-        }
+        ObjectKind::Shape { rect } => draw_shape(pm, *rect, s),
         ObjectKind::Text { rect, text } => {
             let r = rect.normalized();
             if let Some(path) = rect_path(r) {
@@ -201,6 +199,79 @@ fn fill_and_stroke(pm: &mut Pixmap, path: &Path, s: &Style) {
             Transform::identity(),
             None,
         );
+    }
+}
+
+/// The rectangle with its edges moved to the nearest pixel boundaries, so
+/// straight edges cover whole pixels instead of blending with what is below.
+fn pixel_aligned(r: Rect) -> Rect {
+    let r = r.normalized();
+    let mut out = Rect::new(
+        Pt::new(r.min.x.round(), r.min.y.round()),
+        Pt::new(r.max.x.round(), r.max.y.round()),
+    );
+    // A thin shape stays one pixel instead of vanishing.
+    if r.width() > 0.0 && out.width() < 1.0 {
+        out.max.x = out.min.x + 1.0;
+    }
+    if r.height() > 0.0 && out.height() < 1.0 {
+        out.max.y = out.min.y + 1.0;
+    }
+    out
+}
+
+/// Fill and outline a shape on the pixel grid. The outline is centred on the
+/// shape's edge; with an odd width that would put its two sides in the middle
+/// of a pixel, so the outline path moves inwards by the odd half pixel.
+fn draw_shape(pm: &mut Pixmap, rect: Rect, s: &Style) {
+    let r = pixel_aligned(rect);
+    if s.fill.a > 0 {
+        if let Some(path) = shape_path(r, s.shape) {
+            pm.fill_path(
+                &path,
+                &paint(s.fill),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+    if s.stroke.a > 0 && s.width > 0.0 {
+        let stroke = stroke_for(s);
+        let inset = (stroke.width / 2.0).fract();
+        if s.shape == ShapeKind::Rectangle && !s.dashed && !s.dotted {
+            // A solid rectangle outline is the area between two rectangles.
+            // Filling it is exact; a stroked path is antialiased as a
+            // hairline at small widths and never lands on whole pixels.
+            let outer = r.expand(stroke.width / 2.0 - inset);
+            let inner = outer.expand(-stroke.width);
+            let mut pb = PathBuilder::new();
+            if let Some(o) = sk_rect(outer) {
+                pb.push_rect(o);
+            }
+            if inner.width() > 0.0 && inner.height() > 0.0 {
+                if let Some(i) = sk_rect(inner) {
+                    pb.push_rect(i);
+                }
+            }
+            if let Some(ring) = pb.finish() {
+                pm.fill_path(
+                    &ring,
+                    &paint(s.stroke),
+                    FillRule::EvenOdd,
+                    Transform::identity(),
+                    None,
+                );
+            }
+        } else if let Some(path) = shape_path(r.expand(-inset), s.shape) {
+            pm.stroke_path(
+                &path,
+                &paint(s.stroke),
+                &stroke,
+                Transform::identity(),
+                None,
+            );
+        }
     }
 }
 

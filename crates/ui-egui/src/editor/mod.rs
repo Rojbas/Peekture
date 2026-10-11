@@ -230,8 +230,9 @@ impl Editor {
     }
 
     /// Open a document in a new tab and make it active.
-    pub fn open(&mut self, doc: Document, path: Option<PathBuf>) -> usize {
+    pub fn open(&mut self, mut doc: Document, path: Option<PathBuf>) -> usize {
         self.finish_interactions();
+        doc.align_to_pixels();
         self.tabs.push(Tab::new(doc, path));
         let i = self.tabs.len() - 1;
         self.active = Some(i);
@@ -271,6 +272,7 @@ impl Editor {
         if let Some(t) = self.tab_mut() {
             let before = t.doc.clone();
             f(&mut t.doc);
+            t.doc.align_to_pixels();
             t.history.push(label, before);
             t.version += 1;
             t.dirty = true;
@@ -281,6 +283,7 @@ impl Editor {
     /// Record an edit whose changes were already applied live.
     pub fn commit(&mut self, label: &str, before: Document) {
         if let Some(t) = self.tab_mut() {
+            t.doc.align_to_pixels();
             t.history.push(label, before);
             t.version += 1;
             t.dirty = true;

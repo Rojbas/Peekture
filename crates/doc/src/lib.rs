@@ -169,6 +169,13 @@ impl Document {
         self.objects.iter().find(|o| o.id == id)
     }
 
+    /// See [`Object::align_to_pixels`].
+    pub fn align_to_pixels(&mut self) {
+        for o in &mut self.objects {
+            o.align_to_pixels();
+        }
+    }
+
     pub fn get_mut(&mut self, id: u64) -> Option<&mut Object> {
         self.objects.iter_mut().find(|o| o.id == id)
     }
