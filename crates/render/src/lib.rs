@@ -84,7 +84,7 @@ pub fn render_style_swatch_on(obj: &snapcraft_doc::Object, backdrop: &RgbaImage)
 
 /// Render a small preview of a single style for Quick Styles thumbnails.
 pub fn render_style_swatch(obj: &snapcraft_doc::Object, w: u32, h: u32) -> RgbaImage {
-    let mut pm = Pixmap::new(w.max(1), h.max(1)).expect("non-zero swatch");
+    let mut pm = pixels::new_pixmap(w, h);
     objects::draw_object(&mut pm, obj);
     pixmap_to_image(&pm)
 }

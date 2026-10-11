@@ -54,7 +54,15 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 dbg_macro = "warn"
-todo = "warn"
+# Never crash: non-test code returns errors instead of panicking (tests are
+# exempt through clippy.toml). A provably infallible call may carry
+# `#[allow(clippy::expect_used)]` with the reason in the `expect` message.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+unimplemented = "deny"
+todo = "deny"
 
 [profile.dev]
 opt-level = 1

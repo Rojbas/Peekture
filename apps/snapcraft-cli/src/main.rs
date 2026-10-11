@@ -265,7 +265,9 @@ fn main() -> Result<()> {
             let frames = 20;
             let t = std::time::Instant::now();
             for _ in 0..frames {
-                doc.get_mut(moving).unwrap().translate(Pt::new(1.0, 0.0));
+                if let Some(o) = doc.get_mut(moving) {
+                    o.translate(Pt::new(1.0, 0.0));
+                }
                 let _ = snapcraft_render::render(&doc, &opts);
             }
             let uncached = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
@@ -273,7 +275,9 @@ fn main() -> Result<()> {
             let _ = cache.render_display(&doc, &opts); // warm-up
             let t = std::time::Instant::now();
             for _ in 0..frames {
-                doc.get_mut(moving).unwrap().translate(Pt::new(1.0, 0.0));
+                if let Some(o) = doc.get_mut(moving) {
+                    o.translate(Pt::new(1.0, 0.0));
+                }
                 let _ = cache.render_display(&doc, &opts);
             }
             let cached = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;

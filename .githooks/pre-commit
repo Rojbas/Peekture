@@ -1,0 +1,5 @@
+#!/bin/sh
+# Local gate (there is no CI server): fmt, clippy, layering, tests.
+# Enable once per clone: git config core.hooksPath .githooks
+export PATH="$HOME/tools/mingw64/bin:$HOME/.cargo/bin:$PATH"
+exec cargo xtask ci

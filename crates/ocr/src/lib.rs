@@ -230,15 +230,16 @@ pub fn reading_order(mut lines: Vec<TextLine>) -> Vec<TextLine> {
     lines.sort_by(|a, b| a.rect.min.y.total_cmp(&b.rect.min.y));
     let mut rows: Vec<Vec<TextLine>> = Vec::new();
     for l in lines {
-        let same_row = rows.last().is_some_and(|row| {
-            let r = row[0].rect;
-            let overlap = r.max.y.min(l.rect.max.y) - r.min.y.max(l.rect.min.y);
-            overlap > 0.5 * r.height().min(l.rect.height())
-        });
-        if same_row {
-            rows.last_mut().expect("checked").push(l);
-        } else {
-            rows.push(vec![l]);
+        let same_row = |row: &[TextLine]| {
+            row.first().is_some_and(|first| {
+                let r = first.rect;
+                let overlap = r.max.y.min(l.rect.max.y) - r.min.y.max(l.rect.min.y);
+                overlap > 0.5 * r.height().min(l.rect.height())
+            })
+        };
+        match rows.last_mut() {
+            Some(row) if same_row(row) => row.push(l),
+            _ => rows.push(vec![l]),
         }
     }
     rows.into_iter()

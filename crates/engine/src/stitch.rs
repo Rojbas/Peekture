@@ -368,7 +368,7 @@ impl Stitcher {
     /// The stitched image in its final orientation.
     pub fn finish(self) -> RgbaImage {
         let len = self.length();
-        let img = RgbaImage::from_raw(self.width, len, self.canvas).expect("canvas size");
+        let img = RgbaImage::from_raw(self.width, len, self.canvas).unwrap_or_default();
         if self.direction == Direction::Horizontal {
             untranspose(&img)
         } else {

@@ -16,11 +16,19 @@ pub fn image_to_pixmap(img: &RgbaImage) -> Pixmap {
             p[2] = ((p[2] as u32 * a + 127) / 255) as u8;
         }
     });
-    let size = IntSize::from_wh(w.max(1), h.max(1)).expect("non-zero size");
-    if w == 0 || h == 0 {
-        return Pixmap::new(1, 1).expect("1x1");
-    }
-    Pixmap::from_vec(data, size).expect("buffer matches size")
+    let Some(size) = IntSize::from_wh(w, h) else {
+        return new_pixmap(1, 1);
+    };
+    Pixmap::from_vec(data, size).unwrap_or_else(|| new_pixmap(w, h))
+}
+
+/// A transparent pixmap of at least 1×1. A size tiny-skia cannot allocate
+/// falls back to a single pixel instead of failing.
+#[allow(clippy::expect_used)]
+pub(crate) fn new_pixmap(w: u32, h: u32) -> Pixmap {
+    Pixmap::new(w.max(1), h.max(1))
+        .or_else(|| Pixmap::new(1, 1))
+        .expect("1x1 pixmap")
 }
 
 /// Premultiplied pixmap → straight RGBA image.
@@ -34,7 +42,7 @@ pub fn pixmap_to_image(pm: &Pixmap) -> RgbaImage {
             p[2] = ((p[2] as u32 * 255 + a / 2) / a).min(255) as u8;
         }
     });
-    RgbaImage::from_raw(pm.width(), pm.height(), data).expect("buffer matches size")
+    RgbaImage::from_raw(pm.width(), pm.height(), data).unwrap_or_default()
 }
 
 /// Three-pass box blur (≈ gaussian) of a sub-rectangle of an RGBA buffer

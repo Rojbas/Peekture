@@ -401,7 +401,7 @@ mod tests {
         assert!(crop(&mut d, Rect::from_xywh(10.0, 20.0, 50.0, 50.0)));
         assert_eq!((d.width(), d.height()), (50, 50));
         let ObjectKind::Step { center, .. } = d.get(id).unwrap().kind else {
-            unreachable!()
+            panic!("not a step")
         };
         assert_eq!(center, Pt::new(40.0, 30.0));
     }
@@ -543,7 +543,7 @@ mod tests {
             o.drag_handle(HandleId::AddTail, Pt::new(250.0, 200.0 + i as f32));
         }
         let ObjectKind::Callout { extra_tails, .. } = &o.kind else {
-            unreachable!()
+            panic!("not a callout")
         };
         assert_eq!(
             extra_tails.len(),
@@ -554,7 +554,7 @@ mod tests {
         o.drag_handle(HandleId::TailN(1), Pt::new(150.0, 120.0));
         assert!(o.drop_pointer_if_inside(HandleId::TailN(1)));
         let ObjectKind::Callout { extra_tails, .. } = &o.kind else {
-            unreachable!()
+            panic!("not a callout")
         };
         assert_eq!(extra_tails.len(), Object::MAX_POINTERS - 2);
     }

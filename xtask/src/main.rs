@@ -6,32 +6,53 @@
 //!     when the WiX v4+ CLI (`wix`) is available
 //!     (`dotnet tool install --global wix`).
 //! * `icon` — regenerate `assets/snapcraft.ico` from the procedural app icon.
+//! * `layers` — check the crate layering (see `layers.rs`).
+//! * `ci` — the full local gate: fmt, clippy, layers, tests. Run it before
+//!   committing; `.githooks/pre-commit` runs it automatically once enabled with
+//!   `git config core.hooksPath .githooks`.
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+mod layers;
 
 fn main() -> Result<()> {
     let task = std::env::args().nth(1).unwrap_or_default();
     match task.as_str() {
         "dist" => dist(),
         "icon" => icon(),
+        "layers" => layers::check(cargo_in_root()),
+        "ci" => ci(),
         _ => {
-            eprintln!("usage: cargo xtask <dist|icon>");
+            eprintln!("usage: cargo xtask <dist|icon|layers|ci>");
             std::process::exit(2)
         }
     }
 }
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace root")
-        .to_path_buf()
+    let xtask = Path::new(env!("CARGO_MANIFEST_DIR"));
+    xtask.parent().unwrap_or(xtask).to_path_buf()
 }
 
 fn cargo() -> Command {
     Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+}
+
+fn cargo_in_root() -> Command {
+    let mut c = cargo();
+    c.current_dir(root());
+    c
+}
+
+fn ci() -> Result<()> {
+    run(cargo_in_root().args(["fmt", "--all", "--check"]))?;
+    run(cargo_in_root().args(["clippy", "--workspace", "--all-targets", "--locked"]))?;
+    layers::check(cargo_in_root())?;
+    run(cargo_in_root().args(["test", "--workspace", "--locked"]))?;
+    eprintln!("ci: all checks passed");
+    Ok(())
 }
 
 fn run(cmd: &mut Command) -> Result<()> {

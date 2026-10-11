@@ -445,7 +445,7 @@ mod tests {
         };
         o.drag_handle(HandleId::Rect(Handle::BottomRight), Pt::new(20.0, 20.0));
         let ObjectKind::Pen { points } = &o.kind else {
-            unreachable!()
+            panic!("not a pen")
         };
         assert_eq!(points[1], Pt::new(20.0, 20.0));
     }

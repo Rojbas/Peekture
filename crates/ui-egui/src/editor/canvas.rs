@@ -127,7 +127,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
 
     // ---- zoom & pan
     {
-        let tab = ed.tab_mut().expect("active tab");
+        let Some(tab) = ed.tab_mut() else { return };
         if tab.view.fit_pending {
             let avail = (rect.size() - vec2(48.0, 48.0)).max(vec2(32.0, 32.0));
             tab.view.zoom = (avail.x * ppp / w).min(avail.y * ppp / h).min(1.0);
@@ -163,7 +163,9 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             }
         }
     }
-    let view = ed.tab().expect("active tab").view;
+    let Some(view) = ed.tab().map(|t| t.view) else {
+        return;
+    };
     let scale = view.zoom / ppp;
     let img_rect = ERect::from_center_size(rect.center() + view.pan, vec2(w, h) * scale);
     let xf = Xf {
@@ -1265,7 +1267,9 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
     let font = FontId::proportional((obj.style.font_size * xf.scale).max(6.0));
     let c = obj.style.text_color;
     let color = Color32::from_rgb(c.r, c.g, c.b);
-    let te = ed.text_edit.as_mut().expect("checked above");
+    let Some(te) = ed.text_edit.as_mut() else {
+        return;
+    };
     let mut changed = false;
     let ctx = ui.ctx().clone();
     egui::Area::new(Id::new(("snapcraft-text-edit", id)))

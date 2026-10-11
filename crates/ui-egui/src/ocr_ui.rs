@@ -130,7 +130,7 @@ fn smart_redact(ed: &mut Editor, style: &Style) {
     });
 }
 
-fn spawn_worker(ctx: &Context, models_dir: PathBuf) -> Worker {
+fn spawn_worker(ctx: &Context, models_dir: PathBuf) -> std::io::Result<Worker> {
     let (job_tx, job_rx) = channel::<Job>();
     let (msg_tx, msg_rx) = channel::<Msg>();
     let ctx = ctx.clone();
@@ -160,19 +160,29 @@ fn spawn_worker(ctx: &Context, models_dir: PathBuf) -> Worker {
                 let res = eng.recognize(&job.image).map_err(|e| e.to_string());
                 send(Msg::Done(job, res));
             }
-        })
-        .expect("spawn OCR thread");
-    Worker {
+        })?;
+    Ok(Worker {
         tx: job_tx,
         rx: msg_rx,
-    }
+    })
 }
 
 /// Per-frame: dispatch queued jobs, collect results, show the Grab Text window.
 pub fn show(ctx: &Context, ed: &mut Editor) {
     if let Some(job) = ed.ocr.pending.take() {
         let dir = ed.ocr.models_dir.clone();
-        let w = ed.ocr.worker.get_or_insert_with(|| spawn_worker(ctx, dir));
+        let w = match ed.ocr.worker.take() {
+            Some(w) => w,
+            None => match spawn_worker(ctx, dir) {
+                Ok(w) => w,
+                Err(e) => {
+                    log::error!("OCR worker: {e}");
+                    ed.set_status("Text recognition could not be started");
+                    return;
+                }
+            },
+        };
+        let w = ed.ocr.worker.insert(w);
         let first = !snapcraft_ocr::models_present(&ed.ocr.models_dir);
         ed.ocr.busy = Some(if first {
             "Preparing text recognition…".into()

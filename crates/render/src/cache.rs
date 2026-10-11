@@ -64,14 +64,14 @@ impl RenderCache {
     /// Composite base + annotations, reusing cached work where possible.
     pub fn render_canvas(&mut self, doc: &Document, opts: &RenderOptions) -> Pixmap {
         let ptr = Arc::as_ptr(&doc.base) as usize;
-        if self.base.as_ref().is_none_or(|(p, _)| *p != ptr) {
-            self.base = Some((ptr, image_to_pixmap(&doc.base)));
-        }
-        let mut pm = self
-            .base
-            .as_ref()
-            .map(|(_, b)| b.clone())
-            .expect("base cached above");
+        let mut pm = match &self.base {
+            Some((p, b)) if *p == ptr => b.clone(),
+            _ => {
+                let b = image_to_pixmap(&doc.base);
+                self.base = Some((ptr, b.clone()));
+                b
+            }
+        };
         for l in self.layers.values_mut() {
             l.used = false;
         }
