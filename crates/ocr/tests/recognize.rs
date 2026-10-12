@@ -1,4 +1,4 @@
-//! End-to-end OCR on rendered text. Downloads the models (~12 MB) on first
+//! End-to-end OCR on rendered text. Downloads the models (~31 MB) on first
 //! run, so it is ignored by default:
 //! `cargo test -p snapcraft-ocr --test recognize -- --ignored`
 
@@ -44,6 +44,7 @@ fn recognizes_and_redacts() {
             (40.0, 40.0, "Contact: jane.doe@example.com"),
             (40.0, 120.0, "Server 192.168.10.20"),
             (850.0, 900.0, "Hello World"),
+            (40.0, 300.0, "Größe ändern für Übersicht: Straße"),
         ],
     );
     let lines = engine.recognize(&img).expect("recognize");
@@ -52,6 +53,11 @@ fn recognizes_and_redacts() {
     assert!(text.contains("example.com"), "{text}");
     assert!(text.contains("192.168.10.20"), "{text}");
     assert!(text.contains("World"), "{text}");
+    // Accented letters are recognized (the reason for PaddleOCR).
+    assert!(
+        text.contains("Größe ändern für Übersicht: Straße"),
+        "{text}"
+    );
 
     let opts = RedactOptions {
         emails: true,

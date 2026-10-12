@@ -8,9 +8,11 @@ license.workspace = true
 [dependencies]
 snapcraft-geom.workspace = true
 image.workspace = true
-ocrs.workspace = true
 rten.workspace = true
-rten-imageproc.workspace = true
+rten-tensor.workspace = true
+tar.workspace = true
+sha2.workspace = true
+yaml-rust2.workspace = true
 ureq.workspace = true
 regex.workspace = true
 thiserror.workspace = true

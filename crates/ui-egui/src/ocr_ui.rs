@@ -340,7 +340,7 @@ fn models_note(ui: &mut Ui, ed: &Editor) {
     if !snapcraft_ocr::models_present(&ed.ocr.models_dir) {
         ui.add_space(4.0);
         ui.label(
-            RichText::new("The first use downloads the text recognition models (about 12 MB).")
+            RichText::new("The first use downloads the text recognition models (about 31 MB).")
                 .small()
                 .color(Palette::get(ui.ctx()).text_dim),
         );

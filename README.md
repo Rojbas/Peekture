@@ -31,10 +31,13 @@ canvas, Recent Captures tray)
   searchable grid view
 - Export to PNG, JPEG, GIF, BMP, WebP, TIFF; copy to clipboard
 - Light and dark themes
+- Scrolling and Panoramic capture
+- Grab Text (OCR) and Smart Redact (e-mails, phone numbers, cards, IPs, URLs,
+  keywords), with accented and non-Latin text (ä ö ü ß é ñ ø, Greek, Cyrillic,
+  Chinese, Japanese) via PaddleOCR models on a pure-Rust runtime
 
-Planned next: scrolling/panoramic capture, Grab Text (OCR), Smart Redact,
-Step Capture, templates, macOS/Linux backends. (Video recording is out of
-scope for now.)
+Planned next: Step Capture, templates, Magic Wand, macOS/Linux capture
+backends. (Video recording is out of scope for now.)
 
 ## Workspace
 
@@ -46,6 +49,7 @@ crates/render    CPU renderer (tiny-skia + cosmic-text), used for screen and exp
 crates/io        .snapcraft container format, image import/export
 crates/capture   screen / window capture (xcap + Win32)
 crates/library   capture library on disk
+crates/ocr       text detection + recognition (PaddleOCR PP-OCRv6 on rten), Smart Redact matching
 crates/ui-egui   the egui interface
 apps/snapcraft      desktop app (eframe/wgpu, tray icon, global hotkeys)
 apps/snapcraft-cli  headless capture/render/inspect
@@ -78,3 +82,11 @@ portable zip ships with that file.
 
 Dual-licensed under MIT or Apache-2.0, at your option. "the reference app" is a trademark
 of the reference vendor Corporation; SnapCraft is not affiliated with the reference vendor.
+
+### Third-party models
+
+Grab Text and Smart Redact use the official PaddleOCR PP-OCRv6 *small*
+detection and recognition models by PaddlePaddle (Apache-2.0). They are not
+included in this repository or in builds: the first OCR use downloads them
+(~31 MB) from PaddlePaddle and verifies each file against a pinned SHA-256
+(see `crates/ocr/src/models.rs`).
