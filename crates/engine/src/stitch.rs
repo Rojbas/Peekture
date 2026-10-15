@@ -1,8 +1,10 @@
 //! Stitching for Scrolling and Panoramic capture.
 //!
 //! Frames of the same size are captured while content scrolls. Each new frame
-//! is matched against the last accepted one to find how far the content moved
-//! (`dy`), and only the newly revealed rows are appended to the canvas.
+//! is located in the canvas stitched so far, and only the rows it reveals
+//! below the canvas end are appended. Locating against the whole canvas (not
+//! just the previous frame) lets manual scrolling go back and forth, jump by
+//! almost a full frame, and recover after the view ran ahead of the capture.
 //!
 //! Matching works on per-row *profiles*: every row is reduced to a short
 //! vector of grayscale bucket averages, and candidate offsets are scored by
@@ -63,10 +65,17 @@ impl Default for StitchOptions {
 pub enum Push {
     /// `n` new rows (columns) were appended.
     Appended(u32),
+    /// The view moved above (left of) the start: `n` new rows (columns) were
+    /// added at the top, below any sticky header.
+    Prepended(u32),
     /// Nothing moved; the frame was ignored.
     Duplicate,
-    /// No acceptable overlap with the previous frame (moved too far, moved
-    /// backwards, or content changed); the frame was ignored.
+    /// The view moved to content that is already in the canvas (scrolled
+    /// back); tracking follows it, nothing was appended.
+    Known,
+    /// The frame could not be placed in the canvas (moved too far at once,
+    /// or the content changed); it was ignored and the
+    /// stitcher is [lost](Stitcher::is_lost) until a frame overlaps again.
     NoMatch,
     /// The maximum length has been reached; nothing more is accepted.
     Full,
@@ -128,41 +137,70 @@ fn rows_equal(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= 2)
 }
 
-/// Result of matching two equally sized frames.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Match {
-    /// The frames show the same content.
-    Same,
-    /// The content moved up by `dy` rows; `footer` rows at the bottom are
-    /// static (and `header` rows at the top).
-    Moved {
-        dy: u32,
-        header: u32,
-        footer: u32,
-    },
-    None,
+/// Rows (per frame) that must overlap the canvas for a match.
+const MIN_OVERLAP: u32 = 32;
+/// A placement must overlap at least this many rows that carry content
+/// (blank rows match anything).
+const MIN_INFORMATIVE_ROWS: u32 = 8;
+/// A profile row whose buckets span less than this is blank.
+const INFORMATIVE_SPAN: u8 = 12;
+/// Candidates closer than this to the best one are its neighbours, not rivals.
+const RIVAL_DISTANCE: u32 = 6;
+/// Below this share of the frame overlapping, a match must also be clearly
+/// better than every rival placement.
+const UNIQUE_BELOW: f32 = 1.0 / 3.0;
+/// Upper bound of row comparisons per located frame (keeps a frame of a
+/// blank page against a long canvas from taking seconds).
+const SEARCH_BUDGET: i64 = 4_000_000;
+/// An unconfirmed canvas row is replaced by a newer frame's row when they
+/// differ by more than this (mean per bucket). Rows of different content
+/// differ by ~90; a hover highlight by ~13.
+const REPAIR_DIFF: u32 = 24;
+
+fn informative(row: &[u8]) -> bool {
+    let (lo, hi) = row
+        .iter()
+        .fold((u8::MAX, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    hi.saturating_sub(lo) >= INFORMATIVE_SPAN
 }
 
-/// Find how far the content moved up from `a` to `b` (vertical orientation).
-fn match_profiles(a: &Profiles, b: &Profiles, opts: &StitchOptions) -> Match {
+/// Static rows shared by two frames at the same position: (header, footer),
+/// each capped at `max_static_fraction` of the frame. `None` if every row is
+/// the same (nothing moved).
+fn static_bands(a: &Profiles, b: &Profiles, opts: &StitchOptions) -> Option<(u32, u32)> {
     let h = a.height().min(b.height());
-    if h == 0 {
-        return Match::None;
-    }
-    let cap = ((h as f32 * opts.max_static_fraction) as u32).min(h);
     let header = (0..h)
         .take_while(|&y| rows_equal(a.row(y), b.row(y)))
         .count() as u32;
     if header == h {
-        return Match::Same;
+        return None;
     }
     let footer = (0..h)
         .rev()
         .take_while(|&y| rows_equal(a.row(y), b.row(y)))
         .count() as u32;
-    let header = header.min(cap);
-    let footer = footer.min(cap);
-    let top = header;
+    let cap = ((h as f32 * opts.max_static_fraction) as u32).min(h);
+    Some((header.min(cap), footer.min(cap)))
+}
+
+/// Result of matching two equally sized frames (used to decide the axis of
+/// a Panoramic capture).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Match {
+    Same,
+    Moved,
+    None,
+}
+
+/// Whether the content moved up from `a` to `b` (vertical orientation).
+fn match_profiles(a: &Profiles, b: &Profiles, opts: &StitchOptions) -> Match {
+    let h = a.height().min(b.height());
+    if h == 0 {
+        return Match::None;
+    }
+    let Some((top, footer)) = static_bands(a, b, opts) else {
+        return Match::Same;
+    };
     let bottom = h - footer;
     let mid = bottom.saturating_sub(top);
     let min_overlap = (mid / 10).max(8);
@@ -170,8 +208,6 @@ fn match_profiles(a: &Profiles, b: &Profiles, opts: &StitchOptions) -> Match {
         return Match::None;
     }
     let buckets = a.buckets as f32;
-    // Score dy = 0 as well: if nothing moved the frames are the "same" even
-    // if a small animated element differs.
     let cost_of = |dy: u32, limit: u64| -> Option<u64> {
         let mut sum = 0u64;
         for y in top..bottom - dy {
@@ -184,23 +220,20 @@ fn match_profiles(a: &Profiles, b: &Profiles, opts: &StitchOptions) -> Match {
     };
     let norm = |sum: u64, dy: u32| sum as f32 / ((mid - dy) as f32 * buckets);
     let still = cost_of(0, u64::MAX).map_or(f32::MAX, |s| norm(s, 0));
-
-    let mut best: Option<(u32, f32)> = None;
+    let mut best: Option<f32> = None;
     for dy in 1..=mid - min_overlap {
-        let overlap = (mid - dy) as f32;
-        let bound = best.map_or(opts.max_cost, |(_, c)| c.min(opts.max_cost));
-        let limit = (bound * overlap * buckets) as u64;
+        let bound = best.map_or(opts.max_cost, |c| c.min(opts.max_cost));
+        let limit = (bound * (mid - dy) as f32 * buckets) as u64;
         if let Some(sum) = cost_of(dy, limit) {
             let c = norm(sum, dy);
-            // Strictly better only: ties keep the smaller offset (larger overlap).
-            if best.is_none_or(|(_, bc)| c + 1e-4 < bc) {
-                best = Some((dy, c));
+            if best.is_none_or(|bc| c < bc) {
+                best = Some(c);
             }
         }
     }
     match best {
-        Some((_, c)) if still <= c + 0.05 && still <= opts.max_cost => Match::Same,
-        Some((dy, c)) if c <= opts.max_cost => Match::Moved { dy, header, footer },
+        Some(c) if still <= c + 0.05 && still <= opts.max_cost => Match::Same,
+        Some(c) if c <= opts.max_cost => Match::Moved,
         _ if still <= opts.max_cost => Match::Same,
         _ => Match::None,
     }
@@ -217,17 +250,35 @@ fn untranspose(img: &RgbaImage) -> RgbaImage {
 }
 
 /// Incremental stitcher: push frames as they are captured, then [`finish`](Stitcher::finish).
+///
+/// Every frame is located in the whole stitched canvas (not just against the
+/// previous frame), searching outwards from the last position. So scrolling
+/// back, or jumping by almost a full frame (Page Down), keeps tracking, and
+/// the result grows at whichever end the view moves past: down (right) as
+/// well as up (left). A frame that cannot be placed (a fast flick) leaves the
+/// stitcher [lost](Stitcher::is_lost) until the user scrolls back to content
+/// that overlaps what has been captured.
 pub struct Stitcher {
     opts: StitchOptions,
     /// Resolved direction (`Auto` until the first movement).
     direction: Direction,
     /// First frame in its original orientation (needed while `Auto`).
     first: RgbaImage,
-    /// Canvas in vertical orientation; its last rows equal `prev`'s last rows.
+    /// Canvas in vertical orientation: the first frame's header, the content,
+    /// then the latest placed frame's static footer (`footer` rows).
     canvas: Vec<u8>,
+    /// Profile rows of `canvas` (`buckets` values per canvas row).
+    canvas_profiles: Vec<u8>,
+    buckets: usize,
     width: u32,
+    footer: u32,
+    /// Last placed frame and the canvas row its first row lies on.
     prev: RgbaImage,
     prev_profiles: Profiles,
+    pos: u32,
+    /// Canvas rows added by the last append; the next frame may correct them.
+    fresh: std::ops::Range<u32>,
+    lost: bool,
     frames: u32,
     full: bool,
 }
@@ -245,9 +296,15 @@ impl Stitcher {
             opts,
             direction,
             canvas: oriented.as_raw().clone(),
+            canvas_profiles: prev_profiles.data.clone(),
+            buckets: prev_profiles.buckets,
             width: oriented.width(),
+            footer: 0,
             prev: oriented,
             prev_profiles,
+            pos: 0,
+            fresh: 0..0,
+            lost: false,
             first,
             frames: 1,
             full: false,
@@ -277,6 +334,18 @@ impl Stitcher {
         self.direction
     }
 
+    /// The last frame could not be placed: the view is somewhere the
+    /// stitcher has not seen (scrolled too far at once). Scrolling back to
+    /// overlap the captured content resumes tracking.
+    pub fn is_lost(&self) -> bool {
+        self.lost
+    }
+
+    /// Canvas row where the content ends (the footer follows).
+    fn content_end(&self) -> u32 {
+        self.length() - self.footer
+    }
+
     pub fn push(&mut self, frame: &RgbaImage) -> Push {
         if self.full {
             return Push::Full;
@@ -285,84 +354,313 @@ impl Stitcher {
             if frame.dimensions() != self.first.dimensions() {
                 return Push::NoMatch;
             }
-            // Try both axes; commit to the one that matches with movement.
-            let v = match_profiles(
+            // Try both axes, both ways (the first move may go up or left);
+            // commit to the axis that matches with movement.
+            let either_way = |a: &Profiles, b: &Profiles| match match_profiles(a, b, &self.opts) {
+                Match::None => match_profiles(b, a, &self.opts),
+                m => m,
+            };
+            let v = either_way(
                 &self.prev_profiles,
                 &Profiles::new(frame, self.opts.ignore_trailing),
-                &self.opts,
             );
             if v == Match::Same {
                 return Push::Duplicate;
             }
             let (tf, tn) = (transpose(&self.first), transpose(frame));
             let pf = Profiles::new(&tf, self.opts.ignore_trailing);
-            let hm = match_profiles(
-                &pf,
-                &Profiles::new(&tn, self.opts.ignore_trailing),
-                &self.opts,
-            );
+            let hm = either_way(&pf, &Profiles::new(&tn, self.opts.ignore_trailing));
             let pick_h = match (v, hm) {
-                (Match::Moved { .. }, Match::Moved { .. }) | (Match::Moved { .. }, _) => false,
-                (_, Match::Moved { .. }) => true,
-                _ => return Push::NoMatch,
+                (Match::Moved, _) => false,
+                (_, Match::Moved) => true,
+                _ => {
+                    self.lost = true;
+                    return Push::NoMatch;
+                }
             };
             if pick_h {
                 self.direction = Direction::Horizontal;
                 self.canvas = tf.as_raw().clone();
+                self.canvas_profiles = pf.data.clone();
+                self.buckets = pf.buckets;
                 self.width = tf.width();
                 self.prev = tf;
                 self.prev_profiles = pf;
-                return self.push_oriented(tn, Some(hm));
+                return self.push_oriented(tn);
             }
             self.direction = Direction::Vertical;
-            return self.push_oriented(frame.clone(), Some(v));
+            return self.push_oriented(frame.clone());
         }
         let oriented = if self.direction == Direction::Horizontal {
             transpose(frame)
         } else {
             frame.clone()
         };
-        self.push_oriented(oriented, None)
+        self.push_oriented(oriented)
     }
 
-    fn push_oriented(&mut self, frame: RgbaImage, known: Option<Match>) -> Push {
+    fn push_oriented(&mut self, frame: RgbaImage) -> Push {
         if frame.dimensions() != self.prev.dimensions() {
             return Push::NoMatch;
         }
         let profiles = Profiles::new(&frame, self.opts.ignore_trailing);
-        let m = known.unwrap_or_else(|| match_profiles(&self.prev_profiles, &profiles, &self.opts));
-        let (dy, footer) = match m {
-            Match::Same => return Push::Duplicate,
-            Match::None => return Push::NoMatch,
-            Match::Moved { dy, footer, .. } => (dy, footer),
+        let Some((top, footer)) = static_bands(&self.prev_profiles, &profiles, &self.opts) else {
+            self.lost = false;
+            return Push::Duplicate;
         };
-        let (w, h) = frame.dimensions();
-        let stride = w as usize * 4;
-        // Drop the previous frame's footer, append the new rows plus the new footer.
-        let mut add = dy;
+        let bottom = frame.height() - footer;
+        // The canvas ends with a footer if its last rows are this frame's
+        // static rows (known only once two frames have been compared).
+        let len = self.length();
+        if footer != self.footer && footer <= len {
+            let b = self.buckets;
+            let tail = &self.canvas_profiles[(len - footer) as usize * b..];
+            let ours = &profiles.data[bottom as usize * b..];
+            if tail
+                .chunks(b)
+                .zip(ours.chunks(b))
+                .all(|(x, y)| rows_equal(x, y))
+            {
+                self.footer = footer;
+            }
+        }
+        let Some(p) = self.locate(&profiles, top, bottom) else {
+            self.lost = true;
+            return Push::NoMatch;
+        };
+        self.lost = false;
+        let content_end = self.content_end() as i64;
+        // Overlapping content rows of the frame: the canvas header (as many
+        // rows as this frame's static header) is not content.
+        let r0 = (top as i64).max(top as i64 - p) as u32;
+        let r1 = (bottom as i64).min(content_end - p) as u32;
+        self.repair_fresh(&frame, &profiles, p, r0, r1);
+        let still = p == self.pos as i64;
+        self.prev = frame;
+        self.prev_profiles = profiles;
+        if p < 0 {
+            // Scrolled above the start: insert the revealed rows under the header.
+            let add = self.insert_above(top, (-p) as u32);
+            self.pos = 0;
+            self.frames += 1;
+            return Push::Prepended(add);
+        }
+        let p = p as u32;
+        self.pos = p;
+        if p + bottom <= content_end as u32 {
+            if still {
+                return Push::Duplicate;
+            }
+            self.frames += 1;
+            return Push::Known;
+        }
+        let add = self.append_below(p, bottom, footer);
+        self.frames += 1;
+        Push::Appended(add)
+    }
+
+    /// Room left under `max_length`; sets `full` when `want` rows do not fit.
+    fn take_room(&mut self, want: u32) -> u32 {
         let room = self.opts.max_length.saturating_sub(self.length());
-        if add > room {
-            add = room;
+        if want >= room {
             self.full = true;
         }
+        want.min(room)
+    }
+
+    /// Replace the footer with the rows of `prev` (placed at canvas row `p`)
+    /// below the content end, then `prev`'s own footer.
+    fn append_below(&mut self, p: u32, bottom: u32, footer: u32) -> u32 {
+        let content_end = self.content_end();
+        let want = p + bottom - content_end;
+        // The new footer replaces the old one.
+        let add = {
+            let room = self.opts.max_length.saturating_sub(content_end + footer);
+            if want >= room {
+                self.full = true;
+            }
+            want.min(room)
+        };
+        let stride = self.width as usize * 4;
+        let b = self.buckets;
+        let from = (content_end - p) as usize;
+        let to = from + add as usize;
+        let raw = self.prev.as_raw();
+        self.canvas.truncate(content_end as usize * stride);
         self.canvas
-            .truncate(self.canvas.len() - footer as usize * stride);
-        let from = (h - footer - dy) as usize;
-        let to = (h - footer - dy + add) as usize;
-        self.canvas
-            .extend_from_slice(&frame.as_raw()[from * stride..to * stride]);
+            .extend_from_slice(&raw[from * stride..to * stride]);
         // When the length cap cut the new rows short, the canvas no longer
         // ends with this frame; keep the footer anyway so the result looks
         // complete.
         self.canvas
-            .extend_from_slice(&frame.as_raw()[(h - footer) as usize * stride..]);
-        self.prev = frame;
-        self.prev_profiles = profiles;
-        self.frames += 1;
-        if self.length() >= self.opts.max_length {
-            self.full = true;
+            .extend_from_slice(&raw[bottom as usize * stride..]);
+        let pd = &self.prev_profiles.data;
+        self.canvas_profiles.truncate(content_end as usize * b);
+        self.canvas_profiles
+            .extend_from_slice(&pd[from * b..to * b]);
+        self.canvas_profiles
+            .extend_from_slice(&pd[bottom as usize * b..]);
+        self.footer = footer;
+        self.fresh = content_end..content_end + add;
+        add
+    }
+
+    /// Insert the `n` content rows of `prev` that lie above the canvas
+    /// content (frame rows `top..top + n`) right below the `top` header rows.
+    fn insert_above(&mut self, top: u32, n: u32) -> u32 {
+        let add = self.take_room(n);
+        // Keep the rows closest to the existing content when capped.
+        let (from, to) = ((top + n - add) as usize, (top + n) as usize);
+        let stride = self.width as usize * 4;
+        let b = self.buckets;
+        let at = top as usize;
+        let rows = self.prev.as_raw()[from * stride..to * stride].to_vec();
+        self.canvas.splice(at * stride..at * stride, rows);
+        let profs = self.prev_profiles.data[from * b..to * b].to_vec();
+        self.canvas_profiles.splice(at * b..at * b, profs);
+        self.fresh = top..top + add;
+        add
+    }
+
+    /// Where the content rows `top..bottom` of a frame lie in the canvas: the
+    /// canvas row of the frame's first row, negative when the frame shows
+    /// content above the canvas. Candidates are tried outwards from the last
+    /// position, so on ties the smallest movement wins.
+    fn locate(&self, prof: &Profiles, top: u32, bottom: u32) -> Option<i64> {
+        let b = self.buckets;
+        let content_end = self.content_end() as i64;
+        let band = bottom.checked_sub(top)?;
+        let min_overlap = MIN_OVERLAP.min(band / 2).max(4);
+        if band < min_overlap || content_end < (top + min_overlap) as i64 {
+            return None;
         }
-        Push::Appended(add)
+        // Lowest / highest position that still overlaps `min_overlap` rows.
+        let min_p = -((band - min_overlap) as i64);
+        let max_p = content_end - (top + min_overlap) as i64;
+        // informative_before[r]: content rows of the frame above row r.
+        let mut informative_before = Vec::with_capacity(bottom as usize + 1);
+        let mut n = 0;
+        for r in 0..=bottom {
+            informative_before.push(n);
+            if r >= top && r < bottom && informative(prof.row(r)) {
+                n += 1;
+            }
+        }
+        let enough = |r0: u32, r1: u32| {
+            r1 >= r0 + min_overlap
+                && informative_before[r1 as usize] - informative_before[r0 as usize]
+                    >= MIN_INFORMATIVE_ROWS
+        };
+        let max_cost = self.opts.max_cost;
+        let budget = std::cell::Cell::new(SEARCH_BUDGET);
+        // Mean cost of placing the frame at `p`, or `None` above `limit`.
+        let cost_at = |p: i64, limit: f32| -> Option<(f32, u32)> {
+            let r0 = (top as i64).max(top as i64 - p) as u32;
+            let r1 = (bottom as i64).min(content_end - p) as u32;
+            if !enough(r0, r1) {
+                return None;
+            }
+            // Rows added by the last frame are not confirmed yet (that grab
+            // may have been torn); match on the older rows when they suffice.
+            let f0 = (self.fresh.start as i64 - p).clamp(r0 as i64, r1 as i64) as u32;
+            let f1 = (self.fresh.end as i64 - p).clamp(r0 as i64, r1 as i64) as u32;
+            let (r0, r1) = if f0 == f1 {
+                (r0, r1)
+            } else if enough(r0, f0) && f0 - r0 >= r1 - f1 {
+                (r0, f0)
+            } else if enough(f1, r1) {
+                (f1, r1)
+            } else {
+                (r0, r1)
+            };
+            let rows = r1 - r0;
+            // Normalise by the rows that carry content: on a mostly blank
+            // screen, averaging over every row would dilute a mismatch of
+            // the text rows until unrelated content "matched".
+            let weight = informative_before[r1 as usize] - informative_before[r0 as usize];
+            let weight = weight.max(1) as f32 * b as f32;
+            let lim = (limit * weight) as u64;
+            let mut sum = 0u64;
+            for r in r0..r1 {
+                budget.set(budget.get() - 1);
+                let c = (p + r as i64) as usize;
+                sum += row_diff(&self.canvas_profiles[c * b..(c + 1) * b], prof.row(r)) as u64;
+                if sum > lim {
+                    return None;
+                }
+            }
+            Some((sum as f32 / weight, rows))
+        };
+        let pos = self.pos as i64;
+        let center = pos.clamp(min_p, max_p.max(min_p));
+        // (position, cost) of every candidate under the bound.
+        let mut found: Vec<(i64, f32)> = Vec::new();
+        let mut best: Option<(i64, f32, u32)> = None;
+        'search: for d in 0.. {
+            let fwd = Some(center + d).filter(|&p| p <= max_p);
+            let back = Some(center - d).filter(|&p| d > 0 && p >= min_p);
+            if center + d > max_p && center - d < min_p {
+                break;
+            }
+            for p in [fwd, back].into_iter().flatten() {
+                if budget.get() <= 0 {
+                    break 'search;
+                }
+                // Anything worse than twice the best (plus noise) can neither
+                // win nor make the best ambiguous.
+                let limit = best.map_or(max_cost, |(_, c, _)| max_cost.min(c * 2.0 + 1.0));
+                let Some((c, rows)) = cost_at(p, limit) else {
+                    continue;
+                };
+                found.push((p, c));
+                // Staying put needs a clearly better rival to lose (a small
+                // animated element can make a still frame differ a little).
+                let margin = match best {
+                    Some((bp, ..)) if bp == pos => 0.05,
+                    _ => 1e-4,
+                };
+                if best.is_none_or(|(_, bc, _)| c + margin < bc) {
+                    best = Some((p, c, rows));
+                }
+            }
+        }
+        let (p, c, rows) = best?;
+        if (rows as f32) < band as f32 * UNIQUE_BELOW {
+            let rival = found
+                .iter()
+                .filter(|f| f.0.abs_diff(p) > RIVAL_DISTANCE as u64)
+                .map(|f| f.1)
+                .fold(f32::MAX, f32::min);
+            if rival < c * 2.0 + 1.0 {
+                return None;
+            }
+        }
+        Some(p)
+    }
+
+    /// Rows added by the previous frame are not confirmed (that grab may have
+    /// been torn or caught a repaint): where the newly placed frame (at
+    /// canvas row `p`, overlapping content rows `r0..r1`) shows clearly
+    /// different content there, its rows win. Small differences (a hover
+    /// highlight under the pointer) are left alone, so they are not copied
+    /// into the result at every frame position.
+    fn repair_fresh(&mut self, frame: &RgbaImage, prof: &Profiles, p: i64, r0: u32, r1: u32) {
+        let b = self.buckets;
+        let stride = self.width as usize * 4;
+        for r in r0..r1 {
+            let c = p + r as i64;
+            if c < self.fresh.start as i64 || c >= self.fresh.end as i64 {
+                continue;
+            }
+            let (ci, ri) = (c as usize, r as usize);
+            let old = &self.canvas_profiles[ci * b..(ci + 1) * b];
+            if row_diff(old, prof.row(r)) <= REPAIR_DIFF * b as u32 {
+                continue;
+            }
+            self.canvas[ci * stride..(ci + 1) * stride]
+                .copy_from_slice(&frame.as_raw()[ri * stride..(ri + 1) * stride]);
+            self.canvas_profiles[ci * b..(ci + 1) * b].copy_from_slice(prof.row(r));
+        }
     }
 
     /// The stitched image in its final orientation.
@@ -499,6 +797,8 @@ pub fn auto_scroll<E>(
                     break;
                 }
             }
+            // Moved, but backwards: keep going from there.
+            Push::Known | Push::Prepended(_) => {}
             Push::NoMatch => {
                 fails += 1;
                 if fails >= 3 {
@@ -663,11 +963,46 @@ mod tests {
     }
 
     #[test]
-    fn scrolling_back_is_not_appended() {
+    fn scrolling_above_the_start_grows_upward() {
         let doc = page(150, 600, 6);
         let mut s = Stitcher::new(crop(&doc, 0, 200, 150, 200), StitchOptions::default());
-        assert_eq!(s.push(&crop(&doc, 0, 100, 150, 200)), Push::NoMatch);
+        assert_eq!(s.push(&crop(&doc, 0, 100, 150, 200)), Push::Prepended(100));
         assert_eq!(s.push(&crop(&doc, 0, 300, 150, 200)), Push::Appended(100));
+        assert_eq!(s.push(&crop(&doc, 0, 0, 150, 200)), Push::Prepended(100));
+        assert_eq!(s.finish(), crop(&doc, 0, 0, 150, 500));
+    }
+
+    #[test]
+    fn growing_upward_keeps_the_sticky_header_on_top() {
+        let doc = page(180, 1200, 30);
+        let (vh, hdr, ftr) = (300, 40, 30);
+        // Start in the middle, scroll up to the top, then down past the start.
+        let offsets = [500, 380, 250, 100, 0, 180, 360, 540, 720, 900];
+        let frames = frames_with_bands(&doc, vh, &offsets, hdr, ftr);
+        let out = stitch(&frames, StitchOptions::default()).unwrap();
+        let content = 900 + vh - ftr - hdr;
+        assert_eq!(out.height(), hdr + content + ftr);
+        assert_eq!(crop(&out, 0, 0, 180, hdr), crop(&frames[0], 0, 0, 180, hdr));
+        assert_eq!(
+            crop(&out, 0, hdr, 180, content),
+            crop(&doc, 0, hdr, 180, content)
+        );
+    }
+
+    #[test]
+    fn panoramic_first_move_may_go_left() {
+        let doc = page(700, 150, 31);
+        let opts = StitchOptions {
+            direction: Direction::Auto,
+            ignore_trailing: 0,
+            ..Default::default()
+        };
+        let mut s = Stitcher::new(crop(&doc, 400, 0, 250, 150), opts);
+        assert_eq!(s.push(&crop(&doc, 250, 0, 250, 150)), Push::Prepended(150));
+        assert_eq!(s.direction(), Direction::Horizontal);
+        assert_eq!(s.push(&crop(&doc, 100, 0, 250, 150)), Push::Prepended(150));
+        assert_eq!(s.push(&crop(&doc, 450, 0, 250, 150)), Push::Appended(50));
+        assert_eq!(s.finish(), crop(&doc, 100, 0, 600, 150));
     }
 
     #[test]
@@ -918,5 +1253,177 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(out.height(), 1234);
+    }
+
+    // ---- manual scrolling (Panoramic): the user scrolls however they like.
+
+    /// Push the frames of `doc` at `offsets` (viewport `vh` tall); returns the
+    /// stitcher and each push's result.
+    fn manual(doc: &RgbaImage, vh: u32, offsets: &[u32]) -> (Stitcher, Vec<Push>) {
+        let w = doc.width();
+        let mut s = Stitcher::new(crop(doc, 0, offsets[0], w, vh), StitchOptions::default());
+        let pushes = offsets[1..]
+            .iter()
+            .map(|&o| s.push(&crop(doc, 0, o, w, vh)))
+            .collect();
+        (s, pushes)
+    }
+
+    #[test]
+    fn page_down_jumps_are_followed() {
+        // Browsers page by 87.5 % of the view: 38 rows of overlap here.
+        let doc = page(240, 1600, 20);
+        let (s, pushes) = manual(&doc, 300, &[0, 262, 524, 786, 1048, 1300]);
+        assert!(
+            pushes.iter().all(|p| matches!(p, Push::Appended(_))),
+            "{pushes:?}"
+        );
+        assert_eq!(s.finish(), doc);
+    }
+
+    #[test]
+    fn scrolling_back_and_forth_keeps_tracking() {
+        let doc = page(240, 1000, 21);
+        let (s, pushes) = manual(&doc, 300, &[0, 150, 300, 100, 40, 250, 400, 550, 700]);
+        assert_eq!(pushes[2], Push::Known);
+        assert_eq!(pushes[3], Push::Known);
+        assert_eq!(pushes[4], Push::Known);
+        assert_eq!(pushes[5], Push::Appended(100));
+        assert_eq!(s.finish(), doc);
+    }
+
+    #[test]
+    fn a_fast_flick_loses_tracking_until_the_user_scrolls_back() {
+        let doc = page(240, 2200, 22);
+        let vh = 400;
+        let mut s = Stitcher::new(crop(&doc, 0, 0, 240, vh), StitchOptions::default());
+        for o in [120, 240] {
+            assert!(matches!(
+                s.push(&crop(&doc, 0, o, 240, vh)),
+                Push::Appended(_)
+            ));
+        }
+        // Flicked far past the captured part (it ends at row 640).
+        for o in [1300, 1420, 1000] {
+            assert_eq!(s.push(&crop(&doc, 0, o, 240, vh)), Push::NoMatch);
+            assert!(s.is_lost());
+        }
+        // Back to a view that overlaps the captured part: tracking resumes.
+        assert_eq!(s.push(&crop(&doc, 0, 500, 240, vh)), Push::Appended(260));
+        assert!(!s.is_lost());
+        for o in [800, 1100, 1400, 1700, 1800] {
+            assert!(matches!(
+                s.push(&crop(&doc, 0, o, 240, vh)),
+                Push::Appended(_)
+            ));
+        }
+        assert_eq!(s.finish(), doc);
+    }
+
+    #[test]
+    fn dragging_the_scrollbar_past_the_view_is_recovered() {
+        let doc = page(240, 1500, 23);
+        let (s, pushes) = manual(&doc, 300, &[0, 50, 1000, 1100, 200, 450, 700, 950, 1200]);
+        assert_eq!(pushes[1..3], [Push::NoMatch, Push::NoMatch]);
+        assert_eq!(s.finish(), doc);
+    }
+
+    #[test]
+    fn small_smooth_scroll_steps_are_exact() {
+        let doc = page(200, 700, 24);
+        let offsets: Vec<u32> = (0..=400).step_by(3).collect();
+        let (s, _) = manual(&doc, 300, &offsets);
+        assert_eq!(s.finish(), crop(&doc, 0, 0, 200, 699));
+    }
+
+    #[test]
+    fn a_torn_grab_is_repaired_by_the_next_frame() {
+        let doc = page(240, 900, 25);
+        let vh = 300;
+        let mut s = Stitcher::new(crop(&doc, 0, 0, 240, vh), StitchOptions::default());
+        assert_eq!(s.push(&crop(&doc, 0, 100, 240, vh)), Push::Appended(100));
+        // Caught mid-repaint: its bottom 40 rows still show other content.
+        let mut torn = crop(&doc, 0, 200, 240, vh);
+        let other = crop(&doc, 0, 600, 240, 40);
+        imageops::replace(&mut torn, &other, 0, (vh - 40) as i64);
+        assert_eq!(s.push(&torn), Push::Appended(100));
+        for o in [300, 450, 600] {
+            assert!(matches!(
+                s.push(&crop(&doc, 0, o, 240, vh)),
+                Push::Appended(_)
+            ));
+        }
+        // Blank rows of the torn part differ by a few levels at most; every
+        // row with different content was replaced.
+        let out = s.finish();
+        assert_eq!(out.dimensions(), doc.dimensions());
+        let worst = out
+            .pixels()
+            .zip(doc.pixels())
+            .map(|(a, b)| {
+                a.0.iter()
+                    .zip(b.0)
+                    .map(|(x, y)| x.abs_diff(y))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(worst <= 16, "worst pixel difference {worst}");
+    }
+
+    #[test]
+    fn a_hover_highlight_under_the_cursor_does_not_break_tracking() {
+        let doc = page(240, 1200, 26);
+        let vh = 300;
+        let hover = |o: u32| {
+            let mut f = crop(&doc, 0, o, 240, vh);
+            // A row highlight that stays under the (still) mouse pointer.
+            for y in 140..162 {
+                for x in 0..240 {
+                    let p = f.get_pixel_mut(x, y);
+                    p.0[0] = p.0[0].saturating_sub(25);
+                    p.0[1] = p.0[1].saturating_sub(10);
+                }
+            }
+            f
+        };
+        let mut s = Stitcher::new(hover(0), StitchOptions::default());
+        for o in [90, 200, 330, 470, 600, 750, 900] {
+            assert!(matches!(s.push(&hover(o)), Push::Appended(_)), "at {o}");
+        }
+        let out = s.finish();
+        assert_eq!(out.height(), 1200);
+        // The highlight is not copied into the result at every frame position:
+        // only rows that some frame first revealed under the pointer differ.
+        let differing = (0..1200)
+            .filter(|&y| crop(&out, 0, y, 240, 1) != crop(&doc, 0, y, 240, 1))
+            .count();
+        assert!(differing <= 3 * 22, "{differing} rows differ");
+    }
+
+    #[test]
+    fn lost_frames_against_a_long_mostly_blank_canvas_stay_fast() {
+        let mut doc = RgbaImage::from_pixel(400, 9000, Rgba([255, 255, 255, 255]));
+        let text = page(400, 9000, 28);
+        for y in 0..9000 {
+            if y % 300 < 40 {
+                for x in 0..400 {
+                    doc.put_pixel(x, y, *text.get_pixel(x, y));
+                }
+            }
+        }
+        let offsets: Vec<u32> = (0..8000).step_by(200).collect();
+        let (mut s, _) = manual(&doc, 500, &offsets);
+        assert_eq!(s.length(), 8300);
+        let unrelated = page(400, 500, 99);
+        let t = std::time::Instant::now();
+        assert_eq!(s.push(&unrelated), Push::NoMatch);
+        // Bounded by SEARCH_BUDGET; generous for slow machines.
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            t.elapsed()
+        );
     }
 }

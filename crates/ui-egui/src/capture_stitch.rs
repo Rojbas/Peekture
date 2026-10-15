@@ -28,6 +28,8 @@ pub struct Progress {
     pub frames: AtomicU32,
     pub width: AtomicU32,
     pub height: AtomicU32,
+    /// The view ran ahead of what has been stitched (Panoramic).
+    pub lost: AtomicBool,
     stop: AtomicBool,
     cancel: AtomicBool,
 }
@@ -40,6 +42,9 @@ impl Progress {
     }
 
     pub fn summary(&self) -> String {
+        if self.lost.load(Ordering::Relaxed) {
+            return "Lost track: scroll back a little".into();
+        }
         format!(
             "{} frames · {} × {} px",
             self.frames.load(Ordering::Relaxed),
@@ -138,7 +143,8 @@ pub fn start_scrolling(ctx: &Context, rect: PxRect) -> Job {
 }
 
 /// Manual (Panoramic) capture of `rect`: grab every ~100 ms while the user
-/// scrolls or pans; the direction is detected from the first movement.
+/// scrolls or pans, in either direction and back; the axis is detected from
+/// the first movement.
 pub fn start_panoramic(ctx: &Context, rect: PxRect) -> Job {
     Job::spawn(ctx, move |progress| {
         let grab = || snapcraft_capture::capture_region(rect).map_err(|e| e.to_string());
@@ -159,6 +165,7 @@ pub fn start_panoramic(ctx: &Context, rect: PxRect) -> Job {
             if st.push(&grab()?) == Push::Full {
                 break;
             }
+            progress.lost.store(st.is_lost(), Ordering::Relaxed);
             progress.set(st.frames(), st.size());
             std::thread::sleep(PANO_INTERVAL.saturating_sub(t0.elapsed()));
         }
