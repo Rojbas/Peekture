@@ -182,6 +182,12 @@ pub fn start_panoramic(ctx: &Context, rect: PxRect) -> Job {
             if progress.stop.load(Ordering::Relaxed) {
                 break;
             }
+            // Rows under the pointer are highlighted by the page; tell the
+            // stitcher so it takes them from other frames.
+            let pointer = snapcraft_capture::cursor_position()
+                .filter(|&(x, y)| rect.contains(x, y))
+                .map(|(x, y)| ((x - rect.x) as u32, (y - rect.y) as u32));
+            st.set_pointer(pointer);
             if st.push(&grab()?) == Push::Full {
                 break;
             }

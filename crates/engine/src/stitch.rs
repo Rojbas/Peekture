@@ -163,11 +163,24 @@ const SEARCH_BUDGET: i64 = 4_000_000;
 /// differ by ~90; a hover highlight by ~13.
 const REPAIR_DIFF: u32 = 24;
 
-/// Rows next to a static band (or the frame edge) that are taken from a
-/// newer frame when one shows them further away: sticky bars often cast a
-/// shadow or have a hairline border that blends with the content behind it,
-/// which would otherwise end up as a line at every seam.
-const SEAM_GUARD: u32 = 16;
+/// Rows this close to the mouse pointer count as edge rows: the element
+/// under the pointer is highlighted, and that must not become the "best"
+/// view of every row that passes the pointer.
+const POINTER_RADIUS: u32 = 48;
+
+/// How well frame row `r` shows its content, for choosing which frame each
+/// result row is taken from: the distance from the nearer edge of the
+/// scrolling band `top..bottom` (0 outside it, and near the pointer).
+///
+/// Things that float at a fixed place on screen near the edges (a "scroll to
+/// bottom" button, the shadow of a sticky bar, a cookie banner) are only
+/// kept where no frame showed that part of the page more centrally.
+fn row_quality(r: u32, top: u32, bottom: u32, pointer: Option<u32>) -> u16 {
+    if r < top || r >= bottom || pointer.is_some_and(|pr| pr.abs_diff(r) < POINTER_RADIUS) {
+        return 0;
+    }
+    ((r - top).min(bottom - 1 - r) + 1).min(u16::MAX as u32) as u16
+}
 /// A static strip at the side must be at least this wide to be cut off
 /// (narrower ones are window borders and the like).
 const MIN_SIDE_PANEL: u32 = 16;
@@ -393,6 +406,10 @@ pub struct Stitcher {
     pos: u32,
     /// The last movement (rows): where the next frame is expected.
     velocity: i64,
+    /// Per canvas row: [`row_quality`] of the frame row it was taken from.
+    quality: Vec<u16>,
+    /// The mouse pointer in the next frame (frame pixels), if over it.
+    pointer: Option<(u32, u32)>,
     /// Canvas rows added by the last append; the next frame may correct them.
     fresh: std::ops::Range<u32>,
     /// Per column of the oriented frame: accumulated mean difference (in
@@ -416,7 +433,7 @@ impl Stitcher {
             first.clone()
         };
         let prev_profiles = Profiles::new(&oriented, opts.ignore_trailing);
-        let w = oriented.width();
+        let (w, h) = oriented.dimensions();
         Self {
             votes: vec![(0.0, 0.0); w as usize],
             sides: (0, w),
@@ -432,12 +449,37 @@ impl Stitcher {
             prev_profiles,
             pos: 0,
             velocity: 0,
+            quality: (0..h).map(|r| row_quality(r, 0, h, None)).collect(),
+            pointer: None,
             fresh: 0..0,
             lost: false,
             first,
             frames: 1,
             full: false,
         }
+    }
+
+    /// Where the mouse pointer is in the frames pushed next (frame pixels),
+    /// `None` when it is not over them. Rows near it are taken from other
+    /// frames where possible, so a hover highlight is not copied along.
+    /// Applies to the first frame too while no other has been pushed.
+    pub fn set_pointer(&mut self, pointer: Option<(u32, u32)>) {
+        self.pointer = pointer;
+        if self.frames == 1 && self.length() == self.prev.height() {
+            let h = self.prev.height();
+            let pr = self.pointer_row();
+            self.quality = (0..h).map(|r| row_quality(r, 0, h, pr)).collect();
+        }
+    }
+
+    /// The pointer's row in the oriented frame.
+    fn pointer_row(&self) -> Option<u32> {
+        let (x, y) = self.pointer?;
+        Some(if self.direction == Direction::Horizontal {
+            x
+        } else {
+            y
+        })
     }
 
     /// Frames accepted so far (including the first).
@@ -522,6 +564,8 @@ impl Stitcher {
                 self.votes = vec![(0.0, 0.0); tf.width() as usize];
                 self.sides = (0, tf.width());
                 self.cols = matched_columns(0, tf.width(), self.opts.ignore_trailing);
+                let th = tf.height();
+                self.quality = (0..th).map(|r| row_quality(r, 0, th, None)).collect();
                 self.prev = tf;
                 self.prev_profiles = pf;
                 return self.push_oriented(tn);
@@ -582,6 +626,14 @@ impl Stitcher {
         // rows as this frame's static header) is not content.
         let r0 = (top as i64).max(top as i64 - p) as u32;
         let r1 = (bottom as i64).min(content_end - p) as u32;
+        if self.frames == 1 && self.quality.len() == self.prev.height() as usize {
+            // The first frame was scored before its header and footer were
+            // known: score it again now that this pair shows them.
+            let pr = self.pointer_row();
+            for (r, q) in self.quality.iter_mut().enumerate() {
+                *q = row_quality(r as u32, top, bottom, pr);
+            }
+        }
         self.repair_fresh(&frame, &profiles, p, r0, r1);
         let still = p == self.pos as i64;
         if !still {
@@ -592,6 +644,17 @@ impl Stitcher {
         self.prev = frame;
         self.prev_profiles = profiles;
         self.update_columns();
+        // Every overlapping row this frame shows more centrally replaces
+        // what the canvas has.
+        let pr = self.pointer_row();
+        for r in r0..r1 {
+            let c = (p + r as i64) as usize;
+            let q = row_quality(r, top, bottom, pr);
+            if q > self.quality[c] {
+                self.copy_rows_from_prev(p, c as u32..c as u32 + 1);
+                self.quality[c] = q;
+            }
+        }
         if p < 0 {
             // Scrolled above the start: insert the revealed rows under the header.
             let add = self.insert_above(top, bottom, (-p) as u32);
@@ -661,13 +724,6 @@ impl Stitcher {
     /// below the content end, then `prev`'s own footer.
     fn append_below(&mut self, p: u32, top: u32, bottom: u32, footer: u32) -> u32 {
         let content_end = self.content_end();
-        // Next to a sticky footer, the rows just above it (the seam) may
-        // carry its shadow; this frame shows them further away: take them
-        // from here. (Not without a footer: a hover highlight could be there.)
-        if footer > 0 {
-            let guard_from = content_end.saturating_sub(SEAM_GUARD).max(p + top);
-            self.copy_rows_from_prev(p as i64, guard_from..content_end);
-        }
         let want = p + bottom - content_end;
         // The new footer replaces the old one.
         let add = {
@@ -696,6 +752,12 @@ impl Stitcher {
             .extend_from_slice(&pd[from * b..to * b]);
         self.canvas_profiles
             .extend_from_slice(&pd[bottom as usize * b..]);
+        let pr = self.pointer_row();
+        let h = self.prev.height();
+        self.quality.truncate(content_end as usize);
+        self.quality
+            .extend((from as u32..to as u32).map(|r| row_quality(r, top, bottom, pr)));
+        self.quality.extend((bottom..h).map(|_| 0));
         self.footer = footer;
         self.fresh = content_end..content_end + add;
         add
@@ -704,14 +766,6 @@ impl Stitcher {
     /// Insert the `n` content rows of `prev` that lie above the canvas
     /// content (frame rows `top..top + n`) right below the `top` header rows.
     fn insert_above(&mut self, top: u32, bottom: u32, n: u32) -> u32 {
-        // Below a sticky header, the rows just under it (the seam) may carry
-        // its shadow; this frame shows them further away: take them from here.
-        if top > 0 {
-            let guard_to = (top + SEAM_GUARD)
-                .min(self.content_end())
-                .min(bottom.saturating_sub(n));
-            self.copy_rows_from_prev(-(n as i64), top..guard_to.max(top));
-        }
         let add = self.take_room(n);
         // Keep the rows closest to the existing content when capped.
         let (from, to) = ((top + n - add) as usize, (top + n) as usize);
@@ -722,6 +776,11 @@ impl Stitcher {
         self.canvas.splice(at * stride..at * stride, rows);
         let profs = self.prev_profiles.data[from * b..to * b].to_vec();
         self.canvas_profiles.splice(at * b..at * b, profs);
+        let pr = self.pointer_row();
+        let q: Vec<u16> = (from as u32..to as u32)
+            .map(|r| row_quality(r, top, bottom, pr))
+            .collect();
+        self.quality.splice(at..at, q);
         self.fresh = top..top + add;
         add
     }
@@ -1742,17 +1801,20 @@ mod tests {
             f
         };
         let mut s = Stitcher::new(hover(0), StitchOptions::default());
+        // The pointer sits in the middle of the highlighted row.
+        s.set_pointer(Some((120, 151)));
         for o in [90, 200, 330, 470, 600, 750, 900] {
             assert!(matches!(s.push(&hover(o)), Push::Appended(_)), "at {o}");
         }
         let out = s.finish();
         assert_eq!(out.height(), 1200);
-        // The highlight is not copied into the result at every frame position:
-        // only rows that some frame first revealed under the pointer differ.
+        // The highlight is not copied into the result: every row is taken
+        // from a frame where it was away from the pointer, except the rows
+        // only the last frame shows (under the pointer).
         let differing = (0..1200)
             .filter(|&y| crop(&out, 0, y, 240, 1) != crop(&doc, 0, y, 240, 1))
             .count();
-        assert!(differing <= 3 * 22, "{differing} rows differ");
+        assert!(differing <= 22, "{differing} rows differ");
     }
 
     #[test]
@@ -1998,6 +2060,40 @@ mod tests {
             assert_eq!(
                 crop(&out, 0, 0, 200, content - 4),
                 crop(&doc, 0, 0, 200, content - 4),
+                "steps {:?}",
+                &offsets[..3]
+            );
+        }
+    }
+
+    #[test]
+    fn a_floating_button_near_the_bottom_appears_only_once() {
+        // Like the "scroll to bottom" button of a chat app: a small element
+        // at a fixed place on screen above the sticky input bar; it covers
+        // part of the width only, so it is not a static band.
+        let doc = page(240, 1400, 54);
+        let (vh, ftr) = (360, 40);
+        let frame = |o: u32| {
+            let mut f = frames_with_bands(&doc, vh, &[o], 0, ftr).remove(0);
+            for y in vh - ftr - 70..vh - ftr - 30 {
+                for x in 100..140 {
+                    f.put_pixel(x, y, Rgba([250, 250, 250, 255]));
+                }
+            }
+            f
+        };
+        for offsets in [
+            vec![0, 150, 300, 450, 600, 750, 900, 1040],
+            (0..=1040).step_by(8).collect::<Vec<u32>>(),
+        ] {
+            let frames: Vec<_> = offsets.iter().map(|&o| frame(o)).collect();
+            let out = stitch(&frames, StitchOptions::default()).unwrap();
+            let content = 1040 + vh - ftr;
+            assert_eq!(out.height(), content + ftr);
+            // Only the last view keeps the button (70 rows above its footer).
+            assert_eq!(
+                crop(&out, 0, 0, 240, content - 70),
+                crop(&doc, 0, 0, 240, content - 70),
                 "steps {:?}",
                 &offsets[..3]
             );
