@@ -140,9 +140,21 @@ pub struct TextEditState {
     pub focus_requested: bool,
 }
 
-/// Rendered canvas texture and the key it was rendered for.
+/// One uploaded piece of the canvas image.
+pub struct CanvasTile {
+    pub tex: TextureHandle,
+    /// Where it goes, in full-resolution image pixels: min x, min y, max x, max y.
+    pub rect: [f32; 4],
+}
+
+/// Rendered canvas image, its textures and the key it was rendered for.
 pub struct CanvasCache {
-    pub tex: Option<TextureHandle>,
+    /// The rendered image at full resolution (premultiplied RGBA, `size`).
+    pub pixels: Vec<u8>,
+    /// The image at mip `level` (halved `level` times), split into tiles
+    /// that fit the GPU's texture size limit.
+    pub tiles: Vec<CanvasTile>,
+    pub level: Option<u32>,
     pub key: Option<(usize, u64, Option<u64>)>,
     /// Document origin inside the rendered image (effects can add margins).
     pub origin: Pt,
@@ -194,7 +206,9 @@ impl Default for Editor {
             cut_vertical: false,
             clipboard_objects: Vec::new(),
             cache: CanvasCache {
-                tex: None,
+                pixels: Vec::new(),
+                tiles: Vec::new(),
+                level: None,
                 key: None,
                 origin: Pt::ZERO,
                 size: [0, 0],

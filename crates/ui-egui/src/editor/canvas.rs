@@ -1,7 +1,7 @@
 //! The editing canvas: displays the rendered document and turns pointer
 //! input into tool actions.
 
-use super::{Drag, Editor, default_rect, grow_text_box};
+use super::{CanvasTile, Drag, Editor, default_rect, grow_text_box};
 use crate::settings::Settings;
 use crate::theme::Palette;
 use egui::{
@@ -45,21 +45,110 @@ impl Xf {
 
 const HANDLE_RADIUS: f32 = 5.0;
 
-fn canvas_texture_options() -> TextureOptions {
+fn canvas_texture_options(level: u32) -> TextureOptions {
     TextureOptions {
-        magnification: egui::TextureFilter::Nearest,
+        // Full resolution: crisp pixels when zoomed in. A reduced level is
+        // shown at 50–100 % of its size, so filter both ways.
+        magnification: if level == 0 {
+            egui::TextureFilter::Nearest
+        } else {
+            egui::TextureFilter::Linear
+        },
         minification: egui::TextureFilter::Linear,
         ..TextureOptions::LINEAR
     }
 }
 
+/// The mip level to show at `zoom` (image pixels per screen pixel): the
+/// image halved this many times is shown at 50–100 % of its size. The wgpu
+/// renderer has no mipmaps, and minifying a long capture straight from full
+/// resolution makes text jagged and shimmering.
+pub(crate) fn mip_level(zoom: f32) -> u32 {
+    if zoom >= 1.0 || zoom <= 0.0 {
+        return 0;
+    }
+    ((1.0 / zoom).log2().floor() as u32).min(6)
+}
+
+/// Halve premultiplied RGBA `data` (`w`×`h`) with a 2×2 box filter (an odd
+/// last row / column averages what exists).
+pub(crate) fn halve(data: &[u8], w: usize, h: usize) -> (Vec<u8>, usize, usize) {
+    let (w2, h2) = (w.div_ceil(2), h.div_ceil(2));
+    let mut out = vec![0u8; w2 * h2 * 4];
+    for y in 0..h2 {
+        let (y0, y1) = (y * 2, (y * 2 + 1).min(h - 1));
+        for x in 0..w2 {
+            let (x0, x1) = (x * 2, (x * 2 + 1).min(w - 1));
+            for c in 0..4 {
+                let px = |xx: usize, yy: usize| data[(yy * w + xx) * 4 + c] as u32;
+                let sum = px(x0, y0) + px(x1, y0) + px(x0, y1) + px(x1, y1);
+                out[(y * w2 + x) * 4 + c] = ((sum + 2) / 4) as u8;
+            }
+        }
+    }
+    (out, w2, h2)
+}
+
+/// Split `len` into consecutive spans of at most `max`.
+pub(crate) fn spans(len: usize, max: usize) -> Vec<(usize, usize)> {
+    let max = max.max(1);
+    (0..len.div_ceil(max))
+        .map(|i| (i * max, ((i + 1) * max).min(len)))
+        .collect()
+}
+
+/// Upload the rendered image at the mip level for `zoom`, tiled to the GPU's
+/// texture size limit, unless that is what is uploaded already.
+fn ensure_tiles(ctx: &egui::Context, ed: &mut Editor, zoom: f32) {
+    let cache = &mut ed.cache;
+    let level = mip_level(zoom);
+    if cache.level == Some(level) || cache.pixels.is_empty() {
+        return;
+    }
+    let [w, h] = cache.size;
+    let (mut data, mut lw, mut lh) = (std::borrow::Cow::Borrowed(&cache.pixels[..]), w, h);
+    for _ in 0..level {
+        if lw <= 1 && lh <= 1 {
+            break;
+        }
+        let (d, w2, h2) = halve(&data, lw, lh);
+        (data, lw, lh) = (std::borrow::Cow::Owned(d), w2, h2);
+    }
+    // Level pixels to full-resolution pixels.
+    let (sx, sy) = (w as f32 / lw as f32, h as f32 / lh as f32);
+    let max_side = ctx.input(|i| i.max_texture_side).clamp(256, 8192);
+    let mut tiles = Vec::new();
+    for (y0, y1) in spans(lh, max_side) {
+        for (x0, x1) in spans(lw, max_side) {
+            let tw = x1 - x0;
+            let mut px = Vec::with_capacity(tw * (y1 - y0) * 4);
+            for y in y0..y1 {
+                px.extend_from_slice(&data[(y * lw + x0) * 4..(y * lw + x1) * 4]);
+            }
+            let ci = egui::ColorImage::from_rgba_premultiplied([tw, y1 - y0], &px);
+            let name = format!("canvas-{}-{}", x0, y0);
+            tiles.push(CanvasTile {
+                tex: ctx.load_texture(name, ci, canvas_texture_options(level)),
+                rect: [
+                    x0 as f32 * sx,
+                    y0 as f32 * sy,
+                    x1 as f32 * sx,
+                    y1 as f32 * sy,
+                ],
+            });
+        }
+    }
+    cache.tiles = tiles;
+    cache.level = Some(level);
+}
+
 /// Re-render the active document if it changed since the last frame.
-fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
+fn ensure_render(ed: &mut Editor) {
     let Some(i) = ed.active else { return };
     let tab = &ed.tabs[i];
     let editing = ed.text_edit.as_ref().map(|t| t.id);
     let key = (i, tab.version, editing);
-    if ed.cache.key == Some(key) && ed.cache.tex.is_some() {
+    if ed.cache.key == Some(key) && !ed.cache.pixels.is_empty() {
         return;
     }
     let renderer = &mut ed.cache.renderer;
@@ -74,15 +163,17 @@ fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
         renderer.render_display(&tab.doc, &RenderOptions::default())
     };
     let size = [out.width as usize, out.height as usize];
-    let ci = if out.premultiplied {
-        egui::ColorImage::from_rgba_premultiplied(size, &out.data)
-    } else {
-        egui::ColorImage::from_rgba_unmultiplied(size, &out.data)
-    };
-    match &mut ed.cache.tex {
-        Some(tex) => tex.set(ci, canvas_texture_options()),
-        None => ed.cache.tex = Some(ctx.load_texture("canvas", ci, canvas_texture_options())),
+    let mut pixels = out.data;
+    if !out.premultiplied {
+        for p in pixels.chunks_exact_mut(4) {
+            let a = p[3] as u32;
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * a + 127) / 255) as u8;
+            }
+        }
     }
+    ed.cache.pixels = pixels;
+    ed.cache.level = None;
     ed.cache.key = Some(key);
     ed.cache.origin = out.origin;
     ed.cache.size = size;
@@ -120,7 +211,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         return;
     }
     let ctx = ui.ctx().clone();
-    ensure_render(&ctx, ed);
+    ensure_render(ed);
     let ppp = ctx.pixels_per_point();
     ed.ppp = ppp;
     let [w, h] = ed.cache.size;
@@ -184,10 +275,15 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         ERect::from_min_max(Pos2::ZERO, pos2(w / 2.0, h / 2.0)),
         Color32::WHITE,
     );
-    if let Some(tex) = &ed.cache.tex {
+    ensure_tiles(&ctx, ed, view.zoom);
+    for t in &ed.cache.tiles {
+        let [x0, y0, x1, y1] = t.rect;
         painter.image(
-            tex.id(),
-            img_rect,
+            t.tex.id(),
+            ERect::from_min_max(
+                img_rect.min + vec2(x0, y0) * scale,
+                img_rect.min + vec2(x1, y1) * scale,
+            ),
             ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             Color32::WHITE,
         );
@@ -1544,6 +1640,42 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mip_level_keeps_the_shown_size_at_half_to_full() {
+        assert_eq!(mip_level(1.0), 0);
+        assert_eq!(mip_level(3.0), 0);
+        assert_eq!(mip_level(0.6), 0);
+        assert_eq!(mip_level(0.5), 1);
+        assert_eq!(mip_level(0.3), 1);
+        assert_eq!(mip_level(0.2), 2);
+        assert_eq!(mip_level(0.05), 4);
+        for z in [0.9f32, 0.45, 0.2, 0.11, 0.05] {
+            let shown = z * (1u32 << mip_level(z)) as f32;
+            assert!((0.5..=1.0).contains(&shown), "{z}: {shown}");
+        }
+    }
+
+    #[test]
+    fn halving_averages_2x2_blocks_and_keeps_odd_edges() {
+        // 3x1: [0, 200, 100] -> [100, 100]
+        let px = |v: u8| [v, v, v, 255];
+        let data: Vec<u8> = [0u8, 200, 100].iter().flat_map(|&v| px(v)).collect();
+        let (out, w, h) = halve(&data, 3, 1);
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(&out[..4], &[100, 100, 100, 255]);
+        assert_eq!(&out[4..], &[100, 100, 100, 255]);
+    }
+
+    #[test]
+    fn tall_images_are_split_into_texture_sized_tiles() {
+        assert_eq!(
+            spans(30_000, 8192),
+            [(0, 8192), (8192, 16384), (16384, 24576), (24576, 30000)]
+        );
+        assert_eq!(spans(100, 8192), [(0, 100)]);
+        assert!(spans(0, 8192).is_empty());
+    }
 
     /// A capture of 800×600 that sits 2 px inside an enlarged canvas.
     const AREA: Rect = Rect::new(Pt::new(2.0, 2.0), Pt::new(802.0, 602.0));
