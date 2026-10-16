@@ -20,6 +20,7 @@
 //! testable with a synthetic "virtual page".
 
 use image::{RgbaImage, imageops};
+use std::time::Duration;
 
 /// Scroll direction of the content being stitched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -332,6 +333,11 @@ impl Stitcher {
 
     pub fn direction(&self) -> Direction {
         self.direction
+    }
+
+    /// The maximum length has been reached; further frames are refused.
+    pub fn is_full(&self) -> bool {
+        self.full
     }
 
     /// The last frame could not be placed: the view is somewhere the
@@ -705,6 +711,25 @@ pub enum Control {
     Cancel,
 }
 
+/// Why an automatic scrolling capture ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoEnd {
+    /// The view stopped moving after it had moved: the end was reached.
+    Reached,
+    /// The view never moved: it was already at the end, or the window does
+    /// not react to synthetic wheel input (e.g. it runs elevated).
+    NoMovement,
+    /// Frames repeatedly could not be placed (the content changes while
+    /// scrolling, or the steps are too large for this window).
+    Lost,
+    /// The maximum length was reached.
+    Full,
+    /// `max_steps` scroll steps were taken.
+    MaxSteps,
+    /// The caller asked to stop ([`Control::Stop`]).
+    Stopped,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AutoScrollOptions {
     pub stitch: StitchOptions,
@@ -715,6 +740,14 @@ pub struct AutoScrollOptions {
     pub target_fraction: f32,
     /// Give up after this many scroll steps.
     pub max_steps: u32,
+    /// After a scroll, the view is grabbed every `settle_poll` until two grabs
+    /// in a row are identical (smooth scrolling has finished) and differ from
+    /// the view before the scroll, at most `settle_polls` times.
+    pub settle_poll: Duration,
+    pub settle_polls: u32,
+    /// At the apparent end, wait this long once and try again: pages that
+    /// load more content as you scroll need a moment.
+    pub end_wait: Duration,
 }
 
 impl Default for AutoScrollOptions {
@@ -725,32 +758,164 @@ impl Default for AutoScrollOptions {
             max_notches: 15,
             target_fraction: 0.6,
             max_steps: 400,
+            settle_poll: Duration::from_millis(40),
+            settle_polls: 15,
+            end_wait: Duration::from_millis(1000),
         }
     }
 }
 
-/// Drive an automatic scrolling capture.
+/// Automatic scrolling, one step at a time, on a [`Stitcher`] the caller
+/// owns: the caller can interleave its own (manual) frames or stop at any
+/// point and still keep the stitcher.
 ///
-/// * `grab` captures the region (same size every time).
-/// * `scroll(n)` scrolls the content by `n` wheel notches (positive = down /
-///   right, negative = back) and waits for it to settle.
-/// * `progress` is told about every step and decides whether to go on:
-///   [`Control::Stop`] ends early with what was stitched so far,
-///   [`Control::Cancel`] discards it (the function then returns `Ok(None)`).
+/// All I/O goes through closures: `grab` captures the region (same size
+/// every time), `scroll(n)` sends `n` wheel notches (positive = down /
+/// right, negative = back) and returns at once, `sleep` waits.
+pub struct AutoScroller {
+    opts: AutoScrollOptions,
+    /// Frame length along the scroll axis.
+    frame_len: u32,
+    notches: i32,
+    /// The latest grab (what the view showed before the next scroll).
+    last: RgbaImage,
+    dupes: u32,
+    fails: u32,
+    steps: u32,
+    moved: bool,
+    waited_at_end: bool,
+}
+
+impl AutoScroller {
+    /// `first` is the frame the stitcher was started with.
+    pub fn new(first: &RgbaImage, opts: AutoScrollOptions) -> Self {
+        let frame_len = match opts.stitch.direction {
+            Direction::Horizontal => first.width(),
+            _ => first.height(),
+        };
+        Self {
+            notches: opts.initial_notches.clamp(1, opts.max_notches.max(1)),
+            opts,
+            frame_len,
+            last: first.clone(),
+            dupes: 0,
+            fails: 0,
+            steps: 0,
+            moved: false,
+            waited_at_end: false,
+        }
+    }
+
+    /// The caller pushed a frame of its own (e.g. the user scrolled): later
+    /// steps compare against it.
+    pub fn saw(&mut self, frame: &RgbaImage) {
+        self.last = frame.clone();
+        self.dupes = 0;
+    }
+
+    /// Scroll once, wait for the view to settle and push the frame.
+    /// `Some(end)` means the capture is complete.
+    pub fn step<E>(
+        &mut self,
+        st: &mut Stitcher,
+        grab: &mut impl FnMut() -> Result<RgbaImage, E>,
+        scroll: &mut impl FnMut(i32),
+        sleep: &mut impl FnMut(Duration),
+    ) -> Result<Option<AutoEnd>, E> {
+        if st.is_full() {
+            return Ok(Some(AutoEnd::Full));
+        }
+        if self.steps >= self.opts.max_steps {
+            return Ok(Some(AutoEnd::MaxSteps));
+        }
+        self.steps += 1;
+        scroll(self.notches);
+        let f = self.settle(grab, sleep)?;
+        let pushed = st.push(&f);
+        self.last = f;
+        match pushed {
+            Push::Appended(n) => {
+                self.dupes = 0;
+                self.fails = 0;
+                self.moved = true;
+                // Adapt the step size: pixels per notch from this step.
+                let per_notch = n as f32 / self.notches as f32;
+                if per_notch >= 1.0 {
+                    let want =
+                        (self.frame_len as f32 * self.opts.target_fraction / per_notch) as i32;
+                    self.notches = want.clamp(1, self.opts.max_notches.max(1));
+                }
+            }
+            Push::Duplicate => {
+                self.dupes += 1;
+                if self.dupes >= 2 {
+                    if !self.waited_at_end {
+                        // Maybe more is loading; one more try after a pause.
+                        self.waited_at_end = true;
+                        self.dupes = 1;
+                        sleep(self.opts.end_wait);
+                        return Ok(None);
+                    }
+                    return Ok(Some(if self.moved {
+                        AutoEnd::Reached
+                    } else {
+                        AutoEnd::NoMovement
+                    }));
+                }
+            }
+            // Moved, but backwards: keep going from there.
+            Push::Known | Push::Prepended(_) => self.moved = true,
+            Push::NoMatch => {
+                self.fails += 1;
+                if self.fails >= 3 {
+                    return Ok(Some(AutoEnd::Lost));
+                }
+                // Scrolled too far (or content changed): go back, take smaller steps.
+                scroll(-self.notches);
+                self.notches = (self.notches / 2).max(1);
+                self.last = self.settle(grab, sleep)?;
+            }
+            Push::Full => return Ok(Some(AutoEnd::Full)),
+        }
+        Ok(st.is_full().then_some(AutoEnd::Full))
+    }
+
+    /// Grab until the view has finished moving: two identical grabs in a
+    /// row that differ from the view before the scroll. A view that does not
+    /// move at all (or keeps animating) is returned after `settle_polls`.
+    fn settle<E>(
+        &self,
+        grab: &mut impl FnMut() -> Result<RgbaImage, E>,
+        sleep: &mut impl FnMut(Duration),
+    ) -> Result<RgbaImage, E> {
+        sleep(self.opts.settle_poll);
+        let mut cur = grab()?;
+        for _ in 1..self.opts.settle_polls.max(1) {
+            sleep(self.opts.settle_poll);
+            let next = grab()?;
+            if next == cur && next != self.last {
+                return Ok(next);
+            }
+            cur = next;
+        }
+        Ok(cur)
+    }
+}
+
+/// Drive a complete automatic scrolling capture (see [`AutoScroller`]).
 ///
-/// Stops when two scroll attempts in a row change nothing (end reached), when
-/// the maximum length is hit, or after repeated match failures.
+/// `progress` is told about every step and decides whether to go on:
+/// [`Control::Stop`] ends early with what was stitched so far,
+/// [`Control::Cancel`] discards it (the function then returns `Ok(None)`).
 pub fn auto_scroll<E>(
     mut grab: impl FnMut() -> Result<RgbaImage, E>,
     mut scroll: impl FnMut(i32),
+    mut sleep: impl FnMut(Duration),
     mut progress: impl FnMut(AutoProgress) -> Control,
     opts: AutoScrollOptions,
-) -> Result<Option<RgbaImage>, E> {
+) -> Result<Option<(RgbaImage, AutoEnd)>, E> {
     let first = grab()?;
-    let frame_len = match opts.stitch.direction {
-        Direction::Horizontal => first.width(),
-        _ => first.height(),
-    };
+    let mut auto = AutoScroller::new(&first, opts);
     let mut st = Stitcher::new(
         first,
         StitchOptions {
@@ -770,56 +935,19 @@ pub fn auto_scroll<E>(
             height,
         }
     };
-    match progress(report(&st)) {
-        Control::Continue => {}
-        Control::Stop => return Ok(Some(st.finish())),
-        Control::Cancel => return Ok(None),
-    }
-    let mut notches = opts.initial_notches.clamp(1, opts.max_notches.max(1));
-    let (mut dupes, mut fails) = (0, 0);
-    for _ in 0..opts.max_steps {
-        scroll(notches);
-        let f = grab()?;
-        match st.push(&f) {
-            Push::Appended(n) => {
-                dupes = 0;
-                fails = 0;
-                // Adapt step size: pixels per notch from this step.
-                let per_notch = n as f32 / notches as f32;
-                if per_notch >= 1.0 {
-                    let want = (frame_len as f32 * opts.target_fraction / per_notch).floor() as i32;
-                    notches = want.clamp(1, opts.max_notches.max(1));
-                }
-            }
-            Push::Duplicate => {
-                dupes += 1;
-                if dupes >= 2 {
-                    break;
-                }
-            }
-            // Moved, but backwards: keep going from there.
-            Push::Known | Push::Prepended(_) => {}
-            Push::NoMatch => {
-                fails += 1;
-                if fails >= 3 {
-                    break;
-                }
-                // Scrolled too far (or content changed): go back, take smaller steps.
-                scroll(-notches);
-                notches = (notches / 2).max(1);
-            }
-            Push::Full => break,
-        }
-        match progress(report(&st)) {
+    let mut control = progress(report(&st));
+    let end = loop {
+        match control {
             Control::Continue => {}
-            Control::Stop => break,
+            Control::Stop => break AutoEnd::Stopped,
             Control::Cancel => return Ok(None),
         }
-        if st.full {
-            break;
+        if let Some(end) = auto.step(&mut st, &mut grab, &mut scroll, &mut sleep)? {
+            break end;
         }
-    }
-    Ok(Some(st.finish()))
+        control = progress(report(&st));
+    };
+    Ok(Some((st.finish(), end)))
 }
 
 #[cfg(test)]
@@ -1134,6 +1262,7 @@ mod tests {
         let out = auto_scroll::<()>(
             || Ok(sim.borrow().grab()),
             |n| sim.borrow_mut().scroll(n),
+            |_| {},
             |_| {
                 reports += 1;
                 Control::Continue
@@ -1141,7 +1270,8 @@ mod tests {
             AutoScrollOptions::default(),
         )
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .0;
         assert!(reports > 3);
         assert_eq!(out, doc);
     }
@@ -1159,11 +1289,13 @@ mod tests {
         let out = auto_scroll::<()>(
             || Ok(sim.borrow().grab()),
             |n| sim.borrow_mut().scroll(n),
+            |_| {},
             |_| Control::Continue,
             AutoScrollOptions::default(),
         )
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .0;
         assert_eq!(out.height(), 2000);
         assert_eq!(crop(&out, 0, 50, 220, 1950), crop(&doc, 0, 50, 220, 1950));
 
@@ -1171,6 +1303,7 @@ mod tests {
         let cancelled = auto_scroll::<()>(
             || Ok(sim.borrow().grab()),
             |n| sim.borrow_mut().scroll(n),
+            |_| {},
             |p| {
                 if p.frames < 3 {
                     Control::Continue
@@ -1187,6 +1320,7 @@ mod tests {
         let stopped = auto_scroll::<()>(
             || Ok(sim.borrow().grab()),
             |n| sim.borrow_mut().scroll(n),
+            |_| {},
             |p| {
                 if p.frames < 3 {
                     Control::Continue
@@ -1197,7 +1331,8 @@ mod tests {
             AutoScrollOptions::default(),
         )
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .0;
         assert!(stopped.height() > 400 && stopped.height() < 2000);
         assert_eq!(
             crop(&stopped, 0, 50, 220, stopped.height() - 50),
@@ -1219,11 +1354,13 @@ mod tests {
         let out = auto_scroll::<()>(
             || Ok(sim.borrow().grab()),
             |n| sim.borrow_mut().scroll(n),
+            |_| {},
             |_| Control::Continue,
             AutoScrollOptions::default(),
         )
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .0;
         assert_eq!(out, doc);
     }
 
@@ -1247,11 +1384,13 @@ mod tests {
         let out = auto_scroll::<()>(
             || Ok(sim.borrow().grab()),
             |n| sim.borrow_mut().scroll(n),
+            |_| {},
             |_| Control::Continue,
             opts,
         )
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .0;
         assert_eq!(out.height(), 1234);
     }
 
@@ -1425,5 +1564,162 @@ mod tests {
             "{:?}",
             t.elapsed()
         );
+    }
+
+    // ---- automatic scrolling against a more realistic window.
+
+    /// A window with input latency and smooth scrolling: a scroll sets a
+    /// target that the view reaches over several grabs. Optionally the page
+    /// loads more content once its end has been shown for a while, or the
+    /// window ignores synthetic input altogether.
+    struct AnimSim {
+        doc: RgbaImage,
+        vh: u32,
+        offset: u32,
+        target: u32,
+        px_per_notch: u32,
+        /// Grabs after a scroll before the view starts moving.
+        latency: u32,
+        pending: u32,
+        /// Rows of `doc` that exist so far.
+        loaded: u32,
+        /// Waiting this long at the end loads the rest of `doc`.
+        load_after: Duration,
+        waited: Duration,
+        ignores_input: bool,
+        grabs: u32,
+    }
+
+    impl AnimSim {
+        fn new(doc: RgbaImage, vh: u32) -> Self {
+            let loaded = doc.height();
+            Self {
+                doc,
+                vh,
+                offset: 0,
+                target: 0,
+                px_per_notch: 60,
+                latency: 1,
+                pending: 0,
+                loaded,
+                load_after: Duration::ZERO,
+                waited: Duration::ZERO,
+                ignores_input: false,
+                grabs: 0,
+            }
+        }
+        fn grab(&mut self) -> RgbaImage {
+            self.grabs += 1;
+            if self.pending > 0 {
+                self.pending -= 1;
+            } else if self.offset != self.target {
+                // Ease towards the target: 40 % of the distance per frame.
+                let d = self.target as i64 - self.offset as i64;
+                let stepped = (d as f32 * 0.4).round() as i64;
+                let step = if stepped == 0 { d.signum() } else { stepped };
+                self.offset = (self.offset as i64 + step) as u32;
+            }
+            crop(&self.doc, 0, self.offset, self.doc.width(), self.vh)
+        }
+        fn scroll(&mut self, n: i32) {
+            if self.ignores_input {
+                return;
+            }
+            let max = (self.loaded - self.vh) as i64;
+            let t = self.target as i64 + n as i64 * self.px_per_notch as i64;
+            self.target = t.clamp(0, max) as u32;
+            self.pending = self.latency;
+        }
+        fn sleep(&mut self, d: Duration) {
+            let at_end = self.offset + self.vh >= self.loaded;
+            if at_end && self.loaded < self.doc.height() {
+                self.waited += d;
+                if self.waited >= self.load_after {
+                    self.loaded = self.doc.height();
+                }
+            }
+        }
+    }
+
+    fn run_auto(sim: &std::cell::RefCell<AnimSim>) -> (RgbaImage, AutoEnd) {
+        auto_scroll::<()>(
+            || Ok(sim.borrow_mut().grab()),
+            |n| sim.borrow_mut().scroll(n),
+            |d| sim.borrow_mut().sleep(d),
+            |_| Control::Continue,
+            AutoScrollOptions::default(),
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn auto_scroll_waits_for_smooth_scrolling_to_finish() {
+        let doc = page(220, 2600, 40);
+        let sim = std::cell::RefCell::new(AnimSim::new(doc.clone(), 400));
+        sim.borrow_mut().latency = 2;
+        let (out, end) = run_auto(&sim);
+        assert_eq!(end, AutoEnd::Reached);
+        assert_eq!(out, doc);
+    }
+
+    #[test]
+    fn auto_scroll_waits_once_for_content_that_loads_at_the_end() {
+        let doc = page(220, 3000, 41);
+        let sim = std::cell::RefCell::new(AnimSim::new(doc.clone(), 400));
+        sim.borrow_mut().loaded = 1800;
+        sim.borrow_mut().load_after = Duration::from_millis(700);
+        let (out, end) = run_auto(&sim);
+        assert_eq!(end, AutoEnd::Reached);
+        assert_eq!(out, doc);
+    }
+
+    #[test]
+    fn auto_scroll_reports_a_window_that_does_not_scroll() {
+        let doc = page(220, 1500, 42);
+        let sim = std::cell::RefCell::new(AnimSim::new(doc.clone(), 400));
+        sim.borrow_mut().ignores_input = true;
+        let (out, end) = run_auto(&sim);
+        assert_eq!(end, AutoEnd::NoMovement);
+        assert_eq!(out, crop(&doc, 0, 0, 220, 400));
+        // It gives up after a few attempts instead of polling forever.
+        assert!(sim.borrow().grabs < 80, "{} grabs", sim.borrow().grabs);
+    }
+
+    #[test]
+    fn auto_scroller_steps_can_be_mixed_with_manual_frames() {
+        // Auto-scroll a bit, the user takes over (scrolls back up and down
+        // again), then auto-scroll resumes on the same stitcher.
+        let doc = page(220, 2400, 43);
+        let sim = std::cell::RefCell::new(AnimSim::new(doc.clone(), 400));
+        let first = sim.borrow_mut().grab();
+        let mut st = Stitcher::new(first.clone(), StitchOptions::default());
+        let mut auto = AutoScroller::new(&first, AutoScrollOptions::default());
+        let mut grab = || Ok::<_, ()>(sim.borrow_mut().grab());
+        let mut scroll = |n| sim.borrow_mut().scroll(n);
+        let mut sleep = |d| sim.borrow_mut().sleep(d);
+        for _ in 0..3 {
+            assert_eq!(
+                auto.step(&mut st, &mut grab, &mut scroll, &mut sleep),
+                Ok(None)
+            );
+        }
+        for o in [300, 150, 500, 700] {
+            let f = crop(&doc, 0, o, 220, 400);
+            st.push(&f);
+            auto.saw(&f);
+            let mut s = sim.borrow_mut();
+            (s.offset, s.target) = (o, o);
+        }
+        let end = loop {
+            if let Some(end) = auto
+                .step(&mut st, &mut grab, &mut scroll, &mut sleep)
+                .unwrap()
+            {
+                break end;
+            }
+        };
+        assert_eq!(end, AutoEnd::Reached);
+        assert_eq!(st.finish(), doc);
     }
 }

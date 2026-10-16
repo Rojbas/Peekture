@@ -116,10 +116,18 @@ fn main() -> Result<()> {
             if let Some(m) = opt("--max") {
                 opts.stitch.max_length = m.parse().context("--max expects pixels")?;
             }
-            let (cx, cy) = (
-                rect.x + rect.width as i32 / 2,
-                rect.y + rect.height as i32 / 2,
-            );
+            // On the scrollbar strip, so hover effects stay out of the frames.
+            let (cx, cy) = if horizontal {
+                (
+                    rect.x + rect.width as i32 / 2,
+                    rect.y + rect.height as i32 - 12.min(rect.height as i32 / 2),
+                )
+            } else {
+                (
+                    rect.x + rect.width as i32 - 12.min(rect.width as i32 / 2),
+                    rect.y + rect.height as i32 / 2,
+                )
+            };
             let restore = snapcraft_capture::cursor_position();
             let result = snapcraft_engine::stitch::auto_scroll(
                 || snapcraft_capture::capture_region(rect),
@@ -127,8 +135,8 @@ fn main() -> Result<()> {
                     if let Err(e) = snapcraft_capture::scroll_at(cx, cy, n, horizontal) {
                         eprintln!("scroll failed: {e}");
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(220));
                 },
+                std::thread::sleep,
                 |p| {
                     eprintln!("frames {} -> {}x{}", p.frames, p.width, p.height);
                     snapcraft_engine::stitch::Control::Continue
@@ -138,7 +146,8 @@ fn main() -> Result<()> {
             if let Some((x, y)) = restore {
                 snapcraft_capture::set_cursor_position(x, y);
             }
-            let img = result?.context("cancelled")?;
+            let (img, end) = result?.context("cancelled")?;
+            eprintln!("ended: {end:?}");
             let out = output()?;
             snapcraft_io::write_image(&img, &out)?;
             println!("{} ({}x{})", out.display(), img.width(), img.height());

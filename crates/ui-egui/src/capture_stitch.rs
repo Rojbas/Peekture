@@ -8,7 +8,7 @@ use egui::{Color32, Context, RichText, vec2};
 use image::RgbaImage;
 use snapcraft_capture::PxRect;
 use snapcraft_engine::stitch::{
-    AutoScrollOptions, Control, Direction, Push, StitchOptions, Stitcher, auto_scroll,
+    AutoEnd, AutoScrollOptions, Control, Direction, Push, StitchOptions, Stitcher, auto_scroll,
 };
 use std::cell::Cell;
 use std::sync::Arc;
@@ -18,8 +18,6 @@ use std::time::{Duration, Instant};
 
 /// Time for our overlay to disappear before the first grab.
 const HIDE_DELAY: Duration = Duration::from_millis(450);
-/// Time for scrolled content to settle before the next grab.
-const SETTLE: Duration = Duration::from_millis(200);
 /// Panoramic grab interval.
 const PANO_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -97,17 +95,28 @@ impl Job {
     }
 }
 
-/// Automatic scrolling capture of `rect`: wheel-scroll the window under its
-/// centre until the end is reached. Moving the mouse during the capture stops
-/// it early (keeping what was captured so far).
+/// Where the wheel input for an automatic scroll goes: on the scrollbar
+/// strip at the right edge of `rect` (ignored while matching, see
+/// [`StitchOptions::ignore_trailing`]), so hover effects and tooltips of the
+/// content do not end up in the frames. Inset from the edge so a window's
+/// border never receives it.
+fn wheel_point(rect: PxRect) -> (i32, i32) {
+    let inset = 12.min(rect.width as i32 / 2);
+    (
+        rect.x + rect.width as i32 - inset,
+        rect.y + rect.height as i32 / 2,
+    )
+}
+
+/// Automatic scrolling capture of `rect`: wheel-scroll the window under it
+/// until the end is reached, waiting for every scroll to finish before the
+/// frame is taken. Moving the mouse during the capture stops it early
+/// (keeping what was captured so far).
 pub fn start_scrolling(ctx: &Context, rect: PxRect) -> Job {
     let ctx2 = ctx.clone();
     Job::spawn(ctx, move |progress| {
         std::thread::sleep(HIDE_DELAY);
-        let (cx, cy) = (
-            rect.x + rect.width as i32 / 2,
-            rect.y + rect.height as i32 / 2,
-        );
+        let (cx, cy) = wheel_point(rect);
         let restore = snapcraft_capture::cursor_position();
         let scrolled = Cell::new(false);
         let result = auto_scroll(
@@ -117,8 +126,8 @@ pub fn start_scrolling(ctx: &Context, rect: PxRect) -> Job {
                     log::warn!("scrolling failed: {e}");
                 }
                 scrolled.set(true);
-                std::thread::sleep(SETTLE);
             },
+            std::thread::sleep,
             |p| {
                 progress.set(p.frames, (p.width, p.height));
                 ctx2.request_repaint();
@@ -138,9 +147,20 @@ pub fn start_scrolling(ctx: &Context, rect: PxRect) -> Job {
         if let Some((x, y)) = restore {
             snapcraft_capture::set_cursor_position(x, y);
         }
-        result
+        match result? {
+            None => Ok(None),
+            Some((_, AutoEnd::NoMovement)) => Err(NOT_SCROLLING.into()),
+            Some((image, end)) => {
+                log::info!("scrolling capture ended: {end:?}");
+                Ok(Some(image))
+            }
+        }
     })
 }
+
+const NOT_SCROLLING: &str = "Nothing scrolled. The area is already at its end, or the window \
+     ignores automatic scrolling (for example when it runs as administrator). \
+     Use Panoramic capture and scroll it yourself.";
 
 /// Manual (Panoramic) capture of `rect`: grab every ~100 ms while the user
 /// scrolls or pans, in either direction and back; the axis is detected from
