@@ -94,26 +94,31 @@ struct Profiles {
 
 impl Profiles {
     fn new(img: &RgbaImage, ignore_trailing: u32) -> Self {
-        let (w, h) = img.dimensions();
-        let usable = if w > ignore_trailing * 4 {
-            w - ignore_trailing
-        } else {
-            w
-        };
-        let buckets = (usable as usize).clamp(1, BUCKETS);
-        let mut data = vec![0u8; h as usize * buckets];
-        let raw = img.as_raw();
-        for y in 0..h as usize {
+        let w = img.width();
+        Self::of_columns(img.as_raw(), w, matched_columns(0, w, ignore_trailing))
+    }
+
+    /// Profiles of the rows in `raw` (RGBA, `w` wide) over columns `cols`.
+    fn of_columns(raw: &[u8], w: u32, cols: (u32, u32)) -> Self {
+        let h = raw.len() / (w as usize * 4).max(1);
+        let (c0, c1) = (cols.0.min(w), cols.1.min(w).max(cols.0.min(w)));
+        let usable = (c1 - c0) as usize;
+        let buckets = usable.clamp(1, BUCKETS);
+        let mut data = vec![0u8; h * buckets];
+        for y in 0..h {
             let row = &raw[y * w as usize * 4..(y + 1) * w as usize * 4];
             for b in 0..buckets {
-                let x0 = b * usable as usize / buckets;
-                let x1 = ((b + 1) * usable as usize / buckets).max(x0 + 1);
+                let x0 = c0 as usize + b * usable / buckets;
+                let x1 = (c0 as usize + (b + 1) * usable / buckets)
+                    .max(x0 + 1)
+                    .min(w as usize);
+                let x0 = x0.min(x1.saturating_sub(1));
                 let mut sum = 0u32;
                 for x in x0..x1 {
                     let p = &row[x * 4..x * 4 + 3];
                     sum += (p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 8;
                 }
-                data[y * buckets + b] = (sum / (x1 - x0) as u32) as u8;
+                data[y * buckets + b] = (sum / (x1 - x0).max(1) as u32) as u8;
             }
         }
         Self { buckets, data }
@@ -158,10 +163,119 @@ const SEARCH_BUDGET: i64 = 4_000_000;
 /// differ by ~90; a hover highlight by ~13.
 const REPAIR_DIFF: u32 = 24;
 
-fn informative(row: &[u8]) -> bool {
-    let (lo, hi) = row
+/// Rows next to a static band (or the frame edge) that are taken from a
+/// newer frame when one shows them further away: sticky bars often cast a
+/// shadow or have a hairline border that blends with the content behind it,
+/// which would otherwise end up as a line at every seam.
+const SEAM_GUARD: u32 = 16;
+/// A static strip at the side must be at least this wide to be cut off
+/// (narrower ones are window borders and the like).
+const MIN_SIDE_PANEL: u32 = 16;
+
+/// Columns used for matching inside `c0..c1`: without the trailing strip
+/// (scrollbar) when there is room.
+fn matched_columns(c0: u32, c1: u32, ignore_trailing: u32) -> (u32, u32) {
+    if c1.saturating_sub(c0) > ignore_trailing * 4 {
+        (c0, c1 - ignore_trailing)
+    } else {
+        (c0, c1)
+    }
+}
+
+fn luma(p: &[u8]) -> i32 {
+    (p[0] as i32 * 77 + p[1] as i32 * 150 + p[2] as i32 * 29) >> 8
+}
+
+/// Per column, add the mean difference between `new` and `old` in place
+/// and shifted by the content movement `d`: a column that stayed put (a
+/// sidebar) differs only when shifted, a scrolling one only in place. Rows
+/// `r0..r1` of `new` are compared with rows `r` and `r + d` of `old`.
+fn vote_columns(
+    old: &RgbaImage,
+    new: &RgbaImage,
+    d: i64,
+    (r0, r1): (u32, u32),
+    votes: &mut [(f32, f32)],
+) {
+    let w = new.width() as usize;
+    let (o, n) = (old.as_raw(), new.as_raw());
+    let rows: Vec<usize> = (r0..r1)
+        .step_by(4)
+        .filter(|&r| {
+            let ro = r as i64 + d;
+            ro >= r0 as i64 && ro < r1 as i64
+        })
+        .map(|r| r as usize)
+        .collect();
+    if rows.len() < 8 {
+        return;
+    }
+    let count = rows.len() as i32;
+    for (x, vote) in votes.iter_mut().enumerate().take(w) {
+        let (mut same, mut shifted) = (0i32, 0i32);
+        for &r in &rows {
+            let ro = (r as i64 + d) as usize;
+            let px = |raw: &[u8], y: usize| luma(&raw[(y * w + x) * 4..]);
+            let v = px(n, r);
+            same += (v - px(o, r)).abs();
+            shifted += (v - px(o, ro)).abs();
+        }
+        let (same, shifted) = (same as f32 / count as f32, shifted as f32 / count as f32);
+        vote.0 += same;
+        vote.1 += shifted;
+    }
+}
+
+/// The columns that scroll, from per-column (static, moving) votes: static
+/// strips at the left and right (a sidebar that does not scroll with the
+/// page) are left out. `None` when nothing is known to move yet.
+fn scrolling_columns(votes: &[(f32, f32)]) -> Option<(u32, u32)> {
+    // Accumulated mean differences: a column that stayed put matches in
+    // place and not shifted, a scrolling one the other way round. Blank
+    // columns match both ways and stay undecided.
+    let is_static = |&(same, shifted): &(f32, f32)| shifted >= 3.0 && same * 4.0 <= shifted;
+    let is_moving = |&(same, shifted): &(f32, f32)| same >= 3.0 && shifted * 4.0 <= same;
+    let first = votes.iter().position(is_moving)?;
+    let last = votes.iter().rposition(is_moving)?;
+    let left = votes[..first]
         .iter()
-        .fold((u8::MAX, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        .rposition(is_static)
+        .map_or(0, |x| x + 1) as u32;
+    let right = votes[last + 1..]
+        .iter()
+        .position(is_static)
+        .map_or(votes.len(), |x| last + 1 + x) as u32;
+    let left = if left >= MIN_SIDE_PANEL { left } else { 0 };
+    let w = votes.len() as u32;
+    let right = if w - right >= MIN_SIDE_PANEL {
+        right
+    } else {
+        w
+    };
+    Some((left, right))
+}
+
+/// Profile buckets (column groups) to match a frame pair on: those that
+/// changed between the two frames. A bucket that is identical at the same
+/// place in every content row did not scroll (a sidebar, a fixed panel) and
+/// would only make every shifted placement look wrong. Falls back to all
+/// buckets when (almost) nothing changed.
+fn moving_buckets(a: &Profiles, b: &Profiles, top: u32, bottom: u32) -> Vec<usize> {
+    let n = a.buckets.min(b.buckets);
+    let moving: Vec<usize> = (0..n)
+        .filter(|&i| (top..bottom).any(|r| a.row(r)[i].abs_diff(b.row(r)[i]) > 2))
+        .collect();
+    if moving.len() >= 4.min(n) {
+        moving
+    } else {
+        (0..n).collect()
+    }
+}
+
+fn informative_in(row: &[u8], active: &[usize]) -> bool {
+    let (lo, hi) = active.iter().fold((u8::MAX, 0u8), |(lo, hi), &i| {
+        (lo.min(row[i]), hi.max(row[i]))
+    });
     hi.saturating_sub(lo) >= INFORMATIVE_SPAN
 }
 
@@ -277,8 +391,17 @@ pub struct Stitcher {
     prev: RgbaImage,
     prev_profiles: Profiles,
     pos: u32,
+    /// The last movement (rows): where the next frame is expected.
+    velocity: i64,
     /// Canvas rows added by the last append; the next frame may correct them.
     fresh: std::ops::Range<u32>,
+    /// Per column of the oriented frame: accumulated mean difference (in
+    /// place, shifted with the content), see [`vote_columns`].
+    votes: Vec<(f32, f32)>,
+    /// Columns that scroll (the result is cut to these) and the columns
+    /// matched on (the same, without the scrollbar strip).
+    sides: (u32, u32),
+    cols: (u32, u32),
     lost: bool,
     frames: u32,
     full: bool,
@@ -293,7 +416,11 @@ impl Stitcher {
             first.clone()
         };
         let prev_profiles = Profiles::new(&oriented, opts.ignore_trailing);
+        let w = oriented.width();
         Self {
+            votes: vec![(0.0, 0.0); w as usize],
+            sides: (0, w),
+            cols: matched_columns(0, w, opts.ignore_trailing),
             opts,
             direction,
             canvas: oriented.as_raw().clone(),
@@ -304,6 +431,7 @@ impl Stitcher {
             prev: oriented,
             prev_profiles,
             pos: 0,
+            velocity: 0,
             fresh: 0..0,
             lost: false,
             first,
@@ -320,9 +448,10 @@ impl Stitcher {
     /// Current size of the stitched result (in its final orientation).
     pub fn size(&self) -> (u32, u32) {
         let len = self.length();
+        let w = self.sides.1 - self.sides.0;
         match self.direction {
-            Direction::Horizontal => (len, self.width),
-            _ => (self.width, len),
+            Direction::Horizontal => (len, w),
+            _ => (w, len),
         }
     }
 
@@ -390,6 +519,9 @@ impl Stitcher {
                 self.canvas_profiles = pf.data.clone();
                 self.buckets = pf.buckets;
                 self.width = tf.width();
+                self.votes = vec![(0.0, 0.0); tf.width() as usize];
+                self.sides = (0, tf.width());
+                self.cols = matched_columns(0, tf.width(), self.opts.ignore_trailing);
                 self.prev = tf;
                 self.prev_profiles = pf;
                 return self.push_oriented(tn);
@@ -409,7 +541,7 @@ impl Stitcher {
         if frame.dimensions() != self.prev.dimensions() {
             return Push::NoMatch;
         }
-        let profiles = Profiles::new(&frame, self.opts.ignore_trailing);
+        let profiles = Profiles::of_columns(frame.as_raw(), frame.width(), self.cols);
         let Some((top, footer)) = static_bands(&self.prev_profiles, &profiles, &self.opts) else {
             self.lost = false;
             return Push::Duplicate;
@@ -430,7 +562,17 @@ impl Stitcher {
                 self.footer = footer;
             }
         }
-        let Some(p) = self.locate(&profiles, top, bottom) else {
+        let all: Vec<usize> = (0..self.buckets).collect();
+        let located = self.locate(&profiles, top, bottom, &all).or_else(|| {
+            // A text-rich part that did not scroll (a sidebar not yet known
+            // from earlier frames) spoils every shifted placement: try again
+            // on the columns that changed.
+            let active = moving_buckets(&self.prev_profiles, &profiles, top, bottom);
+            (active.len() < all.len())
+                .then(|| self.locate(&profiles, top, bottom, &active))
+                .flatten()
+        });
+        let Some(p) = located else {
             self.lost = true;
             return Push::NoMatch;
         };
@@ -442,11 +584,17 @@ impl Stitcher {
         let r1 = (bottom as i64).min(content_end - p) as u32;
         self.repair_fresh(&frame, &profiles, p, r0, r1);
         let still = p == self.pos as i64;
+        if !still {
+            let d = p - self.pos as i64;
+            self.velocity = d;
+            vote_columns(&self.prev, &frame, d, (top, bottom), &mut self.votes);
+        }
         self.prev = frame;
         self.prev_profiles = profiles;
+        self.update_columns();
         if p < 0 {
             // Scrolled above the start: insert the revealed rows under the header.
-            let add = self.insert_above(top, (-p) as u32);
+            let add = self.insert_above(top, bottom, (-p) as u32);
             self.pos = 0;
             self.frames += 1;
             return Push::Prepended(add);
@@ -460,9 +608,44 @@ impl Stitcher {
             self.frames += 1;
             return Push::Known;
         }
-        let add = self.append_below(p, bottom, footer);
+        let add = self.append_below(p, top, bottom, footer);
         self.frames += 1;
         Push::Appended(add)
+    }
+
+    /// Cut static side strips once the votes show them, and match on the
+    /// scrolling columns only from then on.
+    fn update_columns(&mut self) {
+        let Some(sides) = scrolling_columns(&self.votes) else {
+            return;
+        };
+        if sides == self.sides {
+            return;
+        }
+        self.sides = sides;
+        let cols = matched_columns(sides.0, sides.1, self.opts.ignore_trailing);
+        if cols == self.cols {
+            return;
+        }
+        self.cols = cols;
+        let w = self.width;
+        self.prev_profiles = Profiles::of_columns(self.prev.as_raw(), w, cols);
+        self.buckets = self.prev_profiles.buckets;
+        self.canvas_profiles = Profiles::of_columns(&self.canvas, w, cols).data;
+    }
+
+    /// Overwrite canvas rows `rows` with `prev`'s rows (placed at canvas row `p`).
+    fn copy_rows_from_prev(&mut self, p: i64, rows: std::ops::Range<u32>) {
+        let stride = self.width as usize * 4;
+        let b = self.buckets;
+        for c in rows {
+            let r = (c as i64 - p) as usize;
+            let ci = c as usize;
+            self.canvas[ci * stride..(ci + 1) * stride]
+                .copy_from_slice(&self.prev.as_raw()[r * stride..(r + 1) * stride]);
+            self.canvas_profiles[ci * b..(ci + 1) * b]
+                .copy_from_slice(&self.prev_profiles.data[r * b..(r + 1) * b]);
+        }
     }
 
     /// Room left under `max_length`; sets `full` when `want` rows do not fit.
@@ -476,8 +659,15 @@ impl Stitcher {
 
     /// Replace the footer with the rows of `prev` (placed at canvas row `p`)
     /// below the content end, then `prev`'s own footer.
-    fn append_below(&mut self, p: u32, bottom: u32, footer: u32) -> u32 {
+    fn append_below(&mut self, p: u32, top: u32, bottom: u32, footer: u32) -> u32 {
         let content_end = self.content_end();
+        // Next to a sticky footer, the rows just above it (the seam) may
+        // carry its shadow; this frame shows them further away: take them
+        // from here. (Not without a footer: a hover highlight could be there.)
+        if footer > 0 {
+            let guard_from = content_end.saturating_sub(SEAM_GUARD).max(p + top);
+            self.copy_rows_from_prev(p as i64, guard_from..content_end);
+        }
         let want = p + bottom - content_end;
         // The new footer replaces the old one.
         let add = {
@@ -513,7 +703,15 @@ impl Stitcher {
 
     /// Insert the `n` content rows of `prev` that lie above the canvas
     /// content (frame rows `top..top + n`) right below the `top` header rows.
-    fn insert_above(&mut self, top: u32, n: u32) -> u32 {
+    fn insert_above(&mut self, top: u32, bottom: u32, n: u32) -> u32 {
+        // Below a sticky header, the rows just under it (the seam) may carry
+        // its shadow; this frame shows them further away: take them from here.
+        if top > 0 {
+            let guard_to = (top + SEAM_GUARD)
+                .min(self.content_end())
+                .min(bottom.saturating_sub(n));
+            self.copy_rows_from_prev(-(n as i64), top..guard_to.max(top));
+        }
         let add = self.take_room(n);
         // Keep the rows closest to the existing content when capped.
         let (from, to) = ((top + n - add) as usize, (top + n) as usize);
@@ -530,9 +728,9 @@ impl Stitcher {
 
     /// Where the content rows `top..bottom` of a frame lie in the canvas: the
     /// canvas row of the frame's first row, negative when the frame shows
-    /// content above the canvas. Candidates are tried outwards from the last
-    /// position, so on ties the smallest movement wins.
-    fn locate(&self, prof: &Profiles, top: u32, bottom: u32) -> Option<i64> {
+    /// content above the canvas. Candidates are tried outwards from the
+    /// position the last movement predicts, so on ties that one wins.
+    fn locate(&self, prof: &Profiles, top: u32, bottom: u32, active: &[usize]) -> Option<i64> {
         let b = self.buckets;
         let content_end = self.content_end() as i64;
         let band = bottom.checked_sub(top)?;
@@ -548,7 +746,7 @@ impl Stitcher {
         let mut n = 0;
         for r in 0..=bottom {
             informative_before.push(n);
-            if r >= top && r < bottom && informative(prof.row(r)) {
+            if r >= top && r < bottom && informative_in(prof.row(r), active) {
                 n += 1;
             }
         }
@@ -567,14 +765,17 @@ impl Stitcher {
                 return None;
             }
             // Rows added by the last frame are not confirmed yet (that grab
-            // may have been torn); match on the older rows when they suffice.
+            // may have been torn); match on the older rows when they are at
+            // least half of the overlap. (Scoring one placement on a small
+            // part only lets a uniform area "match" at the wrong offset.)
             let f0 = (self.fresh.start as i64 - p).clamp(r0 as i64, r1 as i64) as u32;
             let f1 = (self.fresh.end as i64 - p).clamp(r0 as i64, r1 as i64) as u32;
+            let half = (r1 - r0).div_ceil(2);
             let (r0, r1) = if f0 == f1 {
                 (r0, r1)
-            } else if enough(r0, f0) && f0 - r0 >= r1 - f1 {
+            } else if f0 - r0 >= half && f0 - r0 >= r1 - f1 && enough(r0, f0) {
                 (r0, f0)
-            } else if enough(f1, r1) {
+            } else if r1 - f1 >= half && enough(f1, r1) {
                 (f1, r1)
             } else {
                 (r0, r1)
@@ -584,13 +785,17 @@ impl Stitcher {
             // screen, averaging over every row would dilute a mismatch of
             // the text rows until unrelated content "matched".
             let weight = informative_before[r1 as usize] - informative_before[r0 as usize];
-            let weight = weight.max(1) as f32 * b as f32;
+            let weight = weight.max(1) as f32 * active.len() as f32;
             let lim = (limit * weight) as u64;
             let mut sum = 0u64;
             for r in r0..r1 {
                 budget.set(budget.get() - 1);
                 let c = (p + r as i64) as usize;
-                sum += row_diff(&self.canvas_profiles[c * b..(c + 1) * b], prof.row(r)) as u64;
+                let (cr, fr) = (&self.canvas_profiles[c * b..(c + 1) * b], prof.row(r));
+                sum += active
+                    .iter()
+                    .map(|&i| cr[i].abs_diff(fr[i]) as u64)
+                    .sum::<u64>();
                 if sum > lim {
                     return None;
                 }
@@ -598,7 +803,9 @@ impl Stitcher {
             Some((sum as f32 / weight, rows))
         };
         let pos = self.pos as i64;
-        let center = pos.clamp(min_p, max_p.max(min_p));
+        // Search outwards from where the last movement would put the frame:
+        // on ties (an area of identical rows) the expected movement wins.
+        let center = (pos + self.velocity).clamp(min_p, max_p.max(min_p));
         // (position, cost) of every candidate under the bound.
         let mut found: Vec<(i64, f32)> = Vec::new();
         let mut best: Option<(i64, f32, u32)> = None;
@@ -669,10 +876,17 @@ impl Stitcher {
         }
     }
 
-    /// The stitched image in its final orientation.
+    /// The stitched image in its final orientation, without static side
+    /// strips (a sidebar that did not scroll would repeat down the image).
     pub fn finish(self) -> RgbaImage {
         let len = self.length();
         let img = RgbaImage::from_raw(self.width, len, self.canvas).unwrap_or_default();
+        let (l, r) = self.sides;
+        let img = if (l, r) == (0, self.width) {
+            img
+        } else {
+            imageops::crop_imm(&img, l, 0, r - l, len).to_image()
+        };
         if self.direction == Direction::Horizontal {
             untranspose(&img)
         } else {
@@ -1721,5 +1935,72 @@ mod tests {
         };
         assert_eq!(end, AutoEnd::Reached);
         assert_eq!(st.finish(), doc);
+    }
+
+    // ---- pages with parts that do not scroll with the content.
+
+    #[test]
+    fn a_sidebar_that_does_not_scroll_is_cut_off_instead_of_repeated() {
+        // Like a chat app: a fixed list on the left, a fixed panel on the
+        // right, and only the conversation in between scrolls.
+        let content = page(300, 1500, 50);
+        let left = page(80, 400, 51);
+        let right = page(40, 400, 52);
+        let frame = |o: u32| {
+            let mut f = RgbaImage::new(420, 400);
+            imageops::replace(&mut f, &left, 0, 0);
+            imageops::replace(&mut f, &crop(&content, 0, o, 300, 400), 80, 0);
+            imageops::replace(&mut f, &right, 380, 0);
+            f
+        };
+        let mut s = Stitcher::new(frame(0), StitchOptions::default());
+        for o in [130, 260, 400, 560, 700, 850, 1000, 1100] {
+            assert!(matches!(s.push(&frame(o)), Push::Appended(_)), "at {o}");
+        }
+        assert_eq!(s.size(), (300, 1500));
+        assert_eq!(s.finish(), content);
+    }
+
+    /// Frames with a sticky footer whose 4-row shadow darkens the content
+    /// scrolling behind it.
+    fn frames_with_shadowed_footer(doc: &RgbaImage, vh: u32, offsets: &[u32]) -> Vec<RgbaImage> {
+        let ftr = 30;
+        frames_with_bands(doc, vh, offsets, 0, ftr)
+            .into_iter()
+            .map(|mut f| {
+                for y in vh - ftr - 4..vh - ftr {
+                    for x in 0..f.width() {
+                        let p = f.get_pixel_mut(x, y);
+                        for c in 0..3 {
+                            p.0[c] = p.0[c].saturating_sub(40);
+                        }
+                    }
+                }
+                f
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_sticky_footer_shadow_does_not_leave_a_line_at_every_seam() {
+        let doc = page(200, 1200, 53);
+        for offsets in [
+            vec![0, 100, 230, 380, 520, 700, 900],
+            (0..=900).step_by(6).collect::<Vec<u32>>(),
+        ] {
+            let vh = 300;
+            let frames = frames_with_shadowed_footer(&doc, vh, &offsets);
+            let out = stitch(&frames, StitchOptions::default()).unwrap();
+            // Content rows end where the last frame's footer starts; only the
+            // last frame's own shadow (4 rows) may remain, right above it.
+            let content = 900 + vh - 30;
+            assert_eq!(out.height(), content + 30);
+            assert_eq!(
+                crop(&out, 0, 0, 200, content - 4),
+                crop(&doc, 0, 0, 200, content - 4),
+                "steps {:?}",
+                &offsets[..3]
+            );
+        }
     }
 }
