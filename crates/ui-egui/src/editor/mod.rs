@@ -44,6 +44,8 @@ pub struct Tab {
     pub thumb: Option<(u64, TextureHandle)>,
     pub thumb_updated: Option<Instant>,
     pub view: ViewState,
+    /// Name given with File ▸ Rename to a document without a file.
+    pub name: Option<String>,
 }
 
 impl Tab {
@@ -57,6 +59,7 @@ impl Tab {
             thumb: None,
             thumb_updated: None,
             view: ViewState::default(),
+            name: None,
         }
     }
 
@@ -65,6 +68,7 @@ impl Tab {
             .as_ref()
             .and_then(|p| p.file_stem())
             .map(|s| s.to_string_lossy().into_owned())
+            .or_else(|| self.name.clone())
             .or_else(|| self.doc.meta.source.clone())
             .unwrap_or_else(|| "Untitled".into())
     }

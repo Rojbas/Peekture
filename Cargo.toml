@@ -48,6 +48,8 @@ egui_kittest = { version = "0.36", features = ["wgpu", "eframe"] }
 tar = { version = "0.4", default-features = false }
 sha2 = "0.10"
 yaml-rust2 = "0.10"
+# Move files to the recycle bin / trash (cross-platform).
+trash = "5"
 # ONNX loader only: the PaddleOCR models are published as ONNX.
 rten = { version = "0.26", default-features = false, features = ["onnx_format"] }
 rten-tensor = "0.26"

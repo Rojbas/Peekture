@@ -162,9 +162,17 @@ impl Tool {
         })
     }
 
-    /// Tools that exist in the UI but are scheduled for a later milestone.
+    /// The milestone a tool that is shown but not built yet is scheduled
+    /// for (see the Roadmap in the README); `None` for working tools.
+    pub fn milestone(&self) -> Option<u8> {
+        match self {
+            Tool::MagicWand | Tool::Simplify | Tool::SmartMove => Some(4),
+            _ => None,
+        }
+    }
+
     pub fn implemented(&self) -> bool {
-        !matches!(self, Tool::MagicWand | Tool::Simplify | Tool::SmartMove)
+        self.milestone().is_none()
     }
 
     /// Tools whose style is meaningful (shows Quick Styles / properties).

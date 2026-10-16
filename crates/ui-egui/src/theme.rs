@@ -163,3 +163,15 @@ pub fn install_system_font(ctx: &Context) {
     }
     ctx.set_fonts(fonts);
 }
+
+/// A menu entry from "Label\tShortcut": the shortcut is drawn right-aligned
+/// in its own column (a plain tab only adds a gap).
+pub fn menu_item(text: impl Into<String>) -> egui::Button<'static> {
+    let text: String = text.into();
+    match text.split_once('\t') {
+        Some((label, shortcut)) => {
+            egui::Button::new(label.to_owned()).shortcut_text(shortcut.to_owned())
+        }
+        None => egui::Button::new(text),
+    }
+}

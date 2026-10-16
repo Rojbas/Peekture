@@ -223,15 +223,16 @@ pub fn show(
             let hidden = settings.toolbar.iter().skip(shown.len());
             let rest = Tool::ALL.iter().filter(|t| !settings.toolbar.contains(t));
             for t in hidden.chain(rest) {
-                let label = if t.implemented() {
-                    t.name().to_owned()
-                } else {
-                    format!("{} (coming soon)", t.name())
-                };
+                let planned = t.milestone().map(crate::roadmap::by_milestone);
+                let label = planned.map_or_else(|| t.name().to_owned(), |p| p.label(t.name()));
                 let r = ui.add_enabled(
                     t.implemented(),
                     egui::Button::new(label).selected(ed.tool == *t),
                 );
+                let r = match planned {
+                    Some(p) => r.on_disabled_hover_text(p.hover()),
+                    None => r,
+                };
                 if r.on_hover_text(t.description()).clicked() {
                     select_tool(ed, *t);
                 }

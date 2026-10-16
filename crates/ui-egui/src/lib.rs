@@ -11,6 +11,7 @@ pub mod editor;
 pub mod icons;
 mod library_view;
 pub mod ocr_ui;
+pub mod roadmap;
 pub mod settings;
 pub mod theme;
 

@@ -1575,10 +1575,13 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
                     ed.begin_text_edit(id);
                 }
             }
-            if ui.button("Copy\tCtrl+C").clicked() {
+            if ui.add(crate::theme::menu_item("Copy\tCtrl+C")).clicked() {
                 ed.copy_selected();
             }
-            if ui.button("Duplicate\tCtrl+D").clicked() {
+            if ui
+                .add(crate::theme::menu_item("Duplicate\tCtrl+D"))
+                .clicked()
+            {
                 ed.duplicate_selected();
             }
             let del = if n == 1 {
@@ -1586,7 +1589,7 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
             } else {
                 format!("Delete {n} Objects\tDel")
             };
-            if ui.button(del).clicked() {
+            if ui.add(crate::theme::menu_item(del)).clicked() {
                 ed.delete_selected();
             }
             ui.separator();
@@ -1621,17 +1624,19 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
         {
             ed.flatten_all();
         }
-        if !ed.clipboard_objects.is_empty() && ui.button("Paste\tCtrl+V").clicked() {
+        if !ed.clipboard_objects.is_empty()
+            && ui.add(crate::theme::menu_item("Paste\tCtrl+V")).clicked()
+        {
             ed.paste_object();
         }
         ui.separator();
         if ui
-            .add_enabled(has_objects, egui::Button::new("Select All\tCtrl+A"))
+            .add_enabled(has_objects, crate::theme::menu_item("Select All\tCtrl+A"))
             .clicked()
         {
             ed.select_all();
         }
-        if n > 0 && ui.button("Deselect\tEsc").clicked() {
+        if n > 0 && ui.add(crate::theme::menu_item("Deselect\tEsc")).clicked() {
             ed.clear_selection();
         }
     });

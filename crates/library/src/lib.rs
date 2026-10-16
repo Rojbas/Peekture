@@ -124,8 +124,38 @@ impl Library {
         if path.exists() {
             std::fs::remove_file(path)?;
         }
+        self.forget(path)
+    }
+
+    /// Drop `path` from the index without touching the file (it was moved
+    /// elsewhere, e.g. to the recycle bin).
+    pub fn forget(&mut self, path: &Path) -> Result<()> {
         self.entries.retain(|e| self.dir.join(&e.file) != path);
         self.write_index()
+    }
+
+    /// Rename the library document at `path` to `name` (without extension);
+    /// returns the new path. Fails if a file of that name exists.
+    pub fn rename(&mut self, path: &Path, name: &str) -> Result<PathBuf> {
+        let file = format!("{name}.{}", snapcraft_io::EXTENSION);
+        let to = self.dir.join(&file);
+        if to.exists() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("“{name}” already exists in the library"),
+            )
+            .into());
+        }
+        std::fs::rename(path, &to)?;
+        if let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| self.dir.join(&e.file) == path)
+        {
+            e.file = file;
+        }
+        self.write_index()?;
+        Ok(to)
     }
 
     /// Case-insensitive search over file name, source and tags.
@@ -165,6 +195,26 @@ mod tests {
         assert_eq!(lib2.entries().len(), 2);
         lib.delete(&p1).unwrap();
         assert_eq!(lib.entries().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_and_forget() {
+        let dir = std::env::temp_dir().join(format!("snapcraft-lib-ren-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut lib = Library::open(&dir).unwrap();
+        let p = lib.add(&Document::default()).unwrap();
+        let q = lib.add(&Document::default()).unwrap();
+        let renamed = lib.rename(&p, "Login screen").unwrap();
+        assert!(renamed.ends_with("Login screen.snapcraft") && renamed.exists() && !p.exists());
+        assert!(lib.contains(&renamed));
+        // A name that is taken is refused and nothing changes.
+        assert!(lib.rename(&q, "Login screen").is_err());
+        assert!(q.exists() && lib.contains(&q));
+        // The renamed entry survives reopening.
+        assert!(Library::open(&dir).unwrap().contains(&renamed));
+        lib.forget(&q).unwrap();
+        assert!(!lib.contains(&q) && q.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

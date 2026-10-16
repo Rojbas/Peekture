@@ -67,8 +67,8 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     );
     ui.add_space(4.0);
 
-    if !tool.implemented() {
-        ui.label("This tool is planned for a later SnapCraft release.");
+    if let Some(m) = tool.milestone() {
+        ui.label(crate::roadmap::by_milestone(m).hover());
         return;
     }
 

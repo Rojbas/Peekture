@@ -30,14 +30,27 @@ canvas, Recent Captures tray)
 - Library: every capture is auto-saved as an editable `.snapcraft` file;
   searchable grid view
 - Export to PNG, JPEG, GIF, BMP, WebP, TIFF; copy to clipboard
+- File: Save As (editable), Rename, Duplicate, Move to Recycle Bin, Import to
+  Library
 - Light and dark themes
 - Scrolling and Panoramic capture
 - Grab Text (OCR) and Smart Redact (e-mails, phone numbers, cards, IPs, URLs,
   keywords), with accented and non-Latin text (ä ö ü ß é ñ ø, Greek, Cyrillic,
   Chinese, Japanese) via PaddleOCR models on a pure-Rust runtime
 
-Planned next: Step Capture, templates, Magic Wand, macOS/Linux capture
-backends. (Video recording is out of scope for now.)
+## Roadmap
+
+Features of later milestones already have their place in the menus and the
+toolbar, disabled and marked "(Milestone N)".
+
+| Milestone | Contents |
+|---|---|
+| 2 | Printing: Print…, Quick Print, Print Preview, Page Setup |
+| 3 | Templates (Create Image from Template, Import Templates), custom stamps (Import Stamps) |
+| 4 | Smart tools: Magic Wand, Simplify, Smart Move; Step Capture |
+| 5 | Cloud import (OneDrive), macOS/Linux capture backends |
+
+Video recording is out of scope for now.
 
 ## Workspace
 
