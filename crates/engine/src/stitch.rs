@@ -199,8 +199,19 @@ fn luma(p: &[u8]) -> i32 {
     (p[0] as i32 * 77 + p[1] as i32 * 150 + p[2] as i32 * 29) >> 8
 }
 
-/// Per column, add the mean difference between `new` and `old` in place
-/// and shifted by the content movement `d`: a column that stayed put (a
+/// Horizontal bands a frame is split into for [`vote_columns`]: a sidebar
+/// stays put over the whole height, a floating element (an input box, a
+/// button) only in one band.
+const VOTE_BANDS: usize = 6;
+/// Bands in which a column must have stayed put to count as a sidebar.
+const SIDEBAR_BANDS: usize = 3;
+
+/// Per band of rows: accumulated mean difference (in place, shifted with
+/// the content).
+type ColumnVotes = [(f32, f32); VOTE_BANDS];
+
+/// Per column and band, add the mean difference between `new` and `old` in
+/// place and shifted by the content movement `d`: a part that stayed put (a
 /// sidebar) differs only when shifted, a scrolling one only in place. Rows
 /// `r0..r1` of `new` are compared with rows `r` and `r + d` of `old`.
 fn vote_columns(
@@ -208,46 +219,60 @@ fn vote_columns(
     new: &RgbaImage,
     d: i64,
     (r0, r1): (u32, u32),
-    votes: &mut [(f32, f32)],
+    votes: &mut [ColumnVotes],
 ) {
     let w = new.width() as usize;
     let (o, n) = (old.as_raw(), new.as_raw());
-    let rows: Vec<usize> = (r0..r1)
+    let span = (r1 - r0).max(1) as usize;
+    let rows: Vec<(usize, usize)> = (r0..r1)
         .step_by(4)
         .filter(|&r| {
             let ro = r as i64 + d;
             ro >= r0 as i64 && ro < r1 as i64
         })
-        .map(|r| r as usize)
+        .map(|r| (r as usize, (r - r0) as usize * VOTE_BANDS / span))
         .collect();
     if rows.len() < 8 {
         return;
     }
-    let count = rows.len() as i32;
+    let mut count = [0i32; VOTE_BANDS];
+    for &(_, b) in &rows {
+        count[b] += 1;
+    }
     for (x, vote) in votes.iter_mut().enumerate().take(w) {
-        let (mut same, mut shifted) = (0i32, 0i32);
-        for &r in &rows {
+        let mut sums = [(0i32, 0i32); VOTE_BANDS];
+        for &(r, b) in &rows {
             let ro = (r as i64 + d) as usize;
             let px = |raw: &[u8], y: usize| luma(&raw[(y * w + x) * 4..]);
             let v = px(n, r);
-            same += (v - px(o, r)).abs();
-            shifted += (v - px(o, ro)).abs();
+            sums[b].0 += (v - px(o, r)).abs();
+            sums[b].1 += (v - px(o, ro)).abs();
         }
-        let (same, shifted) = (same as f32 / count as f32, shifted as f32 / count as f32);
-        vote.0 += same;
-        vote.1 += shifted;
+        for b in 0..VOTE_BANDS {
+            if count[b] > 0 {
+                vote[b].0 += sums[b].0 as f32 / count[b] as f32;
+                vote[b].1 += sums[b].1 as f32 / count[b] as f32;
+            }
+        }
     }
 }
 
-/// The columns that scroll, from per-column (static, moving) votes: static
-/// strips at the left and right (a sidebar that does not scroll with the
-/// page) are left out. `None` when nothing is known to move yet.
-fn scrolling_columns(votes: &[(f32, f32)]) -> Option<(u32, u32)> {
-    // Accumulated mean differences: a column that stayed put matches in
-    // place and not shifted, a scrolling one the other way round. Blank
-    // columns match both ways and stay undecided.
-    let is_static = |&(same, shifted): &(f32, f32)| shifted >= 3.0 && same * 4.0 <= shifted;
-    let is_moving = |&(same, shifted): &(f32, f32)| same >= 3.0 && shifted * 4.0 <= same;
+/// The columns that scroll, from per-column votes: static strips at the left
+/// and right (a sidebar that does not scroll with the page) are left out.
+/// `None` when nothing is known to move yet.
+fn scrolling_columns(votes: &[ColumnVotes]) -> Option<(u32, u32)> {
+    // Accumulated mean differences: a part that stayed put matches in place
+    // and not shifted, a scrolling one the other way round. Blank parts
+    // match both ways and stay undecided.
+    let stayed = |&(same, shifted): &(f32, f32)| shifted >= 1.0 && same * 4.0 <= shifted;
+    let is_moving = |v: &ColumnVotes| {
+        let (same, shifted) = v.iter().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        same >= 3.0 && shifted * 4.0 <= same
+    };
+    // A sidebar stays put over most of the height, not in one band only
+    // (the edge of a floating input box).
+    let is_static =
+        |v: &ColumnVotes| !is_moving(v) && v.iter().filter(|b| stayed(b)).count() >= SIDEBAR_BANDS;
     let first = votes.iter().position(is_moving)?;
     let last = votes.iter().rposition(is_moving)?;
     let left = votes[..first]
@@ -414,7 +439,7 @@ pub struct Stitcher {
     fresh: std::ops::Range<u32>,
     /// Per column of the oriented frame: accumulated mean difference (in
     /// place, shifted with the content), see [`vote_columns`].
-    votes: Vec<(f32, f32)>,
+    votes: Vec<ColumnVotes>,
     /// Columns that scroll (the result is cut to these) and the columns
     /// matched on (the same, without the scrollbar strip).
     sides: (u32, u32),
@@ -435,7 +460,7 @@ impl Stitcher {
         let prev_profiles = Profiles::new(&oriented, opts.ignore_trailing);
         let (w, h) = oriented.dimensions();
         Self {
-            votes: vec![(0.0, 0.0); w as usize],
+            votes: vec![[(0.0, 0.0); VOTE_BANDS]; w as usize],
             sides: (0, w),
             cols: matched_columns(0, w, opts.ignore_trailing),
             opts,
@@ -560,7 +585,7 @@ impl Stitcher {
                 self.canvas_profiles = pf.data.clone();
                 self.buckets = pf.buckets;
                 self.width = tf.width();
-                self.votes = vec![(0.0, 0.0); tf.width() as usize];
+                self.votes = vec![[(0.0, 0.0); VOTE_BANDS]; tf.width() as usize];
                 self.sides = (0, tf.width());
                 self.cols = matched_columns(0, tf.width(), self.opts.ignore_trailing);
                 let th = tf.height();
@@ -956,22 +981,29 @@ impl Stitcher {
 
 /// The columns outside `sides` did not scroll (a sidebar next to a chat):
 /// every append copied them along, so they repeat down `img`. Lay them out
-/// like the window stretched to the full length instead: as the first frame
-/// showed them at the top, the bottom `footer` rows as the last frame showed
-/// them (already in `img`), and the strip's main colour in between.
+/// like the window stretched to the full length instead: the strip as the
+/// first frame showed it, split above its bottom part (an account button
+/// below a divider) which goes to the bottom; in between every column
+/// continues in its own main colour, so borders run all the way down. The
+/// last `footer` rows (a bar across the whole window) stay as the last frame
+/// showed them.
 fn show_static_sides_once(img: &mut RgbaImage, first: &RgbaImage, sides: (u32, u32), footer: u32) {
     let (w, len) = img.dimensions();
     let body = len.saturating_sub(footer);
-    let top = first.height().saturating_sub(footer).min(body);
+    let strip_h = first.height().saturating_sub(footer).min(body);
     for (x0, x1) in [(0, sides.0), (sides.1, w)] {
         if x0 >= x1 {
             continue;
         }
-        let fill = main_colour(first, x0..x1, 0..top);
-        for y in 0..body {
-            for x in x0..x1 {
-                let px = if y < top {
+        let split = bottom_part_start(first, x0..x1, strip_h);
+        let tail = strip_h - split;
+        for x in x0..x1 {
+            let fill = main_colour(first, x..x + 1, 0..split.max(1));
+            for y in 0..body {
+                let px = if y < split {
                     *first.get_pixel(x, y)
+                } else if y >= body - tail {
+                    *first.get_pixel(x, y - (body - strip_h))
                 } else {
                     fill
                 };
@@ -981,6 +1013,39 @@ fn show_static_sides_once(img: &mut RgbaImage, first: &RgbaImage, sides: (u32, u
     }
 }
 
+/// Where the bottom part of a side strip starts (rows `..h` of `img`,
+/// columns `xs`): scanning up from the bottom past its last element (an
+/// account row), then past the gap above it, which may hold a divider
+/// line. `h` when there is no such part in the lowest third.
+fn bottom_part_start(img: &RgbaImage, xs: std::ops::Range<u32>, h: u32) -> u32 {
+    // A row of one colour is a gap (or a divider line); one with detail is content.
+    let plain = |y: u32| {
+        let c = img.get_pixel(xs.start, y).0;
+        xs.clone().all(|x| {
+            let p = img.get_pixel(x, y).0;
+            (0..3).all(|i| p[i].abs_diff(c[i]) <= 6)
+        })
+    };
+    let mut y = h;
+    // The blank margin below the last element.
+    while y > 0 && plain(y - 1) {
+        y -= 1;
+    }
+    // The element itself.
+    let element_end = y;
+    while y > 0 && !plain(y - 1) {
+        y -= 1;
+    }
+    if y == element_end || y == 0 {
+        return h;
+    }
+    // The gap above it, including a divider.
+    while y > 0 && plain(y - 1) {
+        y -= 1;
+    }
+    if h - y > h / 3 { h } else { y }
+}
+
 /// The most frequent colour in a region (its background).
 fn main_colour(
     img: &RgbaImage,
@@ -988,8 +1053,8 @@ fn main_colour(
     ys: std::ops::Range<u32>,
 ) -> image::Rgba<u8> {
     let mut counts = std::collections::HashMap::<[u8; 4], u32>::new();
-    for y in ys.step_by(2) {
-        for x in xs.clone().step_by(2) {
+    for y in ys {
+        for x in xs.clone() {
             *counts.entry(img.get_pixel(x, y).0).or_default() += 1;
         }
     }
@@ -1057,10 +1122,13 @@ pub struct AutoScrollOptions {
     /// Give up after this many scroll steps.
     pub max_steps: u32,
     /// After a scroll, the view is grabbed every `settle_poll` until two grabs
-    /// in a row are identical (smooth scrolling has finished) and differ from
-    /// the view before the scroll, at most `settle_polls` times.
+    /// in a row are (nearly) identical (smooth scrolling has finished) and
+    /// differ from the view before the scroll, at most `settle_polls` times.
     pub settle_poll: Duration,
     pub settle_polls: u32,
+    /// A view that has not changed after this many grabs did not scroll
+    /// (the end of the page): stop waiting.
+    pub idle_polls: u32,
     /// At the apparent end, wait this long once and try again: pages that
     /// load more content as you scroll need a moment.
     pub end_wait: Duration,
@@ -1076,7 +1144,8 @@ impl Default for AutoScrollOptions {
             max_steps: 400,
             settle_poll: Duration::from_millis(40),
             settle_polls: 15,
-            end_wait: Duration::from_millis(1000),
+            idle_polls: 5,
+            end_wait: Duration::from_millis(700),
         }
     }
 }
@@ -1164,14 +1233,13 @@ impl AutoScroller {
             }
             Push::Duplicate => {
                 self.dupes += 1;
+                if !self.waited_at_end {
+                    // The end, or more is loading: one more try after a pause.
+                    self.waited_at_end = true;
+                    sleep(self.opts.end_wait);
+                    return Ok(None);
+                }
                 if self.dupes >= 2 {
-                    if !self.waited_at_end {
-                        // Maybe more is loading; one more try after a pause.
-                        self.waited_at_end = true;
-                        self.dupes = 1;
-                        sleep(self.opts.end_wait);
-                        return Ok(None);
-                    }
                     return Ok(Some(if self.moved {
                         AutoEnd::Reached
                     } else {
@@ -1206,16 +1274,42 @@ impl AutoScroller {
     ) -> Result<RgbaImage, E> {
         sleep(self.opts.settle_poll);
         let mut cur = grab()?;
-        for _ in 1..self.opts.settle_polls.max(1) {
+        let mut moved = !nearly_same(&cur, &self.last);
+        for i in 1..self.opts.settle_polls.max(1) {
+            // Wheel input shows within a few frames; if nothing has changed
+            // by now, nothing will (the end of the page).
+            if !moved && i >= self.opts.idle_polls {
+                return Ok(cur);
+            }
             sleep(self.opts.settle_poll);
             let next = grab()?;
-            if next == cur && next != self.last {
+            moved |= !nearly_same(&next, &self.last);
+            if moved && nearly_same(&next, &cur) {
                 return Ok(next);
             }
             cur = next;
         }
         Ok(cur)
     }
+}
+
+/// Two grabs differ in no more than a few pixels: a blinking text cursor or
+/// a small animation, not movement.
+fn nearly_same(a: &RgbaImage, b: &RgbaImage) -> bool {
+    if a.dimensions() != b.dimensions() {
+        return false;
+    }
+    let allowed = ((a.width() * a.height()) as usize / 2000).max(16);
+    let mut differing = 0;
+    for (p, q) in a.as_raw().chunks_exact(4).zip(b.as_raw().chunks_exact(4)) {
+        if p != q {
+            differing += 1;
+            if differing > allowed {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Drive a complete automatic scrolling capture (see [`AutoScroller`]).
@@ -1907,6 +2001,10 @@ mod tests {
         waited: Duration,
         ignores_input: bool,
         grabs: u32,
+        /// A text cursor that blinks (toggles every grab) in the corner.
+        blink: bool,
+        /// Time waited while the end of the page was on screen.
+        waited_at_end: Duration,
     }
 
     impl AnimSim {
@@ -1925,6 +2023,8 @@ mod tests {
                 waited: Duration::ZERO,
                 ignores_input: false,
                 grabs: 0,
+                blink: false,
+                waited_at_end: Duration::ZERO,
             }
         }
         fn grab(&mut self) -> RgbaImage {
@@ -1938,7 +2038,14 @@ mod tests {
                 let step = if stepped == 0 { d.signum() } else { stepped };
                 self.offset = (self.offset as i64 + step) as u32;
             }
-            crop(&self.doc, 0, self.offset, self.doc.width(), self.vh)
+            let mut f = crop(&self.doc, 0, self.offset, self.doc.width(), self.vh);
+            if self.blink && self.grabs % 2 == 0 {
+                for y in 10..26 {
+                    f.put_pixel(5, y, Rgba([0, 0, 0, 255]));
+                    f.put_pixel(6, y, Rgba([0, 0, 0, 255]));
+                }
+            }
+            f
         }
         fn scroll(&mut self, n: i32) {
             if self.ignores_input {
@@ -1951,6 +2058,9 @@ mod tests {
         }
         fn sleep(&mut self, d: Duration) {
             let at_end = self.offset + self.vh >= self.loaded;
+            if self.offset + self.vh >= self.doc.height() {
+                self.waited_at_end += d;
+            }
             if at_end && self.loaded < self.doc.height() {
                 self.waited += d;
                 if self.waited >= self.load_after {
@@ -2070,9 +2180,13 @@ mod tests {
         assert_eq!(crop(&out, 0, 0, 80, 400), left);
         assert_eq!(crop(&out, 380, 0, 40, 400), right);
         for (x, w) in [(0, 80), (380, 40)] {
-            let below = crop(&out, x, 400, w, 1100);
-            let c = *below.get_pixel(0, 0);
-            assert!(below.pixels().all(|p| *p == c), "side strip at {x} repeats");
+            // Below the strip every column continues in one colour: all
+            // rows alike, nothing repeated.
+            let row = crop(&out, x, 400, w, 1);
+            assert!(
+                (400..1500).all(|y| crop(&out, x, y, w, 1) == row),
+                "side strip at {x} repeats"
+            );
         }
     }
 
@@ -2178,5 +2292,76 @@ mod tests {
                 &offsets[..3]
             );
         }
+    }
+
+    #[test]
+    fn a_chat_window_is_stretched_like_the_window_itself() {
+        // Sidebar (x 0..80): chat entries at the top, a divider and an
+        // account row at its bottom, a border line at x 79. Conversation
+        // text (x 120..340) with blank margins; a floating input box
+        // (x 100..360) whose edges stand still while the text scrolls.
+        let (w, vh) = (400u32, 400u32);
+        let bg = Rgba([250, 249, 245, 255]);
+        let text = page(220, 2000, 60);
+        let entries = page(70, 220, 61);
+        let account = page(60, 24, 62);
+        let frame = |o: u32| {
+            let mut f = RgbaImage::from_pixel(w, vh, bg);
+            imageops::replace(&mut f, &entries, 4, 10);
+            for x in 0..79 {
+                f.put_pixel(x, 330, Rgba([200, 200, 200, 255]));
+            }
+            imageops::replace(&mut f, &account, 8, 350);
+            for y in 0..vh {
+                f.put_pixel(79, y, Rgba([210, 210, 205, 255]));
+            }
+            // Conversation; the input box covers it at rows 330..390.
+            imageops::replace(&mut f, &crop(&text, 0, o, 220, 330), 120, 0);
+            for y in 330..390 {
+                for x in 100..360 {
+                    let edge = x == 100 || x == 359 || y == 330 || y == 389;
+                    f.put_pixel(x, y, if edge { Rgba([180, 180, 180, 255]) } else { bg });
+                }
+            }
+            f
+        };
+        let offsets: Vec<u32> = (0..=1500).step_by(150).collect();
+        let frames: Vec<_> = offsets.iter().map(|&o| frame(o)).collect();
+        let out = stitch(&frames, StitchOptions::default()).unwrap();
+        let h = out.height();
+        let last = frames.last().unwrap();
+        // The whole conversation.
+        assert_eq!(
+            crop(&out, 120, 0, 220, 1500 + 300),
+            crop(&text, 0, 0, 220, 1800)
+        );
+        // The window's bottom (account row, input box) as last seen, at the bottom.
+        assert_eq!(crop(&out, 0, h - 75, w, 75), crop(last, 0, vh - 75, w, 75));
+        // The sidebar's top as first seen, its border line all the way down.
+        assert_eq!(crop(&out, 0, 0, 79, 300), crop(&frames[0], 0, 0, 79, 300));
+        assert!((0..h).all(|y| out.get_pixel(79, y).0 == [210, 210, 205, 255]));
+        // No piece of the input box in the middle.
+        for x in [100, 359] {
+            assert!(
+                (330..h - 75).all(|y| *out.get_pixel(x, y) == bg),
+                "input box edge at {x}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_scroll_stops_soon_after_the_end_even_with_a_blinking_cursor() {
+        let doc = page(220, 2000, 63);
+        let sim = std::cell::RefCell::new(AnimSim::new(doc.clone(), 400));
+        sim.borrow_mut().blink = true;
+        let (out, end) = run_auto(&sim);
+        assert_eq!(end, AutoEnd::Reached);
+        assert_eq!(out.height(), 2000);
+        // Grabbing takes time too (~30 ms each); the waiting itself stays short.
+        let waited = sim.borrow().waited_at_end;
+        assert!(
+            waited < Duration::from_millis(1200),
+            "waited {waited:?} at the end"
+        );
     }
 }
