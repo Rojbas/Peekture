@@ -1018,13 +1018,19 @@ fn show_static_sides_once(img: &mut RgbaImage, first: &RgbaImage, sides: (u32, u
 /// account row), then past the gap above it, which may hold a divider
 /// line. `h` when there is no such part in the lowest third.
 fn bottom_part_start(img: &RgbaImage, xs: std::ops::Range<u32>, h: u32) -> u32 {
-    // A row of one colour is a gap (or a divider line); one with detail is content.
+    // A row of (nearly) one colour is a gap or a divider line; one with
+    // detail is content. Thin vertical lines (a tree guide, a scrollbar, a
+    // border) cross the gaps, so a few other pixels are allowed.
+    let allowed = (xs.len() / 50).max(4);
     let plain = |y: u32| {
-        let c = img.get_pixel(xs.start, y).0;
-        xs.clone().all(|x| {
-            let p = img.get_pixel(x, y).0;
-            (0..3).all(|i| p[i].abs_diff(c[i]) <= 6)
-        })
+        let c = main_colour(img, xs.clone(), y..y + 1).0;
+        xs.clone()
+            .filter(|&x| {
+                let p = img.get_pixel(x, y).0;
+                (0..3).any(|i| p[i].abs_diff(c[i]) > 6)
+            })
+            .count()
+            <= allowed
     };
     let mut y = h;
     // The blank margin below the last element.
@@ -1036,14 +1042,21 @@ fn bottom_part_start(img: &RgbaImage, xs: std::ops::Range<u32>, h: u32) -> u32 {
     while y > 0 && !plain(y - 1) {
         y -= 1;
     }
-    if y == element_end || y == 0 {
+    // One small element (an account row), not a block of the list.
+    if y == element_end || y == 0 || element_end - y > h / 8 {
         return h;
     }
-    // The gap above it, including a divider.
+    // The gap above it, which must hold a divider line (a plain row in
+    // another colour than the background): without one, the element is just
+    // the last entry of a list that runs to the bottom.
+    let bg = main_colour(img, xs.clone(), 0..h).0;
+    let mut divider = false;
     while y > 0 && plain(y - 1) {
+        let c = main_colour(img, xs.clone(), y - 1..y).0;
+        divider |= (0..3).any(|i| c[i].abs_diff(bg[i]) > 6);
         y -= 1;
     }
-    if h - y > h / 3 { h } else { y }
+    if !divider || h - y > h / 5 { h } else { y }
 }
 
 /// The most frequent colour in a region (its background).
@@ -2363,5 +2376,36 @@ mod tests {
             waited < Duration::from_millis(1200),
             "waited {waited:?} at the end"
         );
+    }
+
+    #[test]
+    fn a_sidebar_splits_above_its_bottom_row_not_inside_its_list() {
+        // A sidebar 300 px wide: list entries with a thin tree guide line at
+        // x 21 running through the gaps between them, a border at x 299, a
+        // divider at row 380 and an account row below it.
+        let bg = Rgba([250, 249, 245, 255]);
+        let mut s = RgbaImage::from_pixel(300, 420, bg);
+        let entry = page(200, 14, 64);
+        for i in 0..12 {
+            imageops::replace(&mut s, &entry, 40, 20 + i * 30);
+        }
+        for y in 15..370 {
+            s.put_pixel(21, y, Rgba([200, 200, 200, 255]));
+        }
+        for y in 0..420 {
+            s.put_pixel(299, y, Rgba([215, 215, 210, 255]));
+        }
+        for x in 0..299 {
+            s.put_pixel(x, 380, Rgba([205, 205, 205, 255]));
+        }
+        imageops::replace(&mut s, &page(120, 20, 65), 10, 392);
+        let split = bottom_part_start(&s, 0..300, 420);
+        // Between the last entry (rows 350..364) and the divider.
+        assert!((364..=380).contains(&split), "split at {split}");
+        // Without the divider the account row is just the last entry.
+        for x in 0..299 {
+            s.put_pixel(x, 380, bg);
+        }
+        assert_eq!(bottom_part_start(&s, 0..300, 420), 420);
     }
 }
