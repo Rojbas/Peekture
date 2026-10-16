@@ -490,10 +490,9 @@ impl Stitcher {
     /// Current size of the stitched result (in its final orientation).
     pub fn size(&self) -> (u32, u32) {
         let len = self.length();
-        let w = self.sides.1 - self.sides.0;
         match self.direction {
-            Direction::Horizontal => (len, w),
-            _ => (w, len),
+            Direction::Horizontal => (len, self.width),
+            _ => (self.width, len),
         }
     }
 
@@ -935,23 +934,67 @@ impl Stitcher {
         }
     }
 
-    /// The stitched image in its final orientation, without static side
-    /// strips (a sidebar that did not scroll would repeat down the image).
+    /// The stitched image in its final orientation.
     pub fn finish(self) -> RgbaImage {
         let len = self.length();
-        let img = RgbaImage::from_raw(self.width, len, self.canvas).unwrap_or_default();
-        let (l, r) = self.sides;
-        let img = if (l, r) == (0, self.width) {
-            img
-        } else {
-            imageops::crop_imm(&img, l, 0, r - l, len).to_image()
-        };
+        let mut img = RgbaImage::from_raw(self.width, len, self.canvas).unwrap_or_default();
+        if self.sides != (0, self.width) {
+            let first = if self.direction == Direction::Horizontal {
+                transpose(&self.first)
+            } else {
+                self.first
+            };
+            show_static_sides_once(&mut img, &first, self.sides, self.footer);
+        }
         if self.direction == Direction::Horizontal {
             untranspose(&img)
         } else {
             img
         }
     }
+}
+
+/// The columns outside `sides` did not scroll (a sidebar next to a chat):
+/// every append copied them along, so they repeat down `img`. Lay them out
+/// like the window stretched to the full length instead: as the first frame
+/// showed them at the top, the bottom `footer` rows as the last frame showed
+/// them (already in `img`), and the strip's main colour in between.
+fn show_static_sides_once(img: &mut RgbaImage, first: &RgbaImage, sides: (u32, u32), footer: u32) {
+    let (w, len) = img.dimensions();
+    let body = len.saturating_sub(footer);
+    let top = first.height().saturating_sub(footer).min(body);
+    for (x0, x1) in [(0, sides.0), (sides.1, w)] {
+        if x0 >= x1 {
+            continue;
+        }
+        let fill = main_colour(first, x0..x1, 0..top);
+        for y in 0..body {
+            for x in x0..x1 {
+                let px = if y < top {
+                    *first.get_pixel(x, y)
+                } else {
+                    fill
+                };
+                img.put_pixel(x, y, px);
+            }
+        }
+    }
+}
+
+/// The most frequent colour in a region (its background).
+fn main_colour(
+    img: &RgbaImage,
+    xs: std::ops::Range<u32>,
+    ys: std::ops::Range<u32>,
+) -> image::Rgba<u8> {
+    let mut counts = std::collections::HashMap::<[u8; 4], u32>::new();
+    for y in ys.step_by(2) {
+        for x in xs.clone().step_by(2) {
+            *counts.entry(img.get_pixel(x, y).0).or_default() += 1;
+        }
+    }
+    let best = counts.into_iter().max_by_key(|&(c, n)| (n, c));
+    image::Rgba(best.map_or([255, 255, 255, 255], |(c, _)| c))
 }
 
 /// Stitch a finished sequence of frames. Frames that do not match are skipped.
@@ -2002,7 +2045,7 @@ mod tests {
     // ---- pages with parts that do not scroll with the content.
 
     #[test]
-    fn a_sidebar_that_does_not_scroll_is_cut_off_instead_of_repeated() {
+    fn a_sidebar_that_does_not_scroll_appears_once_instead_of_repeated() {
         // Like a chat app: a fixed list on the left, a fixed panel on the
         // right, and only the conversation in between scrolls.
         let content = page(300, 1500, 50);
@@ -2019,8 +2062,45 @@ mod tests {
         for o in [130, 260, 400, 560, 700, 850, 1000, 1100] {
             assert!(matches!(s.push(&frame(o)), Push::Appended(_)), "at {o}");
         }
-        assert_eq!(s.size(), (300, 1500));
-        assert_eq!(s.finish(), content);
+        assert_eq!(s.size(), (420, 1500));
+        let out = s.finish();
+        // The whole window, stretched: the conversation in full, the side
+        // parts once at the top and their background below.
+        assert_eq!(crop(&out, 80, 0, 300, 1500), content);
+        assert_eq!(crop(&out, 0, 0, 80, 400), left);
+        assert_eq!(crop(&out, 380, 0, 40, 400), right);
+        for (x, w) in [(0, 80), (380, 40)] {
+            let below = crop(&out, x, 400, w, 1100);
+            let c = *below.get_pixel(0, 0);
+            assert!(below.pixels().all(|p| *p == c), "side strip at {x} repeats");
+        }
+    }
+
+    #[test]
+    fn the_bottom_of_a_sidebar_stays_at_the_bottom() {
+        // A bar across the whole window bottom (input box next to the
+        // sidebar's account button) stays put like the sidebar itself.
+        let content = page(300, 1500, 55);
+        let left = page(80, 400, 56);
+        let bar = page(380, 40, 57);
+        let frame = |o: u32| {
+            let mut f = RgbaImage::new(380, 400);
+            imageops::replace(&mut f, &left, 0, 0);
+            imageops::replace(&mut f, &crop(&content, 0, o, 300, 400), 80, 0);
+            imageops::replace(&mut f, &bar, 0, 360);
+            f
+        };
+        let offsets = [0, 130, 260, 400, 560, 700, 850, 1000, 1100];
+        let frames: Vec<_> = offsets.iter().map(|&o| frame(o)).collect();
+        let out = stitch(&frames, StitchOptions::default()).unwrap();
+        let h = 1100 + 400;
+        assert_eq!(out.dimensions(), (380, h));
+        assert_eq!(
+            crop(&out, 80, 0, 300, h - 40),
+            crop(&content, 0, 0, 300, h - 40)
+        );
+        assert_eq!(crop(&out, 0, 0, 80, 360), crop(&left, 0, 0, 80, 360));
+        assert_eq!(crop(&out, 0, h - 40, 380, 40), bar);
     }
 
     /// Frames with a sticky footer whose 4-row shadow darkens the content
