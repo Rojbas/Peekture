@@ -981,29 +981,22 @@ impl Stitcher {
 
 /// The columns outside `sides` did not scroll (a sidebar next to a chat):
 /// every append copied them along, so they repeat down `img`. Lay them out
-/// like the window stretched to the full length instead: the strip as the
-/// first frame showed it, split above its bottom part (an account button
-/// below a divider) which goes to the bottom; in between every column
-/// continues in its own main colour, so borders run all the way down. The
-/// last `footer` rows (a bar across the whole window) stay as the last frame
-/// showed them.
+/// like the window stretched to the full length instead: as the first frame
+/// showed them at the top, the bottom `footer` rows as the last frame showed
+/// them (already in `img`), and the strip's main colour in between.
 fn show_static_sides_once(img: &mut RgbaImage, first: &RgbaImage, sides: (u32, u32), footer: u32) {
     let (w, len) = img.dimensions();
     let body = len.saturating_sub(footer);
-    let strip_h = first.height().saturating_sub(footer).min(body);
+    let top = first.height().saturating_sub(footer).min(body);
     for (x0, x1) in [(0, sides.0), (sides.1, w)] {
         if x0 >= x1 {
             continue;
         }
-        let split = bottom_part_start(first, x0..x1, strip_h);
-        let tail = strip_h - split;
-        for x in x0..x1 {
-            let fill = main_colour(first, x..x + 1, 0..split.max(1));
-            for y in 0..body {
-                let px = if y < split {
+        let fill = main_colour(first, x0..x1, 0..top);
+        for y in 0..body {
+            for x in x0..x1 {
+                let px = if y < top {
                     *first.get_pixel(x, y)
-                } else if y >= body - tail {
-                    *first.get_pixel(x, y - (body - strip_h))
                 } else {
                     fill
                 };
@@ -1013,52 +1006,6 @@ fn show_static_sides_once(img: &mut RgbaImage, first: &RgbaImage, sides: (u32, u
     }
 }
 
-/// Where the bottom part of a side strip starts (rows `..h` of `img`,
-/// columns `xs`): scanning up from the bottom past its last element (an
-/// account row), then past the gap above it, which may hold a divider
-/// line. `h` when there is no such part in the lowest third.
-fn bottom_part_start(img: &RgbaImage, xs: std::ops::Range<u32>, h: u32) -> u32 {
-    // A row of (nearly) one colour is a gap or a divider line; one with
-    // detail is content. Thin vertical lines (a tree guide, a scrollbar, a
-    // border) cross the gaps, so a few other pixels are allowed.
-    let allowed = (xs.len() / 50).max(4);
-    let plain = |y: u32| {
-        let c = main_colour(img, xs.clone(), y..y + 1).0;
-        xs.clone()
-            .filter(|&x| {
-                let p = img.get_pixel(x, y).0;
-                (0..3).any(|i| p[i].abs_diff(c[i]) > 6)
-            })
-            .count()
-            <= allowed
-    };
-    let mut y = h;
-    // The blank margin below the last element.
-    while y > 0 && plain(y - 1) {
-        y -= 1;
-    }
-    // The element itself.
-    let element_end = y;
-    while y > 0 && !plain(y - 1) {
-        y -= 1;
-    }
-    // One small element (an account row), not a block of the list.
-    if y == element_end || y == 0 || element_end - y > h / 8 {
-        return h;
-    }
-    // The gap above it, which must hold a divider line (a plain row in
-    // another colour than the background): without one, the element is just
-    // the last entry of a list that runs to the bottom.
-    let bg = main_colour(img, xs.clone(), 0..h).0;
-    let mut divider = false;
-    while y > 0 && plain(y - 1) {
-        let c = main_colour(img, xs.clone(), y - 1..y).0;
-        divider |= (0..3).any(|i| c[i].abs_diff(bg[i]) > 6);
-        y -= 1;
-    }
-    if !divider || h - y > h / 5 { h } else { y }
-}
-
 /// The most frequent colour in a region (its background).
 fn main_colour(
     img: &RgbaImage,
@@ -1066,8 +1013,8 @@ fn main_colour(
     ys: std::ops::Range<u32>,
 ) -> image::Rgba<u8> {
     let mut counts = std::collections::HashMap::<[u8; 4], u32>::new();
-    for y in ys {
-        for x in xs.clone() {
+    for y in ys.step_by(2) {
+        for x in xs.clone().step_by(2) {
             *counts.entry(img.get_pixel(x, y).0).or_default() += 1;
         }
     }
@@ -2308,7 +2255,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_window_is_stretched_like_the_window_itself() {
+    fn a_chat_window_keeps_its_sidebar_once_without_input_box_pieces() {
         // Sidebar (x 0..80): chat entries at the top, a divider and an
         // account row at its bottom, a border line at x 79. Conversation
         // text (x 120..340) with blank margins; a floating input box
@@ -2348,11 +2295,15 @@ mod tests {
             crop(&out, 120, 0, 220, 1500 + 300),
             crop(&text, 0, 0, 220, 1800)
         );
-        // The window's bottom (account row, input box) as last seen, at the bottom.
-        assert_eq!(crop(&out, 0, h - 75, w, 75), crop(last, 0, vh - 75, w, 75));
-        // The sidebar's top as first seen, its border line all the way down.
-        assert_eq!(crop(&out, 0, 0, 79, 300), crop(&frames[0], 0, 0, 79, 300));
-        assert!((0..h).all(|y| out.get_pixel(79, y).0 == [210, 210, 205, 255]));
+        // Rows 330..400 do not move at all (divider, account row, input
+        // box): a bar across the window bottom, kept once at the bottom.
+        assert_eq!(crop(&out, 0, h - 70, w, 70), crop(last, 0, vh - 70, w, 70));
+        // The sidebar above it once at the top, as first seen, then its
+        // background: nothing repeated. (Columns 0..72: the entries span
+        // 4..74; blank columns next to them are not known to be sidebar.)
+        assert_eq!(crop(&out, 0, 0, 72, 330), crop(&frames[0], 0, 0, 72, 330));
+        let below = *out.get_pixel(0, 400);
+        assert!((400..h - 70).all(|y| (0..72).all(|x| *out.get_pixel(x, y) == below)));
         // No piece of the input box in the middle.
         for x in [100, 359] {
             assert!(
@@ -2376,36 +2327,5 @@ mod tests {
             waited < Duration::from_millis(1200),
             "waited {waited:?} at the end"
         );
-    }
-
-    #[test]
-    fn a_sidebar_splits_above_its_bottom_row_not_inside_its_list() {
-        // A sidebar 300 px wide: list entries with a thin tree guide line at
-        // x 21 running through the gaps between them, a border at x 299, a
-        // divider at row 380 and an account row below it.
-        let bg = Rgba([250, 249, 245, 255]);
-        let mut s = RgbaImage::from_pixel(300, 420, bg);
-        let entry = page(200, 14, 64);
-        for i in 0..12 {
-            imageops::replace(&mut s, &entry, 40, 20 + i * 30);
-        }
-        for y in 15..370 {
-            s.put_pixel(21, y, Rgba([200, 200, 200, 255]));
-        }
-        for y in 0..420 {
-            s.put_pixel(299, y, Rgba([215, 215, 210, 255]));
-        }
-        for x in 0..299 {
-            s.put_pixel(x, 380, Rgba([205, 205, 205, 255]));
-        }
-        imageops::replace(&mut s, &page(120, 20, 65), 10, 392);
-        let split = bottom_part_start(&s, 0..300, 420);
-        // Between the last entry (rows 350..364) and the divider.
-        assert!((364..=380).contains(&split), "split at {split}");
-        // Without the divider the account row is just the last entry.
-        for x in 0..299 {
-            s.put_pixel(x, 380, bg);
-        }
-        assert_eq!(bottom_part_start(&s, 0..300, 420), 420);
     }
 }
