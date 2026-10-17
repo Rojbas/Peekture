@@ -18,6 +18,12 @@ pub enum MainView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarAction {
     Capture,
+    CaptureMode(crate::settings::CaptureMode),
+    CaptureWindow,
+    NewImage,
+    NewFromClipboard,
+    Undo,
+    Redo,
     CopyAll,
     ShareFile,
     ShareClipboard,
@@ -191,6 +197,31 @@ pub fn delay_menu(ui: &mut Ui, secs: &mut u32) {
     });
 }
 
+/// A small "▾" next to a big button, opening `menu` (a split button).
+fn menu_arrow(ui: &mut Ui, id: &str, menu: impl FnOnce(&mut Ui)) {
+    let pal = Palette::get(ui.ctx());
+    let h = ui.available_height().min(54.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(14.0, h), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 3, pal.hover);
+    }
+    let c = rect.center();
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            c + vec2(-4.0, -2.0),
+            c + vec2(4.0, -2.0),
+            c + vec2(0.0, 3.0),
+        ],
+        pal.icon,
+        egui::Stroke::NONE,
+    ));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, id));
+    egui::Popup::menu(&resp).show(|ui| {
+        ui.set_min_width(210.0);
+        menu(ui);
+    });
+}
+
 pub fn show(
     ui: &mut Ui,
     ed: &mut Editor,
@@ -202,71 +233,111 @@ pub fn show(
     let labels = settings.show_tool_labels;
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        // Library / Editor switch.
-        if big_button(
-            ui,
-            Icon::Library,
-            "Library",
-            *view == MainView::Library,
-            true,
-            labels,
-        )
-        .on_hover_text("Library — browse all your captures")
-        .clicked()
+        // Library, or back to the Editor from the Library.
+        let (icon, name, tip) = match view {
+            MainView::Editor => (
+                Icon::Library,
+                "Library",
+                "Library — browse all your captures",
+            ),
+            MainView::Library => (Icon::Back, "Editor", "Back to the Editor"),
+        };
+        if big_button(ui, icon, name, false, true, labels)
+            .on_hover_text(tip)
+            .clicked()
         {
-            *view = MainView::Library;
+            *view = match view {
+                MainView::Editor => MainView::Library,
+                MainView::Library => MainView::Editor,
+            };
         }
-        if big_button(
-            ui,
-            Icon::Image,
-            "Editor",
-            *view == MainView::Editor,
-            true,
-            labels,
-        )
-        .on_hover_text("Editor")
-        .clicked()
-        {
-            *view = MainView::Editor;
-        }
-        ui.add_space(4.0);
-        // Capture button (red).
-        let cap = big_button(ui, Icon::Capture, "Capture", false, true, labels);
-        if cap
+        let assets = crate::roadmap::TEMPLATES;
+        big_button(ui, Icon::Assets, "Assets", false, false, labels)
+            .on_disabled_hover_text(assets.hover());
+        // Capture, with the capture types and delay in its ▾ menu.
+        let delay = settings.capture.delay_secs;
+        let cap_label = if delay == 0 {
+            "Capture".to_owned()
+        } else {
+            format!("Capture {delay}s")
+        };
+        if big_button(ui, Icon::Capture, &cap_label, false, true, labels)
             .on_hover_text(format!("New capture ({})", settings.capture_hotkey))
             .clicked()
         {
             action = Some(ToolbarAction::Capture);
         }
-        // Capture delay (countdown before the screen is grabbed).
-        let delay = settings.capture.delay_secs;
-        let label = if delay == 0 {
-            "Delay".to_owned()
-        } else {
-            format!("{delay} s")
-        };
-        let dr = big_button(ui, Icon::Timer, &label, delay > 0, true, labels)
-            .on_hover_text("Delay the capture by a few seconds");
-        egui::Popup::menu(&dr).show(|ui| delay_menu(ui, &mut settings.capture.delay_secs));
-        ui.add_space(4.0);
-        ui.separator();
-        ui.add_space(4.0);
+        menu_arrow(ui, "Capture options", |ui| {
+            use crate::settings::CaptureMode as M;
+            for m in [
+                M::AllInOne,
+                M::Region,
+                M::Window,
+                M::Fullscreen,
+                M::Scrolling,
+                M::Panoramic,
+            ] {
+                if ui.button(m.name()).clicked() {
+                    action = Some(ToolbarAction::CaptureMode(m));
+                }
+            }
+            ui.separator();
+            ui.menu_button(
+                if delay == 0 {
+                    "Delay: Off".to_owned()
+                } else {
+                    format!("Delay: {delay} s")
+                },
+                |ui| delay_menu(ui, &mut settings.capture.delay_secs),
+            );
+            ui.separator();
+            if ui.button("Capture Window…").clicked() {
+                action = Some(ToolbarAction::CaptureWindow);
+            }
+        });
+        // Create ▾
+        let create =
+            big_button(ui, Icon::Create, "Create", false, true, labels).on_hover_text("New image");
+        egui::Popup::menu(&create).show(|ui| {
+            ui.set_min_width(230.0);
+            if ui
+                .add(crate::theme::menu_item("New Image…\tCtrl+N"))
+                .clicked()
+            {
+                action = Some(ToolbarAction::NewImage);
+            }
+            if ui
+                .add(crate::theme::menu_item("New from Clipboard\tCtrl+Shift+N"))
+                .clicked()
+            {
+                action = Some(ToolbarAction::NewFromClipboard);
+            }
+            crate::roadmap::TEMPLATES.menu_item(ui, "Image from Template…", "Ctrl+Alt+T");
+        });
 
         let editing = *view == MainView::Editor && ed.active.is_some();
-        // The tool strip (tools + More) sits between the capture buttons and
-        // Copy All / Share. Tools that do not fit move into More.
+        let (can_undo, can_redo) = ed.tab().map_or((false, false), |t| {
+            (t.history.can_undo(), t.history.can_redo())
+        });
+        // The strip (Favorites, tools, More, Undo, Redo) sits between the
+        // left buttons and Copy All / Share. Tools that do not fit move into More.
         let button_w = if labels { 56.0 } else { 40.0 };
         let slot = button_w + ui.spacing().item_spacing.x;
+        // Favorites, Undo, Redo and the separator around them.
+        let fixed = 3.0 * slot + 12.0;
         let cur = ui.cursor().min.x;
         let limit = ui.max_rect().right() - RIGHT_BUTTONS_WIDTH;
-        let visible = visible_tools(limit - cur, slot, settings.toolbar.len());
+        let visible = visible_tools(limit - cur - fixed, slot, settings.toolbar.len());
         let shown: Vec<Tool> = settings.toolbar.iter().copied().take(visible).collect();
         // Centered in the toolbar where there is room for that.
-        let strip_w = (shown.len() + 1) as f32 * slot;
+        let strip_w = (shown.len() + 1) as f32 * slot + fixed;
         let start = (ui.max_rect().center().x - strip_w / 2.0).min(limit - strip_w);
         if start > cur {
             ui.add_space(start - cur);
         }
+        let favorites = crate::roadmap::TEMPLATES;
+        big_button(ui, Icon::Favorites, "Favorites", false, false, labels)
+            .on_disabled_hover_text(favorites.hover());
         for t in shown.iter().copied() {
             let tip = match t.shortcut() {
                 Some(c) => format!("{} ({c}) — {}", t.name(), t.description()),
@@ -315,17 +386,43 @@ pub fn show(
                 action = Some(ToolbarAction::CustomizeToolbar);
             }
         });
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
+        if big_button(ui, Icon::Undo, "Undo", false, editing && can_undo, labels)
+            .on_hover_text("Undo (Ctrl+Z)")
+            .clicked()
+        {
+            action = Some(ToolbarAction::Undo);
+        }
+        if big_button(ui, Icon::Redo, "Redo", false, editing && can_redo, labels)
+            .on_hover_text("Redo (Ctrl+Y)")
+            .clicked()
+        {
+            action = Some(ToolbarAction::Redo);
+        }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(RIGHT_MARGIN);
             let share = egui::Button::new(
-                egui::RichText::new("  Share  ")
+                egui::RichText::new("Share    ")
                     .color(egui::Color32::WHITE)
                     .strong(),
             )
             .fill(pal.accent)
             .min_size(vec2(SHARE_WIDTH, 32.0));
             let sr = ui.add_enabled(ed.active.is_some(), share);
+            // The menu arrow, drawn (the UI font has no "▾").
+            let c = sr.rect.right_center() - vec2(14.0, 0.0);
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![
+                    c + vec2(-4.0, -2.0),
+                    c + vec2(4.0, -2.0),
+                    c + vec2(0.0, 3.0),
+                ],
+                egui::Color32::WHITE,
+                egui::Stroke::NONE,
+            ));
             egui::Popup::menu(&sr).show(|ui| {
                 ui.set_min_width(190.0);
                 if ui.button("Save to File…").clicked() {

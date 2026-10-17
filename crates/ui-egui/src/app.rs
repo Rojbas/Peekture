@@ -869,32 +869,15 @@ impl SnapCraftApp {
                     }
                 });
             }).response);
-            bar.push(ui.menu_button("Capture", |ui| {
-                if ui.add(crate::theme::menu_item("All-in-One\tPrint Screen")).clicked() {
-                    self.start_capture(ctx, Some(CaptureMode::AllInOne));
-                }
-                if ui.button("Region").clicked() {
-                    self.start_capture(ctx, Some(CaptureMode::Region));
-                }
-                if ui.button("Window").clicked() {
-                    self.start_capture(ctx, Some(CaptureMode::Window));
-                }
-                if ui.button("Fullscreen").clicked() {
-                    self.start_capture(ctx, Some(CaptureMode::Fullscreen));
-                }
-                ui.menu_button(format!("Delay: {}", if self.settings.capture.delay_secs == 0 { "Off".to_owned() } else { format!("{} s", self.settings.capture.delay_secs) }), |ui| {
-                    toolbar::delay_menu(ui, &mut self.settings.capture.delay_secs);
+            bar.push(ui.menu_button("Share", |ui| {
+                ui.add_enabled_ui(has_doc, |ui| {
+                    if ui.button("Clipboard").clicked() {
+                        self.copy_all();
+                    }
+                    if ui.button("File…").clicked() {
+                        self.export();
+                    }
                 });
-                if ui.button("Scrolling").on_hover_text("Select a window or region; it is scrolled and stitched automatically").clicked() {
-                    self.start_capture(ctx, Some(CaptureMode::Scrolling));
-                }
-                if ui.button("Panoramic").on_hover_text("Select a region, then scroll or pan it yourself while frames are stitched").clicked() {
-                    self.start_capture(ctx, Some(CaptureMode::Panoramic));
-                }
-                ui.separator();
-                if ui.button("Capture Window…").clicked() {
-                    self.capture.window_open = true;
-                }
             }).response);
             bar.push(ui.menu_button("View", |ui| {
                 if ui.add(crate::theme::menu_item("Zoom to Fit\tCtrl+0")).clicked() {
@@ -919,16 +902,6 @@ impl SnapCraftApp {
                 if ui.button("Editor").clicked() {
                     self.view = MainView::Editor;
                 }
-            }).response);
-            bar.push(ui.menu_button("Share", |ui| {
-                ui.add_enabled_ui(has_doc, |ui| {
-                    if ui.button("Clipboard").clicked() {
-                        self.copy_all();
-                    }
-                    if ui.button("File…").clicked() {
-                        self.export();
-                    }
-                });
             }).response);
             bar.push(ui.menu_button("Help", |ui| {
                 if ui.button("Keyboard Shortcuts").clicked() {
@@ -1057,13 +1030,18 @@ impl SnapCraftApp {
                         .show(ui, |ui| {
                             for (k, d) in [
                                 ("Print Screen", "New capture (global)"),
-                                ("Ctrl+N", "New capture"),
+                                ("Ctrl+N", "New image"),
+                                ("Ctrl+Shift+N", "New from clipboard"),
                                 ("Ctrl+O / Ctrl+S", "Open / Save"),
-                                ("Ctrl+Shift+S", "Save As / Export"),
+                                ("Ctrl+Shift+S", "Save As"),
+                                ("F2", "Rename"),
+                                ("Ctrl+Shift+D", "Duplicate capture"),
+                                ("Ctrl+Del", "Move capture to the Recycle Bin"),
+                                ("Ctrl+W", "Close capture"),
                                 ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
                                 ("Ctrl+C / Ctrl+V", "Copy / Paste"),
                                 ("Ctrl+Shift+C", "Copy All"),
-                                ("Ctrl+D", "Duplicate"),
+                                ("Ctrl+D", "Duplicate object"),
                                 ("Delete", "Delete selection"),
                                 ("Arrows (+Shift)", "Nudge selection 1 px (10 px)"),
                                 ("Ctrl+0 / Ctrl+1", "Zoom to fit / 100%"),
@@ -1500,7 +1478,7 @@ impl eframe::App for SnapCraftApp {
                     .stroke(egui::Stroke::new(1.0, pal.border)),
             )
             .exact_size(if self.settings.show_tool_labels {
-                64.0
+                60.0
             } else {
                 48.0
             })
@@ -1510,6 +1488,14 @@ impl eframe::App for SnapCraftApp {
                 {
                     match a {
                         ToolbarAction::Capture => self.start_capture(ctx, None),
+                        ToolbarAction::CaptureMode(m) => self.start_capture(ctx, Some(m)),
+                        ToolbarAction::CaptureWindow => self.capture.window_open = true,
+                        ToolbarAction::NewImage => {
+                            self.dialog = Some(Dialog::new_image(&self.settings))
+                        }
+                        ToolbarAction::NewFromClipboard => self.new_from_clipboard(),
+                        ToolbarAction::Undo => self.editor.undo(),
+                        ToolbarAction::Redo => self.editor.redo(),
                         ToolbarAction::CopyAll => self.copy_all(),
                         ToolbarAction::ShareClipboard => self.copy_all(),
                         ToolbarAction::ShareFile => self.export(),
