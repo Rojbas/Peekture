@@ -16,7 +16,13 @@ pub enum TrayAction {
     Combine(usize),
 }
 
-const THUMB: f32 = 72.0;
+/// Height of the tray (the reference app: 61 px at 100 %).
+pub const HEIGHT: f32 = 61.0;
+/// Thumbnail area in a cell, and the cell itself (with the highlight frame).
+const THUMB_W: f32 = 78.0;
+const THUMB_H: f32 = 44.0;
+const CELL: egui::Vec2 = vec2(THUMB_W + 6.0, THUMB_H + 6.0);
+const GAP: f32 = 4.0;
 
 fn ensure_thumb(ctx: &egui::Context, ed: &mut Editor, i: usize) {
     let tab = &mut ed.tabs[i];
@@ -36,7 +42,8 @@ fn ensure_thumb(ctx: &egui::Context, ed: &mut Editor, i: usize) {
     tab.thumb_updated = Some(std::time::Instant::now());
     let img = snapcraft_render::render(&tab.doc, &Default::default()).image;
     let (w, h) = img.dimensions();
-    let s = (THUMB * 2.0 / w.max(h) as f32).min(1.0);
+    // Twice the shown size, for sharp thumbnails on high-DPI screens.
+    let s = (2.0 * (THUMB_W / w as f32).min(THUMB_H / h as f32)).min(1.0);
     let small = image::imageops::thumbnail(
         &img,
         ((w as f32 * s) as u32).max(1),
@@ -46,6 +53,36 @@ fn ensure_thumb(ctx: &egui::Context, ed: &mut Editor, i: usize) {
     tab.thumb = Some((tab.version, tex));
 }
 
+/// "PNG", "JPG", … for a capture opened from an image file; none for
+/// editable captures and new ones.
+fn type_badge(path: Option<&std::path::Path>) -> Option<String> {
+    let ext = path?.extension()?.to_string_lossy().to_uppercase();
+    match ext.as_str() {
+        "SNAPCRAFT" => None,
+        "JPEG" => Some("JPG".into()),
+        "TIFF" => Some("TIF".into()),
+        _ => Some(ext),
+    }
+}
+
+/// Hover text: name, file size, date, dimensions.
+fn details(tab: &super::Tab) -> String {
+    let mut s = format!("Name: {}", tab.title());
+    if let Some(meta) = tab.path.as_ref().and_then(|p| std::fs::metadata(p).ok()) {
+        s += &format!("\nSize: {:.2} KB", meta.len() as f64 / 1024.0);
+        if let Ok(t) = meta.modified() {
+            let t: chrono::DateTime<chrono::Local> = t.into();
+            s += &format!("\nDate: {}", t.format("%x %X"));
+        }
+    }
+    s += &format!(
+        "\nDimensions: {} × {}\nDrag onto the canvas to combine",
+        tab.doc.width(),
+        tab.doc.height()
+    );
+    s
+}
+
 pub fn show(ui: &mut Ui, ed: &mut Editor) -> Option<TrayAction> {
     let pal = Palette::get(ui.ctx());
     let ctx = ui.ctx().clone();
@@ -53,25 +90,22 @@ pub fn show(ui: &mut Ui, ed: &mut Editor) -> Option<TrayAction> {
     egui::ScrollArea::horizontal()
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
                 for i in 0..ed.tabs.len() {
                     ensure_thumb(&ctx, ed, i);
                     let active = ed.active == Some(i);
-                    let (rect, resp) = ui.allocate_exact_size(
-                        vec2(THUMB + 12.0, THUMB + 12.0),
-                        Sense::click_and_drag(),
-                    );
+                    let (rect, resp) = ui.allocate_exact_size(CELL, Sense::click_and_drag());
                     let p = ui.painter();
                     if active {
-                        p.rect_filled(rect, 6, pal.accent_soft);
-                        p.rect_stroke(rect, 6, Stroke::new(2.0, pal.accent), StrokeKind::Inside);
+                        p.rect_filled(rect, 3, pal.accent_soft);
+                        p.rect_stroke(rect, 3, Stroke::new(2.0, pal.accent), StrokeKind::Inside);
                     } else if resp.hovered() {
-                        p.rect_filled(rect, 6, pal.hover);
+                        p.rect_filled(rect, 3, pal.hover);
                     }
                     if let Some((_, tex)) = &ed.tabs[i].thumb {
                         let sz = tex.size_vec2();
-                        let s = (THUMB / sz.x.max(sz.y)).min(1.0);
+                        let s = (THUMB_W / sz.x).min(THUMB_H / sz.y).min(1.0);
                         let r = Rect::from_center_size(rect.center(), sz * s);
                         p.rect_filled(r.expand(1.0), 0, Color32::from_black_alpha(40));
                         p.image(
@@ -81,16 +115,44 @@ pub fn show(ui: &mut Ui, ed: &mut Editor) -> Option<TrayAction> {
                             Color32::WHITE,
                         );
                     }
-                    if ed.tabs[i].dirty {
-                        p.circle_filled(rect.right_top() + vec2(-8.0, 8.0), 4.0, pal.accent);
+                    if let Some(badge) = type_badge(ed.tabs[i].path.as_deref()) {
+                        let galley =
+                            p.layout_no_wrap(badge, FontId::proportional(10.0), Color32::WHITE);
+                        let b = Rect::from_min_size(
+                            rect.left_bottom() + vec2(4.0, -galley.size().y - 6.0),
+                            galley.size() + vec2(6.0, 2.0),
+                        );
+                        p.rect_filled(b, 2, Color32::from_black_alpha(170));
+                        p.galley(b.min + vec2(3.0, 1.0), galley, Color32::WHITE);
                     }
-                    let title = ed.tabs[i].title();
-                    let resp = resp.on_hover_text(format!(
-                        "{title}\n{} × {} px\nDrag onto the canvas to combine",
-                        ed.tabs[i].doc.width(),
-                        ed.tabs[i].doc.height()
-                    ));
-                    if resp.clicked() {
+                    if ed.tabs[i].dirty {
+                        p.circle_filled(rect.right_top() + vec2(-6.0, 6.0), 3.5, pal.accent);
+                    }
+                    // A close "×" in the corner while the pointer is over the cell.
+                    if resp.contains_pointer() {
+                        let x = Rect::from_center_size(
+                            rect.right_top() + vec2(-8.0, 8.0),
+                            vec2(14.0, 14.0),
+                        );
+                        let xr = ui.interact(x, ui.id().with(("tray-close", i)), Sense::click());
+                        let fill = if xr.hovered() {
+                            pal.capture_red
+                        } else {
+                            Color32::from_black_alpha(150)
+                        };
+                        ui.painter().circle_filled(x.center(), 7.0, fill);
+                        crate::icons::paint(
+                            ui.painter(),
+                            x.shrink(3.0),
+                            crate::icons::Icon::Close,
+                            Color32::WHITE,
+                        );
+                        if xr.on_hover_text("Close").clicked() {
+                            action = Some(TrayAction::Close(i));
+                        }
+                    }
+                    let resp = resp.on_hover_text(details(&ed.tabs[i]));
+                    if resp.clicked() && action.is_none() {
                         ed.activate(i);
                     }
                     if resp.drag_stopped() && !active {
@@ -122,28 +184,36 @@ pub fn show(ui: &mut Ui, ed: &mut Editor) -> Option<TrayAction> {
                         }
                     });
                 }
-                let (rect, resp) =
-                    ui.allocate_exact_size(vec2(THUMB * 0.6, THUMB + 12.0), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(vec2(36.0, CELL.y), Sense::click());
                 if resp.hovered() {
-                    ui.painter().rect_filled(rect, 6, pal.hover);
+                    ui.painter().rect_filled(rect, 3, pal.hover);
                 }
                 crate::icons::paint(
                     ui.painter(),
-                    Rect::from_center_size(rect.center(), vec2(22.0, 22.0)),
+                    Rect::from_center_size(rect.center(), vec2(20.0, 20.0)),
                     crate::icons::Icon::Plus,
                     pal.icon,
                 );
                 let resp =
                     resp.on_hover_text("New image, open a file, or paste from the clipboard");
                 egui::Popup::menu(&resp).show(|ui| {
-                    ui.set_min_width(200.0);
-                    if ui.button("New…	Ctrl+Shift+N").clicked() {
+                    ui.set_min_width(220.0);
+                    if ui
+                        .add(crate::theme::menu_item("New Image…\tCtrl+N"))
+                        .clicked()
+                    {
                         action = Some(TrayAction::NewImage);
                     }
-                    if ui.button("Open File…	Ctrl+O").clicked() {
+                    if ui
+                        .add(crate::theme::menu_item("Open File…\tCtrl+O"))
+                        .clicked()
+                    {
                         action = Some(TrayAction::Open);
                     }
-                    if ui.button("New from Clipboard	Ctrl+Shift+V").clicked() {
+                    if ui
+                        .add(crate::theme::menu_item("New from Clipboard\tCtrl+Shift+N"))
+                        .clicked()
+                    {
                         action = Some(TrayAction::FromClipboard);
                     }
                 });
@@ -159,4 +229,24 @@ pub fn show(ui: &mut Ui, ed: &mut Editor) -> Option<TrayAction> {
             });
         });
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::type_badge;
+    use std::path::Path;
+
+    #[test]
+    fn badges_name_the_image_type_of_opened_files_only() {
+        assert_eq!(
+            type_badge(Some(Path::new("a/b.png"))).as_deref(),
+            Some("PNG")
+        );
+        assert_eq!(
+            type_badge(Some(Path::new("x.jpeg"))).as_deref(),
+            Some("JPG")
+        );
+        assert_eq!(type_badge(Some(Path::new("c.snapcraft"))), None);
+        assert_eq!(type_badge(None), None);
+    }
 }

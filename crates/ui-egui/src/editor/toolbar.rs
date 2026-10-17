@@ -32,6 +32,79 @@ const RIGHT_MARGIN: f32 = 6.0;
 /// between them and the tool strip.
 const RIGHT_BUTTONS_WIDTH: f32 = RIGHT_MARGIN + SHARE_WIDTH + COPY_ALL_WIDTH + 16.0;
 
+/// A flat "icon + label" button for the status bar.
+pub fn bar_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> Response {
+    let pal = Palette::get(ui.ctx());
+    let font = FontId::proportional(13.0);
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), pal.text)
+        .size()
+        .x;
+    let size = vec2(8.0 + 16.0 + 6.0 + text_w + 8.0, 28.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let color = if enabled {
+        pal.text
+    } else {
+        pal.text_dim.gamma_multiply(0.7)
+    };
+    if enabled && resp.hovered() {
+        ui.painter().rect_filled(rect, 4, pal.hover);
+    }
+    let icon_rect =
+        egui::Rect::from_center_size(rect.left_center() + vec2(16.0, 0.0), vec2(16.0, 16.0));
+    icons::paint(ui.painter(), icon_rect, icon, color);
+    ui.painter().text(
+        rect.left_center() + vec2(30.0, 0.0),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        color,
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    resp
+}
+
+/// One half of a two-way switch (Effects | Properties): white when chosen.
+pub fn segment_button(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
+    let pal = Palette::get(ui.ctx());
+    let font = FontId::proportional(13.0);
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), pal.text)
+        .size()
+        .x;
+    let size = vec2(10.0 + 16.0 + 6.0 + text_w + 12.0, 28.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if selected {
+        ui.visuals().extreme_bg_color
+    } else if resp.hovered() {
+        pal.hover
+    } else {
+        pal.header
+    };
+    ui.painter().rect_filled(rect, 3, fill);
+    let icon_rect =
+        egui::Rect::from_center_size(rect.left_center() + vec2(18.0, 0.0), vec2(16.0, 16.0));
+    icons::paint(ui.painter(), icon_rect, icon, pal.icon);
+    ui.painter().text(
+        rect.left_center() + vec2(32.0, 0.0),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        pal.text,
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, label)
+    });
+    resp
+}
+
 /// How many of `count` toolbar tools fit into `width`, leaving one slot for More.
 fn visible_tools(width: f32, slot: f32, count: usize) -> usize {
     let slots = (width / slot).floor().max(0.0) as usize;

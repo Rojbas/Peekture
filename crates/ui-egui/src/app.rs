@@ -10,12 +10,15 @@ use crate::library_view::{LibraryAction, LibraryView};
 use crate::roadmap;
 use crate::settings::{CaptureMode, Paths, Settings, ShareTarget};
 use crate::theme::{self, Palette, ThemeChoice};
-use egui::{Context, Key, KeyboardShortcut, Modifiers, RichText, ViewportCommand};
+use egui::{Context, Key, KeyboardShortcut, Modifiers, RichText, ViewportCommand, vec2};
 use snapcraft_doc::{Document, RgbaImage};
 use snapcraft_engine::{Tool, ops};
 use snapcraft_library::Library;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
+
+/// Height of the status bar below the canvas (the reference app: 38 px at 100 %).
+const STATUS_BAR_HEIGHT: f32 = 38.0;
 
 /// Events from outside the UI thread (tray icon, global hotkey).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1298,13 +1301,57 @@ impl SnapCraftApp {
         }
     }
 
+    /// Status bar, like the reference app's: Recent and Tag at the left, zoom and image
+    /// size centered under the canvas, the Effects | Properties switch under
+    /// the side panel.
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        use crate::editor::toolbar::{bar_button, segment_button};
+        use crate::icons::Icon;
         let pal = Palette::get(ui.ctx());
-        ui.horizontal(|ui| {
-            if let Some(t) = self.editor.tab_mut() {
+        let full = ui.max_rect();
+        let panel_left = full.right() - panels::PANEL_WIDTH + 8.0;
+        let canvas_mid = (full.left() + panel_left) / 2.0;
+        let region = |x0: f32, x1: f32| egui::Rect::from_x_y_ranges(x0..=x1, full.y_range());
+        let mut open: Option<Dialog> = None;
+
+        // Left: tray toggle, tags, then transient messages.
+        let left = region(full.left(), canvas_mid - 150.0);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let recent = if self.settings.show_tray {
+                    "Hide Recent"
+                } else {
+                    "Show Recent"
+                };
+                if bar_button(ui, Icon::Timer, recent, true).clicked() {
+                    self.settings.show_tray = !self.settings.show_tray;
+                }
+                let tags = roadmap::LIBRARY;
+                bar_button(ui, Icon::Tag, &tags.label("Tag"), false)
+                    .on_disabled_hover_text(tags.hover());
+                ui.add_space(8.0);
+                if let Some((msg, at)) = &self.editor.status {
+                    if at.elapsed().as_secs() < 4 {
+                        ui.add(egui::Label::new(RichText::new(msg).color(pal.accent)).truncate());
+                    }
+                }
+                crate::ocr_ui::status_ui(ui, &self.editor);
+            });
+        });
+
+        // Center: zoom and image size.
+        let center = region(canvas_mid - 150.0, canvas_mid + 150.0);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
+            ui.horizontal_centered(|ui| {
+                let Some(t) = self.editor.tab_mut() else {
+                    return;
+                };
+                let (zr, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
+                crate::icons::paint(ui.painter(), zr, Icon::Zoom, pal.icon);
                 let pct = (t.view.zoom * 100.0).round();
                 egui::ComboBox::from_id_salt("zoom")
-                    .width(80.0)
+                    .width(76.0)
                     .selected_text(format!("{pct}%"))
                     .show_ui(ui, |ui| {
                         if ui.button("Fit").clicked() {
@@ -1322,29 +1369,62 @@ impl SnapCraftApp {
                             }
                         }
                     });
-                ui.label(
-                    RichText::new(format!("{} × {} px", t.doc.width(), t.doc.height()))
-                        .color(pal.text_dim),
-                );
-                ui.label(RichText::new(t.title()).color(pal.text_dim));
-            }
-            if let Some((msg, at)) = &self.editor.status {
-                if at.elapsed().as_secs() < 4 {
-                    ui.label(RichText::new(msg).color(pal.accent));
-                }
-            }
-            crate::ocr_ui::status_ui(ui, &self.editor);
+                ui.separator();
+                let (w, h) = (t.doc.width(), t.doc.height());
+                egui::ComboBox::from_id_salt("image-size")
+                    .width(110.0)
+                    .selected_text(format!("{w} x {h}px"))
+                    .show_ui(ui, |ui| {
+                        if ui.button("Resize Image…").clicked() {
+                            open = Some(Dialog::Resize {
+                                w,
+                                h,
+                                keep: true,
+                                ratio: w as f32 / h.max(1) as f32,
+                            });
+                        }
+                        if ui.button("Canvas Size…").clicked() {
+                            open = Some(Dialog::Canvas {
+                                l: 20,
+                                t: 20,
+                                r: 20,
+                                b: 20,
+                            });
+                        }
+                    });
+            });
+        });
+
+        // Right, under the side panel: what the panel shows.
+        let right = region(panel_left, full.right());
+        ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if self.settings.show_tray {
-                    "Hide Recent"
-                } else {
-                    "Show Recent"
-                };
-                if ui.small_button(label).clicked() {
-                    self.settings.show_tray = !self.settings.show_tray;
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if segment_button(
+                    ui,
+                    Icon::Properties,
+                    "Properties",
+                    self.right_tab == RightTab::Properties,
+                )
+                .clicked()
+                {
+                    self.right_tab = RightTab::Properties;
+                }
+                if segment_button(
+                    ui,
+                    Icon::Effects,
+                    "Effects",
+                    self.right_tab == RightTab::Effects,
+                )
+                .clicked()
+                {
+                    self.right_tab = RightTab::Effects;
                 }
             });
         });
+        if open.is_some() {
+            self.dialog = open;
+        }
     }
 }
 
@@ -1445,16 +1525,18 @@ impl eframe::App for SnapCraftApp {
 
         match self.view {
             MainView::Editor => {
-                egui::Panel::bottom("tray")
-                    .frame(
-                        egui::Frame::new()
-                            .fill(pal.tray)
-                            .inner_margin(egui::Margin::symmetric(8, 4)),
-                    )
-                    .show(root, |ui| {
-                        self.status_bar(ui);
-                        if self.settings.show_tray {
-                            ui.separator();
+                // Bottom up: the Recent Captures tray, then the status bar
+                // across the whole width; the right panel ends above both.
+                if self.settings.show_tray {
+                    egui::Panel::bottom("tray")
+                        .frame(
+                            egui::Frame::new()
+                                .fill(pal.tray)
+                                .inner_margin(egui::Margin::symmetric(6, 4)),
+                        )
+                        .exact_size(tray::HEIGHT)
+                        .resizable(false)
+                        .show(root, |ui| {
                             if let Some(a) = tray::show(ui, &mut self.editor) {
                                 match a {
                                     TrayAction::Close(i) => self.close_tab(i),
@@ -1478,25 +1560,33 @@ impl eframe::App for SnapCraftApp {
                                     }
                                 }
                             }
-                        }
-                    });
+                        });
+                }
+                egui::Panel::bottom("status")
+                    .frame(
+                        egui::Frame::new()
+                            .fill(pal.chrome)
+                            .inner_margin(egui::Margin::symmetric(8, 0))
+                            .stroke(egui::Stroke::new(1.0, pal.border)),
+                    )
+                    .exact_size(STATUS_BAR_HEIGHT)
+                    .resizable(false)
+                    .show(root, |ui| self.status_bar(ui));
+                // Fixed width, like the reference app's side panel.
                 egui::Panel::right("properties")
                     .frame(
                         egui::Frame::new()
                             .fill(pal.panel)
-                            .inner_margin(egui::Margin::symmetric(10, 4)),
+                            .inner_margin(egui::Margin::symmetric(
+                                crate::editor::props::PANEL_MARGIN as i8,
+                                0,
+                            ))
+                            .stroke(egui::Stroke::new(1.0, pal.border)),
                     )
-                    .default_size(panels::PANEL_MIN_WIDTH)
-                    // Exactly one row of Quick Styles plus the 10 px side margins.
-                    .min_size(panels::PANEL_MIN_WIDTH)
-                    .max_size(380.0)
+                    .exact_size(panels::PANEL_WIDTH)
+                    .resizable(false)
                     .show(root, |ui| {
-                        panels::show(
-                            ui,
-                            &mut self.editor,
-                            &mut self.settings,
-                            &mut self.right_tab,
-                        );
+                        panels::show(ui, &mut self.editor, &mut self.settings, self.right_tab);
                     });
                 egui::CentralPanel::no_frame().show(root, |ui| {
                     canvas::show(ui, &mut self.editor, &mut self.settings);

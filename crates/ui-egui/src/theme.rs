@@ -40,6 +40,8 @@ pub struct Palette {
     pub capture_red: Color32,
     pub hover: Color32,
     pub icon: Color32,
+    /// Section header bands in the side panel ("Quick Styles", …).
+    pub header: Color32,
 }
 
 impl Palette {
@@ -51,20 +53,22 @@ impl Palette {
         }
     }
 
+    /// Cool blue-grey chrome around a near-white canvas.
     pub const LIGHT: Palette = Palette {
-        chrome: Color32::from_rgb(243, 243, 245),
-        toolbar: Color32::from_rgb(250, 250, 251),
-        panel: Color32::from_rgb(247, 247, 248),
-        canvas_bg: Color32::from_rgb(220, 222, 226),
-        tray: Color32::from_rgb(236, 237, 240),
-        text: Color32::from_rgb(33, 35, 40),
-        text_dim: Color32::from_rgb(110, 114, 122),
-        border: Color32::from_rgb(214, 216, 221),
-        accent: Color32::from_rgb(0, 112, 224),
-        accent_soft: Color32::from_rgb(222, 236, 252),
+        chrome: Color32::from_rgb(232, 239, 245),
+        toolbar: Color32::from_rgb(232, 239, 245),
+        panel: Color32::from_rgb(231, 240, 245),
+        canvas_bg: Color32::from_rgb(248, 251, 255),
+        tray: Color32::from_rgb(239, 243, 250),
+        text: Color32::from_rgb(33, 37, 43),
+        text_dim: Color32::from_rgb(104, 112, 122),
+        border: Color32::from_rgb(208, 217, 222),
+        accent: Color32::from_rgb(45, 122, 176),
+        accent_soft: Color32::from_rgb(212, 229, 242),
         capture_red: Color32::from_rgb(226, 54, 45),
-        hover: Color32::from_rgb(232, 234, 238),
-        icon: Color32::from_rgb(52, 56, 64),
+        hover: Color32::from_rgb(218, 228, 236),
+        icon: Color32::from_rgb(52, 60, 68),
+        header: Color32::from_rgb(208, 217, 224),
     };
 
     pub const DARK: Palette = Palette {
@@ -81,6 +85,7 @@ impl Palette {
         capture_red: Color32::from_rgb(232, 64, 54),
         hover: Color32::from_rgb(58, 60, 66),
         icon: Color32::from_rgb(220, 222, 226),
+        header: Color32::from_rgb(52, 54, 60),
     };
 }
 

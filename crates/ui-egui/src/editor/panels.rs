@@ -15,11 +15,12 @@ use std::hash::{Hash, Hasher};
 /// Quick Style tile side and gap.
 pub const QS_TILE: f32 = 56.0;
 pub const QS_GAP: f32 = 4.0;
-/// Width of one full row of Quick Styles (4 tiles) — the panel minimum.
+/// Width of one full row of Quick Styles (4 tiles at a 60 px pitch).
 pub const QUICK_STYLE_ROW_WIDTH: f32 = 4.0 * QS_TILE + 3.0 * QS_GAP;
-/// Right panel default and minimum width: one row of 4 tiles plus half a
-/// tile of room on each side, plus the panel's own margins.
-pub const PANEL_MIN_WIDTH: f32 = QUICK_STYLE_ROW_WIDTH + QS_TILE + 22.0;
+/// The right panel has a fixed width, like the reference app's (260 px at 100 %):
+/// one row of Quick Styles plus the panel margins and a little air.
+pub const PANEL_WIDTH: f32 = 260.0;
+const _: () = assert!(QUICK_STYLE_ROW_WIDTH + 2.0 * props::PANEL_MARGIN <= PANEL_WIDTH);
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum RightTab {
@@ -28,13 +29,9 @@ pub enum RightTab {
     Effects,
 }
 
-pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tab: &mut RightTab) {
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.selectable_value(tab, RightTab::Properties, "Properties");
-        ui.selectable_value(tab, RightTab::Effects, "Effects");
-    });
-    ui.separator();
+/// The right panel: Quick Styles and Tool Properties, or Effects. Which one
+/// is chosen in the status bar (like the reference app's Effects / Properties toggle).
+pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tab: RightTab) {
     match tab {
         // No outer scroll for Properties: a scrollbar that comes and goes
         // changes the width every frame and makes the centered rows jitter.
@@ -58,15 +55,11 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tab: &mut Rig
 
 fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     let tool = ed.target_tool();
-    let pal = Palette::get(ui.ctx());
-    ui.label(RichText::new(tool.name()).heading());
-    ui.label(
-        RichText::new(tool.description())
-            .small()
-            .color(pal.text_dim),
-    );
-    ui.add_space(4.0);
-
+    let has_style = tool.has_style() || ed.selected.is_some();
+    if tool.milestone().is_some() || !has_style {
+        // No Quick Styles: the tool's name heads its controls instead.
+        props::header(ui, tool.name(), None);
+    }
     if let Some(m) = tool.milestone() {
         ui.label(crate::roadmap::by_milestone(m).hover());
         return;
@@ -100,8 +93,12 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         _ => {}
     }
 
-    let has_style = tool.has_style() || ed.selected.is_some();
     if !has_style {
+        ui.label(
+            RichText::new(tool.description())
+                .small()
+                .color(Palette::get(ui.ctx()).text_dim),
+        );
         return;
     }
     let mut style = match ed.selected_object() {
@@ -110,7 +107,24 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     };
     let orig = style.clone();
 
-    props::header(ui, "Quick Styles", None);
+    let saved = tool.quick_styles().contains(&style)
+        || settings
+            .custom_quick_styles
+            .get(&tool)
+            .is_some_and(|l| l.contains(&style));
+    if props::header_with_add(
+        ui,
+        "Quick Styles",
+        !saved,
+        "Add the current style to Quick Styles",
+    ) {
+        settings
+            .custom_quick_styles
+            .entry(tool)
+            .or_default()
+            .push(style.clone());
+    }
+    theme_row(ui);
     quick_styles(ui, ed, settings, tool, &mut style);
     ui.add_space(8.0);
     props::header(ui, "Tool Properties", None);
@@ -357,6 +371,23 @@ fn hash_styles(v: &[Style]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     serde_json::to_string(v).unwrap_or_default().hash(&mut h);
     h.finish()
+}
+
+/// "Theme: [Basic ▾]" above the Quick Styles; style themes come later.
+fn theme_row(ui: &mut Ui) {
+    let planned = crate::roadmap::TEMPLATES;
+    ui.horizontal(|ui| {
+        ui.label("Theme:");
+        ui.add_enabled_ui(false, |ui| {
+            egui::ComboBox::from_id_salt("qs-theme")
+                .width(ui.available_width())
+                .selected_text(planned.label("Basic"))
+                .show_ui(ui, |_| {});
+        })
+        .response
+        .on_disabled_hover_text(planned.hover());
+    });
+    ui.add_space(6.0);
 }
 
 /// Height kept free below the Quick Styles grid for the Tool Properties
@@ -638,7 +669,8 @@ const SWATCHES: [Color; 10] = [
 ];
 
 fn color_row(ui: &mut Ui, label: &str, c: &mut Color) {
-    ui.horizontal(|ui| {
+    // Wraps: the side panel is narrower than label + picker + all swatches.
+    ui.horizontal_wrapped(|ui| {
         ui.add_sized(vec2(70.0, 20.0), egui::Label::new(label));
         let mut c32 = to32(*c);
         if egui::color_picker::color_edit_button_srgba(
@@ -691,6 +723,9 @@ fn slider(
 ) {
     ui.horizontal(|ui| {
         ui.add_sized(vec2(70.0, 20.0), egui::Label::new(label));
+        // The slider takes what is left after the label and the value box,
+        // so the row fits the fixed-width panel.
+        ui.spacing_mut().slider_width = (ui.available_width() - 64.0).max(40.0);
         ui.add(Slider::new(v, range).suffix(suffix));
     });
 }
@@ -944,6 +979,15 @@ fn step_number(ui: &mut Ui, ed: &mut Editor) {
 // ----------------------------------------------------------- effects
 
 fn effects(ui: &mut Ui, ed: &mut Editor) {
+    let planned = crate::roadmap::TEMPLATES;
+    props::header(ui, "Quick Effects", None);
+    ui.add_enabled(
+        false,
+        egui::Label::new(planned.label("Ready-made effect sets")),
+    )
+    .on_disabled_hover_text(planned.hover());
+    ui.add_space(8.0);
+    props::header(ui, "Effects", None);
     let Some(doc) = ed.doc() else {
         ui.label("Open a capture to apply effects.");
         return;

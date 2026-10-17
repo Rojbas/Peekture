@@ -11,30 +11,45 @@ pub struct Planned {
 
 pub const PRINTING: Planned = Planned {
     milestone: 2,
-    topic: "Printing",
+    topic: "Printing and PDF",
 };
 pub const TEMPLATES: Planned = Planned {
     milestone: 3,
-    topic: "Templates and custom stamps",
+    topic: "Templates, assets, style themes and favorites",
 };
 pub const SMART_TOOLS: Planned = Planned {
     milestone: 4,
-    topic: "Smart tools",
+    topic: "Smart tools and Step Capture",
 };
 pub const CLOUD: Planned = Planned {
     milestone: 5,
-    topic: "Cloud import and more platforms",
+    topic: "Cloud and more platforms",
+};
+pub const LIBRARY: Planned = Planned {
+    milestone: 6,
+    topic: "Library organisation and tags",
+};
+pub const CAPTURE_EXTRAS: Planned = Planned {
+    milestone: 7,
+    topic: "Capture extras",
 };
 
 /// The planned feature a milestone number stands for.
 pub fn by_milestone(m: u8) -> Planned {
-    [PRINTING, TEMPLATES, SMART_TOOLS, CLOUD]
-        .into_iter()
-        .find(|p| p.milestone == m)
-        .unwrap_or(Planned {
-            milestone: m,
-            topic: "A later release",
-        })
+    [
+        PRINTING,
+        TEMPLATES,
+        SMART_TOOLS,
+        CLOUD,
+        LIBRARY,
+        CAPTURE_EXTRAS,
+    ]
+    .into_iter()
+    .find(|p| p.milestone == m)
+    .unwrap_or(Planned {
+        milestone: m,
+        topic: "A later release",
+    })
 }
 
 impl Planned {
@@ -65,7 +80,8 @@ mod tests {
     #[test]
     fn labels_name_the_milestone() {
         assert_eq!(PRINTING.label("Print…"), "Print… (Milestone 2)");
-        assert_eq!(PRINTING.hover(), "Coming in Milestone 2: Printing.");
+        assert_eq!(PRINTING.hover(), "Coming in Milestone 2: Printing and PDF.");
+        assert_eq!(by_milestone(7), CAPTURE_EXTRAS);
         assert_eq!(by_milestone(4), SMART_TOOLS);
     }
 }

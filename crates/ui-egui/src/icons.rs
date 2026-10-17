@@ -34,6 +34,12 @@ pub enum Icon {
     Menu,
     Timer,
     Cursor,
+    Tag,
+    Assets,
+    Favorites,
+    Create,
+    Zoom,
+    Gear,
 }
 
 struct Pen<'a> {
@@ -276,6 +282,45 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(0.4, 0.1), (0.6, 0.1)]);
         }
         Icon::Cursor => cursor_shape(&pen, color),
+        Icon::Tag => {
+            // A luggage tag pointing left, with its hole.
+            pen.closed(&[
+                (0.12, 0.5),
+                (0.42, 0.18),
+                (0.88, 0.18),
+                (0.88, 0.82),
+                (0.42, 0.82),
+            ]);
+            pen.circle_fill(0.4, 0.5, 0.07, color);
+        }
+        Icon::Assets => {
+            // Three stacked shapes: a circle on two squares.
+            pen.circle(0.5, 0.28, 0.16);
+            pen.rect(0.12, 0.52, 0.44, 0.84, 2);
+            pen.rect(0.56, 0.52, 0.88, 0.84, 2);
+        }
+        Icon::Favorites => star(&pen, 0.5, 0.52, 0.42, color),
+        Icon::Create => {
+            pen.circle(0.5, 0.5, 0.38);
+            pen.line(&[(0.5, 0.3), (0.5, 0.7)]);
+            pen.line(&[(0.3, 0.5), (0.7, 0.5)]);
+        }
+        Icon::Zoom => {
+            pen.circle(0.42, 0.42, 0.28);
+            pen.line(&[(0.62, 0.62), (0.88, 0.88)]);
+        }
+        Icon::Gear => {
+            pen.circle(0.5, 0.5, 0.14);
+            pen.circle(0.5, 0.5, 0.3);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                let (s, c) = a.sin_cos();
+                pen.line(&[
+                    (0.5 + 0.3 * c, 0.5 + 0.3 * s),
+                    (0.5 + 0.42 * c, 0.5 + 0.42 * s),
+                ]);
+            }
+        }
     }
 }
 

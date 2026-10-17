@@ -22,26 +22,20 @@ fn from32(c: Color32) -> Color {
     Color::rgba(r, g, b, a)
 }
 
-/// Grey header bar with a centered title (like the reference app's panel headers) and
-/// an optional help text behind a "?" button.
+/// Side panel margin; header bands reach over it to the panel edges.
+pub const PANEL_MARGIN: f32 = 10.0;
+const HEADER_HEIGHT: f32 = 30.0;
+
+/// A header band across the whole panel with a centered title (like
+/// The reference app's panel headers) and an optional help text behind a "?" button.
 pub fn header(ui: &mut Ui, title: &str, help: Option<&str>) {
+    let rect = header_band(ui, title);
     let pal = Palette::get(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, 0, pal.hover);
-    p.line_segment(
-        [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0, pal.border),
-    );
-    p.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        title,
-        FontId::proportional(14.0),
-        pal.text,
-    );
     if let Some(help) = help {
-        let q = Rect::from_center_size(rect.right_center() - vec2(14.0, 0.0), vec2(18.0, 18.0));
+        let q = Rect::from_center_size(
+            rect.right_center() - vec2(PANEL_MARGIN + 6.0, 0.0),
+            vec2(18.0, 18.0),
+        );
         let r = ui.interact(q, ui.id().with(("help", title)), Sense::hover());
         ui.painter()
             .circle_stroke(q.center(), 8.0, Stroke::new(1.0, pal.text_dim));
@@ -55,6 +49,61 @@ pub fn header(ui: &mut Ui, title: &str, help: Option<&str>) {
         r.on_hover_text(help);
     }
     ui.add_space(6.0);
+}
+
+/// A [`header`] with a "+" button at its right end; true when clicked.
+pub fn header_with_add(ui: &mut Ui, title: &str, enabled: bool, tip: &str) -> bool {
+    let rect = header_band(ui, title);
+    let pal = Palette::get(ui.ctx());
+    let b = Rect::from_center_size(
+        rect.right_center() - vec2(PANEL_MARGIN + 6.0, 0.0),
+        vec2(22.0, 22.0),
+    );
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let r = ui.interact(b, ui.id().with(("header-add", title)), sense);
+    if r.hovered() && enabled {
+        ui.painter().rect_filled(b, 4, pal.hover);
+    }
+    let color = if enabled {
+        pal.icon
+    } else {
+        pal.text_dim.gamma_multiply(0.5)
+    };
+    crate::icons::paint(ui.painter(), b.shrink(5.0), crate::icons::Icon::Plus, color);
+    let clicked = r.clicked();
+    r.on_hover_text(if enabled {
+        tip
+    } else {
+        "This style is already in Quick Styles"
+    });
+    ui.add_space(6.0);
+    clicked
+}
+
+/// Paint the band and title; returns the band rect (panel edge to edge).
+fn header_band(ui: &mut Ui, title: &str) -> Rect {
+    let pal = Palette::get(ui.ctx());
+    let (row, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::hover());
+    let rect = row.expand2(vec2(PANEL_MARGIN, 0.0));
+    let p = ui.painter();
+    p.rect_filled(rect, 0, pal.header);
+    p.line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        Stroke::new(1.0, pal.border),
+    );
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        title,
+        FontId::proportional(14.0),
+        pal.text,
+    );
+    rect
 }
 
 /// A row of tiles, centered in the panel. The row width is measured in the
