@@ -8,16 +8,18 @@ workspace with a thin egui UI on top.
 
 **Capture**
 - All-in-One capture: frozen-desktop overlay with crosshair, magnifier loupe,
-  pixel coordinates, automatic window/monitor detection on hover, drag to
-  select a region, and a post-selection toolbar (Capture / Copy / Redo / Cancel)
+  pixel coordinates, window detection, drag to select a region (captured on
+  release); Shift+right-click takes the window (or the whole screen)
 - Region, Window and Fullscreen modes, multi-monitor
-- Capture Window with All-in-One / Image / Video tabs, presets, time delay,
-  share target, "Preview in Editor" and "Copy to clipboard"
+- Capture Window (All-in-One / Image): selection, share target, Preview in
+  Editor, Copy to Clipboard, magnifier, time delay, presets (rename, delete)
 - Global hotkeys: **Print Screen** (capture), **Shift+Print Screen**
   (fullscreen), **Ctrl+Shift+C**; tray icon with a capture menu
 
-**Editor** (reference-style layout: toolbar, Quick Styles + Tool Properties,
-canvas, Recent Captures tray)
+**Editor** (reference-style layout: toolbar with Library · Capture · Create,
+tools and Undo/Redo; fixed-width side panel with Quick Styles + Tool
+Properties or Effects; status bar with zoom, image size and the
+Effects/Properties switch; Recent Captures tray)
 - Tools: Arrow, Text, Callout, Shape, Stamp, Fill, Move, Selection, Blur
   (blur / pixelate / solid redaction), Step, Magnify, Spotlight, Crop,
   Cut Out, Pen, Highlight, Eraser, Line
@@ -45,12 +47,15 @@ toolbar, disabled and marked "(Milestone N)".
 
 | Milestone | Contents |
 |---|---|
-| 2 | Printing: Print…, Quick Print, Print Preview, Page Setup |
-| 3 | Templates (Create Image from Template, Import Templates), custom stamps (Import Stamps) |
-| 4 | Smart tools: Magic Wand, Simplify, Smart Move; Step Capture |
-| 5 | Cloud import (OneDrive), macOS/Linux capture backends |
+| 2 | Print & PDF: Print…, Quick Print, Print Preview, Page Setup; PDF and multi-page PDF export |
+| 3 | Templates & assets: Create Image from Template, Import Templates, custom stamps (Import Stamps), Assets, Quick Style themes, Favorites, Quick Effects, more effects (perspective, page curl) |
+| 4 | Smart tools: Magic Wand, Simplify, Smart Move, text replacement; Step Capture with Word/PowerPoint export |
+| 5 | Cloud & platforms: OneDrive/Drive/Dropbox import and sharing, Slack/Teams/… destinations, custom destinations (FTP, HTTP, scripts), macOS/Linux capture backends |
+| 6 | Library organisation: sidebar (All files, by year and month, applications, websites, tags), sortable columns, file names, tag editor, search by text in images |
+| 7 | Capture extras: Object, Multiple Area, Menu, Freehand and File selection; capture cursor; effects on capture; preset hotkeys; scheduled capture; quick annotation without the Editor; canvas resize handles |
 
-Video recording is out of scope for now.
+Out of scope for now: video and GIF recording, webcam and audio, accounts
+and cloud library sync.
 
 ## Workspace
 
