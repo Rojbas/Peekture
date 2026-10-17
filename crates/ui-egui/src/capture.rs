@@ -494,72 +494,111 @@ impl CaptureController {
         }
         let builder = ViewportBuilder::default()
             .with_title(format!("{TITLE_PREFIX} Capture"))
-            .with_inner_size([640.0, 380.0])
-            .with_min_inner_size([560.0, 340.0])
+            .with_inner_size([700.0, 420.0])
+            .with_min_inner_size([640.0, 380.0])
             .with_resizable(true);
         let mut start: Option<CaptureOptions> = None;
         let mut close = false;
-        ctx.show_viewport_immediate(ViewportId::from_hash_of("snapcraft-capture-window"), builder, |ui, _| {
-            let ctx = ui.ctx().clone();
-            if ctx.input(|i| i.viewport().close_requested()) {
-                close = true;
-            }
-            let pal = Palette::get(&ctx);
-            egui::Panel::top("cw-tabs").frame(egui::Frame::new().fill(pal.toolbar).inner_margin(8)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (t, label, icon) in [
-                        (CaptureTab::AllInOne, "All-in-One", Icon::AllInOne),
-                        (CaptureTab::Image, "Image", Icon::Image),
-                    ] {
-                        let sel = self.tab == t;
-                        if toolbar::big_button(ui, icon, label, sel, true, true).clicked() {
-                            self.tab = t;
+        ctx.show_viewport_immediate(
+            ViewportId::from_hash_of("snapcraft-capture-window"),
+            builder,
+            |ui, _| {
+                let ctx = ui.ctx().clone();
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    close = true;
+                }
+                let pal = Palette::get(&ctx);
+                // Left: what to capture.
+                egui::Panel::left("cw-tabs")
+                    .resizable(false)
+                    .exact_size(76.0)
+                    .frame(egui::Frame::new().fill(pal.toolbar).inner_margin(6))
+                    .show(ui, |ui| {
+                        for (t, label, icon) in [
+                            (CaptureTab::AllInOne, "All-in-One", Icon::AllInOne),
+                            (CaptureTab::Image, "Image", Icon::Image),
+                        ] {
+                            let sel = self.tab == t;
+                            if toolbar::big_button(ui, icon, label, sel, true, true).clicked() {
+                                self.tab = t;
+                            }
                         }
-                    }
-                });
-            });
-            egui::Panel::left("cw-presets").resizable(false).exact_size(190.0).show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("Presets").strong());
-                ui.separator();
-                let mut run = None;
-                for (i, p) in settings.presets.iter().enumerate() {
-                    let r = ui.add(egui::Button::new(format!("{}\n{}", p.name, p.mode.name())).min_size(vec2(170.0, 34.0)));
-                    if r.on_hover_text("Click to capture with this preset").clicked() {
-                        run = Some(i);
-                    }
-                }
-                if ui.button("+ Save current as preset").clicked() {
-                    let o = &settings.capture;
-                    settings.presets.push(Preset {
-                        name: format!("{} preset", o.mode.name()),
-                        mode: o.mode,
-                        delay_secs: o.delay_secs,
-                        share: o.share,
-                        preview_in_editor: o.preview_in_editor,
-                        copy_to_clipboard: o.copy_to_clipboard,
                     });
-                }
-                if let Some(i) = run {
-                    let p = settings.presets[i].clone();
-                    start = Some(CaptureOptions {
-                        mode: p.mode,
-                        delay_secs: p.delay_secs,
-                        share: p.share,
-                        preview_in_editor: p.preview_in_editor,
-                        copy_to_clipboard: p.copy_to_clipboard,
-                        ..settings.capture
+                // Bottom: presets.
+                egui::Panel::bottom("cw-presets")
+                    .resizable(false)
+                    .exact_size(150.0)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(pal.panel)
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .stroke(egui::Stroke::new(1.0, pal.border)),
+                    )
+                    .show(ui, |ui| {
+                        if let Some(o) = presets_list(ui, settings) {
+                            start = Some(o);
+                        }
                     });
-                }
-            });
-            egui::CentralPanel::default().show(ui, |ui| {
-                let o = &mut settings.capture;
-                if self.tab == CaptureTab::AllInOne {
-                    o.mode = CaptureMode::AllInOne;
-                }
-                egui::Grid::new("cw-grid").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                    ui.label("Selection");
-                    egui::ComboBox::from_id_salt("cw-sel").selected_text(o.mode.name()).show_ui(ui, |ui| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(pal.panel).inner_margin(14))
+                    .show(ui, |ui| {
+                        if self.tab == CaptureTab::AllInOne {
+                            settings.capture.mode = CaptureMode::AllInOne;
+                        }
+                        ui.horizontal_top(|ui| {
+                            capture_choices(ui, &mut settings.capture, self.tab);
+                            ui.add_space(18.0);
+                            capture_switches(ui, &mut settings.capture);
+                            ui.with_layout(
+                                egui::Layout::top_down(egui::Align::Center),
+                                |ui| {
+                                    if capture_button(ui, &settings.capture_hotkey) {
+                                        start = Some(settings.capture);
+                                    }
+                                    if ui
+                                        .small_button("Reset")
+                                        .on_hover_text("Restore the default capture settings")
+                                        .clicked()
+                                    {
+                                        settings.capture = CaptureOptions::default();
+                                    }
+                                },
+                            );
+                        });
+                        let hint = match settings.capture.mode {
+                            CaptureMode::Scrolling => Some("Pick a window or region; it is scrolled to the end automatically. Move the mouse to stop early."),
+                            CaptureMode::Panoramic => Some("Pick a region, press Start, then scroll or pan it yourself. Press Stop when done."),
+                            _ => None,
+                        };
+                        if let Some(h) = hint {
+                            ui.add_space(6.0);
+                            ui.label(egui::RichText::new(h).small().color(pal.text_dim));
+                        }
+                    });
+            },
+        );
+        if close {
+            self.window_open = false;
+        }
+        if let Some(o) = start {
+            self.start(ctx, o);
+        }
+    }
+}
+
+/// Selection, Effects and Share drop-downs.
+fn capture_choices(ui: &mut egui::Ui, o: &mut CaptureOptions, tab: CaptureTab) {
+    let extras = crate::roadmap::CAPTURE_EXTRAS;
+    egui::Grid::new("cw-grid")
+        .num_columns(2)
+        .spacing([10.0, 12.0])
+        .show(ui, |ui| {
+            ui.label("Selection:");
+            ui.add_enabled_ui(tab == CaptureTab::Image, |ui| {
+                egui::ComboBox::from_id_salt("cw-sel")
+                    .width(150.0)
+                    .selected_text(o.mode.name())
+                    .show_ui(ui, |ui| {
                         for m in [
                             CaptureMode::AllInOne,
                             CaptureMode::Region,
@@ -570,53 +609,220 @@ impl CaptureController {
                         ] {
                             ui.selectable_value(&mut o.mode, m, m.name());
                         }
+                        ui.menu_button("Advanced", |ui| {
+                            for name in ["Object", "Multiple Area", "Menu", "Freehand", "File"] {
+                                extras.menu_item(ui, name, "");
+                            }
+                        });
                     });
-                    ui.end_row();
-                    ui.label("Share");
-                    egui::ComboBox::from_id_salt("cw-share").selected_text(o.share.name()).show_ui(ui, |ui| {
-                        for s in [ShareTarget::None, ShareTarget::Clipboard, ShareTarget::File] {
-                            ui.selectable_value(&mut o.share, s, s.name());
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("Time delay");
-                    ui.add(egui::DragValue::new(&mut o.delay_secs).range(0..=60).suffix(" s"));
-                    ui.end_row();
-                    ui.label("Options");
-                    ui.vertical(|ui| {
-                        ui.checkbox(&mut o.preview_in_editor, "Preview in Editor");
-                        ui.checkbox(&mut o.copy_to_clipboard, "Copy to clipboard");
-                        ui.checkbox(&mut o.magnifier, "Show magnifier");
-                        ui.add_enabled(false, egui::Checkbox::new(&mut o.capture_cursor, "Capture cursor (coming soon)"));
-                    });
-                    ui.end_row();
-                });
-                let hint = match o.mode {
-                    CaptureMode::Scrolling => Some("Pick a window or region; it is scrolled to the end automatically. Move the mouse to stop early."),
-                    CaptureMode::Panoramic => Some("Pick a region, press Start, then scroll or pan it yourself. Press Stop when done."),
-                    _ => None,
-                };
-                if let Some(h) = hint {
-                    ui.label(egui::RichText::new(h).small().color(pal.text_dim));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::BOTTOM), |ui| {
-                    let (rect, resp) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::click());
-                    let c = if resp.hovered() { pal.capture_red.gamma_multiply(0.85) } else { pal.capture_red };
-                    ui.painter().circle_filled(rect.center(), 38.0, c);
-                    ui.painter().circle_filled(rect.center(), 14.0, Color32::WHITE);
-                    if resp.on_hover_text(format!("Capture ({})", settings.capture_hotkey)).clicked() {
-                        start = Some(settings.capture);
+            })
+            .response
+            .on_disabled_hover_text("All-in-One picks a region, window or screen as you go");
+            ui.end_row();
+            ui.label("Effects:");
+            ui.add_enabled_ui(false, |ui| {
+                egui::ComboBox::from_id_salt("cw-effects")
+                    .width(150.0)
+                    .selected_text(extras.label("None"))
+                    .show_ui(ui, |_| {});
+            })
+            .response
+            .on_disabled_hover_text(extras.hover());
+            ui.end_row();
+            ui.label("Share:");
+            egui::ComboBox::from_id_salt("cw-share")
+                .width(150.0)
+                .selected_text(o.share.name())
+                .show_ui(ui, |ui| {
+                    for s in [ShareTarget::None, ShareTarget::Clipboard, ShareTarget::File] {
+                        ui.selectable_value(&mut o.share, s, s.name());
                     }
-                    ui.label(egui::RichText::new(format!("Hotkey: {}", settings.capture_hotkey)).small().color(pal.text_dim));
                 });
-            });
+            ui.end_row();
         });
-        if close {
-            self.window_open = false;
+}
+
+/// The on/off options, with the delay in seconds behind "›".
+fn capture_switches(ui: &mut egui::Ui, o: &mut CaptureOptions) {
+    let extras = crate::roadmap::CAPTURE_EXTRAS;
+    egui::Grid::new("cw-switches")
+        .num_columns(3)
+        .spacing([12.0, 10.0])
+        .show(ui, |ui| {
+            ui.label("Preview in Editor");
+            crate::theme::toggle_switch(ui, &mut o.preview_in_editor, true);
+            ui.end_row();
+            ui.label("Copy to Clipboard");
+            crate::theme::toggle_switch(ui, &mut o.copy_to_clipboard, true);
+            ui.end_row();
+            ui.add_enabled(false, egui::Label::new(extras.label("Capture Cursor")))
+                .on_disabled_hover_text(extras.hover());
+            crate::theme::toggle_switch(ui, &mut o.capture_cursor, false);
+            ui.end_row();
+            ui.label("Show Magnifier");
+            crate::theme::toggle_switch(ui, &mut o.magnifier, true);
+            ui.end_row();
+            let label = if o.delay_secs > 0 {
+                format!("Time Delay ({} s)", o.delay_secs)
+            } else {
+                "Time Delay".to_owned()
+            };
+            ui.label(label);
+            let mut on = o.delay_secs > 0;
+            if crate::theme::toggle_switch(ui, &mut on, true).changed() {
+                o.delay_secs = if on { 5 } else { 0 };
+            }
+            let more = ui.small_button("›").on_hover_text("Delay in seconds");
+            egui::Popup::menu(&more).show(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut o.delay_secs)
+                        .range(0..=60)
+                        .suffix(" s"),
+                );
+            });
+            ui.end_row();
+        });
+}
+
+/// The big red round Capture button with its hotkey; true when clicked.
+fn capture_button(ui: &mut egui::Ui, hotkey: &str) -> bool {
+    let pal = Palette::get(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::click());
+    let c = if resp.hovered() {
+        pal.capture_red.gamma_multiply(0.85)
+    } else {
+        pal.capture_red
+    };
+    ui.painter().circle_filled(rect.center(), 40.0, c);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "Capture",
+        FontId::proportional(15.0),
+        Color32::WHITE,
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Capture"));
+    let shown = key_name(hotkey);
+    let clicked = resp.on_hover_text(format!("Capture ({shown})")).clicked();
+    ui.label(egui::RichText::new(shown).color(pal.text_dim));
+    clicked
+}
+
+/// "PrintScreen" → "Print Screen": a key name as people write it.
+fn key_name(key: &str) -> String {
+    let mut out = String::new();
+    let mut prev_lower = false;
+    for c in key.chars() {
+        if c.is_uppercase() && prev_lower {
+            out.push(' ');
         }
-        if let Some(o) = start {
-            self.start(ctx, o);
+        prev_lower = c.is_lowercase();
+        out.push(c);
+    }
+    out
+}
+
+/// Presets: click one to capture with it; "+" saves the current settings.
+fn presets_list(ui: &mut egui::Ui, settings: &mut Settings) -> Option<CaptureOptions> {
+    let pal = Palette::get(ui.ctx());
+    let extras = crate::roadmap::CAPTURE_EXTRAS;
+    let mut run = None;
+    let mut remove = None;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Presets").strong());
+        if ui
+            .small_button("+")
+            .on_hover_text("Save the current settings as a preset")
+            .clicked()
+        {
+            let o = &settings.capture;
+            settings.presets.push(Preset {
+                name: format!("{} preset", o.mode.name()),
+                mode: o.mode,
+                delay_secs: o.delay_secs,
+                share: o.share,
+                preview_in_editor: o.preview_in_editor,
+                copy_to_clipboard: o.copy_to_clipboard,
+            });
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.link("Open Editor").clicked() {
+                let root = ViewportId::ROOT;
+                ui.ctx()
+                    .send_viewport_cmd_to(root, ViewportCommand::Minimized(false));
+                ui.ctx()
+                    .send_viewport_cmd_to(root, ViewportCommand::Visible(true));
+                ui.ctx().send_viewport_cmd_to(root, ViewportCommand::Focus);
+            }
+        });
+    });
+    ui.separator();
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (i, p) in settings.presets.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                    crate::icons::paint(ui.painter(), r, mode_icon(p.mode), pal.icon);
+                    let name = ui
+                        .add(egui::Button::new(&p.name).frame(false))
+                        .on_hover_text(format!("Capture with this preset ({})", p.mode.name()));
+                    if name.clicked() {
+                        run = Some(i);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (gr, gear) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                        if gear.hovered() {
+                            ui.painter().rect_filled(gr, 4, pal.hover);
+                        }
+                        crate::icons::paint(ui.painter(), gr.shrink(3.0), Icon::Gear, pal.icon);
+                        gear.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                true,
+                                "Preset options",
+                            )
+                        });
+                        egui::Popup::menu(&gear.on_hover_text("Rename or delete this preset"))
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| {
+                                ui.set_min_width(200.0);
+                                ui.label("Name");
+                                ui.text_edit_singleline(&mut p.name);
+                                ui.separator();
+                                if ui.button("Delete preset").clicked() {
+                                    remove = Some(i);
+                                    ui.close();
+                                }
+                            });
+                        ui.add_enabled(false, egui::Label::new(extras.label("Add Hotkey")))
+                            .on_disabled_hover_text(extras.hover());
+                    });
+                });
+            }
+        });
+    if let Some(i) = remove {
+        settings.presets.remove(i);
+    }
+    let p = settings.presets.get(run?)?.clone();
+    Some(CaptureOptions {
+        mode: p.mode,
+        delay_secs: p.delay_secs,
+        share: p.share,
+        preview_in_editor: p.preview_in_editor,
+        copy_to_clipboard: p.copy_to_clipboard,
+        ..settings.capture
+    })
+}
+
+fn mode_icon(m: CaptureMode) -> Icon {
+    match m {
+        CaptureMode::AllInOne => Icon::AllInOne,
+        CaptureMode::Region => Icon::Region,
+        CaptureMode::Window => Icon::Window,
+        CaptureMode::Fullscreen => Icon::Fullscreen,
+        CaptureMode::Scrolling => Icon::Scrolling,
+        CaptureMode::Panoramic => Icon::Panoramic,
     }
 }
 
@@ -892,5 +1098,17 @@ impl Overlay {
             FontId::monospace(12.0),
             Color32::WHITE,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_name;
+
+    #[test]
+    fn key_names_get_spaces() {
+        assert_eq!(key_name("PrintScreen"), "Print Screen");
+        assert_eq!(key_name("Ctrl+Shift+C"), "Ctrl+Shift+C");
+        assert_eq!(key_name("F12"), "F12");
     }
 }

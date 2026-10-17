@@ -180,3 +180,42 @@ pub fn menu_item(text: impl Into<String>) -> egui::Button<'static> {
         None => egui::Button::new(text),
     }
 }
+
+/// An on/off switch (a pill with a sliding knob), for option lists.
+pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, enabled: bool) -> egui::Response {
+    let pal = Palette::get(ui.ctx());
+    let size = egui::vec2(38.0, 20.0);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, mut resp) = ui.allocate_exact_size(size, sense);
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+    let off = if ui.visuals().dark_mode {
+        Color32::from_gray(90)
+    } else {
+        Color32::from_rgb(176, 186, 196)
+    };
+    let mut track = lerp_color(off, pal.accent, t);
+    if !enabled {
+        track = track.gamma_multiply(0.45);
+    }
+    let r = rect.height() / 2.0;
+    ui.painter().rect_filled(rect, r, track);
+    let x = egui::lerp(rect.left() + r..=rect.right() - r, t);
+    ui.painter()
+        .circle_filled(egui::pos2(x, rect.center().y), r - 3.0, Color32::WHITE);
+    let value = *on;
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, value, ""));
+    resp
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}

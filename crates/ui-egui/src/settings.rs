@@ -173,7 +173,10 @@ impl Default for Settings {
             custom_quick_styles: HashMap::new(),
             capture: CaptureOptions::default(),
             presets: vec![
-                preset("Region to Clipboard", CaptureMode::Region),
+                Preset {
+                    copy_to_clipboard: true,
+                    ..preset("Region to Clipboard", CaptureMode::Region)
+                },
                 preset("Window", CaptureMode::Window),
                 preset("Fullscreen", CaptureMode::Fullscreen),
                 preset("Scrolling Window", CaptureMode::Scrolling),
