@@ -95,6 +95,8 @@ pub enum CalloutShape {
     Rounded,
     Rectangle,
     Oval,
+    /// Box with fully rounded ends.
+    Pill,
     /// Box with an arrow point instead of a tail.
     Arrow,
 }

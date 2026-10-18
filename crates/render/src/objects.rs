@@ -447,6 +447,7 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
         )),
         CalloutShape::Rectangle => parts.extend(rect_path(r)),
         CalloutShape::Oval => parts.extend(ellipse_path(r)),
+        CalloutShape::Pill => parts.extend(rounded_rect_path(r, r.width().min(r.height()) * 0.5)),
         CalloutShape::Arrow => {
             // Box plus an arrow point on the side facing the pointer.
             parts.extend(rect_path(r));

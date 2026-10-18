@@ -555,6 +555,9 @@ pub fn callout_tile(ui: &mut Ui, kind: &mut CalloutShape) {
             CalloutShape::Oval => {
                 p.add(Shape::ellipse_stroke(body.center(), body.size() / 2.0, s));
             }
+            CalloutShape::Pill => {
+                p.rect_stroke(body, body.height() / 2.0, s, StrokeKind::Inside);
+            }
             CalloutShape::Arrow => {
                 let b = Rect::from_min_max(r.min, pos2(r.max.x - r.width() * 0.3, r.max.y));
                 p.add(Shape::closed_line(
@@ -584,6 +587,7 @@ pub fn callout_tile(ui: &mut Ui, kind: &mut CalloutShape) {
                     CalloutShape::Rounded,
                     CalloutShape::Rectangle,
                     CalloutShape::Oval,
+                    CalloutShape::Pill,
                     CalloutShape::Arrow,
                 ] {
                     let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());

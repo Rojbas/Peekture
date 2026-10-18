@@ -142,7 +142,7 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     // take the room above it and scroll when they need more. The scroll bar
     // floats over the content, so it cannot shift the centered rows.
     // Dragged all the way down, only the header shows.
-    let room = ui.available_height() >= 48.0;
+    let room = ui.available_height() >= 100.0;
     if room {
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
             ui.add_space(10.0);
@@ -356,6 +356,17 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
     })
 }
 
+/// The style draws in white only, so its swatch needs a dark backdrop.
+fn pale(tool: Tool, s: &Style) -> bool {
+    let white = |c: Color| c.a > 0 && c.r.min(c.g).min(c.b) > 230;
+    let none = |c: Color| c.a == 0 || white(c);
+    match tool {
+        Tool::Shape => white(s.stroke) && none(s.fill),
+        Tool::Text => white(s.text_color) && none(s.fill),
+        _ => false,
+    }
+}
+
 fn style_label(tool: Tool, s: &Style) -> String {
     match tool {
         Tool::Blur => match s.blur {
@@ -533,6 +544,14 @@ fn quick_styles(
                                     bg
                                 },
                             );
+                            if pale(tool, s) {
+                                // White ink would vanish on the panel: show it on grey.
+                                p.rect_filled(
+                                    rect.shrink((w - inner) / 2.0 - 3.0),
+                                    5,
+                                    Color32::from_gray(110),
+                                );
+                            }
                             let tint = if is_pending {
                                 Color32::from_white_alpha(110)
                             } else {

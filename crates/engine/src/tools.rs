@@ -1,7 +1,9 @@
 //! Editor tool catalog: names, shortcuts, default styles and Quick Styles.
 
 use serde::{Deserialize, Serialize};
-use snapcraft_doc::{ArrowCap, BlurMode, CalloutShape, Color, ShapeKind, StampKind, Style};
+use snapcraft_doc::{
+    ArrowCap, BlurMode, CalloutShape, Color, PointerStyle, ShapeKind, StampKind, Style,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Tool {
@@ -29,8 +31,22 @@ pub enum Tool {
     SmartMove,
 }
 
-const TEAL: Color = Color::rgb(0, 170, 160);
-const GOLD: Color = Color::rgb(245, 180, 40);
+/// Colours of the "Starter" Quick Styles, one column each.
+const STARTER: [Color; 4] = [Color::RED, Color::GREEN, Color::BLUE, Color::YELLOW];
+
+/// Text colour on a `c` background.
+fn on(c: Color) -> Color {
+    if c == Color::YELLOW || c == Color::WHITE {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    }
+}
+
+/// Text colour `c` on white, darkened where it would not read.
+fn ink(c: Color) -> Color {
+    if c == Color::YELLOW { Color::BLACK } else { c }
+}
 
 const PALETTE: [Color; 8] = [
     Color::RED,
@@ -285,132 +301,228 @@ impl Tool {
         }
     }
 
-    /// Built-in Quick Styles for the tool.
+    /// Built-in Quick Styles for the tool: the "Starter" set, one row per
+    /// kind in red, green, blue and yellow, then a black-and-white row.
     pub fn quick_styles(&self) -> Vec<Style> {
         let d = self.default_style();
         let colors = |f: &dyn Fn(Color) -> Style| PALETTE.iter().map(|c| f(*c)).collect::<Vec<_>>();
+        // One row of the Starter set: the same kind in each Starter colour.
+        let row = |f: &dyn Fn(Color) -> Style| STARTER.iter().map(|c| f(*c)).collect::<Vec<_>>();
         match self {
-            Tool::Arrow => {
-                let mut v = colors(&|c| Style {
+            Tool::Arrow => [
+                row(&|c| Style {
                     stroke: c,
                     ..d.clone()
-                });
-                v.push(Style {
-                    start_cap: ArrowCap::Arrow,
-                    ..d.clone()
-                });
-                v.push(Style {
-                    end_cap: ArrowCap::Circle,
-                    ..d.clone()
-                });
-                v.push(Style {
-                    dashed: true,
+                }),
+                row(&|c| Style {
+                    stroke: c,
                     width: 5.0,
+                    start_cap: ArrowCap::Circle,
+                    start_size: 2.0,
                     ..d.clone()
-                });
-                v.push(Style {
-                    stroke: Color::BLUE,
-                    width: 4.0,
-                    shadow: false,
+                }),
+                row(&|c| Style {
+                    stroke: c,
+                    width: 5.0,
+                    dashed: true,
                     ..d.clone()
-                });
-                v
-            }
-            Tool::Line | Tool::Pen => colors(&|c| Style {
-                stroke: c,
-                ..d.clone()
-            }),
+                }),
+            ]
+            .concat(),
+            Tool::Line => [
+                row(&|c| Style {
+                    stroke: c,
+                    ..d.clone()
+                }),
+                row(&|c| Style {
+                    stroke: c,
+                    dashed: true,
+                    ..d.clone()
+                }),
+                row(&|c| Style {
+                    stroke: c,
+                    dotted: true,
+                    ..d.clone()
+                }),
+            ]
+            .concat(),
+            Tool::Pen => [
+                row(&|c| Style {
+                    stroke: c,
+                    ..d.clone()
+                }),
+                row(&|c| Style {
+                    stroke: c,
+                    width: 10.0,
+                    ..d.clone()
+                }),
+            ]
+            .concat(),
             Tool::Shape => {
-                // Rows: outlined rectangles; ellipses + rounded rectangles; solid / plain.
-                let four = [Color::RED, Color::PURPLE, TEAL, GOLD];
-                let mut v: Vec<Style> = four
-                    .iter()
-                    .map(|c| Style {
-                        stroke: *c,
+                let mut v = [
+                    row(&|c| Style {
+                        stroke: c,
                         ..d.clone()
-                    })
-                    .collect();
-                v.extend(four.iter().enumerate().map(|(i, c)| Style {
-                    stroke: *c,
-                    shape: if i < 2 {
-                        ShapeKind::Ellipse
-                    } else {
-                        ShapeKind::RoundedRectangle
-                    },
-                    ..d.clone()
-                }));
-                v.push(Style {
-                    fill: Color::BLACK,
-                    stroke: Color::BLACK,
-                    shadow: false,
-                    ..d.clone()
-                });
-                v.push(Style {
-                    fill: Color::WHITE,
-                    stroke: Color::WHITE,
-                    shadow: false,
-                    ..d.clone()
-                });
-                v.push(Style {
-                    stroke: Color::BLACK,
-                    ..d.clone()
-                });
-                v.push(Style {
-                    stroke: Color::rgb(235, 235, 235),
-                    ..d.clone()
-                });
-                v
-            }
-            Tool::Text => {
-                let mut v = colors(&|c| Style {
-                    text_color: c,
-                    ..d.clone()
-                });
-                v.push(Style {
-                    fill: Color::YELLOW,
-                    text_color: Color::BLACK,
-                    ..d.clone()
-                });
-                v.push(Style {
-                    fill: Color::BLACK,
-                    text_color: Color::WHITE,
-                    ..d.clone()
-                });
-                v
-            }
-            Tool::Callout => {
-                // Rows: one pointer; two pointers; arrow-shaped.
-                let four = [Color::RED, Color::GREEN, Color::BLUE, Color::YELLOW];
-                let mut v = Vec::new();
-                for (shape, tails) in [
-                    (CalloutShape::Rounded, 1),
-                    (CalloutShape::Rounded, 2),
-                    (CalloutShape::Arrow, 1),
+                    }),
+                    row(&|c| Style {
+                        stroke: c,
+                        shape: ShapeKind::RoundedRectangle,
+                        ..d.clone()
+                    }),
+                    row(&|c| Style {
+                        stroke: c,
+                        shape: ShapeKind::Ellipse,
+                        ..d.clone()
+                    }),
+                    row(&|c| Style {
+                        stroke: c,
+                        fill: c.with_alpha(70),
+                        width: 3.0,
+                        ..d.clone()
+                    }),
+                ]
+                .concat();
+                for (fill, stroke) in [
+                    (Color::BLACK, Color::BLACK),
+                    (Color::WHITE, Color::WHITE),
+                    (Color::TRANSPARENT, Color::BLACK),
+                    (Color::TRANSPARENT, Color::WHITE),
                 ] {
-                    v.extend(four.iter().map(|c| Style {
-                        fill: *c,
-                        stroke: *c,
-                        text_color: if *c == Color::YELLOW {
-                            Color::BLACK
-                        } else {
-                            Color::WHITE
-                        },
-                        callout: shape,
-                        callout_tails: tails,
+                    v.push(Style {
+                        fill,
+                        stroke,
+                        shadow: false,
                         ..d.clone()
-                    }));
+                    });
                 }
                 v
             }
-            Tool::Step => colors(&|c| Style {
-                fill: c,
-                text_color: if c == Color::WHITE || c == Color::YELLOW {
-                    Color::BLACK
-                } else {
-                    Color::WHITE
-                },
-                ..d.clone()
-            }),
+            Tool::Text => {
+                let mut v = [
+                    row(&|c| Style {
+                        text_color: c,
+                        ..d.clone()
+                    }),
+                    row(&|c| Style {
+                        fill: c,
+                        text_color: on(c),
+                        ..d.clone()
+                    }),
+                ]
+                .concat();
+                for (fill, text_color) in [
+                    (Color::TRANSPARENT, Color::BLACK),
+                    (Color::TRANSPARENT, Color::WHITE),
+                    (Color::BLACK, Color::WHITE),
+                    (Color::WHITE, Color::BLACK),
+                ] {
+                    v.push(Style {
+                        fill,
+                        text_color,
+                        ..d.clone()
+                    });
+                }
+                v
+            }
+            Tool::Callout => {
+                let filled = |c: Color| Style {
+                    fill: c,
+                    stroke: c,
+                    text_color: on(c),
+                    ..d.clone()
+                };
+                // White box with a coloured outline and coloured text.
+                let outlined = |c: Color| Style {
+                    fill: Color::WHITE,
+                    stroke: c,
+                    text_color: ink(c),
+                    ..d.clone()
+                };
+                let mut v = [
+                    // Speech box.
+                    row(&filled),
+                    // Two pointers.
+                    row(&|c| Style {
+                        callout_tails: 2,
+                        ..filled(c)
+                    }),
+                    // Arrow box.
+                    row(&|c| Style {
+                        callout: CalloutShape::Arrow,
+                        ..filled(c)
+                    }),
+                    // Pill.
+                    row(&|c| Style {
+                        callout: CalloutShape::Pill,
+                        ..filled(c)
+                    }),
+                    // Dashed outline.
+                    row(&|c| Style {
+                        dashed: true,
+                        ..outlined(c)
+                    }),
+                    // Plain box with an arrow pointer.
+                    row(&|c| Style {
+                        callout: CalloutShape::Rectangle,
+                        pointer: PointerStyle::Arrow,
+                        ..filled(c)
+                    }),
+                    // Outlined box (the nearest we draw to a folded page).
+                    row(&|c| Style {
+                        callout: CalloutShape::Rectangle,
+                        ..outlined(c)
+                    }),
+                    // Oval.
+                    row(&|c| Style {
+                        callout: CalloutShape::Oval,
+                        ..filled(c)
+                    }),
+                ]
+                .concat();
+                v.extend([
+                    filled(Color::BLACK),
+                    Style {
+                        callout: CalloutShape::Rectangle,
+                        ..outlined(Color::BLACK)
+                    },
+                    Style {
+                        dashed: true,
+                        ..outlined(Color::BLACK)
+                    },
+                    filled(Color::GRAY),
+                ]);
+                v
+            }
+            Tool::Step => {
+                let mut v = [
+                    row(&|c| Style {
+                        fill: c,
+                        text_color: on(c),
+                        ..d.clone()
+                    }),
+                    row(&|c| Style {
+                        fill: Color::WHITE,
+                        stroke: c,
+                        text_color: ink(c),
+                        ..d.clone()
+                    }),
+                ]
+                .concat();
+                for (fill, stroke, text_color) in [
+                    (Color::BLACK, Color::WHITE, Color::WHITE),
+                    (Color::WHITE, Color::BLACK, Color::BLACK),
+                    (Color::PURPLE, Color::WHITE, Color::WHITE),
+                    (Color::ORANGE, Color::WHITE, Color::WHITE),
+                ] {
+                    v.push(Style {
+                        fill,
+                        stroke,
+                        text_color,
+                        ..d.clone()
+                    });
+                }
+                v
+            }
             Tool::Stamp => StampKind::ALL
                 .iter()
                 .map(|k| Style {
@@ -541,6 +653,15 @@ mod tests {
             if let Some(c) = t.shortcut() {
                 assert!(seen.insert(c), "duplicate shortcut {c}");
             }
+        }
+    }
+
+    #[test]
+    fn starter_sets_have_full_rows() {
+        assert_eq!(Tool::Arrow.quick_styles().len(), 12);
+        assert_eq!(Tool::Callout.quick_styles().len(), 36);
+        for t in [Tool::Line, Tool::Pen, Tool::Shape, Tool::Text, Tool::Step] {
+            assert_eq!(t.quick_styles().len() % 4, 0, "{t:?}");
         }
     }
 
