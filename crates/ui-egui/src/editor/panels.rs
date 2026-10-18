@@ -125,37 +125,45 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             .push(style.clone());
     }
     theme_row(ui);
-    quick_styles(ui, ed, settings, tool, &mut style);
+    let shown = quick_styles(ui, ed, settings, tool, &mut style);
     // The Tool Properties header is the handle: drag it up or down to give
-    // Quick Styles less or more room (remembered in the settings).
-    let drag = props::header_drag(ui, "Tool Properties");
+    // Quick Styles less or more room (remembered in the settings), from no
+    // styles at all to the header resting at the bottom of the panel.
+    let drag = props::header_drag(
+        ui,
+        "Tool Properties",
+        "Settings of the current tool, or of the selected objects. Drag this header up or down to show fewer or more Quick Styles.",
+    );
     if drag.dragged() {
-        settings.quick_styles_height =
-            (settings.quick_styles_height + drag.drag_delta().y).clamp(0.0, 2000.0);
+        settings.quick_styles_height = (shown + drag.drag_delta().y).clamp(0.0, 4000.0);
     }
     let before_props = style.clone();
     // "Select All (Tool)" sits at the bottom of the panel; the properties
     // take the room above it and scroll when they need more. The scroll bar
     // floats over the content, so it cannot shift the centered rows.
-    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-        ui.add_space(10.0);
-        select_all_of_kind(ui, ed, tool);
-        ui.add_space(4.0);
-        ui.separator();
-        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
-            egui::ScrollArea::vertical()
-                .id_salt("tool-properties")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    tool_properties(ui, ed, tool, &mut style);
-                    if tool == Tool::Blur && ed.selected.is_none() {
-                        props::header(ui, "Actions", None);
-                        crate::ocr_ui::smart_redact_panel(ui, ed, &style);
-                    }
-                });
+    // Dragged all the way down, only the header shows.
+    let room = ui.available_height() >= 48.0;
+    if room {
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+            ui.add_space(10.0);
+            select_all_of_kind(ui, ed, tool);
+            ui.add_space(4.0);
+            ui.separator();
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+                egui::ScrollArea::vertical()
+                    .id_salt("tool-properties")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        tool_properties(ui, ed, tool, &mut style);
+                        if tool == Tool::Blur && ed.selected.is_none() {
+                            props::header(ui, "Actions", None);
+                            crate::ocr_ui::smart_redact_panel(ui, ed, &style);
+                        }
+                    });
+            });
         });
-    });
+    }
     if style != before_props {
         ed.edited_style_tool = Some(tool);
     }
@@ -261,6 +269,10 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
     s.start_size = s.start_size.clamp(1.0, 2.6);
     s.end_size = s.end_size.clamp(1.0, 2.6);
     s.font_size = s.font_size.clamp(10.0, h * 0.34);
+    if tool == Tool::Callout {
+        // Small enough to fit the small sample box with its padding.
+        s.font_size = h * 0.3;
+    }
     let pad = (h * 0.14).max(5.0);
     let r = Rect::from_xywh(pad, pad, w - pad * 2.0, h - pad * 2.0);
     let kind = match tool {
@@ -284,9 +296,9 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
             extra_tails: Vec::new(),
         },
         Tool::Callout => ObjectKind::Callout {
-            rect: Rect::from_xywh(w * 0.1, h * 0.08, w * 0.8, h * 0.55),
-            tail: Pt::new(w * 0.22, h * 0.94),
-            text: "Aa".into(),
+            rect: Rect::from_xywh(w * 0.12, h * 0.12, w * 0.76, h * 0.54),
+            tail: Pt::new(w * 0.26, h * 0.86),
+            text: "A".into(),
             extra_tails: Vec::new(),
         },
         Tool::Step => {
@@ -396,9 +408,8 @@ fn theme_row(ui: &mut Ui) {
     ui.add_space(6.0);
 }
 
-/// Height kept free below the Quick Styles grid for the Tool Properties
-/// header and a few of its rows.
-const TOOL_PROPERTIES_MIN_HEIGHT: f32 = 170.0;
+/// Height kept free below the Quick Styles grid: the Tool Properties header.
+const TOOL_PROPERTIES_MIN_HEIGHT: f32 = 36.0;
 
 /// Height of the Quick Styles grid: as dragged with the splitter, but not
 /// taller than all styles (`full`) nor than the `room` left in the panel.
@@ -412,7 +423,7 @@ fn quick_styles(
     settings: &mut Settings,
     tool: Tool,
     style: &mut Style,
-) {
+) -> f32 {
     let builtin = tool.quick_styles();
     let custom = settings
         .custom_quick_styles
@@ -432,6 +443,8 @@ fn quick_styles(
     let gap = QS_GAP;
     let w = QS_TILE;
     let h = w; // square tiles
+    // The style is drawn small in the middle of its tile, like the reference app.
+    let inner = (w * 0.74).round();
     let key = hash_styles(&all) ^ (w as u64).rotate_left(32);
     let ctx = ui.ctx().clone();
     let needs = ed.swatches.get(&tool).is_none_or(|(k, _)| *k != key);
@@ -441,8 +454,11 @@ fn quick_styles(
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let o = sample_object(tool, s, w * ppp, h * ppp)?;
-                let (pw, ph) = ((w * ppp) as u32, (h * ppp) as u32);
+                // Callouts are drawn at twice the size and shown smaller: their
+                // fixed text padding would leave no room for the "A" otherwise.
+                let k = if tool == Tool::Callout { 2.0 } else { 1.0 };
+                let o = sample_object(tool, s, inner * ppp * k, inner * ppp * k)?;
+                let (pw, ph) = ((inner * ppp * k) as u32, (inner * ppp * k) as u32);
                 let img = if matches!(tool, Tool::Blur | Tool::Spotlight | Tool::Magnify) {
                     snapcraft_render::render_style_swatch_on(&o, &demo_backdrop(pw, ph))
                 } else {
@@ -478,8 +494,6 @@ fn quick_styles(
     let rows = all.len().div_ceil(4).max(1) as f32;
     let full = rows * h + (rows - 1.0) * gap + 1.0;
     let room = (ui.available_height() - TOOL_PROPERTIES_MIN_HEIGHT).max(0.0);
-    // Dragging past all styles has no effect, so drags start from what shows.
-    settings.quick_styles_height = settings.quick_styles_height.min(full);
     let max_h = quick_styles_height(settings.quick_styles_height, full, room);
     // Centered when the panel is wider than one row.
     let grid_w = 4.0 * w + 3.0 * gap;
@@ -504,9 +518,7 @@ fn quick_styles(
                             let selected = s == style;
                             let (rect, resp) =
                                 ui.allocate_exact_size(vec2(w, h), egui::Sense::click());
-                            let bg = if selected && !is_pending {
-                                pal.accent_soft
-                            } else if resp.hovered() {
+                            let bg = if resp.hovered() && !selected {
                                 pal.hover
                             } else {
                                 pal.panel // same color as the panel behind it
@@ -514,7 +526,7 @@ fn quick_styles(
                             let p = ui.painter();
                             p.rect_filled(
                                 rect,
-                                4,
+                                6,
                                 if is_pending {
                                     bg.gamma_multiply(0.6)
                                 } else {
@@ -530,7 +542,7 @@ fn quick_styles(
                                 Some(t) => {
                                     p.image(
                                         t.id(),
-                                        rect,
+                                        rect.shrink((w - inner) / 2.0),
                                         egui::Rect::from_min_max(
                                             egui::pos2(0.0, 0.0),
                                             egui::pos2(1.0, 1.0),
@@ -604,8 +616,8 @@ fn quick_styles(
                             if selected {
                                 ui.painter().rect_stroke(
                                     rect,
-                                    4,
-                                    egui::Stroke::new(1.5, pal.accent),
+                                    6,
+                                    egui::Stroke::new(2.0, pal.accent),
                                     egui::StrokeKind::Inside,
                                 );
                             }
@@ -650,6 +662,7 @@ fn quick_styles(
         }
         _ => {}
     }
+    max_h
 }
 
 // ----------------------------------------------------------- tool props
@@ -745,23 +758,69 @@ fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
             .unwrap_or_else(|e| e.into_inner());
         ed.font_families = eng.families();
     }
+    // "Font [family ▾] [text color ▾]", then the size (the reference app's order).
     props::row(ui, "Font", |ui| {
+        let gap = ui.spacing().item_spacing.x;
         ComboBox::from_id_salt("font-family")
-            .width((ui.available_width() - 8.0).clamp(80.0, 220.0))
+            .width((ui.available_width() - 46.0 - 2.0 * gap - 8.0).clamp(60.0, 200.0))
             .selected_text(&s.font_family)
             .show_ui(ui, |ui| {
                 for f in &ed.font_families {
                     ui.selectable_value(&mut s.font_family, f.clone(), f);
                 }
             });
+        props::color_button(ui, "text-color", &mut s.text_color, false);
     });
-    props::row(ui, "", |ui| {
-        ui.toggle_value(&mut s.bold, RichText::new(" B ").strong())
-            .on_hover_text("Bold");
-        ui.toggle_value(&mut s.italic, RichText::new(" I ").italics())
-            .on_hover_text("Italic");
+    props::slider_row(ui, "Font size", &mut s.font_size, 6.0..=160.0, "", true);
+}
+
+/// The folding "Advanced" group of Text and Callout: text style, alignment,
+/// opacity, padding, line style. Its open state is remembered per tool.
+fn advanced(ui: &mut Ui, id: &str, s: &mut Style) {
+    let planned = crate::roadmap::TEMPLATES;
+    egui::CollapsingHeader::new("Advanced")
+        .id_salt(("advanced", id))
+        .default_open(false)
+        .show(ui, |ui| {
+            props::row(ui, "Style", |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.toggle_value(&mut s.bold, RichText::new(" B ").strong())
+                    .on_hover_text("Bold");
+                ui.toggle_value(&mut s.italic, RichText::new(" I ").italics())
+                    .on_hover_text("Italic");
+                ui.add_enabled(false, egui::Button::new(RichText::new(" U ").underline()))
+                    .on_disabled_hover_text(format!("Underline: {}", planned.hover()));
+            });
+            planned_row(ui, "Alignment", planned);
+            opacity_row(ui, s);
+            planned_row(ui, "Padding", planned);
+            props::row(ui, "Line style", |ui| {
+                let w = (ui.available_width() - 2.0).clamp(60.0, 220.0);
+                props::line_style_picker(ui, &mut s.dashed, &mut s.dotted, w);
+            });
+            planned_check(ui, "Shaded", planned);
+        });
+}
+
+/// A property row that a later milestone brings: label and "(Milestone N)".
+fn planned_row(ui: &mut Ui, label: &str, planned: crate::roadmap::Planned) {
+    let dim = Palette::get(ui.ctx()).text_dim;
+    ui.add_enabled_ui(false, |ui| {
+        props::row(ui, label, |ui| {
+            ui.label(RichText::new(format!("Milestone {}", planned.milestone)).color(dim));
+        });
+    })
+    .response
+    .on_disabled_hover_text(planned.hover());
+}
+
+/// A disabled checkbox for a later milestone.
+fn planned_check(ui: &mut Ui, label: &str, planned: crate::roadmap::Planned) {
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.add_enabled(false, egui::Checkbox::new(&mut false, planned.label(label)))
+            .on_disabled_hover_text(planned.hover());
     });
-    props::slider_row(ui, "Size", &mut s.font_size, 6.0..=160.0, " pt", true);
 }
 
 fn opacity_row(ui: &mut Ui, s: &mut Style) {
@@ -784,15 +843,17 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::color_tile(ui, "Color", &mut s.stroke, Solid, false);
                 props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
             });
-            opacity_row(ui, s);
-            props::slider_row(ui, "Width", &mut s.width, 1.0..=40.0, " pt", true);
-            props::row(ui, "Style", |ui| {
+            props::group_separator(ui);
+            // Start cap, line, end cap across the panel, as in the reference app.
+            ui.horizontal(|ui| {
                 props::cap_picker(ui, &mut s.start_cap, false, "start");
                 let gap = ui.spacing().item_spacing.x;
                 let w = (ui.available_width() - 2.0 * 52.0 - 2.0 * gap - 2.0).clamp(40.0, 200.0);
                 props::line_style_picker(ui, &mut s.dashed, &mut s.dotted, w);
                 props::cap_picker(ui, &mut s.end_cap, true, "end");
             });
+            props::slider_row(ui, "Width", &mut s.width, 1.0..=40.0, "", true);
+            opacity_row(ui, s);
             props::slider_row(
                 ui,
                 "Start size",
@@ -809,6 +870,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 "",
                 s.end_cap != ArrowCap::None,
             );
+            planned_check(ui, "Bezier Curve", crate::roadmap::SMART_TOOLS);
         }
         Tool::Shape => {
             props::tile_row(ui, |ui| {
@@ -817,6 +879,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::shape_tile(ui, "Shape", &mut s.shape, &all_shapes);
                 props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
             });
+            props::group_separator(ui);
             props::slider_row(ui, "Thickness", &mut s.width, 0.0..=40.0, "", true);
             opacity_row(ui, s);
             props::row(ui, "Line Style", |ui| {
@@ -826,14 +889,15 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
         }
         Tool::Text => {
             props::tile_row(ui, |ui| {
-                props::color_tile(ui, "Text", &mut s.text_color, Solid, false);
                 props::color_tile(ui, "Fill", &mut s.fill, Fill, true);
                 props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
                 props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
             });
+            props::group_separator(ui);
             font_controls(ui, ed, s);
-            props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);
-            opacity_row(ui, s);
+            props::slider_row(ui, "Outline width", &mut s.width, 0.0..=20.0, "", true);
+            props::group_separator(ui);
+            advanced(ui, "text", s);
         }
         Tool::Callout => {
             props::tile_row(ui, |ui| {
@@ -842,17 +906,19 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::callout_tile(ui, &mut s.callout);
                 props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
             });
-            props::tile_row(ui, |ui| {
-                props::color_tile(ui, "Text", &mut s.text_color, Solid, false);
-            });
+            props::group_separator(ui);
+            font_controls(ui, ed, s);
+            props::slider_row(ui, "Outline width", &mut s.width, 0.0..=20.0, "", true);
             if s.callout != CalloutShape::Arrow {
-                props::row(ui, "Pointer", |ui| {
+                props::group_separator(ui);
+                props::row(ui, "Pointer style", |ui| {
                     props::pointer_picker(ui, &mut s.pointer)
                 });
+                planned_row(ui, "Pointer color", crate::roadmap::TEMPLATES);
+                planned_row(ui, "Pointer size", crate::roadmap::TEMPLATES);
             }
-            font_controls(ui, ed, s);
-            props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);
-            opacity_row(ui, s);
+            props::group_separator(ui);
+            advanced(ui, "callout", s);
         }
         Tool::Step => {
             props::tile_row(ui, |ui| {
@@ -861,6 +927,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::color_tile(ui, "Number", &mut s.text_color, Solid, false);
                 props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
             });
+            props::group_separator(ui);
             props::slider_row(ui, "Size", &mut s.font_size, 8.0..=96.0, "", true);
             opacity_row(ui, s);
             step_number(ui, ed);
@@ -875,6 +942,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             props::tile_row(ui, |ui| {
                 props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir)
             });
+            props::group_separator(ui);
             opacity_row(ui, s);
         }
         Tool::Pen => {
@@ -882,6 +950,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::color_tile(ui, "Color", &mut s.stroke, Solid, false);
                 props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
             });
+            props::group_separator(ui);
             props::slider_row(ui, "Width", &mut s.width, 1.0..=40.0, " pt", true);
             opacity_row(ui, s);
         }
@@ -889,6 +958,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             props::tile_row(ui, |ui| {
                 props::color_tile(ui, "Color", &mut s.stroke, Solid, false)
             });
+            props::group_separator(ui);
             props::slider_row(ui, "Width", &mut s.width, 4.0..=80.0, " pt", true);
             opacity_row(ui, s);
         }
@@ -920,6 +990,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 );
                 props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
             });
+            props::group_separator(ui);
             let mut dim = s.dim * 100.0;
             props::slider_row(ui, "Dim", &mut dim, 0.0..=100.0, "%", true);
             s.dim = dim / 100.0;
@@ -935,6 +1006,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 );
                 props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
             });
+            props::group_separator(ui);
             props::slider_row(ui, "Zoom", &mut s.zoom, 1.0..=8.0, "×", true);
             props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);
         }
@@ -942,6 +1014,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             props::tile_row(ui, |ui| {
                 props::color_tile(ui, "Color", &mut s.fill, Solid, false)
             });
+            props::group_separator(ui);
             props::slider_row(ui, "Tolerance", &mut s.intensity, 0.0..=128.0, "", true);
         }
         Tool::Eraser => {
@@ -955,6 +1028,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             props::tile_row(ui, |ui| {
                 props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir)
             });
+            props::group_separator(ui);
             opacity_row(ui, s);
         }
     }

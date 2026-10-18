@@ -15,7 +15,7 @@ pub const PRINTING: Planned = Planned {
 };
 pub const TEMPLATES: Planned = Planned {
     milestone: 3,
-    topic: "Templates, assets, style themes and favorites",
+    topic: "Templates, assets, style themes, favorites and text formatting",
 };
 pub const SMART_TOOLS: Planned = Planned {
     milestone: 4,

@@ -11,7 +11,7 @@ use snapcraft_doc::{ArrowCap, CalloutShape, Color, ShapeKind};
 pub const TILE: egui::Vec2 = egui::Vec2::new(47.0, 47.0);
 /// Side of the square option cells in dropdowns.
 const OPT: f32 = 40.0;
-const LABEL_W: f32 = 74.0;
+const LABEL_W: f32 = 86.0;
 
 fn to32(c: Color) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
@@ -89,25 +89,48 @@ pub fn header_with_add(ui: &mut Ui, title: &str, enabled: bool, tip: &str) -> bo
     clicked
 }
 
-/// A [`header`] that can be dragged up and down (a splitter).
-pub fn header_drag(ui: &mut Ui, title: &str) -> egui::Response {
-    let rect = header_band(ui, title);
+/// A left-aligned header with a "?" help button that can be dragged up and
+/// down (a splitter), like the reference app's Tool Properties header.
+pub fn header_drag(ui: &mut Ui, title: &str, help: &str) -> egui::Response {
+    let rect = header_band_at(ui, title, Align2::LEFT_CENTER);
+    let pal = Palette::get(ui.ctx());
+    let q = Rect::from_center_size(
+        rect.right_center() - vec2(PANEL_MARGIN + 6.0, 0.0),
+        vec2(18.0, 18.0),
+    );
+    let handle = Rect::from_min_max(rect.min, pos2(q.left() - 2.0, rect.max.y));
     let r = ui
-        .interact(rect, ui.id().with(("header-drag", title)), Sense::drag())
+        .interact(handle, ui.id().with(("header-drag", title)), Sense::drag())
         .on_hover_cursor(egui::CursorIcon::ResizeVertical);
     if r.hovered() || r.dragged() {
-        let pal = Palette::get(ui.ctx());
         ui.painter().line_segment(
             [rect.left_top(), rect.right_top()],
             Stroke::new(2.0, pal.accent),
         );
     }
+    ui.painter()
+        .circle_stroke(q.center(), 8.0, Stroke::new(1.0, pal.text_dim));
+    ui.painter().text(
+        q.center(),
+        Align2::CENTER_CENTER,
+        "?",
+        FontId::proportional(12.0),
+        pal.text_dim,
+    );
+    ui.interact(q, ui.id().with(("help", title)), Sense::hover())
+        .on_hover_text(help);
     ui.add_space(6.0);
     r
 }
 
 /// Paint the band and title; returns the band rect (panel edge to edge).
 fn header_band(ui: &mut Ui, title: &str) -> Rect {
+    header_band_at(ui, title, Align2::CENTER_CENTER)
+}
+
+/// Like [`header_band`], with the title placed by `align` (a left title keeps
+/// the panel margin). Titles are bold.
+fn header_band_at(ui: &mut Ui, title: &str, align: Align2) -> Rect {
     let pal = Palette::get(ui.ctx());
     let (row, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::hover());
@@ -118,14 +141,48 @@ fn header_band(ui: &mut Ui, title: &str) -> Rect {
         [rect.left_bottom(), rect.right_bottom()],
         Stroke::new(1.0, pal.border),
     );
-    p.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        title,
-        FontId::proportional(14.0),
-        pal.text,
-    );
+    let at = if align == Align2::LEFT_CENTER {
+        row.left_center()
+    } else {
+        rect.center()
+    };
+    bold_text(p, at, align, title, 14.0, pal.text);
     rect
+}
+
+/// Text drawn twice, half a pixel apart: a bold look without a bold font.
+pub fn bold_text(
+    p: &egui::Painter,
+    at: Pos2,
+    align: Align2,
+    text: &str,
+    size: f32,
+    color: Color32,
+) {
+    for dx in [0.0, 0.6] {
+        p.text(
+            at + vec2(dx, 0.0),
+            align,
+            text,
+            FontId::proportional(size),
+            color,
+        );
+    }
+}
+
+/// A thin line between groups of properties, panel edge to edge.
+pub fn group_separator(ui: &mut Ui) {
+    let pal = Palette::get(ui.ctx());
+    ui.add_space(4.0);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            row.left_center() - vec2(PANEL_MARGIN, 0.0),
+            row.right_center() + vec2(PANEL_MARGIN, 0.0),
+        ],
+        Stroke::new(1.0, pal.border),
+    );
+    ui.add_space(4.0);
 }
 
 /// A row of tiles, centered in the panel. The row width is measured in the
@@ -361,6 +418,52 @@ pub fn color_tile(ui: &mut Ui, caption: &str, c: &mut Color, kind: ColorTile, al
     }
     egui::Popup::menu(&resp)
         .align(egui::RectAlign::BOTTOM)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            color_popup(ui, c, allow_none);
+        });
+}
+
+/// A small "[color ▾]" button opening the color popup (the reference app's compact
+/// color pickers next to the font or the pointer).
+pub fn color_button(ui: &mut Ui, id: &str, c: &mut Color, allow_none: bool) {
+    let pal = Palette::get(ui.ctx());
+    let (r, resp) = ui.allocate_exact_size(vec2(46.0, 22.0), Sense::click());
+    let resp = ui
+        .interact(r, ui.id().with(("color-button", id)), Sense::click())
+        .union(resp);
+    let p = ui.painter();
+    p.rect_filled(
+        r,
+        3,
+        if resp.hovered() {
+            pal.hover
+        } else {
+            tile_bg(ui)
+        },
+    );
+    p.rect_stroke(r, 3, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+    let sw = Rect::from_min_size(r.min + vec2(4.0, 5.0), vec2(26.0, 12.0));
+    checker(p, sw);
+    p.rect_filled(sw, 0, to32(*c));
+    p.rect_stroke(
+        sw,
+        0,
+        Stroke::new(1.0, Color32::from_gray(120)),
+        StrokeKind::Inside,
+    );
+    let tip = pos2(r.right() - 8.0, r.center().y);
+    p.add(Shape::convex_polygon(
+        vec![
+            tip + vec2(-4.0, -2.0),
+            tip + vec2(4.0, -2.0),
+            tip + vec2(0.0, 3.0),
+        ],
+        pal.icon,
+        Stroke::NONE,
+    ));
+    egui::Popup::menu(&resp)
+        .align(egui::RectAlign::BOTTOM_END)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             color_popup(ui, c, allow_none);

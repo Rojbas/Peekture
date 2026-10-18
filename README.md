@@ -48,7 +48,7 @@ toolbar, disabled and marked "(Milestone N)".
 | Milestone | Contents |
 |---|---|
 | 2 | Print & PDF: Print…, Quick Print, Print Preview, Page Setup; PDF and multi-page PDF export |
-| 3 | Templates & assets: Create Image from Template, Import Templates, custom stamps (Import Stamps), Assets, Quick Style themes, Favorites, Quick Effects, more effects (perspective, page curl) |
+| 3 | Templates & assets: Create Image from Template, Import Templates, custom stamps (Import Stamps), Assets, Quick Style themes, Favorites, Quick Effects, more effects (perspective, page curl); text formatting (underline, alignment, padding, shaded), callout pointer color and size |
 | 4 | Smart tools: Magic Wand, Simplify, Smart Move, text replacement; Step Capture with Word/PowerPoint export |
 | 5 | Cloud & platforms: OneDrive/Drive/Dropbox import and sharing, Slack/Teams/… destinations, custom destinations (FTP, HTTP, scripts), macOS/Linux capture backends |
 | 6 | Library organisation: sidebar (All files, by year and month, applications, websites, tags), sortable columns, file names, tag editor, search by text in images |

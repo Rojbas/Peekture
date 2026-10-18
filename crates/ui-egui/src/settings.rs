@@ -156,6 +156,9 @@ pub struct Settings {
     pub presets_version: u32,
 }
 
+/// Quick Styles show four and a half rows by default (like the reference app).
+pub const QUICK_STYLES_HEIGHT: f32 = 4.5 * 60.0 - 2.0;
+
 /// Bump when new built-in presets are added; older settings get the new
 /// ones once, presets the user deleted later stay deleted.
 const PRESETS_VERSION: u32 = 2;
@@ -198,7 +201,7 @@ impl Default for Settings {
             last_export_dir: None,
             show_capture_window_on_start: false,
             new_image_size: [1280, 720],
-            quick_styles_height: 176.0,
+            quick_styles_height: QUICK_STYLES_HEIGHT,
             tray_size: TraySize::Large,
             show_side_panel: true,
             presets_version: PRESETS_VERSION,
@@ -218,6 +221,10 @@ impl Settings {
             && s.toolbar[8..] == [Tool::Blur, Tool::Step]
         {
             s.toolbar = Tool::DEFAULT_TOOLBAR.to_vec();
+        }
+        // The old default (three rows) becomes the new one.
+        if s.quick_styles_height == 176.0 {
+            s.quick_styles_height = QUICK_STYLES_HEIGHT;
         }
         if s.presets_version < PRESETS_VERSION {
             for p in Settings::default().presets {
