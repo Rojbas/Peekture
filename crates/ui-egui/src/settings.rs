@@ -144,6 +144,8 @@ pub struct Settings {
     pub show_capture_window_on_start: bool,
     /// Width and height last used in File > New.
     pub new_image_size: [u32; 2],
+    /// Height of the Quick Styles grid (dragged with the side-panel splitter).
+    pub quick_styles_height: f32,
     /// Built-in presets added so far (see `PRESETS_VERSION`); 0 in settings
     /// files written before this field existed.
     #[serde(default)]
@@ -192,6 +194,7 @@ impl Default for Settings {
             last_export_dir: None,
             show_capture_window_on_start: false,
             new_image_size: [1280, 720],
+            quick_styles_height: 176.0,
             presets_version: PRESETS_VERSION,
         }
     }
@@ -203,6 +206,13 @@ impl Settings {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        // The old default toolbar (with Blur and Step) becomes the new one.
+        if s.toolbar.len() == 10
+            && s.toolbar[..8] == Tool::DEFAULT_TOOLBAR
+            && s.toolbar[8..] == [Tool::Blur, Tool::Step]
+        {
+            s.toolbar = Tool::DEFAULT_TOOLBAR.to_vec();
+        }
         if s.presets_version < PRESETS_VERSION {
             for p in Settings::default().presets {
                 if !s.presets.iter().any(|q| q.mode == p.mode) {

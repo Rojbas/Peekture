@@ -126,24 +126,30 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     }
     theme_row(ui);
     quick_styles(ui, ed, settings, tool, &mut style);
-    ui.add_space(8.0);
+    splitter(ui, settings);
     props::header(ui, "Tool Properties", None);
     let before_props = style.clone();
-    // Scrolls when the panel is too short for all rows. The bar floats over
-    // the content instead of taking width, so its coming and going cannot
-    // shift the centered rows.
-    ui.scope(|ui| {
-        ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
-        egui::ScrollArea::vertical()
-            .id_salt("tool-properties")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                select_all_of_kind(ui, ed, tool);
-                tool_properties(ui, ed, tool, &mut style);
-                if tool == Tool::Blur && ed.selected.is_none() {
-                    crate::ocr_ui::smart_redact_panel(ui, ed, &style);
-                }
-            });
+    // "Select All (Tool)" sits at the bottom of the panel; the properties
+    // take the room above it and scroll when they need more. The scroll bar
+    // floats over the content, so it cannot shift the centered rows.
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+        ui.add_space(10.0);
+        select_all_of_kind(ui, ed, tool);
+        ui.add_space(4.0);
+        ui.separator();
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+            egui::ScrollArea::vertical()
+                .id_salt("tool-properties")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    tool_properties(ui, ed, tool, &mut style);
+                    if tool == Tool::Blur && ed.selected.is_none() {
+                        props::header(ui, "Actions", None);
+                        crate::ocr_ui::smart_redact_panel(ui, ed, &style);
+                    }
+                });
+        });
     });
     if style != before_props {
         ed.edited_style_tool = Some(tool);
@@ -188,23 +194,40 @@ fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
                 .collect()
         })
         .unwrap_or_default();
-    if ids.len() < 2 {
-        return;
+    let all_selected = !ids.is_empty() && ids.iter().all(|id| ed.is_selected(*id));
+    let label = format!("Select All ({})", tool.name());
+    let button = egui::Button::new(RichText::new(label).strong()).min_size(vec2(220.0, 32.0));
+    if ui
+        .add_enabled(!ids.is_empty() && !all_selected, button)
+        .on_hover_text(format!("Select every {} to edit them at once", tool.name()))
+        .clicked()
+    {
+        ed.clear_selection();
+        ed.selected = ids.first().copied();
+        ed.extra = ids[1..].to_vec();
     }
-    let all_selected = ids.iter().all(|id| ed.is_selected(*id));
-    ui.horizontal(|ui| {
-        let label = format!("Select all {} ({})", tool.name(), ids.len());
-        if ui
-            .add_enabled(!all_selected, egui::Button::new(label))
-            .on_hover_text("Edit all of them at once")
-            .clicked()
-        {
-            ed.clear_selection();
-            ed.selected = ids.first().copied();
-            ed.extra = ids[1..].to_vec();
-        }
-    });
-    ui.add_space(4.0);
+}
+
+/// The bar between Quick Styles and Tool Properties: drag it to give one
+/// of them more room (remembered in the settings).
+fn splitter(ui: &mut Ui, settings: &mut Settings) {
+    let pal = Palette::get(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), egui::Sense::drag());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
+    if resp.dragged() {
+        settings.quick_styles_height =
+            (settings.quick_styles_height + resp.drag_delta().y).clamp(0.0, 2000.0);
+    }
+    let c = if resp.hovered() || resp.dragged() {
+        pal.accent
+    } else {
+        pal.border
+    };
+    ui.painter().hline(
+        rect.x_range().expand(props::PANEL_MARGIN),
+        rect.center().y,
+        egui::Stroke::new(1.0, c),
+    );
 }
 
 fn collapsing(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
@@ -394,12 +417,10 @@ fn theme_row(ui: &mut Ui) {
 /// header and a few of its rows.
 const TOOL_PROPERTIES_MIN_HEIGHT: f32 = 170.0;
 
-/// Rows of Quick Styles to show for `count` styles (four per row) when
-/// `available` height is left in the panel: at most three, at least one.
-fn visible_rows(count: usize, available: f32, tile_h: f32, gap: f32) -> usize {
-    let room = available - TOOL_PROPERTIES_MIN_HEIGHT;
-    let fit = ((room + gap) / (tile_h + gap)).floor().max(1.0) as usize;
-    count.div_ceil(4).clamp(1, 3).min(fit)
+/// Height of the Quick Styles grid: as dragged with the splitter, but not
+/// taller than all styles (`full`) nor than the `room` left in the panel.
+fn quick_styles_height(dragged: f32, full: f32, room: f32) -> f32 {
+    dragged.min(full).min(room).max(0.0)
 }
 
 fn quick_styles(
@@ -471,8 +492,10 @@ fn quick_styles(
     let mut action = None;
     // Up to three rows are visible, fewer in a short window so that Tool
     // Properties keeps its room; further rows scroll inside this grid only.
-    let rows = visible_rows(all.len(), ui.available_height(), h, gap) as f32;
-    let max_h = rows * h + (rows - 1.0) * gap + 1.0;
+    let rows = all.len().div_ceil(4).max(1) as f32;
+    let full = rows * h + (rows - 1.0) * gap + 1.0;
+    let room = (ui.available_height() - TOOL_PROPERTIES_MIN_HEIGHT).max(0.0);
+    let max_h = quick_styles_height(settings.quick_styles_height, full, room);
     // Centered when the panel is wider than one row.
     let grid_w = 4.0 * w + 3.0 * gap;
     let side = ((ui.available_width() - grid_w) / 2.0).max(0.0).floor();
@@ -1181,22 +1204,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quick_styles_give_up_rows_in_a_short_panel() {
-        let (h, gap) = (QS_TILE, QS_GAP);
-        // Plenty of room: as many rows as there are styles, up to three.
-        assert_eq!(visible_rows(4, 600.0, h, gap), 1);
-        assert_eq!(visible_rows(9, 600.0, h, gap), 3);
-        assert_eq!(visible_rows(40, 600.0, h, gap), 3);
-        // Three rows need 176 pt on top of the Tool Properties minimum.
-        assert_eq!(
-            visible_rows(12, TOOL_PROPERTIES_MIN_HEIGHT + 176.0, h, gap),
-            3
-        );
-        assert_eq!(
-            visible_rows(12, TOOL_PROPERTIES_MIN_HEIGHT + 175.0, h, gap),
-            2
-        );
-        // Never fewer than one row, however short the panel is.
-        assert_eq!(visible_rows(12, 40.0, h, gap), 1);
+    fn quick_styles_take_the_dragged_height_within_limits() {
+        // As dragged, when the styles and the panel allow it.
+        assert_eq!(quick_styles_height(176.0, 300.0, 500.0), 176.0);
+        // Not taller than all the styles, nor than the room left.
+        assert_eq!(quick_styles_height(400.0, 300.0, 500.0), 300.0);
+        assert_eq!(quick_styles_height(400.0, 900.0, 250.0), 250.0);
+        // Dragged shut: only the header stays.
+        assert_eq!(quick_styles_height(0.0, 300.0, 500.0), 0.0);
     }
 }

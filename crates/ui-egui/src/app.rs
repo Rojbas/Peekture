@@ -1474,8 +1474,7 @@ impl eframe::App for SnapCraftApp {
             .frame(
                 egui::Frame::new()
                     .fill(pal.toolbar)
-                    .inner_margin(egui::Margin::symmetric(8, 4))
-                    .stroke(egui::Stroke::new(1.0, pal.border)),
+                    .inner_margin(egui::Margin::symmetric(8, 4)),
             )
             .exact_size(if self.settings.show_tool_labels {
                 60.0
@@ -1483,13 +1482,20 @@ impl eframe::App for SnapCraftApp {
                 48.0
             })
             .show(root, |ui| {
+                // The accent line along the toolbar's bottom edge.
+                let r = ui.max_rect().expand2(vec2(8.0, 4.0));
+                ui.painter().with_clip_rect(r).line_segment(
+                    [
+                        r.left_bottom() - vec2(0.0, 0.5),
+                        r.right_bottom() - vec2(0.0, 0.5),
+                    ],
+                    egui::Stroke::new(1.0, pal.accent),
+                );
                 if let Some(a) =
                     toolbar::show(ui, &mut self.editor, &mut self.settings, &mut self.view)
                 {
                     match a {
                         ToolbarAction::Capture => self.start_capture(ctx, None),
-                        ToolbarAction::CaptureMode(m) => self.start_capture(ctx, Some(m)),
-                        ToolbarAction::CaptureWindow => self.capture.window_open = true,
                         ToolbarAction::NewImage => {
                             self.dialog = Some(Dialog::new_image(&self.settings))
                         }

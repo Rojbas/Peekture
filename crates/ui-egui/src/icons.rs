@@ -41,6 +41,7 @@ pub enum Icon {
     Zoom,
     Gear,
     Back,
+    Edit,
 }
 
 struct Pen<'a> {
@@ -301,6 +302,18 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.rect(0.56, 0.52, 0.88, 0.84, 2);
         }
         Icon::Favorites => star(&pen, 0.5, 0.52, 0.42, color),
+        Icon::Edit => {
+            // A pencil over a square.
+            pen.line(&[
+                (0.45, 0.2),
+                (0.15, 0.2),
+                (0.15, 0.85),
+                (0.8, 0.85),
+                (0.8, 0.55),
+            ]);
+            pen.line(&[(0.38, 0.62), (0.82, 0.18)]);
+            pen.line(&[(0.38, 0.62), (0.34, 0.68)]);
+        }
         Icon::Back => pen.line(&[(0.62, 0.18), (0.3, 0.5), (0.62, 0.82)]),
         Icon::Create => {
             pen.circle(0.5, 0.5, 0.38);

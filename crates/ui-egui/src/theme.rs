@@ -42,6 +42,8 @@ pub struct Palette {
     pub icon: Color32,
     /// Section header bands in the side panel ("Quick Styles", …).
     pub header: Color32,
+    /// Background of the selected toolbar button.
+    pub selected: Color32,
 }
 
 impl Palette {
@@ -53,22 +55,23 @@ impl Palette {
         }
     }
 
-    /// Cool blue-grey chrome around a near-white canvas.
+    /// White chrome around a light grey canvas (the reference app 2026 look).
     pub const LIGHT: Palette = Palette {
-        chrome: Color32::from_rgb(232, 239, 245),
-        toolbar: Color32::from_rgb(232, 239, 245),
-        panel: Color32::from_rgb(231, 240, 245),
-        canvas_bg: Color32::from_rgb(248, 251, 255),
-        tray: Color32::from_rgb(239, 243, 250),
-        text: Color32::from_rgb(33, 37, 43),
-        text_dim: Color32::from_rgb(104, 112, 122),
-        border: Color32::from_rgb(208, 217, 222),
-        accent: Color32::from_rgb(45, 122, 176),
-        accent_soft: Color32::from_rgb(212, 229, 242),
+        chrome: Color32::WHITE,
+        toolbar: Color32::WHITE,
+        panel: Color32::WHITE,
+        canvas_bg: Color32::from_rgb(244, 245, 246),
+        tray: Color32::from_rgb(244, 245, 246),
+        text: Color32::from_rgb(34, 36, 38),
+        text_dim: Color32::from_rgb(107, 112, 117),
+        border: Color32::from_rgb(209, 212, 213),
+        accent: Color32::from_rgb(8, 122, 203),
+        accent_soft: Color32::from_rgb(225, 238, 248),
         capture_red: Color32::from_rgb(226, 54, 45),
-        hover: Color32::from_rgb(218, 228, 236),
-        icon: Color32::from_rgb(52, 60, 68),
-        header: Color32::from_rgb(208, 217, 224),
+        hover: Color32::from_rgb(238, 240, 241),
+        icon: Color32::from_rgb(58, 63, 68),
+        header: Color32::from_rgb(239, 240, 241),
+        selected: Color32::from_rgb(226, 228, 229),
     };
 
     pub const DARK: Palette = Palette {
@@ -86,6 +89,7 @@ impl Palette {
         hover: Color32::from_rgb(58, 60, 66),
         icon: Color32::from_rgb(220, 222, 226),
         header: Color32::from_rgb(52, 54, 60),
+        selected: Color32::from_rgb(64, 66, 72),
     };
 }
 

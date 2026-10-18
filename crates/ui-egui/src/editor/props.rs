@@ -54,6 +54,11 @@ pub fn header(ui: &mut Ui, title: &str, help: Option<&str>) {
 /// A [`header`] with a "+" button at its right end; true when clicked.
 pub fn header_with_add(ui: &mut Ui, title: &str, enabled: bool, tip: &str) -> bool {
     let rect = header_band(ui, title);
+    if !enabled {
+        // Shown only while there is something to add.
+        ui.add_space(6.0);
+        return false;
+    }
     let pal = Palette::get(ui.ctx());
     let b = Rect::from_center_size(
         rect.right_center() - vec2(PANEL_MARGIN + 6.0, 0.0),

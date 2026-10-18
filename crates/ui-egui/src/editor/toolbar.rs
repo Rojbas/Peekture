@@ -18,8 +18,6 @@ pub enum MainView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarAction {
     Capture,
-    CaptureMode(crate::settings::CaptureMode),
-    CaptureWindow,
     NewImage,
     NewFromClipboard,
     Undo,
@@ -111,13 +109,20 @@ pub fn segment_button(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> R
     resp
 }
 
-/// How many of `count` toolbar tools fit into `width`, leaving one slot for More.
-fn visible_tools(width: f32, slot: f32, count: usize) -> usize {
-    let slots = (width / slot).floor().max(0.0) as usize;
-    slots.saturating_sub(1).min(count)
+/// How many tools (button widths `widths`, in order) fit into `room`,
+/// keeping `reserve` free for More and whatever follows it.
+fn visible_tools(room: f32, widths: &[f32], reserve: f32) -> usize {
+    let mut used = reserve;
+    widths
+        .iter()
+        .take_while(|w| {
+            used += **w;
+            used <= room
+        })
+        .count()
 }
 
-/// A big icon-over-label toolbar button.
+/// A big icon-over-label button with a fixed size (Capture Window tabs).
 pub fn big_button(
     ui: &mut Ui,
     icon: Icon,
@@ -142,15 +147,9 @@ pub fn big_button(
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     let p = ui.painter();
     if selected {
-        p.rect_filled(rect, 6, pal.accent_soft);
-        p.rect_stroke(
-            rect,
-            6,
-            egui::Stroke::new(1.0, pal.accent),
-            egui::StrokeKind::Inside,
-        );
+        p.rect_filled(rect, 4, pal.selected);
     } else if resp.hovered() && enabled {
-        p.rect_filled(rect, 6, pal.hover);
+        p.rect_filled(rect, 4, pal.hover);
     }
     let color = if !enabled {
         pal.text_dim.gamma_multiply(0.6)
@@ -177,49 +176,155 @@ pub fn big_button(
     resp
 }
 
-/// Radio list of capture delays (shared by the toolbar and the Capture menu).
-pub fn delay_menu(ui: &mut Ui, secs: &mut u32) {
-    for (v, name) in [
-        (0, "No delay"),
-        (3, "3 seconds"),
-        (5, "5 seconds"),
-        (10, "10 seconds"),
-        (20, "20 seconds"),
-    ] {
-        if ui.radio(*secs == v, name).clicked() {
-            *secs = v;
-            ui.close();
-        }
-    }
-    ui.horizontal(|ui| {
-        ui.label("Custom:");
-        ui.add(egui::DragValue::new(secs).range(0..=60).suffix(" s"));
-    });
+/// Two kinds of toolbar buttons, like the reference app's: the larger ones at the left
+/// (Editor, Library, Capture, …) and the compact tool buttons.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Main,
+    Tool,
 }
 
-/// A small "▾" next to a big button, opening `menu` (a split button).
-fn menu_arrow(ui: &mut Ui, id: &str, menu: impl FnOnce(&mut Ui)) {
-    let pal = Palette::get(ui.ctx());
-    let h = ui.available_height().min(54.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(14.0, h), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(rect, 3, pal.hover);
+impl Kind {
+    fn font(self) -> FontId {
+        match self {
+            Kind::Main => FontId::proportional(13.0),
+            Kind::Tool => FontId::proportional(11.0),
+        }
     }
-    let c = rect.center();
-    ui.painter().add(egui::Shape::convex_polygon(
+    fn icon(self) -> f32 {
+        match self {
+            Kind::Main => 20.0,
+            Kind::Tool => 22.0,
+        }
+    }
+}
+
+const BUTTON_HEIGHT: f32 = 52.0;
+
+/// Width of a toolbar button: its label (or icon) plus padding.
+fn button_width(ui: &Ui, kind: Kind, label: &str, show_label: bool) -> f32 {
+    if !show_label {
+        return 36.0;
+    }
+    let w = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), kind.font(), egui::Color32::BLACK)
+        .size()
+        .x;
+    (w + if kind == Kind::Main { 14.0 } else { 8.0 }).max(36.0)
+}
+
+/// A toolbar button as wide as its label: icon above, label below. The
+/// selected one is grey with an accent line along its bottom.
+fn toolbar_button(
+    ui: &mut Ui,
+    kind: Kind,
+    icon: Icon,
+    label: &str,
+    selected: bool,
+    enabled: bool,
+    show_label: bool,
+) -> Response {
+    let pal = Palette::get(ui.ctx());
+    let w = button_width(ui, kind, label, show_label);
+    let h = if show_label { BUTTON_HEIGHT } else { 36.0 };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, 0, pal.selected);
+        if kind == Kind::Tool {
+            p.line_segment(
+                [rect.left_bottom(), rect.right_bottom()],
+                egui::Stroke::new(2.0, pal.accent),
+            );
+        }
+    } else if resp.hovered() && enabled {
+        p.rect_filled(rect, 0, pal.hover);
+    }
+    let color = if !enabled {
+        pal.text_dim.gamma_multiply(0.6)
+    } else if selected && kind == Kind::Tool {
+        pal.accent
+    } else {
+        pal.icon
+    };
+    let s = kind.icon();
+    let icon_rect = if show_label {
+        let top = if kind == Kind::Main { 9.0 } else { 15.0 };
+        egui::Rect::from_min_size(
+            egui::pos2(rect.center().x - s / 2.0, rect.top() + top),
+            vec2(s, s),
+        )
+    } else {
+        egui::Rect::from_center_size(rect.center(), vec2(s, s))
+    };
+    icons::paint(p, icon_rect, icon, color);
+    if show_label {
+        let text = if !enabled {
+            pal.text_dim
+        } else if selected && kind == Kind::Tool {
+            pal.accent
+        } else {
+            pal.text
+        };
+        let y = if kind == Kind::Main { 41.0 } else { 44.0 };
+        p.text(
+            egui::pos2(rect.center().x, rect.top() + y),
+            Align2::CENTER_CENTER,
+            label,
+            kind.font(),
+            text,
+        );
+    }
+    resp
+}
+
+/// "More" with a small ▾ under its label, like the reference app's.
+fn more_button(ui: &mut Ui, selected: bool, enabled: bool) -> Response {
+    let pal = Palette::get(ui.ctx());
+    let w = button_width(ui, Kind::Tool, "More", true).max(40.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, BUTTON_HEIGHT), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "More"));
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, 0, pal.selected);
+        p.line_segment(
+            [rect.left_bottom(), rect.right_bottom()],
+            egui::Stroke::new(2.0, pal.accent),
+        );
+    } else if resp.hovered() && enabled {
+        p.rect_filled(rect, 0, pal.hover);
+    }
+    let color = if enabled { pal.text } else { pal.text_dim };
+    p.text(
+        egui::pos2(rect.center().x, rect.top() + 22.0),
+        Align2::CENTER_CENTER,
+        "More",
+        Kind::Tool.font(),
+        color,
+    );
+    let c = egui::pos2(rect.center().x, rect.top() + 33.0);
+    p.add(egui::Shape::convex_polygon(
         vec![
-            c + vec2(-4.0, -2.0),
-            c + vec2(4.0, -2.0),
-            c + vec2(0.0, 3.0),
+            c + vec2(-3.5, -2.0),
+            c + vec2(3.5, -2.0),
+            c + vec2(0.0, 2.0),
         ],
-        pal.icon,
+        color,
         egui::Stroke::NONE,
     ));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, id));
-    egui::Popup::menu(&resp).show(|ui| {
-        ui.set_min_width(210.0);
-        menu(ui);
-    });
+    resp
 }
 
 pub fn show(
@@ -232,72 +337,43 @@ pub fn show(
     let mut action = None;
     let labels = settings.show_tool_labels;
     ui.horizontal_centered(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        // Library, or back to the Editor from the Library.
-        let (icon, name, tip) = match view {
-            MainView::Editor => (
+        ui.spacing_mut().item_spacing.x = 0.0;
+        // Editor and Library: the two views.
+        for (v, icon, name, tip) in [
+            (MainView::Editor, Icon::Edit, "Editor", "Editor"),
+            (
+                MainView::Library,
                 Icon::Library,
                 "Library",
                 "Library — browse all your captures",
             ),
-            MainView::Library => (Icon::Back, "Editor", "Back to the Editor"),
-        };
-        if big_button(ui, icon, name, false, true, labels)
-            .on_hover_text(tip)
-            .clicked()
-        {
-            *view = match view {
-                MainView::Editor => MainView::Library,
-                MainView::Library => MainView::Editor,
-            };
+        ] {
+            if toolbar_button(ui, Kind::Main, icon, name, *view == v, true, labels)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                *view = v;
+            }
         }
         let assets = crate::roadmap::TEMPLATES;
-        big_button(ui, Icon::Assets, "Assets", false, false, labels)
+        toolbar_button(ui, Kind::Main, Icon::Assets, "Assets", false, false, labels)
             .on_disabled_hover_text(assets.hover());
-        // Capture, with the capture types and delay in its ▾ menu.
-        let delay = settings.capture.delay_secs;
-        let cap_label = if delay == 0 {
-            "Capture".to_owned()
-        } else {
-            format!("Capture {delay}s")
-        };
-        if big_button(ui, Icon::Capture, &cap_label, false, true, labels)
-            .on_hover_text(format!("New capture ({})", settings.capture_hotkey))
-            .clicked()
+        if toolbar_button(
+            ui,
+            Kind::Main,
+            Icon::Capture,
+            "Capture",
+            false,
+            true,
+            labels,
+        )
+        .on_hover_text(format!("New capture ({})", settings.capture_hotkey))
+        .clicked()
         {
             action = Some(ToolbarAction::Capture);
         }
-        menu_arrow(ui, "Capture options", |ui| {
-            use crate::settings::CaptureMode as M;
-            for m in [
-                M::AllInOne,
-                M::Region,
-                M::Window,
-                M::Fullscreen,
-                M::Scrolling,
-                M::Panoramic,
-            ] {
-                if ui.button(m.name()).clicked() {
-                    action = Some(ToolbarAction::CaptureMode(m));
-                }
-            }
-            ui.separator();
-            ui.menu_button(
-                if delay == 0 {
-                    "Delay: Off".to_owned()
-                } else {
-                    format!("Delay: {delay} s")
-                },
-                |ui| delay_menu(ui, &mut settings.capture.delay_secs),
-            );
-            ui.separator();
-            if ui.button("Capture Window…").clicked() {
-                action = Some(ToolbarAction::CaptureWindow);
-            }
-        });
-        // Create ▾
-        let create =
-            big_button(ui, Icon::Create, "Create", false, true, labels).on_hover_text("New image");
+        let create = toolbar_button(ui, Kind::Main, Icon::Create, "Create", false, true, labels)
+            .on_hover_text("New image");
         egui::Popup::menu(&create).show(|ui| {
             ui.set_min_width(230.0);
             if ui
@@ -320,31 +396,47 @@ pub fn show(
             (t.history.can_undo(), t.history.can_redo())
         });
         // The strip (Favorites, tools, More, Undo, Redo) sits between the
-        // left buttons and Copy All / Share. Tools that do not fit move into More.
-        let button_w = if labels { 56.0 } else { 40.0 };
-        let slot = button_w + ui.spacing().item_spacing.x;
-        // Favorites, Undo, Redo and the separator around them.
-        let fixed = 3.0 * slot + 12.0;
-        let cur = ui.cursor().min.x;
+        // left buttons and Copy All / Share, centered where there is room.
+        // Tools that do not fit move into More.
+        let width = |ui: &Ui, label: &str| button_width(ui, Kind::Tool, label, labels);
+        let widths: Vec<f32> = settings
+            .toolbar
+            .iter()
+            .map(|t| width(ui, t.name()))
+            .collect();
+        let fixed = width(ui, "Favorites")
+            + width(ui, "More").max(40.0)
+            + width(ui, "Undo")
+            + width(ui, "Redo")
+            + 12.0;
+        let cur = ui.cursor().min.x + 12.0;
         let limit = ui.max_rect().right() - RIGHT_BUTTONS_WIDTH;
-        let visible = visible_tools(limit - cur - fixed, slot, settings.toolbar.len());
+        let visible = visible_tools(limit - cur, &widths, fixed);
         let shown: Vec<Tool> = settings.toolbar.iter().copied().take(visible).collect();
-        // Centered in the toolbar where there is room for that.
-        let strip_w = (shown.len() + 1) as f32 * slot + fixed;
-        let start = (ui.max_rect().center().x - strip_w / 2.0).min(limit - strip_w);
-        if start > cur {
-            ui.add_space(start - cur);
-        }
+        let strip_w = widths[..visible].iter().sum::<f32>() + fixed;
+        let start = (ui.max_rect().center().x - strip_w / 2.0)
+            .min(limit - strip_w)
+            .max(cur);
+        ui.add_space(start - ui.cursor().min.x);
         let favorites = crate::roadmap::TEMPLATES;
-        big_button(ui, Icon::Favorites, "Favorites", false, false, labels)
-            .on_disabled_hover_text(favorites.hover());
+        toolbar_button(
+            ui,
+            Kind::Tool,
+            Icon::Favorites,
+            "Favorites",
+            false,
+            false,
+            labels,
+        )
+        .on_disabled_hover_text(favorites.hover());
         for t in shown.iter().copied() {
             let tip = match t.shortcut() {
                 Some(c) => format!("{} ({c}) — {}", t.name(), t.description()),
                 None => format!("{} — {}", t.name(), t.description()),
             };
-            if big_button(
+            if toolbar_button(
                 ui,
+                Kind::Tool,
                 Icon::Tool(t),
                 t.name(),
                 ed.tool == t && editing,
@@ -357,27 +449,15 @@ pub fn show(
                 select_tool(ed, t);
             }
         }
-        // More ▾
+        // More ▾: the other tools, each with its icon.
         let more_selected = editing && !shown.contains(&ed.tool);
-        let more = big_button(ui, Icon::More, "More", more_selected, editing, labels)
-            .on_hover_text("More tools");
+        let more = more_button(ui, more_selected, editing).on_hover_text("More tools");
         egui::Popup::menu(&more).show(|ui| {
-            ui.set_min_width(200.0);
-            // Toolbar tools that did not fit come first, in toolbar order.
+            ui.set_min_width(190.0);
             let hidden = settings.toolbar.iter().skip(shown.len());
             let rest = Tool::ALL.iter().filter(|t| !settings.toolbar.contains(t));
             for t in hidden.chain(rest) {
-                let planned = t.milestone().map(crate::roadmap::by_milestone);
-                let label = planned.map_or_else(|| t.name().to_owned(), |p| p.label(t.name()));
-                let r = ui.add_enabled(
-                    t.implemented(),
-                    egui::Button::new(label).selected(ed.tool == *t),
-                );
-                let r = match planned {
-                    Some(p) => r.on_disabled_hover_text(p.hover()),
-                    None => r,
-                };
-                if r.on_hover_text(t.description()).clicked() {
+                if more_item(ui, *t, ed.tool == *t).clicked() {
                     select_tool(ed, *t);
                 }
             }
@@ -386,23 +466,37 @@ pub fn show(
                 action = Some(ToolbarAction::CustomizeToolbar);
             }
         });
-        ui.add_space(4.0);
-        ui.separator();
-        ui.add_space(4.0);
-        if big_button(ui, Icon::Undo, "Undo", false, editing && can_undo, labels)
-            .on_hover_text("Undo (Ctrl+Z)")
-            .clicked()
+        if toolbar_button(
+            ui,
+            Kind::Tool,
+            Icon::Undo,
+            "Undo",
+            false,
+            editing && can_undo,
+            labels,
+        )
+        .on_hover_text("Undo (Ctrl+Z)")
+        .clicked()
         {
             action = Some(ToolbarAction::Undo);
         }
-        if big_button(ui, Icon::Redo, "Redo", false, editing && can_redo, labels)
-            .on_hover_text("Redo (Ctrl+Y)")
-            .clicked()
+        if toolbar_button(
+            ui,
+            Kind::Tool,
+            Icon::Redo,
+            "Redo",
+            false,
+            editing && can_redo,
+            labels,
+        )
+        .on_hover_text("Redo (Ctrl+Y)")
+        .clicked()
         {
             action = Some(ToolbarAction::Redo);
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             ui.add_space(RIGHT_MARGIN);
             let share = egui::Button::new(
                 egui::RichText::new("Share    ")
@@ -410,7 +504,8 @@ pub fn show(
                     .strong(),
             )
             .fill(pal.accent)
-            .min_size(vec2(SHARE_WIDTH, 32.0));
+            .corner_radius(2)
+            .min_size(vec2(SHARE_WIDTH, 28.0));
             let sr = ui.add_enabled(ed.active.is_some(), share);
             // The menu arrow, drawn (the UI font has no "▾").
             let c = sr.rect.right_center() - vec2(14.0, 0.0);
@@ -435,9 +530,7 @@ pub fn show(
                     action = Some(ToolbarAction::ShareLibraryFolder);
                 }
             });
-            let copy = egui::Button::new("Copy All").min_size(vec2(COPY_ALL_WIDTH, 32.0));
-            if ui
-                .add_enabled(ed.active.is_some(), copy)
+            if copy_all_button(ui, ed.active.is_some())
                 .on_hover_text("Copy the image with all annotations (Ctrl+Shift+C)")
                 .clicked()
             {
@@ -448,18 +541,95 @@ pub fn show(
     action
 }
 
+/// One row of the More menu: the tool's icon and name.
+fn more_item(ui: &mut Ui, t: Tool, selected: bool) -> Response {
+    let pal = Palette::get(ui.ctx());
+    let planned = t.milestone().map(crate::roadmap::by_milestone);
+    let label = planned.map_or_else(|| t.name().to_owned(), |p| p.label(t.name()));
+    let enabled = t.implemented();
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(ui.available_width().max(180.0), 34.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &label));
+    if selected {
+        ui.painter().rect_filled(rect, 0, pal.selected);
+    } else if resp.hovered() && enabled {
+        ui.painter().rect_filled(rect, 0, pal.hover);
+    }
+    let color = if !enabled {
+        pal.text_dim.gamma_multiply(0.7)
+    } else if selected {
+        pal.accent
+    } else {
+        pal.icon
+    };
+    let icon = egui::Rect::from_center_size(rect.left_center() + vec2(18.0, 0.0), vec2(20.0, 20.0));
+    icons::paint(ui.painter(), icon, Icon::Tool(t), color);
+    ui.painter().text(
+        rect.left_center() + vec2(40.0, 0.0),
+        Align2::LEFT_CENTER,
+        &label,
+        FontId::proportional(13.0),
+        if enabled { pal.text } else { pal.text_dim },
+    );
+    match planned {
+        Some(p) => resp.on_disabled_hover_text(p.hover()),
+        None => resp.on_hover_text(t.description()),
+    }
+}
+
+/// "Copy All": a flat icon + label button.
+fn copy_all_button(ui: &mut Ui, enabled: bool) -> Response {
+    let pal = Palette::get(ui.ctx());
+    let font = FontId::proportional(13.0);
+    let tw = ui
+        .painter()
+        .layout_no_wrap("Copy All".to_owned(), font.clone(), pal.text)
+        .size()
+        .x;
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(COPY_ALL_WIDTH.max(tw + 34.0), 28.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "Copy All"));
+    if resp.hovered() && enabled {
+        ui.painter().rect_filled(rect, 2, pal.hover);
+    }
+    let color = if enabled { pal.text } else { pal.text_dim };
+    let icon = egui::Rect::from_center_size(rect.left_center() + vec2(12.0, 0.0), vec2(16.0, 16.0));
+    icons::paint(ui.painter(), icon, Icon::CopyAll, color);
+    ui.painter().text(
+        rect.left_center() + vec2(26.0, 0.0),
+        Align2::LEFT_CENTER,
+        "Copy All",
+        font,
+        color,
+    );
+    resp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn tools_that_do_not_fit_move_into_more() {
-        // 58 pt per slot: ten tools and More need 638 pt.
-        assert_eq!(visible_tools(638.0, 58.0, 10), 10);
-        assert_eq!(visible_tools(637.0, 58.0, 10), 9);
-        assert_eq!(visible_tools(2000.0, 58.0, 10), 10);
-        // More always keeps its slot, even when nothing else fits.
-        assert_eq!(visible_tools(58.0, 58.0, 10), 0);
-        assert_eq!(visible_tools(-20.0, 58.0, 10), 0);
+        let widths = [40.0, 30.0, 50.0];
+        // Room for all three plus the reserved 60.
+        assert_eq!(visible_tools(180.0, &widths, 60.0), 3);
+        assert_eq!(visible_tools(179.0, &widths, 60.0), 2);
+        assert_eq!(visible_tools(100.0, &widths, 60.0), 1);
+        // The reserve (More, Undo, …) always keeps its room.
+        assert_eq!(visible_tools(60.0, &widths, 60.0), 0);
+        assert_eq!(visible_tools(-20.0, &widths, 60.0), 0);
     }
 }
