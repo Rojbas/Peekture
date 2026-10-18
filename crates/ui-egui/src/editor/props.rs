@@ -89,6 +89,23 @@ pub fn header_with_add(ui: &mut Ui, title: &str, enabled: bool, tip: &str) -> bo
     clicked
 }
 
+/// A [`header`] that can be dragged up and down (a splitter).
+pub fn header_drag(ui: &mut Ui, title: &str) -> egui::Response {
+    let rect = header_band(ui, title);
+    let r = ui
+        .interact(rect, ui.id().with(("header-drag", title)), Sense::drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+    if r.hovered() || r.dragged() {
+        let pal = Palette::get(ui.ctx());
+        ui.painter().line_segment(
+            [rect.left_top(), rect.right_top()],
+            Stroke::new(2.0, pal.accent),
+        );
+    }
+    ui.add_space(6.0);
+    r
+}
+
 /// Paint the band and title; returns the band rect (panel edge to edge).
 fn header_band(ui: &mut Ui, title: &str) -> Rect {
     let pal = Palette::get(ui.ctx());

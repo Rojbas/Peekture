@@ -126,8 +126,13 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     }
     theme_row(ui);
     quick_styles(ui, ed, settings, tool, &mut style);
-    splitter(ui, settings);
-    props::header(ui, "Tool Properties", None);
+    // The Tool Properties header is the handle: drag it up or down to give
+    // Quick Styles less or more room (remembered in the settings).
+    let drag = props::header_drag(ui, "Tool Properties");
+    if drag.dragged() {
+        settings.quick_styles_height =
+            (settings.quick_styles_height + drag.drag_delta().y).clamp(0.0, 2000.0);
+    }
     let before_props = style.clone();
     // "Select All (Tool)" sits at the bottom of the panel; the properties
     // take the room above it and scroll when they need more. The scroll bar
@@ -206,28 +211,6 @@ fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
         ed.selected = ids.first().copied();
         ed.extra = ids[1..].to_vec();
     }
-}
-
-/// The bar between Quick Styles and Tool Properties: drag it to give one
-/// of them more room (remembered in the settings).
-fn splitter(ui: &mut Ui, settings: &mut Settings) {
-    let pal = Palette::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), egui::Sense::drag());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
-    if resp.dragged() {
-        settings.quick_styles_height =
-            (settings.quick_styles_height + resp.drag_delta().y).clamp(0.0, 2000.0);
-    }
-    let c = if resp.hovered() || resp.dragged() {
-        pal.accent
-    } else {
-        pal.border
-    };
-    ui.painter().hline(
-        rect.x_range().expand(props::PANEL_MARGIN),
-        rect.center().y,
-        egui::Stroke::new(1.0, c),
-    );
 }
 
 fn collapsing(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
@@ -495,6 +478,8 @@ fn quick_styles(
     let rows = all.len().div_ceil(4).max(1) as f32;
     let full = rows * h + (rows - 1.0) * gap + 1.0;
     let room = (ui.available_height() - TOOL_PROPERTIES_MIN_HEIGHT).max(0.0);
+    // Dragging past all styles has no effect, so drags start from what shows.
+    settings.quick_styles_height = settings.quick_styles_height.min(full);
     let max_h = quick_styles_height(settings.quick_styles_height, full, room);
     // Centered when the panel is wider than one row.
     let grid_w = 4.0 * w + 3.0 * gap;
@@ -1061,85 +1046,141 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
     ];
     let source = doc.meta.source.clone();
     let captured = doc.meta.captured_at.clone();
-    for (name, make) in catalog {
+    // Switch an effect on (with its defaults) or off.
+    let mut set = |fx: &mut Vec<Effect>, name: &str, on: bool| {
         let idx = fx.iter().position(|e| e.name() == name);
-        let mut on = idx.is_some();
-        ui.horizontal(|ui| {
-            if ui.checkbox(&mut on, RichText::new(name).strong()).changed() {
-                match (on, idx) {
-                    (true, None) => {
-                        let mut e = make();
-                        if let Effect::CaptureInfo { text } = &mut e {
-                            *text = [captured.clone(), source.clone()]
-                                .into_iter()
-                                .flatten()
-                                .collect::<Vec<_>>()
-                                .join("  ·  ");
-                            if text.is_empty() {
-                                *text = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
-                            }
-                        }
-                        fx.push(e);
+        match (on, idx) {
+            (true, None) => {
+                let Some((_, make)) = catalog.iter().find(|(n, _)| *n == name) else {
+                    return;
+                };
+                let mut e = make();
+                if let Effect::CaptureInfo { text } = &mut e {
+                    *text = [captured.clone(), source.clone()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join("  ·  ");
+                    if text.is_empty() {
+                        *text = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
                     }
-                    (false, Some(i)) => {
-                        fx.remove(i);
-                    }
-                    _ => {}
                 }
+                fx.push(e);
             }
-        });
-        let Some(i) = fx.iter().position(|e| e.name() == name) else {
-            continue;
-        };
-        ui.indent(name, |ui| match &mut fx[i] {
-            Effect::Border { width, color } => {
-                slider(ui, "Width", width, 1.0..=60.0, " px");
-                color_row(ui, "Color", color);
-            }
-            Effect::Shadow {
-                offset,
-                blur,
-                color,
-            } => {
-                slider(ui, "Offset", offset, 0.0..=60.0, " px");
-                slider(ui, "Blur", blur, 0.0..=60.0, " px");
-                color_row(ui, "Color", color);
-            }
-            Effect::TornEdge {
-                size,
-                top,
-                right,
-                bottom,
-                left,
-            } => {
-                slider(ui, "Size", size, 4.0..=60.0, " px");
-                ui.horizontal(|ui| {
-                    ui.checkbox(top, "Top");
-                    ui.checkbox(right, "Right");
-                    ui.checkbox(bottom, "Bottom");
-                    ui.checkbox(left, "Left");
-                });
-            }
-            Effect::ColorAdjust {
-                brightness,
-                contrast,
-                saturation,
-            } => {
-                slider(ui, "Brightness", brightness, -1.0..=1.0, "");
-                slider(ui, "Contrast", contrast, -1.0..=1.0, "");
-                slider(ui, "Saturation", saturation, -1.0..=1.0, "");
-            }
-            Effect::CaptureInfo { text } => {
-                ui.text_edit_singleline(text);
-            }
-            Effect::Watermark { text, opacity } => {
-                ui.text_edit_singleline(text);
-                let mut pct = *opacity * 100.0;
-                slider(ui, "Opacity", &mut pct, 5.0..=100.0, "%");
-                *opacity = pct / 100.0;
+            (false, Some(i)) => {
+                fx.remove(i);
             }
             _ => {}
-        });
+        }
+    };
+    // One row per effect, like the reference app's list; a row opens its settings.
+    enum Row {
+        One(&'static str),
+        Filters,
+        Planned(&'static str),
+    }
+    let rows = [
+        Row::One("Border"),
+        Row::One("Edges"),
+        Row::One("Capture Info"),
+        Row::Planned("Perspective"),
+        Row::Planned("Page Curl"),
+        Row::One("Shadow"),
+        Row::Filters,
+        Row::One("Color Adjustments"),
+        Row::Planned("Color Replacement"),
+        Row::Planned("Spotlight & Magnify"),
+        Row::One("Watermark"),
+    ];
+    for row in rows {
+        match row {
+            Row::Planned(name) => {
+                effect_row(ui, &planned.label(name), false, false)
+                    .1
+                    .on_disabled_hover_text(planned.hover());
+            }
+            Row::Filters => {
+                let names = ["Grayscale", "Sepia", "Invert"];
+                let active = names.iter().any(|n| fx.iter().any(|e| e.name() == *n));
+                if effect_row(ui, "Filters", active, true).0 {
+                    ui.indent("filters", |ui| {
+                        for n in names {
+                            let mut on = fx.iter().any(|e| e.name() == n);
+                            if ui.checkbox(&mut on, n).changed() {
+                                set(&mut fx, n, on);
+                            }
+                        }
+                    });
+                }
+            }
+            Row::One(name) => {
+                let active = fx.iter().any(|e| e.name() == name);
+                if !effect_row(ui, name, active, true).0 {
+                    continue;
+                }
+                ui.indent(name, |ui| {
+                    let mut on = active;
+                    ui.horizontal(|ui| {
+                        ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Apply"));
+                        if crate::theme::toggle_switch(ui, &mut on, true).changed() {
+                            set(&mut fx, name, on);
+                        }
+                    });
+                    let Some(i) = fx.iter().position(|e| e.name() == name) else {
+                        return;
+                    };
+                    match &mut fx[i] {
+                        Effect::Border { width, color } => {
+                            slider(ui, "Width", width, 1.0..=60.0, " px");
+                            color_row(ui, "Color", color);
+                        }
+                        Effect::Shadow {
+                            offset,
+                            blur,
+                            color,
+                        } => {
+                            slider(ui, "Offset", offset, 0.0..=60.0, " px");
+                            slider(ui, "Blur", blur, 0.0..=60.0, " px");
+                            color_row(ui, "Color", color);
+                        }
+                        Effect::TornEdge {
+                            size,
+                            top,
+                            right,
+                            bottom,
+                            left,
+                        } => {
+                            slider(ui, "Size", size, 4.0..=60.0, " px");
+                            ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(top, "Top");
+                                ui.checkbox(right, "Right");
+                                ui.checkbox(bottom, "Bottom");
+                                ui.checkbox(left, "Left");
+                            });
+                        }
+                        Effect::ColorAdjust {
+                            brightness,
+                            contrast,
+                            saturation,
+                        } => {
+                            slider(ui, "Brightness", brightness, -1.0..=1.0, "");
+                            slider(ui, "Contrast", contrast, -1.0..=1.0, "");
+                            slider(ui, "Saturation", saturation, -1.0..=1.0, "");
+                        }
+                        Effect::CaptureInfo { text } => {
+                            ui.text_edit_singleline(text);
+                        }
+                        Effect::Watermark { text, opacity } => {
+                            ui.text_edit_singleline(text);
+                            let mut pct = *opacity * 100.0;
+                            slider(ui, "Opacity", &mut pct, 5.0..=100.0, "%");
+                            *opacity = pct / 100.0;
+                        }
+                        _ => {}
+                    }
+                });
+            }
+        }
     }
 
     if fx != fx0 || radius != r0 || canvas != c0 {
@@ -1155,6 +1196,52 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
             t.dirty = true;
         }
     }
+}
+
+/// One effect row: a dot when the effect is on, its name, and ▾ / ▴.
+/// Clicking opens or closes it; returns (open, row response).
+fn effect_row(ui: &mut Ui, name: &str, active: bool, enabled: bool) -> (bool, egui::Response) {
+    let pal = Palette::get(ui.ctx());
+    let id = ui.id().with(("fx-row", name));
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) && enabled;
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
+    if resp.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    let p = ui.painter();
+    if resp.hovered() && enabled {
+        p.rect_filled(rect.expand2(vec2(props::PANEL_MARGIN, 0.0)), 0, pal.hover);
+    }
+    if active {
+        p.circle_filled(rect.left_center() + vec2(5.0, 0.0), 4.0, pal.accent);
+    }
+    let color = if enabled { pal.text } else { pal.text_dim };
+    p.text(
+        rect.left_center() + vec2(16.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        name,
+        egui::FontId::proportional(13.5),
+        color,
+    );
+    let c = rect.right_center() - vec2(10.0, 0.0);
+    let tri = if open {
+        vec![c + vec2(-4.0, 2.0), c + vec2(4.0, 2.0), c + vec2(0.0, -2.5)]
+    } else {
+        vec![
+            c + vec2(-4.0, -2.0),
+            c + vec2(4.0, -2.0),
+            c + vec2(0.0, 2.5),
+        ]
+    };
+    p.add(egui::Shape::convex_polygon(tri, color, egui::Stroke::NONE));
+    (open, resp)
 }
 
 /// A tiny fake screenshot (text lines and a picture) to preview blur,
