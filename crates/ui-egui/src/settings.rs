@@ -148,6 +148,8 @@ pub struct Settings {
     pub quick_styles_height: f32,
     /// Size of the Recent Captures thumbnails.
     pub tray_size: TraySize,
+    /// The side panel (Quick Styles, Tool Properties, Effects) is shown.
+    pub show_side_panel: bool,
     /// Built-in presets added so far (see `PRESETS_VERSION`); 0 in settings
     /// files written before this field existed.
     #[serde(default)]
@@ -198,6 +200,7 @@ impl Default for Settings {
             new_image_size: [1280, 720],
             quick_styles_height: 176.0,
             tray_size: TraySize::Large,
+            show_side_panel: true,
             presets_version: PRESETS_VERSION,
         }
     }

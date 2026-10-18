@@ -623,8 +623,15 @@ impl SnapCraftApp {
         if pressed(sc(cmd, Key::Z)) {
             self.editor.undo();
         }
+        // Like the reference app: Ctrl+D deselects, Ctrl+T flattens.
         if pressed(sc(cmd, Key::D)) {
-            self.editor.duplicate_selected();
+            self.editor.clear_selection();
+        }
+        if pressed(sc(cmd_shift, Key::T)) {
+            self.editor.flatten_all();
+        }
+        if pressed(sc(cmd, Key::T)) && !self.editor.selection().is_empty() {
+            self.editor.flatten_selected();
         }
         if pressed(sc(cmd, Key::Num0)) {
             if let Some(t) = self.editor.tab_mut() {
@@ -786,14 +793,23 @@ impl SnapCraftApp {
                 let (u, r) = self.editor.tab().map_or((None, None), |t| {
                     (t.history.undo_label().map(str::to_owned), t.history.redo_label().map(str::to_owned))
                 });
-                if ui.add_enabled(u.is_some(), crate::theme::menu_item(format!("Undo {}\tCtrl+Z", u.unwrap_or_default()))).clicked() {
+                let can_undo = u.is_some();
+                if ui.add_enabled(can_undo, crate::theme::menu_item(format!("Undo {}\tCtrl+Z", u.unwrap_or_default()))).clicked() {
                     self.editor.undo();
                 }
                 if ui.add_enabled(r.is_some(), crate::theme::menu_item(format!("Redo {}\tCtrl+Y", r.unwrap_or_default()))).clicked() {
                     self.editor.redo();
                 }
+                if ui.add_enabled(can_undo, egui::Button::new("Revert to Original")).clicked() {
+                    while self.editor.tab().is_some_and(|t| t.history.can_undo()) {
+                        self.editor.undo();
+                    }
+                }
                 ui.separator();
                 let sel = self.editor.selected.is_some();
+                if ui.add_enabled(sel, crate::theme::menu_item("Cut\tCtrl+X")).clicked() && self.editor.copy_selected() {
+                    self.editor.delete_selected();
+                }
                 if ui.add_enabled(sel, crate::theme::menu_item("Copy\tCtrl+C")).clicked() {
                     self.editor.copy_selected();
                     if let Some(img) = self.selected_image() {
@@ -806,19 +822,58 @@ impl SnapCraftApp {
                 if ui.add(crate::theme::menu_item("Paste\tCtrl+V")).clicked() {
                     self.paste();
                 }
-                if ui.add_enabled(sel, crate::theme::menu_item("Duplicate\tCtrl+D")).clicked() {
+                if ui.add_enabled(sel, egui::Button::new("Duplicate")).clicked() {
                     self.editor.duplicate_selected();
                 }
                 if ui.add_enabled(sel, crate::theme::menu_item("Delete\tDel")).clicked() {
                     self.editor.delete_selected();
                 }
                 ui.separator();
-                if ui.button("Preferences…").clicked() {
+                if ui.add_enabled(has_doc, egui::Button::new("Grab Text…")).clicked() {
+                    canvas::select_tool(&mut self.editor, Tool::GrabText);
+                }
+                ui.separator();
+                if ui.add_enabled(has_doc, crate::theme::menu_item("Select All Objects\tCtrl+A")).clicked() {
+                    self.editor.select_all();
+                }
+                if ui.add_enabled(sel, crate::theme::menu_item("Deselect All\tCtrl+D")).clicked() {
+                    self.editor.clear_selection();
+                }
+                roadmap::SMART_TOOLS.menu_item(ui, "Invert Selection", "Ctrl+Shift+I");
+                ui.separator();
+                if ui.button("Editor Settings…").clicked() {
                     self.dialog = Some(Dialog::Preferences);
                 }
             }).response);
             bar.push(ui.menu_button("Image", |ui| {
                 ui.add_enabled_ui(has_doc, |ui| {
+                    ui.menu_button("Tools", |ui| {
+                        for t in Tool::ALL.iter().filter(|t| t.implemented()) {
+                            if ui.button(t.name()).clicked() {
+                                canvas::select_tool(&mut self.editor, *t);
+                            }
+                        }
+                    });
+                    if ui.button("Effects…").clicked() {
+                        self.right_tab = RightTab::Effects;
+                    }
+                    ui.separator();
+                    roadmap::SMART_TOOLS.menu_item(ui, "Group", "Ctrl+Shift+G");
+                    roadmap::SMART_TOOLS.menu_item(ui, "Ungroup", "Ctrl+Shift+U");
+                    ui.separator();
+                    let n = self.editor.selection().len();
+                    if ui.add_enabled(n > 0, crate::theme::menu_item("Flatten\tCtrl+T")).clicked() {
+                        self.editor.flatten_selected();
+                    }
+                    if ui.add(crate::theme::menu_item("Flatten All\tCtrl+Shift+T")).clicked() {
+                        self.editor.flatten_all();
+                    }
+                    ui.separator();
+                    if ui.button("Smart Redact").clicked() {
+                        canvas::select_tool(&mut self.editor, Tool::Blur);
+                        self.right_tab = RightTab::Properties;
+                    }
+                    ui.separator();
                     if ui.button("Crop…").clicked() {
                         canvas::select_tool(&mut self.editor, Tool::Crop);
                     }
@@ -836,50 +891,63 @@ impl SnapCraftApp {
                     if ui.button("Canvas Size…").clicked() {
                         self.dialog = Some(Dialog::Canvas { l: 20, t: 20, r: 20, b: 20 });
                     }
-                    ui.separator();
-                    for (label, rot) in [
-                        ("Rotate Right", ops::Rotation::Cw90),
-                        ("Rotate Left", ops::Rotation::Ccw90),
-                        ("Rotate 180°", ops::Rotation::Half),
-                    ] {
-                        if ui.button(label).clicked() {
-                            self.editor.clear_selection();
-                            self.editor.edit(label, |d| ops::rotate(d, rot));
-                            self.refit();
+                    roadmap::TEMPLATES.menu_item(ui, "Apply Template…", "Ctrl+Alt+C");
+                    ui.menu_button("Rotate", |ui| {
+                        for (label, rot) in [
+                            ("Rotate Right", ops::Rotation::Cw90),
+                            ("Rotate Left", ops::Rotation::Ccw90),
+                            ("Rotate 180°", ops::Rotation::Half),
+                        ] {
+                            if ui.button(label).clicked() {
+                                self.editor.clear_selection();
+                                self.editor.edit(label, |d| ops::rotate(d, rot));
+                                self.refit();
+                            }
                         }
-                    }
-                    if ui.button("Flip Horizontal").clicked() {
-                        self.editor.clear_selection();
-                        self.editor.edit("Flip Horizontal", |d| ops::flip(d, true));
-                    }
-                    if ui.button("Flip Vertical").clicked() {
-                        self.editor.clear_selection();
-                        self.editor.edit("Flip Vertical", |d| ops::flip(d, false));
-                    }
-                    ui.separator();
-                    let n = self.editor.selection().len();
-                    if ui.add_enabled(n > 0, egui::Button::new(format!("Flatten Selected ({n})"))).clicked() {
-                        self.editor.flatten_selected();
-                    }
-                    if ui.button("Flatten All").clicked() {
-                        self.editor.flatten_all();
-                    }
-                    if ui.button("Effects…").clicked() {
+                        if ui.button("Flip Horizontal").clicked() {
+                            self.editor.clear_selection();
+                            self.editor.edit("Flip Horizontal", |d| ops::flip(d, true));
+                        }
+                        if ui.button("Flip Vertical").clicked() {
+                            self.editor.clear_selection();
+                            self.editor.edit("Flip Vertical", |d| ops::flip(d, false));
+                        }
+                    });
+                    roadmap::SMART_TOOLS.menu_item(ui, "Canvas Snapping", "Ctrl+;");
+                    if ui.button("Canvas Color…").clicked() {
                         self.right_tab = RightTab::Effects;
                     }
+                    ui.separator();
+                    roadmap::LIBRARY.menu_item(ui, "Tag Image", "");
                 });
             }).response);
             bar.push(ui.menu_button("Share", |ui| {
                 ui.add_enabled_ui(has_doc, |ui| {
-                    if ui.button("Clipboard").clicked() {
-                        self.copy_all();
-                    }
                     if ui.button("File…").clicked() {
                         self.export();
                     }
+                    roadmap::CLOUD.menu_item(ui, "Program", "");
+                    if ui.button("Clipboard").clicked() {
+                        self.copy_all();
+                    }
+                    roadmap::PRINTING.menu_item(ui, "Printer", "");
+                    ui.separator();
+                    roadmap::CLOUD.menu_item(ui, "Share History", "");
+                    roadmap::CLOUD.menu_item(ui, "Share Preferences…", "");
                 });
             }).response);
             bar.push(ui.menu_button("View", |ui| {
+                let zoom = |app: &mut Self, f: f32| {
+                    if let Some(t) = app.editor.tab_mut() {
+                        t.view.zoom = (t.view.zoom * f).clamp(0.05, 16.0);
+                    }
+                };
+                if ui.add(crate::theme::menu_item("Zoom In\tCtrl++")).clicked() {
+                    zoom(self, 1.25);
+                }
+                if ui.add(crate::theme::menu_item("Zoom Out\tCtrl+-")).clicked() {
+                    zoom(self, 0.8);
+                }
                 if ui.add(crate::theme::menu_item("Zoom to Fit\tCtrl+0")).clicked() {
                     self.refit();
                 }
@@ -888,20 +956,25 @@ impl SnapCraftApp {
                         t.view.zoom = 1.0;
                     }
                 }
+                roadmap::SMART_TOOLS.menu_item(ui, "Pixel Grid", "Ctrl+G");
                 ui.separator();
-                ui.checkbox(&mut self.settings.show_tray, "Recent Captures Tray");
+                if ui.button("Effects").clicked() {
+                    self.right_tab = RightTab::Effects;
+                }
+                if ui.button("Properties").clicked() {
+                    self.right_tab = RightTab::Properties;
+                }
+                ui.checkbox(&mut self.settings.show_side_panel, "Side Bar");
+                ui.separator();
+                if ui.button("Switch to Library").clicked() {
+                    self.view = MainView::Library;
+                }
+                ui.checkbox(&mut self.settings.show_tray, "Recent Captures");
                 ui.checkbox(&mut self.settings.show_tool_labels, "Toolbar Labels");
                 ui.separator();
                 ui.radio_value(&mut self.settings.theme, ThemeChoice::Light, "Light Theme");
                 ui.radio_value(&mut self.settings.theme, ThemeChoice::Dark, "Dark Theme");
                 ui.radio_value(&mut self.settings.theme, ThemeChoice::System, "System Theme");
-                ui.separator();
-                if ui.button("Library").clicked() {
-                    self.view = MainView::Library;
-                }
-                if ui.button("Editor").clicked() {
-                    self.view = MainView::Editor;
-                }
             }).response);
             bar.push(ui.menu_button("Help", |ui| {
                 if ui.button("Keyboard Shortcuts").clicked() {
@@ -1041,7 +1114,8 @@ impl SnapCraftApp {
                                 ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
                                 ("Ctrl+C / Ctrl+V", "Copy / Paste"),
                                 ("Ctrl+Shift+C", "Copy All"),
-                                ("Ctrl+D", "Duplicate object"),
+                                ("Ctrl+D", "Deselect all"),
+                                ("Ctrl+T / Ctrl+Shift+T", "Flatten / Flatten all"),
                                 ("Delete", "Delete selection"),
                                 ("Arrows (+Shift)", "Nudge selection 1 px (10 px)"),
                                 ("Ctrl+0 / Ctrl+1", "Zoom to fit / 100%"),
@@ -1629,22 +1703,24 @@ impl eframe::App for SnapCraftApp {
                     .exact_size(STATUS_BAR_HEIGHT)
                     .resizable(false)
                     .show(root, |ui| self.status_bar(ui));
-                // Fixed width, like the reference app's side panel.
-                egui::Panel::right("properties")
-                    .frame(
-                        egui::Frame::new()
-                            .fill(pal.panel)
-                            .inner_margin(egui::Margin::symmetric(
-                                crate::editor::props::PANEL_MARGIN as i8,
-                                0,
-                            ))
-                            .stroke(egui::Stroke::new(1.0, pal.border)),
-                    )
-                    .exact_size(panels::PANEL_WIDTH)
-                    .resizable(false)
-                    .show(root, |ui| {
-                        panels::show(ui, &mut self.editor, &mut self.settings, self.right_tab);
-                    });
+                // Fixed width, like the reference app's side panel (View ▸ Side Bar).
+                if self.settings.show_side_panel {
+                    egui::Panel::right("properties")
+                        .frame(
+                            egui::Frame::new()
+                                .fill(pal.panel)
+                                .inner_margin(egui::Margin::symmetric(
+                                    crate::editor::props::PANEL_MARGIN as i8,
+                                    0,
+                                ))
+                                .stroke(egui::Stroke::new(1.0, pal.border)),
+                        )
+                        .exact_size(panels::PANEL_WIDTH)
+                        .resizable(false)
+                        .show(root, |ui| {
+                            panels::show(ui, &mut self.editor, &mut self.settings, self.right_tab);
+                        });
+                }
                 egui::CentralPanel::no_frame().show(root, |ui| {
                     canvas::show(ui, &mut self.editor, &mut self.settings);
                 });

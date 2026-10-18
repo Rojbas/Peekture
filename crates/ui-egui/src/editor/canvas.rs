@@ -288,6 +288,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             Color32::WHITE,
         );
     }
+    corner_handle(ui, ed, img_rect, scale);
 
     // ---- input
     handle_keys(ui, ed);
@@ -1543,6 +1544,53 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
 
 // ------------------------------------------------------------- context menu
 
+/// The yellow diamond on the image's top edge: drag it inward to round the
+/// image's corners (the document's corner radius), like the reference app's.
+fn corner_handle(ui: &mut Ui, ed: &mut Editor, img_rect: ERect, scale: f32) {
+    let Some(doc) = ed.doc() else { return };
+    let max = doc.width().min(doc.height()) as f32 / 2.0;
+    let radius = doc.corner_radius;
+    let at = pos2(img_rect.right() - radius * scale, img_rect.top() - 6.0);
+    let hit = ERect::from_center_size(at, vec2(16.0, 16.0));
+    let resp = ui
+        .interact(hit, ui.id().with("corner-radius"), Sense::drag())
+        .on_hover_cursor(CursorIcon::ResizeHorizontal);
+    if resp.drag_started() {
+        ed.style_edit_before = ed.doc().cloned();
+    }
+    if resp.dragged() {
+        if let (Some(p), Some(i)) = (resp.interact_pointer_pos(), ed.active) {
+            let r = ((img_rect.right() - p.x) / scale).clamp(0.0, max).round();
+            let t = &mut ed.tabs[i];
+            if t.doc.corner_radius != r {
+                t.doc.corner_radius = r;
+                t.version += 1;
+                t.dirty = true;
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        if let Some(before) = ed.style_edit_before.take() {
+            ed.commit("Round Corners", before);
+        }
+    }
+    if resp.hovered() || resp.dragged() {
+        let r = ed.doc().map_or(0.0, |d| d.corner_radius);
+        resp.show_tooltip_text(format!("Radius: {r}"));
+    }
+    let s = 5.0;
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            at + vec2(0.0, -s),
+            at + vec2(s, 0.0),
+            at + vec2(0.0, s),
+            at + vec2(-s, 0.0),
+        ],
+        Color32::from_rgb(255, 214, 0),
+        Stroke::new(1.0, Color32::from_gray(60)),
+    ));
+}
+
 fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
     // Right-click selects what is under the cursor (unless it is already part
     // of the selection, so a multi-selection survives).
@@ -1558,87 +1606,77 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
         }
     }
     resp.context_menu(|ui| {
-        ui.set_min_width(190.0);
+        ui.set_min_width(230.0);
         let sel = ed.selection();
         let n = sel.len();
         let has_objects = ed.doc().is_some_and(|d| !d.objects.is_empty());
-        if n > 0 {
-            if n == 1 {
-                let id = sel[0];
-                if ed
-                    .doc()
-                    .and_then(|d| d.get(id))
-                    .and_then(|o| o.text())
-                    .is_some()
-                    && ui.button("Edit Text").clicked()
-                {
-                    ed.begin_text_edit(id);
-                }
-            }
-            if ui.add(crate::theme::menu_item("Copy\tCtrl+C")).clicked() {
-                ed.copy_selected();
-            }
-            if ui
-                .add(crate::theme::menu_item("Duplicate\tCtrl+D"))
+        let item = |ui: &mut Ui, text: &str, enabled: bool| {
+            ui.add_enabled(enabled, crate::theme::menu_item(text))
                 .clicked()
-            {
-                ed.duplicate_selected();
-            }
-            let del = if n == 1 {
-                "Delete\tDel".to_owned()
-            } else {
-                format!("Delete {n} Objects\tDel")
-            };
-            if ui.add(crate::theme::menu_item(del)).clicked() {
+        };
+        if n == 1
+            && ed
+                .doc()
+                .and_then(|d| d.get(sel[0]))
+                .and_then(|o| o.text())
+                .is_some()
+            && ui.button("Edit Text").clicked()
+        {
+            ed.begin_text_edit(sel[0]);
+        }
+        if n > 0 {
+            if item(ui, "Cut\tCtrl+X", true) && ed.copy_selected() {
                 ed.delete_selected();
             }
-            ui.separator();
-            if ui.button("Bring to Front").clicked() {
-                ed.edit("Bring to Front", |d| {
-                    sel.iter().for_each(|id| d.bring_to_front(*id))
-                });
-            }
-            if ui.button("Send to Back").clicked() {
-                ed.edit("Send to Back", |d| {
-                    sel.iter().rev().for_each(|id| d.send_to_back(*id))
-                });
-            }
-            ui.separator();
-            let flat = if n == 1 {
-                "Flatten".to_owned()
-            } else {
-                format!("Flatten {n} Objects")
-            };
-            if ui
-                .button(flat)
-                .on_hover_text("Merge the selection into the image")
-                .clicked()
-            {
-                ed.flatten_selected();
+            if item(ui, "Copy\tCtrl+C", true) {
+                ed.copy_selected();
             }
         }
-        if ui
-            .add_enabled(has_objects, egui::Button::new("Flatten All"))
-            .on_hover_text("Merge every object into the image")
-            .clicked()
-        {
-            ed.flatten_all();
-        }
-        if !ed.clipboard_objects.is_empty()
-            && ui.add(crate::theme::menu_item("Paste\tCtrl+V")).clicked()
-        {
+        if item(ui, "Paste\tCtrl+V", !ed.clipboard_objects.is_empty()) {
             ed.paste_object();
         }
+        if n > 0 && item(ui, "Delete\tDel", true) {
+            ed.delete_selected();
+        }
         ui.separator();
-        if ui
-            .add_enabled(has_objects, crate::theme::menu_item("Select All\tCtrl+A"))
-            .clicked()
-        {
+        if ui.button("Grab Text").clicked() {
+            select_tool(ed, Tool::GrabText);
+        }
+        ui.separator();
+        if item(ui, "Select All Objects\tCtrl+A", has_objects) {
             ed.select_all();
         }
-        if n > 0 && ui.add(crate::theme::menu_item("Deselect\tEsc")).clicked() {
+        if n > 0 && item(ui, "Deselect All\tCtrl+D", true) {
             ed.clear_selection();
         }
+        if n > 0 {
+            ui.separator();
+            ui.menu_button("Arrange", |ui| {
+                if ui.button("Bring to Front").clicked() {
+                    ed.edit("Bring to Front", |d| {
+                        sel.iter().for_each(|id| d.bring_to_front(*id))
+                    });
+                }
+                if ui.button("Send to Back").clicked() {
+                    ed.edit("Send to Back", |d| {
+                        sel.iter().rev().for_each(|id| d.send_to_back(*id))
+                    });
+                }
+            });
+            crate::roadmap::SMART_TOOLS.menu_item(ui, "Group", "Ctrl+Shift+G");
+            crate::roadmap::SMART_TOOLS.menu_item(ui, "Ungroup", "Ctrl+Shift+U");
+            ui.separator();
+            if item(ui, "Flatten\tCtrl+T", true) {
+                ed.flatten_selected();
+            }
+        } else {
+            ui.separator();
+        }
+        if item(ui, "Flatten All\tCtrl+Shift+T", has_objects) {
+            ed.flatten_all();
+        }
+        ui.separator();
+        crate::roadmap::SMART_TOOLS.menu_item(ui, "Canvas Snapping", "Ctrl+;");
     });
 }
 
