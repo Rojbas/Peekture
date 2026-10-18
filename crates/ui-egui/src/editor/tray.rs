@@ -1,6 +1,7 @@
 //! Recent Captures tray: thumbnails of open captures along the bottom.
 
 use super::{Editor, to_texture};
+use crate::settings::TraySize;
 use crate::theme::Palette;
 use egui::{
     Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, TextureOptions, Ui, pos2, vec2,
@@ -14,15 +15,22 @@ pub enum TrayAction {
     FromClipboard,
     /// Paste capture `src` into the active capture as a layer.
     Combine(usize),
+    CloseAll,
+    CloseOthers(usize),
+    Copy(usize),
+    Rename(usize),
+    Duplicate(usize),
+    Delete(usize),
+    OpenLocation(usize),
+    Details(usize),
+    Size(TraySize),
+    Library,
 }
 
-/// Height of the tray (the reference app: 61 px at 100 %).
-pub const HEIGHT: f32 = 61.0;
-/// Thumbnail area in a cell, and the cell itself (with the highlight frame).
-const THUMB_W: f32 = 78.0;
-const THUMB_H: f32 = 44.0;
-const CELL: egui::Vec2 = vec2(THUMB_W + 6.0, THUMB_H + 6.0);
-const GAP: f32 = 4.0;
+/// Thumbnails are rendered at this size and shown smaller as needed.
+const THUMB_W: f32 = 160.0;
+const THUMB_H: f32 = 88.0;
+const GAP: f32 = 6.0;
 
 fn ensure_thumb(ctx: &egui::Context, ed: &mut Editor, i: usize) {
     let tab = &mut ed.tabs[i];
@@ -53,12 +61,12 @@ fn ensure_thumb(ctx: &egui::Context, ed: &mut Editor, i: usize) {
     tab.thumb = Some((tab.version, tex));
 }
 
-/// "PNG", "JPG", … for a capture opened from an image file; none for
-/// editable captures and new ones.
+/// "PNG", "JPG", "SNAP" (editable) … from the file type; none for
+/// captures that are not saved yet.
 fn type_badge(path: Option<&std::path::Path>) -> Option<String> {
     let ext = path?.extension()?.to_string_lossy().to_uppercase();
     match ext.as_str() {
-        "SNAPCRAFT" => None,
+        "SNAPCRAFT" => Some("SNAP".into()),
         "JPEG" => Some("JPG".into()),
         "TIFF" => Some("TIF".into()),
         _ => Some(ext),
@@ -83,7 +91,9 @@ fn details(tab: &super::Tab) -> String {
     s
 }
 
-pub fn show(ui: &mut Ui, ed: &mut Editor) -> Option<TrayAction> {
+pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> {
+    let (tw, th) = size.thumb();
+    let cell = vec2(tw + 6.0, th + 6.0);
     let pal = Palette::get(ui.ctx());
     let ctx = ui.ctx().clone();
     let mut action = None;
@@ -95,7 +105,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor) -> Option<TrayAction> {
                 for i in 0..ed.tabs.len() {
                     ensure_thumb(&ctx, ed, i);
                     let active = ed.active == Some(i);
-                    let (rect, resp) = ui.allocate_exact_size(CELL, Sense::click_and_drag());
+                    let (rect, resp) = ui.allocate_exact_size(cell, Sense::click_and_drag());
                     let p = ui.painter();
                     if active {
                         p.rect_filled(rect, 3, pal.accent_soft);
@@ -105,7 +115,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor) -> Option<TrayAction> {
                     }
                     if let Some((_, tex)) = &ed.tabs[i].thumb {
                         let sz = tex.size_vec2();
-                        let s = (THUMB_W / sz.x).min(THUMB_H / sz.y).min(1.0);
+                        let s = (tw / sz.x).min(th / sz.y).min(1.0);
                         let r = Rect::from_center_size(rect.center(), sz * s);
                         p.rect_filled(r.expand(1.0), 0, Color32::from_black_alpha(40));
                         p.image(
@@ -178,13 +188,58 @@ pub fn show(ui: &mut Ui, ed: &mut Editor) -> Option<TrayAction> {
                             );
                         }
                     }
+                    let has_file = ed.tabs[i].path.is_some();
+                    let count = ed.tabs.len();
                     resp.context_menu(|ui| {
-                        if ui.button("Close").clicked() {
-                            action = Some(TrayAction::Close(i));
+                        ui.set_min_width(240.0);
+                        let item = |ui: &mut Ui, text: &str, enabled: bool| {
+                            ui.add_enabled(enabled, crate::theme::menu_item(text))
+                                .clicked()
+                        };
+                        let mut pick = |a| action = Some(a);
+                        if item(ui, "Close\tCtrl+W", true) {
+                            pick(TrayAction::Close(i));
                         }
+                        if item(ui, "Close All", true) {
+                            pick(TrayAction::CloseAll);
+                        }
+                        if item(ui, "Close Other Captures", count > 1) {
+                            pick(TrayAction::CloseOthers(i));
+                        }
+                        ui.separator();
+                        if item(ui, "Copy", true) {
+                            pick(TrayAction::Copy(i));
+                        }
+                        if item(ui, "Rename\tF2", true) {
+                            pick(TrayAction::Rename(i));
+                        }
+                        if item(ui, "Duplicate\tCtrl+Shift+D", true) {
+                            pick(TrayAction::Duplicate(i));
+                        }
+                        if item(ui, "Delete\tCtrl+Del", has_file) {
+                            pick(TrayAction::Delete(i));
+                        }
+                        crate::roadmap::LIBRARY.menu_item(ui, "Pin Item", "Ctrl+Shift+P");
+                        ui.separator();
+                        if item(ui, "Open File Location", has_file) {
+                            pick(TrayAction::OpenLocation(i));
+                        }
+                        if item(ui, "Details", true) {
+                            pick(TrayAction::Details(i));
+                        }
+                        ui.separator();
+                        crate::roadmap::TEMPLATES.menu_item(ui, "Apply Template…", "Ctrl+Alt+C");
+                        ui.separator();
+                        ui.menu_button("Thumbnail Size", |ui| {
+                            for s in TraySize::ALL {
+                                if ui.radio(s == size, s.name()).clicked() {
+                                    pick(TrayAction::Size(s));
+                                }
+                            }
+                        });
                     });
                 }
-                let (rect, resp) = ui.allocate_exact_size(vec2(36.0, CELL.y), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(vec2(36.0, cell.y), Sense::click());
                 if resp.hovered() {
                     ui.painter().rect_filled(rect, 3, pal.hover);
                 }
@@ -217,6 +272,15 @@ pub fn show(ui: &mut Ui, ed: &mut Editor) -> Option<TrayAction> {
                         action = Some(TrayAction::FromClipboard);
                     }
                 });
+                ui.add_space(10.0);
+                let lib = egui::Button::new("Library").min_size(vec2(100.0, 32.0));
+                if ui
+                    .add(lib)
+                    .on_hover_text("Browse all your captures")
+                    .clicked()
+                {
+                    action = Some(TrayAction::Library);
+                }
                 if ed.tabs.is_empty() {
                     ui.painter().text(
                         rect.right_center() + vec2(12.0, 0.0),
@@ -246,7 +310,10 @@ mod tests {
             type_badge(Some(Path::new("x.jpeg"))).as_deref(),
             Some("JPG")
         );
-        assert_eq!(type_badge(Some(Path::new("c.snapcraft"))), None);
+        assert_eq!(
+            type_badge(Some(Path::new("c.snapcraft"))).as_deref(),
+            Some("SNAP")
+        );
         assert_eq!(type_badge(None), None);
     }
 }

@@ -1290,7 +1290,7 @@ impl SnapCraftApp {
         let panel_left = full.right() - panels::PANEL_WIDTH + 8.0;
         let canvas_mid = (full.left() + panel_left) / 2.0;
         let region = |x0: f32, x1: f32| egui::Rect::from_x_y_ranges(x0..=x1, full.y_range());
-        let mut open: Option<Dialog> = None;
+        let mut resize: Option<(u32, u32)> = None;
 
         // Left: tray toggle, tags, then transient messages.
         let left = region(full.left(), canvas_mid - 150.0);
@@ -1327,51 +1327,62 @@ impl SnapCraftApp {
                 };
                 let (zr, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
                 crate::icons::paint(ui.painter(), zr, Icon::Zoom, pal.icon);
+                // Zoom: Fit / Actual Size and a slider, in a popup.
                 let pct = (t.view.zoom * 100.0).round();
-                egui::ComboBox::from_id_salt("zoom")
-                    .width(76.0)
-                    .selected_text(format!("{pct}%"))
-                    .show_ui(ui, |ui| {
-                        if ui.button("Fit").clicked() {
-                            t.view.fit_pending = true;
-                        }
-                        for z in [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0] {
-                            if ui
-                                .selectable_label(
-                                    (t.view.zoom - z).abs() < 0.001,
-                                    format!("{}%", z * 100.0),
-                                )
-                                .clicked()
-                            {
-                                t.view.zoom = z;
+                let zb = drop_button(ui, &format!("{pct}%"));
+                egui::Popup::menu(&zb)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.horizontal(|ui| {
+                            if ui.button("Zoom to Fit").clicked() {
+                                t.view.fit_pending = true;
                             }
-                        }
+                            if ui.button("Actual Size").clicked() {
+                                t.view.zoom = 1.0;
+                            }
+                        });
+                        let mut z = t.view.zoom * 100.0;
+                        ui.horizontal(|ui| {
+                            ui.label("Zoom");
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut z, 5.0..=1600.0)
+                                        .logarithmic(true)
+                                        .suffix("%"),
+                                )
+                                .changed()
+                            {
+                                t.view.zoom = z / 100.0;
+                            }
+                        });
                     });
                 ui.separator();
+                // Image size: width and height (pixels or percent) with a
+                // lock for the aspect ratio, applied with Resize.
                 let (w, h) = (t.doc.width(), t.doc.height());
-                egui::ComboBox::from_id_salt("image-size")
-                    .width(110.0)
-                    .selected_text(format!("{w} x {h}px"))
-                    .show_ui(ui, |ui| {
-                        if ui.button("Resize Image…").clicked() {
-                            open = Some(Dialog::Resize {
-                                w,
-                                h,
-                                keep: true,
-                                ratio: w as f32 / h.max(1) as f32,
-                            });
+                let sb = drop_button(ui, &format!("{w} x {h}px"));
+                let id = egui::Id::new("image-size-popup");
+                if sb.clicked() {
+                    ui.data_mut(|d| d.insert_temp(id, SizeEdit::new(w, h)));
+                }
+                egui::Popup::menu(&sb)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        let mut s = ui
+                            .data(|d| d.get_temp::<SizeEdit>(id))
+                            .unwrap_or_else(|| SizeEdit::new(w, h));
+                        if let Some(size) = s.ui(ui, w, h) {
+                            resize = Some(size);
+                            ui.close();
                         }
-                        if ui.button("Canvas Size…").clicked() {
-                            open = Some(Dialog::Canvas {
-                                l: 20,
-                                t: 20,
-                                r: 20,
-                                b: 20,
-                            });
-                        }
+                        ui.data_mut(|d| d.insert_temp(id, s));
                     });
             });
         });
+        if let Some((nw, nh)) = resize {
+            self.editor.edit("Resize Image", |d| ops::resize(d, nw, nh));
+            self.refit();
+        }
 
         // Right, under the side panel: what the panel shows.
         let right = region(panel_left, full.right());
@@ -1400,9 +1411,6 @@ impl SnapCraftApp {
                 }
             });
         });
-        if open.is_some() {
-            self.dialog = open;
-        }
     }
 }
 
@@ -1526,10 +1534,12 @@ impl eframe::App for SnapCraftApp {
                                 .fill(pal.tray)
                                 .inner_margin(egui::Margin::symmetric(6, 4)),
                         )
-                        .exact_size(tray::HEIGHT)
+                        .exact_size(self.settings.tray_size.tray_height())
                         .resizable(false)
                         .show(root, |ui| {
-                            if let Some(a) = tray::show(ui, &mut self.editor) {
+                            if let Some(a) =
+                                tray::show(ui, &mut self.editor, self.settings.tray_size)
+                            {
                                 match a {
                                     TrayAction::Close(i) => self.close_tab(i),
                                     TrayAction::Open => self.open_dialog(),
@@ -1537,6 +1547,61 @@ impl eframe::App for SnapCraftApp {
                                         self.dialog = Some(Dialog::new_image(&self.settings))
                                     }
                                     TrayAction::FromClipboard => self.new_from_clipboard(),
+                                    TrayAction::CloseAll => {
+                                        for i in (0..self.editor.tabs.len()).rev() {
+                                            self.close_tab(i);
+                                        }
+                                    }
+                                    TrayAction::CloseOthers(keep) => {
+                                        for i in (0..self.editor.tabs.len()).rev() {
+                                            if i != keep {
+                                                self.close_tab(i);
+                                            }
+                                        }
+                                    }
+                                    TrayAction::Copy(i) => {
+                                        self.editor.activate(i);
+                                        self.copy_all();
+                                    }
+                                    TrayAction::Rename(i) => {
+                                        self.editor.activate(i);
+                                        self.rename_dialog();
+                                    }
+                                    TrayAction::Duplicate(i) => {
+                                        self.editor.activate(i);
+                                        self.duplicate_document();
+                                    }
+                                    TrayAction::Delete(i) => {
+                                        self.editor.activate(i);
+                                        self.move_to_recycle_bin();
+                                    }
+                                    TrayAction::OpenLocation(i) => {
+                                        if let Some(dir) = self
+                                            .editor
+                                            .tabs
+                                            .get(i)
+                                            .and_then(|t| t.path.as_ref())
+                                            .and_then(|p| p.parent())
+                                        {
+                                            reveal_folder(dir);
+                                        }
+                                    }
+                                    TrayAction::Details(i) => {
+                                        if let Some(t) = self.editor.tabs.get(i) {
+                                            let path = t.path.as_ref().map_or_else(
+                                                || "not saved yet".to_owned(),
+                                                |p| p.display().to_string(),
+                                            );
+                                            self.dialog = Some(Dialog::Message(format!(
+                                                "{}\n{} × {} px\nFile: {path}",
+                                                t.title(),
+                                                t.doc.width(),
+                                                t.doc.height()
+                                            )));
+                                        }
+                                    }
+                                    TrayAction::Size(s) => self.settings.tray_size = s,
+                                    TrayAction::Library => self.view = MainView::Library,
                                     TrayAction::Combine(src) => {
                                         if let Some(img) = self.editor.tabs.get(src).map(|t| {
                                             snapcraft_render::render(&t.doc, &Default::default())
@@ -1675,6 +1740,129 @@ fn reveal_folder(path: &Path) {
     };
     if let Err(e) = std::process::Command::new(program).arg(path).spawn() {
         log::warn!("could not open {}: {e}", path.display());
+    }
+}
+
+/// A flat status-bar button with a small ▾ after its text.
+fn drop_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let r = ui.add(egui::Button::new(format!("{text}    ")).frame(false));
+    let c = r.rect.right_center() - vec2(10.0, 0.0);
+    let color = Palette::get(ui.ctx()).icon;
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            c + vec2(-3.5, -2.0),
+            c + vec2(3.5, -2.0),
+            c + vec2(0.0, 2.0),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
+    r
+}
+
+/// The image-size popup's state: width and height in pixels or percent,
+/// with a lock that keeps the aspect ratio.
+#[derive(Clone, Copy)]
+struct SizeEdit {
+    percent: bool,
+    w: f32,
+    h: f32,
+    lock: bool,
+}
+
+impl SizeEdit {
+    fn new(w: u32, h: u32) -> Self {
+        Self {
+            percent: false,
+            w: w as f32,
+            h: h as f32,
+            lock: true,
+        }
+    }
+
+    /// Draw the popup; the new size in pixels when Apply is pressed.
+    fn ui(&mut self, ui: &mut egui::Ui, w0: u32, h0: u32) -> Option<(u32, u32)> {
+        let (w0, h0) = (w0.max(1) as f32, h0.max(1) as f32);
+        let mut out = None;
+        ui.horizontal(|ui| {
+            ui.label("Units:");
+            let before = self.percent;
+            egui::ComboBox::from_id_salt("size-units")
+                .selected_text(if self.percent { "Percent" } else { "Pixels" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.percent, false, "Pixels");
+                    ui.selectable_value(&mut self.percent, true, "Percent");
+                });
+            if self.percent != before {
+                // Same size, other unit.
+                let (fx, fy) = if self.percent {
+                    (100.0 / w0, 100.0 / h0)
+                } else {
+                    (w0 / 100.0, h0 / 100.0)
+                };
+                self.w = (self.w * fx).round();
+                self.h = (self.h * fy).round();
+            }
+        });
+        let unit = if self.percent { " %" } else { " px" };
+        let max = if self.percent { 1000.0 } else { 20000.0 };
+        egui::Grid::new("size-grid").num_columns(2).show(ui, |ui| {
+            ui.label("Width:");
+            if ui
+                .add(
+                    egui::DragValue::new(&mut self.w)
+                        .range(1.0..=max)
+                        .suffix(unit),
+                )
+                .changed()
+                && self.lock
+            {
+                self.h = if self.percent {
+                    self.w
+                } else {
+                    (self.w * h0 / w0).round()
+                };
+            }
+            ui.end_row();
+            ui.label("Height:");
+            if ui
+                .add(
+                    egui::DragValue::new(&mut self.h)
+                        .range(1.0..=max)
+                        .suffix(unit),
+                )
+                .changed()
+                && self.lock
+            {
+                self.w = if self.percent {
+                    self.h
+                } else {
+                    (self.h * w0 / h0).round()
+                };
+            }
+            ui.end_row();
+        });
+        ui.checkbox(&mut self.lock, "Keep aspect ratio");
+        let planned = roadmap::PRINTING;
+        ui.add_enabled(
+            false,
+            egui::Label::new(planned.label("Resolution, Resampling")),
+        )
+        .on_disabled_hover_text(planned.hover());
+        ui.horizontal(|ui| {
+            if ui.button("Apply").clicked() {
+                let (w, h) = if self.percent {
+                    (w0 * self.w / 100.0, h0 * self.h / 100.0)
+                } else {
+                    (self.w, self.h)
+                };
+                out = Some((w.round().max(1.0) as u32, h.round().max(1.0) as u32));
+            }
+            if ui.button("Cancel").clicked() {
+                ui.close();
+            }
+        });
+        out
     }
 }
 

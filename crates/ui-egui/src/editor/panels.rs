@@ -1047,7 +1047,7 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
     let source = doc.meta.source.clone();
     let captured = doc.meta.captured_at.clone();
     // Switch an effect on (with its defaults) or off.
-    let mut set = |fx: &mut Vec<Effect>, name: &str, on: bool| {
+    let set = |fx: &mut Vec<Effect>, name: &str, on: bool| {
         let idx = fx.iter().position(|e| e.name() == name);
         match (on, idx) {
             (true, None) => {

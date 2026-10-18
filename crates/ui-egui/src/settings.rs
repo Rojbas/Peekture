@@ -146,6 +146,8 @@ pub struct Settings {
     pub new_image_size: [u32; 2],
     /// Height of the Quick Styles grid (dragged with the side-panel splitter).
     pub quick_styles_height: f32,
+    /// Size of the Recent Captures thumbnails.
+    pub tray_size: TraySize,
     /// Built-in presets added so far (see `PRESETS_VERSION`); 0 in settings
     /// files written before this field existed.
     #[serde(default)]
@@ -195,6 +197,7 @@ impl Default for Settings {
             show_capture_window_on_start: false,
             new_image_size: [1280, 720],
             quick_styles_height: 176.0,
+            tray_size: TraySize::Large,
             presets_version: PRESETS_VERSION,
         }
     }
@@ -267,5 +270,40 @@ mod tests {
         // Settings written before the field existed get the default.
         let old: Settings = serde_json::from_str("{}").expect("empty settings parse");
         assert_eq!(old.new_image_size, [1280, 720]);
+    }
+}
+
+/// Thumbnail size of the Recent Captures tray.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TraySize {
+    Small,
+    Medium,
+    #[default]
+    Large,
+}
+
+impl TraySize {
+    pub const ALL: [TraySize; 3] = [TraySize::Small, TraySize::Medium, TraySize::Large];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            TraySize::Small => "Small",
+            TraySize::Medium => "Medium",
+            TraySize::Large => "Large",
+        }
+    }
+
+    /// Thumbnail width and height (points).
+    pub fn thumb(self) -> (f32, f32) {
+        match self {
+            TraySize::Small => (78.0, 44.0),
+            TraySize::Medium => (118.0, 66.0),
+            TraySize::Large => (160.0, 88.0),
+        }
+    }
+
+    /// Height of the whole tray (the reference app: 61 px small, 112 px large).
+    pub fn tray_height(self) -> f32 {
+        self.thumb().1 + 24.0
     }
 }
