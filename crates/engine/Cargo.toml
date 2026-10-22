@@ -11,6 +11,7 @@ snapcraft-doc.workspace=true
 snapcraft-render.workspace=true
 image.workspace=true
 serde.workspace=true
+serde_json.workspace=true
 
 [lints]
 workspace = true

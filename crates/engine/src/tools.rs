@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use snapcraft_doc::{
-    ArrowCap, BlurMode, CalloutShape, Color, PointerStyle, ShapeKind, StampKind, Style,
+    ArrowCap, BlurMode, CalloutShape, Color, ObjectKind, PointerStyle, ShapeKind, StampKind, Style,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -640,6 +640,25 @@ impl Tool {
             _ => Vec::new(),
         }
     }
+}
+
+/// Tool that creates objects of this kind (for the properties panel).
+pub fn tool_for_kind(k: &ObjectKind) -> Option<Tool> {
+    Some(match k {
+        ObjectKind::Arrow { .. } => Tool::Arrow,
+        ObjectKind::Line { .. } => Tool::Line,
+        ObjectKind::Shape { .. } => Tool::Shape,
+        ObjectKind::Text { .. } => Tool::Text,
+        ObjectKind::Callout { .. } => Tool::Callout,
+        ObjectKind::Step { .. } => Tool::Step,
+        ObjectKind::Stamp { .. } => Tool::Stamp,
+        ObjectKind::Pen { .. } => Tool::Pen,
+        ObjectKind::Highlight { .. } => Tool::Highlight,
+        ObjectKind::Blur { .. } => Tool::Blur,
+        ObjectKind::Spotlight { .. } => Tool::Spotlight,
+        ObjectKind::Magnify { .. } => Tool::Magnify,
+        ObjectKind::Image { .. } => return None,
+    })
 }
 
 #[cfg(test)]

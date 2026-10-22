@@ -17,6 +17,7 @@ snapcraft-capture.workspace = true
 snapcraft-engine.workspace = true
 image.workspace = true
 anyhow.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

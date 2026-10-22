@@ -15,6 +15,13 @@ Clean-room alternative to the reference app in pure Rust: a workspace of
   reason in the `expect` message.
 - `unsafe` is forbidden workspace-wide, except `crates/capture` (Win32 FFI only,
   each call with a `// SAFETY:` comment).
+- **Everything is a command.** A user-visible action (menu item, shortcut, toolbar
+  button) is a command: document commands in `crates/engine/src/commands.rs`
+  (`CommandSpec`: id, label, menu, keys, params doc, `enabled`, JSON `run`), app
+  commands in `crates/ui-egui/src/app/commands.rs`. Menus use `menu_command`, shortcuts
+  come from the `keys` field. `run` never opens a native dialog (file names are
+  parameters); `invoke` opens the command's dialog. Params are hostile: check them,
+  return `CommandError`, add a case to `hostile_params_are_errors`.
 - Every document mutation in the UI goes through `Editor::edit` / `Editor::commit`
   so it lands in undo history. History is snapshot-based (`Document` clones are
   cheap: pixels are `Arc`ed).

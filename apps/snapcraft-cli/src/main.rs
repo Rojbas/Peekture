@@ -5,6 +5,8 @@
 //! snapcraft-cli scroll  [--region X,Y,W,H] [--horizontal] [--max PX] [--delay SECS] -o out.png
 //! snapcraft-cli render  in.snapcraft -o out.png
 //! snapcraft-cli info    in.snapcraft
+//! snapcraft-cli run     in.png [--cmd ID[=JSON]]... [-o out.png|out.snapcraft]
+//! snapcraft-cli commands
 //! snapcraft-cli monitors | windows
 //! ```
 
@@ -18,6 +20,7 @@ fn usage() -> ! {
         "usage:\n  snapcraft-cli capture [--fullscreen|--monitor N|--region X,Y,W,H] [--delay SECS] -o FILE\n  \
          snapcraft-cli scroll [--region X,Y,W,H] [--horizontal] [--max PX] [--delay SECS] -o FILE\n  \
          snapcraft-cli render IN.snapcraft -o OUT.png\n  snapcraft-cli info IN.snapcraft\n  \
+         snapcraft-cli run IN [--cmd ID[=JSON]]... [-o OUT]\n  snapcraft-cli commands\n  \
          snapcraft-cli monitors\n  snapcraft-cli windows"
     );
     std::process::exit(2)
@@ -158,6 +161,46 @@ fn main() -> Result<()> {
             let out = output()?;
             snapcraft_io::export(&doc, &out)?;
             println!("{}", out.display());
+        }
+        "commands" => {
+            for c in snapcraft_engine::commands::specs() {
+                let keys = c.keys.join(", ");
+                println!("{:<22} {:<20} {:<14} {}", c.id, c.label, keys, c.params);
+            }
+        }
+        "run" => {
+            // run IN [--cmd ID[=JSON]]... [-o OUT]: each result is printed as one JSON line.
+            let input = args.get(1).map(PathBuf::from).unwrap_or_else(|| usage());
+            let mut doc = snapcraft_io::open(&input)?;
+            let mut history = snapcraft_engine::History::default();
+            let mut selection = Vec::new();
+            let cmds = args
+                .iter()
+                .zip(args.iter().skip(1))
+                .filter(|(flag, _)| *flag == "--cmd")
+                .map(|(_, c)| c);
+            for c in cmds {
+                let (id, params) = match c.split_once('=') {
+                    Some((id, json)) => (
+                        id,
+                        serde_json::from_str(json).with_context(|| format!("{id}: bad JSON"))?,
+                    ),
+                    None => (c.as_str(), serde_json::Value::Null),
+                };
+                let mut s = snapcraft_engine::Session::new(&mut doc, &mut history, selection);
+                let out = snapcraft_engine::commands::execute_id(&mut s, id, &params);
+                selection = s.selection;
+                let out = out.map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
+                println!("{}", serde_json::json!({ "command": id, "result": out }));
+            }
+            if let Some(out) = opt("-o").map(PathBuf::from) {
+                if snapcraft_io::is_snapcraft(&out) {
+                    snapcraft_io::save(&doc, &out)?;
+                } else {
+                    snapcraft_io::export(&doc, &out)?;
+                }
+                eprintln!("{}", out.display());
+            }
         }
         "info" => {
             let input = args.get(1).map(PathBuf::from).unwrap_or_else(|| usage());

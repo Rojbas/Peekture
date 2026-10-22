@@ -249,12 +249,7 @@ fn crop_controls(ui: &mut Ui, ed: &mut Editor) {
         }
         None => {
             if ui.button("Auto-trim borders").clicked() {
-                ed.edit("Trim", |d| {
-                    snapcraft_engine::ops::trim(d);
-                });
-                if let Some(t) = ed.tab_mut() {
-                    t.view.fit_pending = true;
-                }
+                ed.invoke_with("image.trim", serde_json::Value::Null);
             }
         }
     }

@@ -1,0 +1,1110 @@
+//! Document commands: every discrete edit the editor can make, by id, with
+//! JSON parameters and a JSON result.
+//!
+//! The UI's menus, shortcuts and context menus, the CLI and (later) the
+//! control channel all reach the same [`CommandSpec`]s, so a feature has one
+//! implementation. Ids follow the menu they live in (`image.rotate`,
+//! `edit.selectAll`). Parameters arrive from outside (files, scripts,
+//! agents) and are hostile: commands check them and return a
+//! [`CommandError`], they never panic. A command records at most one undo
+//! step.
+
+use crate::{History, ops};
+use serde_json::{Map, Value, json};
+use snapcraft_doc::{Document, Effect, Object, ObjectKind, Pt, Rect, Style};
+
+/// Largest image side a command may produce, in pixels.
+pub const MAX_SIDE: u32 = 20_000;
+/// Largest magnitude of any number in a command's parameters.
+const MAX_NUMBER: f64 = 1_000_000.0;
+/// Deepest nesting of arrays and objects in a command's parameters.
+const MAX_DEPTH: usize = 16;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandError(pub String);
+
+impl CommandError {
+    pub fn new(msg: impl Into<String>) -> Self {
+        Self(msg.into())
+    }
+}
+
+impl std::fmt::Display for CommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CommandError {}
+
+pub type Result<T> = std::result::Result<T, CommandError>;
+
+/// The document a command acts on, with its history and the selection.
+pub struct Session<'a> {
+    pub doc: &'a mut Document,
+    pub history: &'a mut History,
+    /// Selected object ids, primary first. Commands may change it.
+    pub selection: Vec<u64>,
+    /// The document changed (an edit was recorded, undone or redone).
+    pub changed: bool,
+    /// The image size changed: views should zoom to fit again.
+    pub resized: bool,
+    /// A short message for the status bar.
+    pub status: Option<String>,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(doc: &'a mut Document, history: &'a mut History, selection: Vec<u64>) -> Self {
+        Self {
+            doc,
+            history,
+            selection,
+            changed: false,
+            resized: false,
+            status: None,
+        }
+    }
+
+    /// Run `f` on the document and record it as one undo step named `label`.
+    /// On error, or when the result would be too large, the document is left
+    /// as it was.
+    pub fn edit<T>(
+        &mut self,
+        label: &str,
+        f: impl FnOnce(&mut Document) -> Result<T>,
+    ) -> Result<T> {
+        let before = self.doc.clone();
+        let size = (self.doc.width(), self.doc.height());
+        let out = f(self.doc).and_then(|v| check_extent(self.doc).map(|()| v));
+        match out {
+            Ok(v) => {
+                self.doc.align_to_pixels();
+                self.history.push(label, before);
+                self.changed = true;
+                self.resized |= size != (self.doc.width(), self.doc.height());
+                Ok(v)
+            }
+            Err(e) => {
+                *self.doc = before;
+                Err(e)
+            }
+        }
+    }
+
+    /// The selection, without ids that no longer exist.
+    fn live_selection(&self) -> Vec<u64> {
+        self.selection
+            .iter()
+            .copied()
+            .filter(|id| self.doc.get(*id).is_some())
+            .collect()
+    }
+}
+
+/// Why a command is unavailable, for greyed-out menu items.
+pub type Enabled = fn(&Session) -> std::result::Result<(), &'static str>;
+
+pub struct CommandSpec {
+    /// Stable id, `<menu>.<camelCaseName>`.
+    pub id: &'static str,
+    /// Menu label.
+    pub label: &'static str,
+    /// Where the command sits in the menus, `/`-separated ("Image/Rotate").
+    pub menu: &'static str,
+    /// Keyboard shortcuts, the first one shown in menus ("Ctrl+Shift+T").
+    pub keys: &'static [&'static str],
+    /// The parameters, `{"name":type=default}`; what agents read.
+    pub params: &'static str,
+    pub enabled: Enabled,
+    pub run: fn(&mut Session, &Value) -> Result<Value>,
+}
+
+impl CommandSpec {
+    /// The first shortcut, for menus.
+    pub fn shortcut(&self) -> Option<&'static str> {
+        self.keys.first().copied()
+    }
+}
+
+impl std::fmt::Debug for CommandSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandSpec").field("id", &self.id).finish()
+    }
+}
+
+/// Every document command.
+pub fn specs() -> &'static [CommandSpec] {
+    SPECS
+}
+
+pub fn find(id: &str) -> Option<&'static CommandSpec> {
+    SPECS.iter().find(|c| c.id == id)
+}
+
+/// Check `params`, the command's enabled state, then run it.
+pub fn execute(s: &mut Session, c: &CommandSpec, params: &Value) -> Result<Value> {
+    check_params(params)?;
+    (c.enabled)(s).map_err(CommandError::new)?;
+    (c.run)(s, params)
+}
+
+/// Look up `id` and [`execute`] it.
+pub fn execute_id(s: &mut Session, id: &str, params: &Value) -> Result<Value> {
+    let c = find(id).ok_or_else(|| CommandError::new(format!("unknown command “{id}”")))?;
+    execute(s, c, params)
+}
+
+/// Parameters are a JSON object (or null) of bounded depth whose numbers
+/// are all of a sane size.
+pub fn check_params(params: &Value) -> Result<()> {
+    fn walk(v: &Value, depth: usize) -> Result<()> {
+        if depth > MAX_DEPTH {
+            return Err(CommandError::new("parameters are nested too deeply"));
+        }
+        match v {
+            Value::Number(n) => match n.as_f64() {
+                Some(f) if f.is_finite() && f.abs() <= MAX_NUMBER => Ok(()),
+                _ => Err(CommandError::new(format!("number out of range: {n}"))),
+            },
+            Value::Array(a) => a.iter().try_for_each(|x| walk(x, depth + 1)),
+            Value::Object(o) => o.values().try_for_each(|x| walk(x, depth + 1)),
+            _ => Ok(()),
+        }
+    }
+    match params {
+        Value::Null | Value::Object(_) => walk(params, 0),
+        _ => Err(CommandError::new("parameters must be a JSON object")),
+    }
+}
+
+/// The canvas a document's objects would grow it to stays within [`MAX_SIDE`].
+fn check_extent(doc: &Document) -> Result<()> {
+    let content = doc
+        .objects
+        .iter()
+        // Room for outlines and shadows.
+        .map(|o| o.bounds().expand(64.0))
+        .fold(doc.bounds(), |a, b| a.union(&b));
+    let max = MAX_SIDE as f32;
+    if content.width() > max || content.height() > max {
+        return Err(CommandError::new(format!(
+            "the image would be larger than {MAX_SIDE} × {MAX_SIDE} pixels"
+        )));
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------ parameters
+
+fn bad(msg: impl Into<String>) -> CommandError {
+    CommandError::new(msg)
+}
+
+fn field<'v>(p: &'v Value, key: &str) -> Option<&'v Value> {
+    p.get(key).filter(|v| !v.is_null())
+}
+
+fn num(p: &Value, key: &str) -> Result<Option<f64>> {
+    match field(p, key) {
+        None => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| bad(format!("“{key}” must be a number"))),
+    }
+}
+
+fn req_num(p: &Value, key: &str) -> Result<f64> {
+    num(p, key)?.ok_or_else(|| bad(format!("missing “{key}”")))
+}
+
+/// A whole number in `range`.
+fn int_in(p: &Value, key: &str, range: std::ops::RangeInclusive<i64>) -> Result<Option<i64>> {
+    let Some(v) = num(p, key)? else {
+        return Ok(None);
+    };
+    if v.fract() != 0.0 || !range.contains(&(v as i64)) {
+        return Err(bad(format!(
+            "“{key}” must be a whole number from {} to {}",
+            range.start(),
+            range.end()
+        )));
+    }
+    Ok(Some(v as i64))
+}
+
+fn flag(p: &Value, key: &str) -> Result<Option<bool>> {
+    match field(p, key) {
+        None => Ok(None),
+        Some(v) => v
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| bad(format!("“{key}” must be true or false"))),
+    }
+}
+
+fn text<'v>(p: &'v Value, key: &str) -> Result<Option<&'v str>> {
+    match field(p, key) {
+        None => Ok(None),
+        Some(v) => v
+            .as_str()
+            .map(Some)
+            .ok_or_else(|| bad(format!("“{key}” must be a string"))),
+    }
+}
+
+/// `ids` from the parameters, or the selection. Unknown ids are an error.
+fn target_ids(s: &Session, p: &Value) -> Result<Vec<u64>> {
+    let Some(v) = field(p, "ids") else {
+        return Ok(s.live_selection());
+    };
+    let arr = v
+        .as_array()
+        .ok_or_else(|| bad("“ids” must be an array of object ids"))?;
+    let mut ids = Vec::with_capacity(arr.len().min(s.doc.objects.len()));
+    for x in arr {
+        let id = x
+            .as_u64()
+            .ok_or_else(|| bad("“ids” must be an array of object ids"))?;
+        if s.doc.get(id).is_none() {
+            return Err(bad(format!("no object with id {id}")));
+        }
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// Deserialize `v` into `T`, starting from `base`'s fields.
+fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(
+    base: &T,
+    v: &Value,
+    what: &str,
+) -> Result<T> {
+    let mut out = serde_json::to_value(base).map_err(|e| bad(e.to_string()))?;
+    match (out.as_object_mut(), v.as_object()) {
+        (Some(o), Some(patch)) => {
+            for (k, x) in patch {
+                o.insert(k.clone(), x.clone());
+            }
+        }
+        _ => return Err(bad(format!("“{what}” must be a JSON object"))),
+    }
+    serde_json::from_value(out).map_err(|e| bad(format!("bad “{what}”: {e}")))
+}
+
+fn style_param(p: &Value, base: &Style) -> Result<Option<Style>> {
+    let Some(v) = field(p, "style") else {
+        return Ok(None);
+    };
+    let s: Style = merged(base, v, "style")?;
+    let sane = |x: f32, lo: f32, hi: f32| x.is_finite() && (lo..=hi).contains(&x);
+    if !(sane(s.width, 0.0, 400.0)
+        && sane(s.opacity, 0.0, 1.0)
+        && sane(s.font_size, 1.0, 1000.0)
+        && sane(s.intensity, 0.0, 1000.0)
+        && sane(s.zoom, 0.1, 64.0))
+    {
+        return Err(bad("“style” has a value out of range"));
+    }
+    Ok(Some(s))
+}
+
+// ---------------------------------------------------------- availability
+
+fn always(_: &Session) -> std::result::Result<(), &'static str> {
+    Ok(())
+}
+
+fn can_undo(s: &Session) -> std::result::Result<(), &'static str> {
+    if s.history.can_undo() {
+        Ok(())
+    } else {
+        Err("There is nothing to undo.")
+    }
+}
+
+fn can_redo(s: &Session) -> std::result::Result<(), &'static str> {
+    if s.history.can_redo() {
+        Ok(())
+    } else {
+        Err("There is nothing to redo.")
+    }
+}
+
+fn has_objects(s: &Session) -> std::result::Result<(), &'static str> {
+    if s.doc.objects.is_empty() {
+        Err("The image has no objects.")
+    } else {
+        Ok(())
+    }
+}
+
+fn has_selection(s: &Session) -> std::result::Result<(), &'static str> {
+    if s.live_selection().is_empty() {
+        Err("Select one or more objects first.")
+    } else {
+        Ok(())
+    }
+}
+
+// --------------------------------------------------------------- commands
+
+fn undo(s: &mut Session, _: &Value) -> Result<Value> {
+    let size = (s.doc.width(), s.doc.height());
+    let label = s.history.undo(s.doc);
+    if let Some(l) = &label {
+        s.changed = true;
+        s.resized = size != (s.doc.width(), s.doc.height());
+        s.selection.clear();
+        s.status = Some(format!("Undo {l}"));
+    }
+    Ok(json!({ "undone": label }))
+}
+
+fn redo(s: &mut Session, _: &Value) -> Result<Value> {
+    let size = (s.doc.width(), s.doc.height());
+    let label = s.history.redo(s.doc);
+    if let Some(l) = &label {
+        s.changed = true;
+        s.resized = size != (s.doc.width(), s.doc.height());
+        s.selection.clear();
+        s.status = Some(format!("Redo {l}"));
+    }
+    Ok(json!({ "redone": label }))
+}
+
+fn revert(s: &mut Session, _: &Value) -> Result<Value> {
+    let size = (s.doc.width(), s.doc.height());
+    let mut n = 0;
+    while s.history.undo(s.doc).is_some() {
+        n += 1;
+    }
+    s.changed |= n > 0;
+    s.resized = size != (s.doc.width(), s.doc.height());
+    s.selection.clear();
+    Ok(json!({ "undone": n }))
+}
+
+fn select(s: &mut Session, p: &Value) -> Result<Value> {
+    s.selection = target_ids(s, p)?;
+    Ok(json!({ "selection": s.selection }))
+}
+
+fn select_all(s: &mut Session, _: &Value) -> Result<Value> {
+    s.selection = s.doc.objects.iter().map(|o| o.id).collect();
+    Ok(json!({ "selection": s.selection }))
+}
+
+fn deselect_all(s: &mut Session, _: &Value) -> Result<Value> {
+    s.selection.clear();
+    Ok(json!({ "selection": [] }))
+}
+
+fn delete(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = target_ids(s, p)?;
+    s.selection.retain(|id| !ids.contains(id));
+    s.edit("Delete", |d| {
+        for id in &ids {
+            d.remove(*id);
+        }
+        Ok(())
+    })?;
+    Ok(json!({ "deleted": ids }))
+}
+
+/// Copies of the objects 16 px down-right, selected.
+fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = target_ids(s, p)?;
+    let objs: Vec<Object> = s
+        .doc
+        .objects
+        .iter()
+        .filter(|o| ids.contains(&o.id))
+        .cloned()
+        .collect();
+    let new = s.edit("Duplicate", |d| {
+        Ok(objs
+            .into_iter()
+            .map(|mut o| {
+                o.translate(Pt::new(16.0, 16.0));
+                d.add(o.kind, o.style)
+            })
+            .collect::<Vec<_>>())
+    })?;
+    s.selection = new.clone();
+    Ok(json!({ "ids": new }))
+}
+
+fn flatten(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = target_ids(s, p)?;
+    s.selection.clear();
+    s.edit("Flatten", |d| {
+        ops::flatten_objects(d, &ids);
+        Ok(())
+    })?;
+    Ok(json!({ "flattened": ids }))
+}
+
+fn flatten_all(s: &mut Session, _: &Value) -> Result<Value> {
+    s.selection.clear();
+    let n = s.doc.objects.len();
+    s.edit("Flatten All", |d| {
+        ops::flatten(d);
+        Ok(())
+    })?;
+    Ok(json!({ "flattened": n }))
+}
+
+fn bring_to_front(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = target_ids(s, p)?;
+    s.edit("Bring to Front", |d| {
+        ids.iter().for_each(|id| d.bring_to_front(*id));
+        Ok(())
+    })?;
+    Ok(Value::Null)
+}
+
+fn send_to_back(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = target_ids(s, p)?;
+    s.edit("Send to Back", |d| {
+        ids.iter().rev().for_each(|id| d.send_to_back(*id));
+        Ok(())
+    })?;
+    Ok(Value::Null)
+}
+
+fn size_json(d: &Document) -> Value {
+    json!({ "width": d.width(), "height": d.height() })
+}
+
+fn trim(s: &mut Session, _: &Value) -> Result<Value> {
+    s.selection.clear();
+    s.edit("Trim", |d| {
+        ops::trim(d);
+        Ok(())
+    })?;
+    Ok(size_json(s.doc))
+}
+
+fn crop(s: &mut Session, p: &Value) -> Result<Value> {
+    let r = Rect::from_xywh(
+        req_num(p, "x")? as f32,
+        req_num(p, "y")? as f32,
+        req_num(p, "width")? as f32,
+        req_num(p, "height")? as f32,
+    )
+    .normalized();
+    s.selection.clear();
+    s.edit("Crop", |d| {
+        if ops::crop(d, r) {
+            Ok(())
+        } else {
+            Err(bad("the crop rectangle is outside the image"))
+        }
+    })?;
+    Ok(size_json(s.doc))
+}
+
+fn resize(s: &mut Session, p: &Value) -> Result<Value> {
+    let side = 1..=i64::from(MAX_SIDE);
+    let w = int_in(p, "width", side.clone())?;
+    let h = int_in(p, "height", side)?;
+    let (w0, h0) = (s.doc.width() as f64, s.doc.height() as f64);
+    // One side given: keep the aspect ratio.
+    let (w, h) = match (w, h) {
+        (Some(w), Some(h)) => (w as f64, h as f64),
+        (Some(w), None) => (w as f64, (w as f64 * h0 / w0).round()),
+        (None, Some(h)) => ((h as f64 * w0 / h0).round(), h as f64),
+        (None, None) => return Err(bad("give “width”, “height” or both")),
+    };
+    let max = f64::from(MAX_SIDE);
+    let (w, h) = (w.clamp(1.0, max) as u32, h.clamp(1.0, max) as u32);
+    s.edit("Resize Image", |d| {
+        ops::resize(d, w, h);
+        Ok(())
+    })?;
+    Ok(size_json(s.doc))
+}
+
+fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
+    let side = -i64::from(MAX_SIDE)..=i64::from(MAX_SIDE);
+    let get = |k| int_in(p, k, side.clone()).map(|v| v.unwrap_or(0));
+    let (l, t, r, b) = (get("left")?, get("top")?, get("right")?, get("bottom")?);
+    let w = i64::from(s.doc.width()) + l + r;
+    let h = i64::from(s.doc.height()) + t + b;
+    let max = i64::from(MAX_SIDE);
+    if !(1..=max).contains(&w) || !(1..=max).contains(&h) {
+        return Err(bad(format!(
+            "the canvas would be {w} × {h} pixels; each side must be 1 to {MAX_SIDE}"
+        )));
+    }
+    s.edit("Canvas Size", |d| {
+        ops::expand_canvas(d, l as i32, t as i32, r as i32, b as i32);
+        Ok(())
+    })?;
+    Ok(size_json(s.doc))
+}
+
+fn rotate(s: &mut Session, p: &Value) -> Result<Value> {
+    let (label, r) = match text(p, "direction")?.unwrap_or("right") {
+        "right" => ("Rotate Right", ops::Rotation::Cw90),
+        "left" => ("Rotate Left", ops::Rotation::Ccw90),
+        "180" => ("Rotate 180°", ops::Rotation::Half),
+        other => return Err(bad(format!("unknown direction “{other}” (right|left|180)"))),
+    };
+    s.selection.clear();
+    s.edit(label, |d| {
+        ops::rotate(d, r);
+        Ok(())
+    })?;
+    Ok(size_json(s.doc))
+}
+
+fn flip_horizontal(s: &mut Session, _: &Value) -> Result<Value> {
+    s.selection.clear();
+    s.edit("Flip Horizontal", |d| {
+        ops::flip(d, true);
+        Ok(())
+    })?;
+    Ok(Value::Null)
+}
+
+fn flip_vertical(s: &mut Session, _: &Value) -> Result<Value> {
+    s.selection.clear();
+    s.edit("Flip Vertical", |d| {
+        ops::flip(d, false);
+        Ok(())
+    })?;
+    Ok(Value::Null)
+}
+
+fn cut_out(s: &mut Session, p: &Value) -> Result<Value> {
+    let vertical = flag(p, "vertical")?.unwrap_or(false);
+    let (from, to) = (req_num(p, "from")? as f32, req_num(p, "to")? as f32);
+    s.selection.clear();
+    s.edit("Cut Out", |d| {
+        if ops::cut_out(d, vertical, from, to) {
+            Ok(())
+        } else {
+            Err(bad("the band to cut out is empty or outside the image"))
+        }
+    })?;
+    Ok(size_json(s.doc))
+}
+
+fn add_object(s: &mut Session, p: &Value) -> Result<Value> {
+    let kind_v = field(p, "kind").ok_or_else(|| bad("missing “kind”"))?;
+    let kind: ObjectKind =
+        serde_json::from_value(kind_v.clone()).map_err(|e| bad(format!("bad “kind”: {e}")))?;
+    if matches!(kind, ObjectKind::Image { .. }) {
+        return Err(bad("image objects can only be pasted"));
+    }
+    if let ObjectKind::Pen { points } | ObjectKind::Highlight { points } = &kind
+        && (points.is_empty() || points.len() > 100_000)
+    {
+        return Err(bad("“points” must hold 1 to 100000 points"));
+    }
+    let tool = crate::tools::tool_for_kind(&kind).unwrap_or(crate::Tool::Move);
+    let style = style_param(p, &tool.default_style())?.unwrap_or_else(|| tool.default_style());
+    let label = format!("Add {}", kind.name());
+    let id = s.edit(&label, |d| Ok(d.add(kind, style)))?;
+    s.selection = vec![id];
+    Ok(json!({ "id": id }))
+}
+
+fn set_style(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = target_ids(s, p)?;
+    if ids.is_empty() {
+        return Err(bad("no objects to change"));
+    }
+    if field(p, "style").is_none() {
+        return Err(bad("missing “style”"));
+    }
+    // Each object keeps the fields the patch leaves out.
+    let mut styles = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let base = s.doc.get(*id).map(|o| o.style.clone()).unwrap_or_default();
+        styles.push(style_param(p, &base)?.unwrap_or(base));
+    }
+    s.edit("Change Style", |d| {
+        for (id, st) in ids.iter().zip(styles) {
+            if let Some(o) = d.get_mut(*id) {
+                o.style = st;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(json!({ "changed": ids }))
+}
+
+fn move_objects(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = target_ids(s, p)?;
+    let d = Pt::new(
+        num(p, "dx")?.unwrap_or(0.0) as f32,
+        num(p, "dy")?.unwrap_or(0.0) as f32,
+    );
+    s.edit("Move", |doc| {
+        for id in &ids {
+            if let Some(o) = doc.get_mut(*id) {
+                o.translate(d);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(json!({ "moved": ids }))
+}
+
+fn add_effect(s: &mut Session, p: &Value) -> Result<Value> {
+    let v = field(p, "effect").ok_or_else(|| bad("missing “effect”"))?;
+    let e: Effect =
+        serde_json::from_value(v.clone()).map_err(|e| bad(format!("bad “effect”: {e}")))?;
+    let label = format!("Add {}", e.name());
+    s.edit(&label, |d| {
+        d.effects.push(e);
+        Ok(())
+    })?;
+    Ok(json!({ "index": s.doc.effects.len() - 1 }))
+}
+
+fn remove_effect(s: &mut Session, p: &Value) -> Result<Value> {
+    let n = s.doc.effects.len() as i64;
+    let i = int_in(p, "index", 0..=(n - 1).max(0))?.ok_or_else(|| bad("missing “index”"))?;
+    let i = usize::try_from(i).map_err(|e| bad(e.to_string()))?;
+    if i >= s.doc.effects.len() {
+        return Err(bad("the image has no effects"));
+    }
+    s.edit("Remove Effect", |d| {
+        d.effects.remove(i);
+        Ok(())
+    })?;
+    Ok(Value::Null)
+}
+
+fn clear_effects(s: &mut Session, _: &Value) -> Result<Value> {
+    if s.doc.effects.is_empty() {
+        return Ok(Value::Null);
+    }
+    s.edit("Remove Effects", |d| {
+        d.effects.clear();
+        Ok(())
+    })?;
+    Ok(Value::Null)
+}
+
+/// Size, objects, effects and selection, as JSON.
+fn info(s: &mut Session, _: &Value) -> Result<Value> {
+    let objects: Vec<Value> = s
+        .doc
+        .objects
+        .iter()
+        .map(|o| {
+            let b = o.bounds();
+            json!({
+                "id": o.id,
+                "kind": o.kind.name(),
+                "bounds": [b.min.x, b.min.y, b.width(), b.height()],
+            })
+        })
+        .collect();
+    let effects: Vec<&str> = s.doc.effects.iter().map(Effect::name).collect();
+    let mut m = Map::new();
+    m.insert("width".into(), json!(s.doc.width()));
+    m.insert("height".into(), json!(s.doc.height()));
+    m.insert("objects".into(), Value::Array(objects));
+    m.insert("effects".into(), json!(effects));
+    m.insert("selection".into(), json!(s.live_selection()));
+    m.insert("undo".into(), json!(s.history.undo_label()));
+    m.insert("redo".into(), json!(s.history.redo_label()));
+    Ok(Value::Object(m))
+}
+
+const SPECS: &[CommandSpec] = &[
+    CommandSpec {
+        id: "edit.undo",
+        label: "Undo",
+        menu: "Edit",
+        keys: &["Ctrl+Z"],
+        params: "{}",
+        enabled: can_undo,
+        run: undo,
+    },
+    CommandSpec {
+        id: "edit.redo",
+        label: "Redo",
+        menu: "Edit",
+        keys: &["Ctrl+Y", "Ctrl+Shift+Z"],
+        params: "{}",
+        enabled: can_redo,
+        run: redo,
+    },
+    CommandSpec {
+        id: "edit.revert",
+        label: "Revert to Original",
+        menu: "Edit",
+        keys: &[],
+        params: "{}",
+        enabled: can_undo,
+        run: revert,
+    },
+    CommandSpec {
+        id: "edit.duplicate",
+        label: "Duplicate",
+        menu: "Edit",
+        keys: &[],
+        params: r#"{"ids":[id]=selection}"#,
+        enabled: has_selection,
+        run: duplicate,
+    },
+    CommandSpec {
+        id: "edit.delete",
+        label: "Delete",
+        menu: "Edit",
+        keys: &["Del"],
+        params: r#"{"ids":[id]=selection}"#,
+        enabled: has_selection,
+        run: delete,
+    },
+    CommandSpec {
+        id: "edit.select",
+        label: "Select",
+        menu: "",
+        keys: &[],
+        params: r#"{"ids":[id]}"#,
+        enabled: always,
+        run: select,
+    },
+    CommandSpec {
+        id: "edit.selectAll",
+        label: "Select All Objects",
+        menu: "Edit",
+        keys: &["Ctrl+A"],
+        params: "{}",
+        enabled: has_objects,
+        run: select_all,
+    },
+    CommandSpec {
+        id: "edit.deselectAll",
+        label: "Deselect All",
+        menu: "Edit",
+        keys: &["Ctrl+D"],
+        params: "{}",
+        enabled: has_selection,
+        run: deselect_all,
+    },
+    CommandSpec {
+        id: "image.flatten",
+        label: "Flatten",
+        menu: "Image",
+        keys: &["Ctrl+T"],
+        params: r#"{"ids":[id]=selection}"#,
+        enabled: has_selection,
+        run: flatten,
+    },
+    CommandSpec {
+        id: "image.flattenAll",
+        label: "Flatten All",
+        menu: "Image",
+        keys: &["Ctrl+Shift+T"],
+        params: "{}",
+        enabled: has_objects,
+        run: flatten_all,
+    },
+    CommandSpec {
+        id: "object.bringToFront",
+        label: "Bring to Front",
+        menu: "Arrange",
+        keys: &[],
+        params: r#"{"ids":[id]=selection}"#,
+        enabled: has_selection,
+        run: bring_to_front,
+    },
+    CommandSpec {
+        id: "object.sendToBack",
+        label: "Send to Back",
+        menu: "Arrange",
+        keys: &[],
+        params: r#"{"ids":[id]=selection}"#,
+        enabled: has_selection,
+        run: send_to_back,
+    },
+    CommandSpec {
+        id: "image.trim",
+        label: "Trim",
+        menu: "Image",
+        keys: &[],
+        params: "{}",
+        enabled: always,
+        run: trim,
+    },
+    CommandSpec {
+        id: "image.crop",
+        label: "Crop",
+        menu: "Image",
+        keys: &[],
+        params: r#"{"x":px,"y":px,"width":px,"height":px}"#,
+        enabled: always,
+        run: crop,
+    },
+    CommandSpec {
+        id: "image.resize",
+        label: "Resize Image",
+        menu: "Image",
+        keys: &[],
+        params: r#"{"width":px?,"height":px?} (one side keeps the aspect ratio)"#,
+        enabled: always,
+        run: resize,
+    },
+    CommandSpec {
+        id: "image.canvasSize",
+        label: "Canvas Size",
+        menu: "Image",
+        keys: &[],
+        params: r#"{"left":px=0,"top":px=0,"right":px=0,"bottom":px=0} (negative removes)"#,
+        enabled: always,
+        run: canvas_size,
+    },
+    CommandSpec {
+        id: "image.rotate",
+        label: "Rotate",
+        menu: "Image/Rotate",
+        keys: &[],
+        params: r#"{"direction":"right|left|180"="right"}"#,
+        enabled: always,
+        run: rotate,
+    },
+    CommandSpec {
+        id: "image.flipHorizontal",
+        label: "Flip Horizontal",
+        menu: "Image/Rotate",
+        keys: &[],
+        params: "{}",
+        enabled: always,
+        run: flip_horizontal,
+    },
+    CommandSpec {
+        id: "image.flipVertical",
+        label: "Flip Vertical",
+        menu: "Image/Rotate",
+        keys: &[],
+        params: "{}",
+        enabled: always,
+        run: flip_vertical,
+    },
+    CommandSpec {
+        id: "image.cutOut",
+        label: "Cut Out",
+        menu: "",
+        keys: &[],
+        params: r#"{"vertical":bool=false,"from":px,"to":px}"#,
+        enabled: always,
+        run: cut_out,
+    },
+    CommandSpec {
+        id: "object.add",
+        label: "Add Object",
+        menu: "",
+        keys: &[],
+        params: r#"{"kind":{"Arrow":{"a":{"x":0,"y":0},"b":{"x":9,"y":9}}}|…,"style":{…}=tool default}"#,
+        enabled: always,
+        run: add_object,
+    },
+    CommandSpec {
+        id: "object.setStyle",
+        label: "Change Style",
+        menu: "",
+        keys: &[],
+        params: r#"{"ids":[id]=selection,"style":{"stroke":{"r":255,"g":0,"b":0,"a":255},…}}"#,
+        enabled: always,
+        run: set_style,
+    },
+    CommandSpec {
+        id: "object.move",
+        label: "Move",
+        menu: "",
+        keys: &[],
+        params: r#"{"ids":[id]=selection,"dx":px=0,"dy":px=0}"#,
+        enabled: always,
+        run: move_objects,
+    },
+    CommandSpec {
+        id: "effects.add",
+        label: "Add Effect",
+        menu: "",
+        keys: &[],
+        params: r#"{"effect":{"Border":{"width":4,"color":{…}}}|"Grayscale"|…}"#,
+        enabled: always,
+        run: add_effect,
+    },
+    CommandSpec {
+        id: "effects.remove",
+        label: "Remove Effect",
+        menu: "",
+        keys: &[],
+        params: r#"{"index":n}"#,
+        enabled: always,
+        run: remove_effect,
+    },
+    CommandSpec {
+        id: "effects.clear",
+        label: "Remove All Effects",
+        menu: "",
+        keys: &[],
+        params: "{}",
+        enabled: always,
+        run: clear_effects,
+    },
+    CommandSpec {
+        id: "doc.info",
+        label: "Document Info",
+        menu: "",
+        keys: &[],
+        params: "{}",
+        enabled: always,
+        run: info,
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc() -> Document {
+        Document::new(snapcraft_doc::RgbaImage::new(100, 80))
+    }
+
+    fn run(doc: &mut Document, h: &mut History, id: &str, p: Value) -> Result<Value> {
+        let mut s = Session::new(doc, h, Vec::new());
+        execute_id(&mut s, id, &p)
+    }
+
+    fn arrow() -> Value {
+        json!({ "kind": { "Arrow": { "a": { "x": 5, "y": 5 }, "b": { "x": 50, "y": 40 } } } })
+    }
+
+    #[test]
+    fn ids_are_unique_and_documented() {
+        let mut seen = std::collections::HashSet::new();
+        for c in specs() {
+            assert!(seen.insert(c.id), "duplicate id {}", c.id);
+            assert!(c.id.contains('.'), "{}", c.id);
+            assert!(!c.label.is_empty() && !c.params.is_empty(), "{}", c.id);
+        }
+    }
+
+    #[test]
+    fn add_style_undo_round_trip() {
+        let (mut d, mut h) = (doc(), History::default());
+        let id = run(&mut d, &mut h, "object.add", arrow()).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(d.objects.len(), 1);
+        run(
+            &mut d,
+            &mut h,
+            "object.setStyle",
+            json!({ "ids": [id], "style": { "width": 12 } }),
+        )
+        .unwrap();
+        assert_eq!(d.objects[0].style.width, 12.0);
+        run(&mut d, &mut h, "edit.undo", json!({})).unwrap();
+        assert_ne!(d.objects[0].style.width, 12.0);
+        run(&mut d, &mut h, "edit.revert", json!({})).unwrap();
+        assert!(d.objects.is_empty());
+        assert!(run(&mut d, &mut h, "edit.undo", json!({})).is_err());
+    }
+
+    #[test]
+    fn image_commands_change_size() {
+        let (mut d, mut h) = (doc(), History::default());
+        run(
+            &mut d,
+            &mut h,
+            "image.rotate",
+            json!({ "direction": "left" }),
+        )
+        .unwrap();
+        assert_eq!((d.width(), d.height()), (80, 100));
+        run(&mut d, &mut h, "image.resize", json!({ "width": 40 })).unwrap();
+        assert_eq!((d.width(), d.height()), (40, 50));
+        run(
+            &mut d,
+            &mut h,
+            "image.canvasSize",
+            json!({ "left": 10, "bottom": -10 }),
+        )
+        .unwrap();
+        assert_eq!((d.width(), d.height()), (50, 40));
+        let crop = json!({ "x": 5, "y": 5, "width": 20, "height": 10 });
+        run(&mut d, &mut h, "image.crop", crop).unwrap();
+        assert_eq!((d.width(), d.height()), (20, 10));
+    }
+
+    #[test]
+    fn selection_commands() {
+        let (mut d, mut h) = (doc(), History::default());
+        run(&mut d, &mut h, "object.add", arrow()).unwrap();
+        run(&mut d, &mut h, "object.add", arrow()).unwrap();
+        let mut s = Session::new(&mut d, &mut h, Vec::new());
+        assert!(execute_id(&mut s, "edit.delete", &json!({})).is_err());
+        execute_id(&mut s, "edit.selectAll", &json!({})).unwrap();
+        assert_eq!(s.selection.len(), 2);
+        execute_id(&mut s, "edit.duplicate", &json!({})).unwrap();
+        assert_eq!(s.doc.objects.len(), 4);
+        execute_id(&mut s, "edit.delete", &json!({})).unwrap();
+        assert_eq!(s.doc.objects.len(), 2);
+        assert!(s.selection.is_empty());
+    }
+
+    #[test]
+    fn hostile_params_are_errors() {
+        let (mut d, mut h) = (doc(), History::default());
+        for (id, p) in [
+            ("image.resize", json!({ "width": 1e9 })),
+            ("image.resize", json!({ "width": -3 })),
+            ("image.resize", json!({ "width": 2.5 })),
+            ("image.resize", json!({ "width": "wide" })),
+            ("image.canvasSize", json!({ "left": -100 })),
+            ("image.canvasSize", json!({ "right": 19990 })),
+            (
+                "image.crop",
+                json!({ "x": 500, "y": 500, "width": 5, "height": 5 }),
+            ),
+            ("image.rotate", json!({ "direction": "up" })),
+            ("image.cutOut", json!({ "from": 3 })),
+            ("object.add", json!({ "kind": "Arrow" })),
+            ("object.add", json!({ "kind": { "Pen": { "points": [] } } })),
+            (
+                "object.add",
+                json!({ "kind": { "Step": { "center": { "x": 900000, "y": 0 }, "number": 1 } } }),
+            ),
+            ("object.move", json!({ "ids": [42], "dx": 1 })),
+            ("object.setStyle", json!({ "style": { "width": 5 } })),
+            ("effects.add", json!({ "effect": "Sparkle" })),
+            ("effects.remove", json!({ "index": 0 })),
+            ("nope", json!({})),
+        ] {
+            assert!(run(&mut d, &mut h, id, p.clone()).is_err(), "{id} {p}");
+        }
+        assert!(run(&mut d, &mut h, "doc.info", json!([1])).is_err());
+        let mut deep = json!(1);
+        for _ in 0..40 {
+            deep = json!([deep]);
+        }
+        assert!(run(&mut d, &mut h, "doc.info", json!({ "x": deep })).is_err());
+        // Nothing was recorded and the image is untouched.
+        assert!(!h.can_undo());
+        assert_eq!((d.width(), d.height()), (100, 80));
+    }
+
+    #[test]
+    fn moving_far_off_canvas_is_refused() {
+        let (mut d, mut h) = (doc(), History::default());
+        run(&mut d, &mut h, "object.add", arrow()).unwrap();
+        let before = d.objects[0].bounds();
+        let p = json!({ "ids": [d.objects[0].id], "dx": 50000 });
+        assert!(run(&mut d, &mut h, "object.move", p).is_err());
+        assert_eq!(d.objects[0].bounds(), before);
+    }
+}

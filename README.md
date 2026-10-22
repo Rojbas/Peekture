@@ -62,7 +62,7 @@ and cloud library sync.
 ```
 crates/geom      geometry primitives
 crates/doc       document model (base raster + annotation objects + effects)
-crates/engine    undo history, image operations, tool catalog & Quick Styles
+crates/engine    commands, undo history, image operations, tool catalog & Quick Styles
 crates/render    CPU renderer (tiny-skia + cosmic-text), used for screen and export
 crates/io        .snapcraft container format, image import/export
 crates/capture   screen / window capture (xcap + Win32)
@@ -70,7 +70,7 @@ crates/library   capture library on disk
 crates/ocr       text detection + recognition (PaddleOCR PP-OCRv6 on rten), Smart Redact matching
 crates/ui-egui   the egui interface
 apps/snapcraft      desktop app (eframe/wgpu, tray icon, global hotkeys)
-apps/snapcraft-cli  headless capture/render/inspect
+apps/snapcraft-cli  headless capture/render/inspect, runs document commands
 xtask               packaging (`cargo xtask dist`)
 ```
 
@@ -81,6 +81,19 @@ cargo run --release -p snapcraft          # the app
 cargo run --release -p snapcraft-cli -- capture -o shot.png
 cargo test --workspace
 cargo xtask dist                          # portable zip (+ MSI if WiX is installed)
+```
+
+### Commands
+
+Every menu item, shortcut and toolbar button runs a command by id with JSON
+parameters: document commands in `crates/engine/src/commands.rs` (`image.rotate`,
+`object.add`, …) and app commands in `crates/ui-egui/src/app/commands.rs`
+(`file.saveAs`, `view.zoomIn`, …). The CLI runs the document ones:
+
+```sh
+snapcraft-cli commands                                   # ids, shortcuts, parameters
+snapcraft-cli run shot.png --cmd image.trim \
+  --cmd 'image.resize={"width":800}' --cmd doc.info -o small.png
 ```
 
 On Windows with the GNU toolchain (`x86_64-pc-windows-gnu`), a full

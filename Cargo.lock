@@ -5189,6 +5189,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "image",
+ "serde_json",
  "snapcraft-capture",
  "snapcraft-doc",
  "snapcraft-engine",
@@ -5212,6 +5213,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "serde",
+ "serde_json",
  "snapcraft-doc",
  "snapcraft-geom",
  "snapcraft-render",

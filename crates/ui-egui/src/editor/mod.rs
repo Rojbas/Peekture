@@ -8,8 +8,9 @@ pub mod toolbar;
 pub mod tray;
 
 use egui::{Context, TextureHandle, TextureOptions, Vec2};
+use serde_json::Value;
 use snapcraft_doc::{Document, HandleId, Object, ObjectKind, Pt, Rect, Style};
-use snapcraft_engine::{History, Tool};
+use snapcraft_engine::{CommandError, History, Session, Tool, commands};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -285,6 +286,47 @@ impl Editor {
         Some(tab)
     }
 
+    /// Run a document command (see [`snapcraft_engine::commands`]) on the
+    /// active document. The result is the command's JSON reply.
+    pub fn run(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
+        let c = commands::find(id)
+            .ok_or_else(|| CommandError::new(format!("unknown command “{id}”")))?;
+        self.finish_interactions();
+        let before = self.selection();
+        let Some(t) = self.tab_mut() else {
+            return Err(CommandError::new("No image is open."));
+        };
+        let mut s = Session::new(&mut t.doc, &mut t.history, before.clone());
+        let out = commands::execute(&mut s, c, params);
+        let (changed, resized, selection, status) = (s.changed, s.resized, s.selection, s.status);
+        if changed {
+            t.version += 1;
+            t.dirty = true;
+        }
+        if resized {
+            t.view.fit_pending = true;
+        }
+        self.selected = selection.first().copied();
+        self.extra = selection.iter().skip(1).copied().collect();
+        if selection != before && selection.len() == 1 {
+            self.sync_tool_to_selection();
+        }
+        if changed {
+            self.auto_fit_canvas();
+        }
+        if let Some(m) = status {
+            self.set_status(m);
+        }
+        out
+    }
+
+    /// [`Self::run`], reporting failures in the status bar.
+    pub fn invoke_with(&mut self, id: &str, params: Value) {
+        if let Err(e) = self.run(id, &params) {
+            self.set_status(e.to_string());
+        }
+    }
+
     /// Apply an undoable edit to the active document.
     pub fn edit(&mut self, label: &str, f: impl FnOnce(&mut Document)) {
         if let Some(t) = self.tab_mut() {
@@ -328,27 +370,11 @@ impl Editor {
     }
 
     pub fn undo(&mut self) {
-        self.finish_interactions();
-        if let Some(t) = self.tab_mut() {
-            if let Some(l) = t.history.undo(&mut t.doc) {
-                t.version += 1;
-                t.dirty = true;
-                self.clear_selection();
-                self.set_status(format!("Undo {l}"));
-            }
-        }
+        self.run("edit.undo", &Value::Null).ok();
     }
 
     pub fn redo(&mut self) {
-        self.finish_interactions();
-        if let Some(t) = self.tab_mut() {
-            if let Some(l) = t.history.redo(&mut t.doc) {
-                t.version += 1;
-                t.dirty = true;
-                self.clear_selection();
-                self.set_status(format!("Redo {l}"));
-            }
-        }
+        self.run("edit.redo", &Value::Null).ok();
     }
 
     /// Commit text editing and abandon half-done drags.
@@ -409,16 +435,7 @@ impl Editor {
     }
 
     pub fn delete_selected(&mut self) {
-        let ids = self.selection();
-        if ids.is_empty() {
-            return;
-        }
-        self.clear_selection();
-        self.edit("Delete", |d| {
-            for id in ids {
-                d.remove(id);
-            }
-        });
+        self.run("edit.delete", &Value::Null).ok();
     }
 
     pub fn clear_selection(&mut self) {
@@ -479,31 +496,16 @@ impl Editor {
     }
 
     pub fn select_all(&mut self) {
-        let ids: Vec<u64> = self
-            .doc()
-            .map(|d| d.objects.iter().map(|o| o.id).collect())
-            .unwrap_or_default();
-        self.extra = ids.iter().skip(1).copied().collect();
-        self.selected = ids.first().copied();
+        self.run("edit.selectAll", &Value::Null).ok();
     }
 
     /// Merge the selected objects into the image.
     pub fn flatten_selected(&mut self) {
-        let ids = self.selection();
-        if ids.is_empty() {
-            return;
-        }
-        self.finish_interactions();
-        self.clear_selection();
-        self.edit("Flatten", |d| {
-            snapcraft_engine::ops::flatten_objects(d, &ids)
-        });
+        self.run("image.flatten", &Value::Null).ok();
     }
 
     pub fn flatten_all(&mut self) {
-        self.finish_interactions();
-        self.clear_selection();
-        self.edit("Flatten All", snapcraft_engine::ops::flatten);
+        self.run("image.flattenAll", &Value::Null).ok();
     }
 
     pub fn selected_object(&self) -> Option<&Object> {
@@ -559,30 +561,11 @@ impl Editor {
     }
 
     pub fn duplicate_selected(&mut self) {
-        if self.copy_selected() {
-            self.paste_object();
-        }
+        self.run("edit.duplicate", &Value::Null).ok();
     }
 }
 
-/// Tool that creates objects of this kind (for the properties panel).
-pub fn tool_for_kind(k: &ObjectKind) -> Option<Tool> {
-    Some(match k {
-        ObjectKind::Arrow { .. } => Tool::Arrow,
-        ObjectKind::Line { .. } => Tool::Line,
-        ObjectKind::Shape { .. } => Tool::Shape,
-        ObjectKind::Text { .. } => Tool::Text,
-        ObjectKind::Callout { .. } => Tool::Callout,
-        ObjectKind::Step { .. } => Tool::Step,
-        ObjectKind::Stamp { .. } => Tool::Stamp,
-        ObjectKind::Pen { .. } => Tool::Pen,
-        ObjectKind::Highlight { .. } => Tool::Highlight,
-        ObjectKind::Blur { .. } => Tool::Blur,
-        ObjectKind::Spotlight { .. } => Tool::Spotlight,
-        ObjectKind::Magnify { .. } => Tool::Magnify,
-        ObjectKind::Image { .. } => return None,
-    })
-}
+pub use snapcraft_engine::tools::tool_for_kind;
 
 /// Make a Text box tall enough for its text.
 pub fn grow_text_box(obj: &mut Object) {

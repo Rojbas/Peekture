@@ -1,6 +1,8 @@
 //! The SnapCraft application: window layout, menus, shortcuts, dialogs and
 //! file/clipboard plumbing around the Editor, Library and Capture flows.
 
+mod commands;
+
 use crate::capture::{CaptureController, Captured, TITLE_PREFIX};
 use crate::editor::panels::{self, RightTab};
 use crate::editor::toolbar::{self, MainView, ToolbarAction};
@@ -10,7 +12,8 @@ use crate::library_view::{LibraryAction, LibraryView};
 use crate::roadmap;
 use crate::settings::{CaptureMode, Paths, Settings, ShareTarget};
 use crate::theme::{self, Palette, ThemeChoice};
-use egui::{Context, Key, KeyboardShortcut, Modifiers, RichText, ViewportCommand, vec2};
+pub use commands::{Entry as CommandEntry, catalogue};
+use egui::{Context, Key, RichText, ViewportCommand, vec2};
 use snapcraft_doc::{Document, RgbaImage};
 use snapcraft_engine::{Tool, ops};
 use snapcraft_library::Library;
@@ -179,19 +182,20 @@ impl SnapCraftApp {
     // ------------------------------------------------------------- files
 
     fn open_path(&mut self, p: &Path) {
-        match snapcraft_io::open(p) {
-            Ok(doc) => {
-                self.editor.open(doc, Some(p.to_path_buf()));
-                self.settings.push_recent(p.to_path_buf());
-                self.view = MainView::Editor;
-            }
-            Err(e) => {
-                self.dialog = Some(Dialog::Message(format!(
-                    "Could not open {}:\n{e}",
-                    p.display()
-                )))
-            }
+        if let Err(e) = self.open_file(p) {
+            self.dialog = Some(Dialog::Message(format!(
+                "Could not open {}:\n{e}",
+                p.display()
+            )));
         }
+    }
+
+    fn open_file(&mut self, p: &Path) -> Result<(), String> {
+        let doc = snapcraft_io::open(p).map_err(|e| e.to_string())?;
+        self.editor.open(doc, Some(p.to_path_buf()));
+        self.settings.push_recent(p.to_path_buf());
+        self.view = MainView::Editor;
+        Ok(())
     }
 
     fn open_dialog(&mut self) {
@@ -238,16 +242,25 @@ impl SnapCraftApp {
                 self.editor.set_status("Saved to Library");
             }
             Some(p) if snapcraft_io::is_snapcraft(&p) => {
-                match snapcraft_io::save(&self.editor.tabs[i].doc, &p) {
-                    Ok(()) => {
-                        self.editor.tabs[i].dirty = false;
-                        self.editor.set_status(format!("Saved {}", p.display()));
-                    }
-                    Err(e) => self.dialog = Some(Dialog::Message(format!("Save failed: {e}"))),
+                if let Err(e) = self.save_to(i, &p) {
+                    self.dialog = Some(Dialog::Message(format!("Save failed: {e}")));
                 }
             }
             _ => self.save_as(),
         }
+    }
+
+    /// Save tab `i` as an editable `.snapcraft` file; the tab then belongs to it.
+    fn save_to(&mut self, i: usize, path: &Path) -> Result<(), String> {
+        let tab = self.editor.tabs.get_mut(i).ok_or("no such capture")?;
+        snapcraft_io::save(&tab.doc, path).map_err(|e| e.to_string())?;
+        tab.path = Some(path.to_path_buf());
+        tab.dirty = false;
+        if !self.is_library_path(path) {
+            self.settings.push_recent(path.to_path_buf());
+        }
+        self.editor.set_status(format!("Saved {}", path.display()));
+        Ok(())
     }
 
     /// Save the editable document under a new name; the tab then belongs to
@@ -272,14 +285,8 @@ impl SnapCraftApp {
             path.set_extension(snapcraft_io::EXTENSION);
         }
         self.settings.last_export_dir = path.parent().map(Path::to_path_buf);
-        match snapcraft_io::save(&self.editor.tabs[i].doc, &path) {
-            Ok(()) => {
-                self.editor.tabs[i].path = Some(path.clone());
-                self.editor.tabs[i].dirty = false;
-                self.settings.push_recent(path.clone());
-                self.editor.set_status(format!("Saved {}", path.display()));
-            }
-            Err(e) => self.dialog = Some(Dialog::Message(format!("Save failed: {e}"))),
+        if let Err(e) = self.save_to(i, &path) {
+            self.dialog = Some(Dialog::Message(format!("Save failed: {e}")));
         }
     }
 
@@ -302,12 +309,18 @@ impl SnapCraftApp {
             path.set_extension("png");
         }
         self.settings.last_export_dir = path.parent().map(Path::to_path_buf);
-        match snapcraft_io::export(&self.editor.tabs[i].doc, &path) {
-            Ok(()) => self
-                .editor
-                .set_status(format!("Exported {}", path.display())),
-            Err(e) => self.dialog = Some(Dialog::Message(format!("Export failed: {e}"))),
+        if let Err(e) = self.export_to(&path) {
+            self.dialog = Some(Dialog::Message(format!("Export failed: {e}")));
         }
+    }
+
+    /// Write the active document's flattened image to `path`.
+    fn export_to(&mut self, path: &Path) -> Result<(), String> {
+        let doc = self.editor.doc().ok_or("No image is open.")?;
+        snapcraft_io::export(doc, path).map_err(|e| e.to_string())?;
+        self.editor
+            .set_status(format!("Exported {}", path.display()));
+        Ok(())
     }
 
     fn rename_dialog(&mut self) {
@@ -321,11 +334,11 @@ impl SnapCraftApp {
 
     /// Rename the active document: its file (in the library or elsewhere),
     /// or just its name when it has none yet.
-    fn rename_to(&mut self, name: &str) {
-        let Some(i) = self.editor.active else { return };
+    fn rename_to(&mut self, name: &str) -> Result<(), String> {
+        let i = self.editor.active.ok_or("No image is open.")?;
         let Some(old) = self.editor.tabs[i].path.clone() else {
             self.editor.tabs[i].name = Some(name.to_owned());
-            return;
+            return Ok(());
         };
         self.autosave(i);
         let result = if self.is_library_path(&old) {
@@ -347,18 +360,15 @@ impl SnapCraftApp {
                     .map_err(|e| e.to_string())
             }
         };
-        match result {
-            Ok(new) => {
-                self.settings.recent_files.retain(|p| p != &old);
-                if !self.is_library_path(&new) {
-                    self.settings.push_recent(new.clone());
-                }
-                self.library_view.invalidate(&old);
-                self.editor.tabs[i].path = Some(new);
-                self.editor.set_status(format!("Renamed to {name}"));
-            }
-            Err(e) => self.dialog = Some(Dialog::Message(format!("Could not rename: {e}"))),
+        let new = result?;
+        self.settings.recent_files.retain(|p| p != &old);
+        if !self.is_library_path(&new) {
+            self.settings.push_recent(new.clone());
         }
+        self.library_view.invalidate(&old);
+        self.editor.tabs[i].path = Some(new);
+        self.editor.set_status(format!("Renamed to {name}"));
+        Ok(())
     }
 
     /// A copy of the active document as a new capture.
@@ -377,18 +387,15 @@ impl SnapCraftApp {
     }
 
     /// Move the active document's file to the recycle bin and close it.
-    fn move_to_recycle_bin(&mut self) {
-        let Some(i) = self.editor.active else { return };
-        let Some(path) = self.editor.tabs[i].path.clone() else {
-            return;
-        };
+    fn move_to_recycle_bin(&mut self) -> Result<(), String> {
+        let i = self.editor.active.ok_or("No image is open.")?;
+        let path = self.editor.tabs[i]
+            .path
+            .clone()
+            .ok_or("The capture has no file.")?;
         let title = self.editor.tabs[i].title();
-        if let Err(e) = trash::delete(&path) {
-            self.dialog = Some(Dialog::Message(format!(
-                "Could not move “{title}” to the Recycle Bin:\n{e}"
-            )));
-            return;
-        }
+        trash::delete(&path)
+            .map_err(|e| format!("Could not move “{title}” to the Recycle Bin:\n{e}"))?;
         if self.is_library_path(&path) {
             if let Some(lib) = &mut self.library {
                 if let Err(e) = lib.forget(&path) {
@@ -402,6 +409,7 @@ impl SnapCraftApp {
         self.editor.close(i);
         self.editor
             .set_status(format!("Moved “{title}” to the Recycle Bin"));
+        Ok(())
     }
 
     /// Add image files to the library without opening them.
@@ -413,12 +421,28 @@ impl SnapCraftApp {
         else {
             return;
         };
-        let Some(lib) = &mut self.library else {
-            self.dialog = Some(Dialog::Message("The library is not available.".into()));
-            return;
-        };
+        match self.import_files(&files) {
+            Ok((done, failed)) if failed.is_empty() => self
+                .editor
+                .set_status(format!("Imported {done} file(s) to the Library")),
+            Ok((done, failed)) => {
+                self.dialog = Some(Dialog::Message(format!(
+                    "Imported {done} file(s). These failed:\n{}",
+                    failed.join("\n")
+                )))
+            }
+            Err(e) => self.dialog = Some(Dialog::Message(e)),
+        }
+    }
+
+    /// Add `files` to the library: how many were added, and what failed.
+    fn import_files(&mut self, files: &[PathBuf]) -> Result<(usize, Vec<String>), String> {
+        let lib = self
+            .library
+            .as_mut()
+            .ok_or("The library is not available.")?;
         let (mut done, mut failed) = (0, Vec::new());
-        for f in &files {
+        for f in files {
             let doc = snapcraft_io::open(f).map(|mut d| {
                 if d.meta.source.is_none() {
                     d.meta.source = f.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -433,24 +457,20 @@ impl SnapCraftApp {
                 Err(e) => failed.push(format!("{}: {e}", f.display())),
             }
         }
-        if failed.is_empty() {
-            self.editor
-                .set_status(format!("Imported {done} file(s) to the Library"));
-        } else {
-            self.dialog = Some(Dialog::Message(format!(
-                "Imported {done} file(s). These failed:\n{}",
-                failed.join("\n")
-            )));
-        }
+        Ok((done, failed))
+    }
+
+    /// Tab `i` has changes that only a save outside the library keeps.
+    fn has_unsaved_file(&self, i: usize) -> bool {
+        self.editor
+            .tabs
+            .get(i)
+            .is_some_and(|t| t.dirty && !t.path.as_ref().is_some_and(|p| self.is_library_path(p)))
     }
 
     fn close_tab(&mut self, i: usize) {
         self.autosave(i);
-        let dirty_external =
-            self.editor.tabs.get(i).is_some_and(|t| {
-                t.dirty && !t.path.as_ref().is_some_and(|p| self.is_library_path(p))
-            });
-        if dirty_external {
+        if self.has_unsaved_file(i) {
             let r = rfd::MessageDialog::new()
                 .set_title(TITLE_PREFIX)
                 .set_description("Save changes to this capture before closing?")
@@ -515,13 +535,6 @@ impl SnapCraftApp {
         }
     }
 
-    fn new_from_clipboard(&mut self) {
-        match Self::clipboard_image() {
-            Some(img) => self.new_from_image(img, Some("Clipboard".into())),
-            None => self.editor.set_status("There is no image on the clipboard"),
-        }
-    }
-
     fn new_blank(&mut self, w: u32, h: u32, c: egui::Color32) {
         let [r, g, b, a] = c.to_srgba_unmultiplied();
         let img = RgbaImage::from_pixel(w.max(1), h.max(1), image::Rgba([r, g, b, a]));
@@ -579,79 +592,9 @@ impl SnapCraftApp {
 
     fn shortcuts(&mut self, ctx: &Context) {
         let typing = ctx.egui_wants_keyboard_input() || self.editor.text_edit.is_some();
-        let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
-        let cmd = Modifiers::COMMAND;
-        let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-        let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
-
-        if pressed(sc(cmd, Key::O)) {
-            self.open_dialog();
-        }
-        if pressed(sc(cmd_shift, Key::S)) {
-            self.save_as();
-        }
-        if pressed(sc(cmd, Key::S)) {
-            self.save();
-        }
-        // Shift variants first: a shortcut also matches with Shift held.
-        if pressed(sc(cmd_shift, Key::N)) {
-            self.new_from_clipboard();
-        }
-        if pressed(sc(cmd, Key::N)) {
-            self.dialog = Some(Dialog::new_image(&self.settings));
-        }
-        if pressed(sc(cmd, Key::W)) {
-            if let Some(i) = self.editor.active {
-                self.close_tab(i);
-            }
-        }
+        self.command_shortcuts(ctx, typing);
         if typing {
             return;
-        }
-        if pressed(sc(Modifiers::NONE, Key::F2)) {
-            self.rename_dialog();
-        }
-        if pressed(sc(cmd_shift, Key::D)) {
-            self.duplicate_document();
-        }
-        if pressed(sc(cmd, Key::Delete)) {
-            self.move_to_recycle_bin();
-        }
-        if pressed(sc(cmd_shift, Key::Z)) || pressed(sc(cmd, Key::Y)) {
-            self.editor.redo();
-        }
-        if pressed(sc(cmd, Key::Z)) {
-            self.editor.undo();
-        }
-        // Like the reference app: Ctrl+D deselects, Ctrl+T flattens.
-        if pressed(sc(cmd, Key::D)) {
-            self.editor.clear_selection();
-        }
-        if pressed(sc(cmd_shift, Key::T)) {
-            self.editor.flatten_all();
-        }
-        if pressed(sc(cmd, Key::T)) && !self.editor.selection().is_empty() {
-            self.editor.flatten_selected();
-        }
-        if pressed(sc(cmd, Key::Num0)) {
-            if let Some(t) = self.editor.tab_mut() {
-                t.view.fit_pending = true;
-            }
-        }
-        if pressed(sc(cmd, Key::Num1)) {
-            if let Some(t) = self.editor.tab_mut() {
-                t.view.zoom = 1.0;
-            }
-        }
-        if pressed(sc(cmd, Key::Plus)) || pressed(sc(cmd, Key::Equals)) {
-            if let Some(t) = self.editor.tab_mut() {
-                t.view.zoom = (t.view.zoom * 1.25).min(16.0);
-            }
-        }
-        if pressed(sc(cmd, Key::Minus)) {
-            if let Some(t) = self.editor.tab_mut() {
-                t.view.zoom = (t.view.zoom / 1.25).max(0.05);
-            }
         }
         // Copy / paste arrive as clipboard events, not key presses.
         let (copy, cut, paste, copy_all) = ctx.input(|i| {
@@ -678,17 +621,16 @@ impl SnapCraftApp {
             }
             c
         });
-        if copy_all {
-            self.copy_all();
-        } else if copy || cut {
-            if let Some(img) = self.selected_image() {
-                self.copy_image(&img);
-            }
-            if self.editor.copy_selected() && cut {
-                self.editor.delete_selected();
-            } else if self.editor.selected.is_none() && copy {
-                self.copy_all();
-            }
+        let selected = self.editor.selected.is_some();
+        let id = match (copy_all, cut, copy) {
+            (true, _, _) => Some("edit.copyAll"),
+            (_, true, _) if selected => Some("edit.cut"),
+            (_, _, true) if selected => Some("edit.copy"),
+            (_, _, true) => Some("edit.copyAll"),
+            _ => None,
+        };
+        if let Some(id) = id.filter(|id| self.command_enabled(id).is_ok()) {
+            self.invoke(ctx, id);
         }
         // egui drops Ctrl+V entirely when the clipboard holds only an image,
         // so also watch the physical key chord.
@@ -696,7 +638,7 @@ impl SnapCraftApp {
         let paste = paste || (chord && !self.paste_chord_down);
         self.paste_chord_down = chord;
         if paste {
-            self.paste();
+            self.invoke(ctx, "edit.paste");
         }
     }
 
@@ -712,278 +654,192 @@ impl SnapCraftApp {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         egui::MenuBar::new().ui(ui, |ui| {
-            let has_doc = self.editor.active.is_some();
             let mut bar: Vec<egui::Response> = Vec::new();
-            bar.push(ui.menu_button("File", |ui| {
-                let has_file = self.editor.tab().is_some_and(|t| t.path.is_some());
-                ui.menu_button("New", |ui| {
-                    if ui.add(crate::theme::menu_item("New Image…\tCtrl+N")).clicked() {
-                        self.dialog = Some(Dialog::new_image(&self.settings));
-                    }
-                    if ui.button("New Capture").clicked() {
-                        self.start_capture(ctx, None);
-                    }
-                    if ui.add(crate::theme::menu_item("New from Clipboard\tCtrl+Shift+N")).clicked() {
-                        self.new_from_clipboard();
-                    }
-                });
-                roadmap::TEMPLATES.menu_item(ui, "Create Image from Template…", "Ctrl+Alt+T");
-                if ui.add(crate::theme::menu_item("Open…\tCtrl+O")).clicked() {
-                    self.open_dialog();
-                }
-                ui.menu_button("Open Recent", |ui| {
-                    let recent = self.settings.recent_files.clone();
-                    if recent.is_empty() {
-                        ui.label("(none)");
-                    }
-                    for p in recent {
-                        if ui.button(p.display().to_string()).clicked() {
-                            self.open_path(&p);
+            bar.push(
+                ui.menu_button("File", |ui| {
+                    ui.menu_button("New", |ui| {
+                        self.menu_command(ui, "file.newImage", None);
+                        self.menu_command(ui, "file.newCapture", None);
+                        self.menu_command(ui, "file.newFromClipboard", None);
+                    });
+                    roadmap::TEMPLATES.menu_item(ui, "Create Image from Template…", "Ctrl+Alt+T");
+                    self.menu_command(ui, "file.open", None);
+                    ui.menu_button("Open Recent", |ui| {
+                        let recent = self.settings.recent_files.clone();
+                        if recent.is_empty() {
+                            ui.label("(none)");
                         }
-                    }
-                });
-                ui.separator();
-                if ui.add_enabled(has_doc, crate::theme::menu_item("Save\tCtrl+S")).clicked() {
-                    self.save();
-                }
-                if ui.add_enabled(has_doc, crate::theme::menu_item("Save As…\tCtrl+Shift+S")).clicked() {
-                    self.save_as();
-                }
-                if ui.add_enabled(has_doc, crate::theme::menu_item("Rename\tF2")).clicked() {
-                    self.rename_dialog();
-                }
-                if ui.add_enabled(has_doc, crate::theme::menu_item("Duplicate\tCtrl+Shift+D")).clicked() {
-                    self.duplicate_document();
-                }
-                ui.separator();
-                if ui
-                    .add_enabled(has_file, crate::theme::menu_item("Move to Recycle Bin\tCtrl+Del"))
-                    .on_disabled_hover_text("Only a capture that has been saved to a file can be moved to the Recycle Bin.")
-                    .clicked()
-                {
-                    self.move_to_recycle_bin();
-                }
-                ui.separator();
-                ui.menu_button("Import", |ui| {
-                    roadmap::TEMPLATES.menu_item(ui, "Import Stamps…", "");
-                    roadmap::TEMPLATES.menu_item(ui, "Import Templates…", "");
-                    ui.separator();
-                    roadmap::CLOUD.menu_item(ui, "Import from OneDrive", "");
-                    ui.separator();
-                    if ui.button("Import to Library…").clicked() {
-                        self.import_to_library();
-                    }
-                });
-                if ui.add_enabled(has_doc, egui::Button::new("Export…")).clicked() {
-                    self.export();
-                }
-                ui.menu_button("Print", |ui| {
-                    roadmap::PRINTING.menu_item(ui, "Print…", "Ctrl+P");
-                    roadmap::PRINTING.menu_item(ui, "Quick Print", "");
-                    roadmap::PRINTING.menu_item(ui, "Print Preview", "");
-                    roadmap::PRINTING.menu_item(ui, "Page Setup…", "");
-                });
-                ui.separator();
-                if ui.add(crate::theme::menu_item("Exit SnapCraft\tAlt+F4")).clicked() {
-                    self.quitting = true;
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
-            }).response);
-            bar.push(ui.menu_button("Edit", |ui| {
-                let (u, r) = self.editor.tab().map_or((None, None), |t| {
-                    (t.history.undo_label().map(str::to_owned), t.history.redo_label().map(str::to_owned))
-                });
-                let can_undo = u.is_some();
-                if ui.add_enabled(can_undo, crate::theme::menu_item(format!("Undo {}\tCtrl+Z", u.unwrap_or_default()))).clicked() {
-                    self.editor.undo();
-                }
-                if ui.add_enabled(r.is_some(), crate::theme::menu_item(format!("Redo {}\tCtrl+Y", r.unwrap_or_default()))).clicked() {
-                    self.editor.redo();
-                }
-                if ui.add_enabled(can_undo, egui::Button::new("Revert to Original")).clicked() {
-                    while self.editor.tab().is_some_and(|t| t.history.can_undo()) {
-                        self.editor.undo();
-                    }
-                }
-                ui.separator();
-                let sel = self.editor.selected.is_some();
-                if ui.add_enabled(sel, crate::theme::menu_item("Cut\tCtrl+X")).clicked() && self.editor.copy_selected() {
-                    self.editor.delete_selected();
-                }
-                if ui.add_enabled(sel, crate::theme::menu_item("Copy\tCtrl+C")).clicked() {
-                    self.editor.copy_selected();
-                    if let Some(img) = self.selected_image() {
-                        self.copy_image(&img);
-                    }
-                }
-                if ui.add_enabled(has_doc, crate::theme::menu_item("Copy All\tCtrl+Shift+C")).clicked() {
-                    self.copy_all();
-                }
-                if ui.add(crate::theme::menu_item("Paste\tCtrl+V")).clicked() {
-                    self.paste();
-                }
-                if ui.add_enabled(sel, egui::Button::new("Duplicate")).clicked() {
-                    self.editor.duplicate_selected();
-                }
-                if ui.add_enabled(sel, crate::theme::menu_item("Delete\tDel")).clicked() {
-                    self.editor.delete_selected();
-                }
-                ui.separator();
-                if ui.add_enabled(has_doc, egui::Button::new("Grab Text…")).clicked() {
-                    canvas::select_tool(&mut self.editor, Tool::GrabText);
-                }
-                ui.separator();
-                if ui.add_enabled(has_doc, crate::theme::menu_item("Select All Objects\tCtrl+A")).clicked() {
-                    self.editor.select_all();
-                }
-                if ui.add_enabled(sel, crate::theme::menu_item("Deselect All\tCtrl+D")).clicked() {
-                    self.editor.clear_selection();
-                }
-                roadmap::SMART_TOOLS.menu_item(ui, "Invert Selection", "Ctrl+Shift+I");
-                ui.separator();
-                if ui.button("Editor Settings…").clicked() {
-                    self.dialog = Some(Dialog::Preferences);
-                }
-            }).response);
-            bar.push(ui.menu_button("Image", |ui| {
-                ui.add_enabled_ui(has_doc, |ui| {
-                    ui.menu_button("Tools", |ui| {
-                        for t in Tool::ALL.iter().filter(|t| t.implemented()) {
-                            if ui.button(t.name()).clicked() {
-                                canvas::select_tool(&mut self.editor, *t);
+                        for p in recent {
+                            if ui.button(p.display().to_string()).clicked() {
+                                self.open_path(&p);
                             }
                         }
                     });
-                    if ui.button("Effects…").clicked() {
-                        self.right_tab = RightTab::Effects;
+                    ui.separator();
+                    for id in ["file.save", "file.saveAs", "file.rename", "file.duplicate"] {
+                        self.menu_command(ui, id, None);
                     }
                     ui.separator();
-                    roadmap::SMART_TOOLS.menu_item(ui, "Group", "Ctrl+Shift+G");
-                    roadmap::SMART_TOOLS.menu_item(ui, "Ungroup", "Ctrl+Shift+U");
+                    self.menu_command(ui, "file.moveToRecycleBin", None);
                     ui.separator();
-                    let n = self.editor.selection().len();
-                    if ui.add_enabled(n > 0, crate::theme::menu_item("Flatten\tCtrl+T")).clicked() {
-                        self.editor.flatten_selected();
-                    }
-                    if ui.add(crate::theme::menu_item("Flatten All\tCtrl+Shift+T")).clicked() {
-                        self.editor.flatten_all();
+                    ui.menu_button("Import", |ui| {
+                        roadmap::TEMPLATES.menu_item(ui, "Import Stamps…", "");
+                        roadmap::TEMPLATES.menu_item(ui, "Import Templates…", "");
+                        ui.separator();
+                        roadmap::CLOUD.menu_item(ui, "Import from OneDrive", "");
+                        ui.separator();
+                        self.menu_command(ui, "file.importToLibrary", None);
+                    });
+                    self.menu_command(ui, "file.export", None);
+                    ui.menu_button("Print", |ui| {
+                        roadmap::PRINTING.menu_item(ui, "Print…", "Ctrl+P");
+                        roadmap::PRINTING.menu_item(ui, "Quick Print", "");
+                        roadmap::PRINTING.menu_item(ui, "Print Preview", "");
+                        roadmap::PRINTING.menu_item(ui, "Page Setup…", "");
+                    });
+                    ui.separator();
+                    self.menu_command(ui, "file.exit", None);
+                })
+                .response,
+            );
+            bar.push(
+                ui.menu_button("Edit", |ui| {
+                    let (u, r) = self.editor.tab().map_or((None, None), |t| {
+                        (
+                            t.history.undo_label().map(str::to_owned),
+                            t.history.redo_label().map(str::to_owned),
+                        )
+                    });
+                    let undo = u.map(|l| format!("Undo {l}"));
+                    let redo = r.map(|l| format!("Redo {l}"));
+                    self.menu_command(ui, "edit.undo", undo.as_deref());
+                    self.menu_command(ui, "edit.redo", redo.as_deref());
+                    self.menu_command(ui, "edit.revert", None);
+                    ui.separator();
+                    for id in [
+                        "edit.cut",
+                        "edit.copy",
+                        "edit.copyAll",
+                        "edit.paste",
+                        "edit.duplicate",
+                        "edit.delete",
+                    ] {
+                        self.menu_command(ui, id, None);
                     }
                     ui.separator();
-                    if ui.button("Smart Redact").clicked() {
-                        canvas::select_tool(&mut self.editor, Tool::Blur);
-                        self.right_tab = RightTab::Properties;
-                    }
+                    self.menu_command(ui, "edit.grabText", Some("Grab Text…"));
                     ui.separator();
-                    if ui.button("Crop…").clicked() {
-                        canvas::select_tool(&mut self.editor, Tool::Crop);
-                    }
-                    if ui.button("Trim").clicked() {
-                        self.editor.edit("Trim", |d| {
-                            ops::trim(d);
+                    self.menu_command(ui, "edit.selectAll", None);
+                    self.menu_command(ui, "edit.deselectAll", None);
+                    roadmap::SMART_TOOLS.menu_item(ui, "Invert Selection", "Ctrl+Shift+I");
+                    ui.separator();
+                    self.menu_command(ui, "edit.preferences", Some("Editor Settings…"));
+                })
+                .response,
+            );
+            bar.push(
+                ui.menu_button("Image", |ui| {
+                    ui.add_enabled_ui(self.editor.active.is_some(), |ui| {
+                        ui.menu_button("Tools", |ui| {
+                            for t in Tool::ALL.iter().filter(|t| t.implemented()) {
+                                if ui.button(t.name()).clicked() {
+                                    self.run_reporting(
+                                        ctx,
+                                        "tool.select",
+                                        &serde_json::json!({ "tool": t }),
+                                    );
+                                }
+                            }
                         });
-                        self.refit();
-                    }
-                    if ui.button("Resize Image…").clicked() {
-                        if let Some(d) = self.editor.doc() {
-                            self.dialog = Some(Dialog::Resize { w: d.width(), h: d.height(), keep: true, ratio: d.width() as f32 / d.height().max(1) as f32 });
-                        }
-                    }
-                    if ui.button("Canvas Size…").clicked() {
-                        self.dialog = Some(Dialog::Canvas { l: 20, t: 20, r: 20, b: 20 });
-                    }
-                    roadmap::TEMPLATES.menu_item(ui, "Apply Template…", "Ctrl+Alt+C");
-                    ui.menu_button("Rotate", |ui| {
-                        for (label, rot) in [
-                            ("Rotate Right", ops::Rotation::Cw90),
-                            ("Rotate Left", ops::Rotation::Ccw90),
-                            ("Rotate 180°", ops::Rotation::Half),
-                        ] {
-                            if ui.button(label).clicked() {
-                                self.editor.clear_selection();
-                                self.editor.edit(label, |d| ops::rotate(d, rot));
-                                self.refit();
+                        self.menu_command(ui, "view.effects", Some("Effects…"));
+                        ui.separator();
+                        roadmap::SMART_TOOLS.menu_item(ui, "Group", "Ctrl+Shift+G");
+                        roadmap::SMART_TOOLS.menu_item(ui, "Ungroup", "Ctrl+Shift+U");
+                        ui.separator();
+                        self.menu_command(ui, "image.flatten", None);
+                        self.menu_command(ui, "image.flattenAll", None);
+                        ui.separator();
+                        self.menu_command(ui, "image.smartRedact", None);
+                        ui.separator();
+                        self.menu_command(ui, "image.crop", Some("Crop…"));
+                        self.menu_command(ui, "image.trim", None);
+                        self.menu_command(ui, "image.resize", Some("Resize Image…"));
+                        self.menu_command(ui, "image.canvasSize", Some("Canvas Size…"));
+                        roadmap::TEMPLATES.menu_item(ui, "Apply Template…", "Ctrl+Alt+C");
+                        ui.menu_button("Rotate", |ui| {
+                            for (label, dir) in [
+                                ("Rotate Right", "right"),
+                                ("Rotate Left", "left"),
+                                ("Rotate 180°", "180"),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    self.run_reporting(
+                                        ctx,
+                                        "image.rotate",
+                                        &serde_json::json!({ "direction": dir }),
+                                    );
+                                }
                             }
-                        }
-                        if ui.button("Flip Horizontal").clicked() {
-                            self.editor.clear_selection();
-                            self.editor.edit("Flip Horizontal", |d| ops::flip(d, true));
-                        }
-                        if ui.button("Flip Vertical").clicked() {
-                            self.editor.clear_selection();
-                            self.editor.edit("Flip Vertical", |d| ops::flip(d, false));
-                        }
+                            self.menu_command(ui, "image.flipHorizontal", None);
+                            self.menu_command(ui, "image.flipVertical", None);
+                        });
+                        roadmap::SMART_TOOLS.menu_item(ui, "Canvas Snapping", "Ctrl+;");
+                        self.menu_command(ui, "view.effects", Some("Canvas Color…"));
+                        ui.separator();
+                        roadmap::LIBRARY.menu_item(ui, "Tag Image", "");
                     });
-                    roadmap::SMART_TOOLS.menu_item(ui, "Canvas Snapping", "Ctrl+;");
-                    if ui.button("Canvas Color…").clicked() {
-                        self.right_tab = RightTab::Effects;
-                    }
-                    ui.separator();
-                    roadmap::LIBRARY.menu_item(ui, "Tag Image", "");
-                });
-            }).response);
-            bar.push(ui.menu_button("Share", |ui| {
-                ui.add_enabled_ui(has_doc, |ui| {
-                    if ui.button("File…").clicked() {
-                        self.export();
-                    }
+                })
+                .response,
+            );
+            bar.push(
+                ui.menu_button("Share", |ui| {
+                    self.menu_command(ui, "file.export", Some("File"));
                     roadmap::CLOUD.menu_item(ui, "Program", "");
-                    if ui.button("Clipboard").clicked() {
-                        self.copy_all();
-                    }
+                    self.menu_command(ui, "edit.copyAll", Some("Clipboard"));
                     roadmap::PRINTING.menu_item(ui, "Printer", "");
                     ui.separator();
                     roadmap::CLOUD.menu_item(ui, "Share History", "");
                     roadmap::CLOUD.menu_item(ui, "Share Preferences…", "");
-                });
-            }).response);
-            bar.push(ui.menu_button("View", |ui| {
-                let zoom = |app: &mut Self, f: f32| {
-                    if let Some(t) = app.editor.tab_mut() {
-                        t.view.zoom = (t.view.zoom * f).clamp(0.05, 16.0);
+                })
+                .response,
+            );
+            bar.push(
+                ui.menu_button("View", |ui| {
+                    for id in [
+                        "view.zoomIn",
+                        "view.zoomOut",
+                        "view.zoomToFit",
+                        "view.actualSize",
+                    ] {
+                        self.menu_command(ui, id, None);
                     }
-                };
-                if ui.add(crate::theme::menu_item("Zoom In\tCtrl++")).clicked() {
-                    zoom(self, 1.25);
-                }
-                if ui.add(crate::theme::menu_item("Zoom Out\tCtrl+-")).clicked() {
-                    zoom(self, 0.8);
-                }
-                if ui.add(crate::theme::menu_item("Zoom to Fit\tCtrl+0")).clicked() {
-                    self.refit();
-                }
-                if ui.add(crate::theme::menu_item("Actual Size\tCtrl+1")).clicked() {
-                    if let Some(t) = self.editor.tab_mut() {
-                        t.view.zoom = 1.0;
-                    }
-                }
-                roadmap::SMART_TOOLS.menu_item(ui, "Pixel Grid", "Ctrl+G");
-                ui.separator();
-                if ui.button("Effects").clicked() {
-                    self.right_tab = RightTab::Effects;
-                }
-                if ui.button("Properties").clicked() {
-                    self.right_tab = RightTab::Properties;
-                }
-                ui.checkbox(&mut self.settings.show_side_panel, "Side Bar");
-                ui.separator();
-                if ui.button("Switch to Library").clicked() {
-                    self.view = MainView::Library;
-                }
-                ui.checkbox(&mut self.settings.show_tray, "Recent Captures");
-                ui.checkbox(&mut self.settings.show_tool_labels, "Toolbar Labels");
-                ui.separator();
-                ui.radio_value(&mut self.settings.theme, ThemeChoice::Light, "Light Theme");
-                ui.radio_value(&mut self.settings.theme, ThemeChoice::Dark, "Dark Theme");
-                ui.radio_value(&mut self.settings.theme, ThemeChoice::System, "System Theme");
-            }).response);
-            bar.push(ui.menu_button("Help", |ui| {
-                if ui.button("Keyboard Shortcuts").clicked() {
-                    self.dialog = Some(Dialog::Shortcuts);
-                }
-                if ui.button("About SnapCraft").clicked() {
-                    self.dialog = Some(Dialog::About);
-                }
-            }).response);
+                    roadmap::SMART_TOOLS.menu_item(ui, "Pixel Grid", "Ctrl+G");
+                    ui.separator();
+                    self.menu_command(ui, "view.effects", None);
+                    self.menu_command(ui, "view.properties", None);
+                    ui.checkbox(&mut self.settings.show_side_panel, "Side Bar");
+                    ui.separator();
+                    self.menu_command(ui, "view.library", None);
+                    ui.checkbox(&mut self.settings.show_tray, "Recent Captures");
+                    ui.checkbox(&mut self.settings.show_tool_labels, "Toolbar Labels");
+                    ui.separator();
+                    ui.radio_value(&mut self.settings.theme, ThemeChoice::Light, "Light Theme");
+                    ui.radio_value(&mut self.settings.theme, ThemeChoice::Dark, "Dark Theme");
+                    ui.radio_value(
+                        &mut self.settings.theme,
+                        ThemeChoice::System,
+                        "System Theme",
+                    );
+                })
+                .response,
+            );
+            bar.push(
+                ui.menu_button("Help", |ui| {
+                    self.menu_command(ui, "help.shortcuts", None);
+                    self.menu_command(ui, "help.about", None);
+                })
+                .response,
+            );
             // Native menu-bar behaviour: while one menu is open, hovering
             // another title switches to it without clicking.
             let ids: Vec<egui::Id> = bar.iter().map(egui::Popup::default_response_id).collect();
@@ -1045,8 +901,7 @@ impl SnapCraftApp {
                         if ui.button("Resize").clicked() {
                             let (w, h) = (*w, *h);
                             apply = Some(Box::new(move |app| {
-                                app.editor.edit("Resize Image", |d| ops::resize(d, w, h));
-                                app.refit();
+                                app.editor.invoke_with("image.resize", serde_json::json!({ "width": w, "height": h }));
                             }));
                             close = true;
                         }
@@ -1074,9 +929,10 @@ impl SnapCraftApp {
                         if ui.button("Apply").clicked() {
                             let (l, t, r, b) = (*l, *t, *r, *b);
                             apply = Some(Box::new(move |app| {
-                                app.editor
-                                    .edit("Canvas Size", |d| ops::expand_canvas(d, l, t, r, b));
-                                app.refit();
+                                app.editor.invoke_with(
+                                    "image.canvasSize",
+                                    serde_json::json!({ "left": l, "top": t, "right": r, "bottom": b }),
+                                );
                             }));
                             close = true;
                         }
@@ -1101,29 +957,25 @@ impl SnapCraftApp {
                         .num_columns(2)
                         .striped(true)
                         .show(ui, |ui| {
-                            for (k, d) in [
-                                ("Print Screen", "New capture (global)"),
-                                ("Ctrl+N", "New image"),
-                                ("Ctrl+Shift+N", "New from clipboard"),
-                                ("Ctrl+O / Ctrl+S", "Open / Save"),
-                                ("Ctrl+Shift+S", "Save As"),
-                                ("F2", "Rename"),
-                                ("Ctrl+Shift+D", "Duplicate capture"),
-                                ("Ctrl+Del", "Move capture to the Recycle Bin"),
-                                ("Ctrl+W", "Close capture"),
-                                ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
-                                ("Ctrl+C / Ctrl+V", "Copy / Paste"),
-                                ("Ctrl+Shift+C", "Copy All"),
-                                ("Ctrl+D", "Deselect all"),
-                                ("Ctrl+T / Ctrl+Shift+T", "Flatten / Flatten all"),
-                                ("Delete", "Delete selection"),
-                                ("Arrows (+Shift)", "Nudge selection 1 px (10 px)"),
-                                ("Ctrl+0 / Ctrl+1", "Zoom to fit / 100%"),
-                                ("Ctrl+wheel", "Zoom"),
-                                ("Space+drag, middle drag", "Pan"),
-                                ("Shift while drawing", "Constrain angle / square"),
-                                ("Enter / Esc", "Apply / cancel crop"),
-                            ] {
+                            // Every command with a shortcut, then keys that are not commands.
+                            let commands = catalogue();
+                            let rows = commands
+                                .iter()
+                                .filter(|e| !e.keys.is_empty())
+                                .map(|e| (e.keys.join(" / "), e.label.to_owned()))
+                                .chain(
+                                    [
+                                        ("Print Screen", "New capture (global)"),
+                                        ("Backspace", "Delete selection"),
+                                        ("Arrows (+Shift)", "Nudge selection 1 px (10 px)"),
+                                        ("Ctrl+wheel", "Zoom"),
+                                        ("Space+drag, middle drag", "Pan"),
+                                        ("Shift while drawing", "Constrain angle / square"),
+                                        ("Enter / Esc", "Apply / cancel crop"),
+                                    ]
+                                    .map(|(k, d)| (k.to_owned(), d.to_owned())),
+                                );
+                            for (k, d) in rows {
                                 ui.label(RichText::new(k).strong());
                                 ui.label(d);
                                 ui.end_row();
@@ -1299,7 +1151,11 @@ impl SnapCraftApp {
                         let ok = ui.add_enabled(problem.is_none(), egui::Button::new("Rename"));
                         if (ok.clicked() || enter) && problem.is_none() {
                             let name = name.trim().to_owned();
-                            apply = Some(Box::new(move |app| app.rename_to(&name)));
+                            apply = Some(Box::new(move |app| {
+                                if let Err(e) = app.rename_to(&name) {
+                                    app.dialog = Some(Dialog::Message(format!("Could not rename: {e}")));
+                                }
+                            }));
                             close = true;
                         }
                         if ui.button("Cancel").clicked() {
@@ -1454,8 +1310,10 @@ impl SnapCraftApp {
             });
         });
         if let Some((nw, nh)) = resize {
-            self.editor.edit("Resize Image", |d| ops::resize(d, nw, nh));
-            self.refit();
+            self.editor.invoke_with(
+                "image.resize",
+                serde_json::json!({ "width": nw, "height": nh }),
+            );
         }
 
         // Right, under the side panel: what the panel shows.
@@ -1576,24 +1434,18 @@ impl eframe::App for SnapCraftApp {
                 if let Some(a) =
                     toolbar::show(ui, &mut self.editor, &mut self.settings, &mut self.view)
                 {
-                    match a {
-                        ToolbarAction::Capture => self.start_capture(ctx, None),
-                        ToolbarAction::NewImage => {
-                            self.dialog = Some(Dialog::new_image(&self.settings))
-                        }
-                        ToolbarAction::NewFromClipboard => self.new_from_clipboard(),
-                        ToolbarAction::Undo => self.editor.undo(),
-                        ToolbarAction::Redo => self.editor.redo(),
-                        ToolbarAction::CopyAll => self.copy_all(),
-                        ToolbarAction::ShareClipboard => self.copy_all(),
-                        ToolbarAction::ShareFile => self.export(),
-                        ToolbarAction::ShareLibraryFolder => {
-                            reveal_folder(&self.paths.library_dir());
-                        }
-                        ToolbarAction::CustomizeToolbar => {
-                            self.dialog = Some(Dialog::CustomizeToolbar)
-                        }
-                    }
+                    let id = match a {
+                        ToolbarAction::Capture => "file.newCapture",
+                        ToolbarAction::NewImage => "file.newImage",
+                        ToolbarAction::NewFromClipboard => "file.newFromClipboard",
+                        ToolbarAction::Undo => "edit.undo",
+                        ToolbarAction::Redo => "edit.redo",
+                        ToolbarAction::CopyAll | ToolbarAction::ShareClipboard => "edit.copyAll",
+                        ToolbarAction::ShareFile => "file.export",
+                        ToolbarAction::ShareLibraryFolder => "share.libraryFolder",
+                        ToolbarAction::CustomizeToolbar => "toolbar.customize",
+                    };
+                    self.invoke(ctx, id);
                 }
             });
 
@@ -1616,11 +1468,11 @@ impl eframe::App for SnapCraftApp {
                             {
                                 match a {
                                     TrayAction::Close(i) => self.close_tab(i),
-                                    TrayAction::Open => self.open_dialog(),
-                                    TrayAction::NewImage => {
-                                        self.dialog = Some(Dialog::new_image(&self.settings))
+                                    TrayAction::Open => self.invoke(ctx, "file.open"),
+                                    TrayAction::NewImage => self.invoke(ctx, "file.newImage"),
+                                    TrayAction::FromClipboard => {
+                                        self.invoke(ctx, "file.newFromClipboard")
                                     }
-                                    TrayAction::FromClipboard => self.new_from_clipboard(),
                                     TrayAction::CloseAll => {
                                         for i in (0..self.editor.tabs.len()).rev() {
                                             self.close_tab(i);
@@ -1635,19 +1487,19 @@ impl eframe::App for SnapCraftApp {
                                     }
                                     TrayAction::Copy(i) => {
                                         self.editor.activate(i);
-                                        self.copy_all();
+                                        self.invoke(ctx, "edit.copyAll");
                                     }
                                     TrayAction::Rename(i) => {
                                         self.editor.activate(i);
-                                        self.rename_dialog();
+                                        self.invoke(ctx, "file.rename");
                                     }
                                     TrayAction::Duplicate(i) => {
                                         self.editor.activate(i);
-                                        self.duplicate_document();
+                                        self.invoke(ctx, "file.duplicate");
                                     }
                                     TrayAction::Delete(i) => {
                                         self.editor.activate(i);
-                                        self.move_to_recycle_bin();
+                                        self.invoke(ctx, "file.moveToRecycleBin");
                                     }
                                     TrayAction::OpenLocation(i) => {
                                         if let Some(dir) = self
@@ -1675,7 +1527,7 @@ impl eframe::App for SnapCraftApp {
                                         }
                                     }
                                     TrayAction::Size(s) => self.settings.tray_size = s,
-                                    TrayAction::Library => self.view = MainView::Library,
+                                    TrayAction::Library => self.invoke(ctx, "view.library"),
                                     TrayAction::Combine(src) => {
                                         if let Some(img) = self.editor.tabs.get(src).map(|t| {
                                             snapcraft_render::render(&t.doc, &Default::default())

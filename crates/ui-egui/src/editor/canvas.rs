@@ -363,7 +363,6 @@ fn handle_keys(ui: &Ui, ed: &mut Editor) {
                 }
             }
             Key::Enter if ed.crop.is_some() => apply_crop(ed),
-            Key::A if mods.command => ed.select_all(),
             Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
                 if ed.selected.is_some() =>
             {
@@ -1653,14 +1652,10 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
             ui.separator();
             ui.menu_button("Arrange", |ui| {
                 if ui.button("Bring to Front").clicked() {
-                    ed.edit("Bring to Front", |d| {
-                        sel.iter().for_each(|id| d.bring_to_front(*id))
-                    });
+                    ed.invoke_with("object.bringToFront", serde_json::Value::Null);
                 }
                 if ui.button("Send to Back").clicked() {
-                    ed.edit("Send to Back", |d| {
-                        sel.iter().rev().for_each(|id| d.send_to_back(*id))
-                    });
+                    ed.invoke_with("object.sendToBack", serde_json::Value::Null);
                 }
             });
             crate::roadmap::SMART_TOOLS.menu_item(ui, "Group", "Ctrl+Shift+G");
