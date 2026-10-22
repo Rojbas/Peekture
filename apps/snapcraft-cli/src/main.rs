@@ -7,6 +7,7 @@
 //! snapcraft-cli info    in.snapcraft
 //! snapcraft-cli run     in.png [--cmd ID[=JSON]]... [-o out.png|out.snapcraft]
 //! snapcraft-cli commands
+//! snapcraft-cli control [--info control.json] METHOD [JSON]   (needs `snapcraft --control 0`)
 //! snapcraft-cli monitors | windows
 //! ```
 
@@ -21,6 +22,7 @@ fn usage() -> ! {
          snapcraft-cli scroll [--region X,Y,W,H] [--horizontal] [--max PX] [--delay SECS] -o FILE\n  \
          snapcraft-cli render IN.snapcraft -o OUT.png\n  snapcraft-cli info IN.snapcraft\n  \
          snapcraft-cli run IN [--cmd ID[=JSON]]... [-o OUT]\n  snapcraft-cli commands\n  \
+         snapcraft-cli control [--info FILE] METHOD [JSON]\n  \
          snapcraft-cli monitors\n  snapcraft-cli windows"
     );
     std::process::exit(2)
@@ -202,6 +204,32 @@ fn main() -> Result<()> {
                 eprintln!("{}", out.display());
             }
         }
+        "control" => {
+            // control [--info FILE] METHOD [JSON]: one request to the running app.
+            let info = opt("--info")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| data_dir().join("control.json"));
+            let mut rest = Vec::new();
+            let mut it = args.iter().skip(1);
+            while let Some(a) = it.next() {
+                if a == "--info" {
+                    it.next();
+                } else {
+                    rest.push(a.as_str());
+                }
+            }
+            let method = rest.first().copied().unwrap_or_else(|| usage());
+            let params: serde_json::Value = match rest.get(1) {
+                Some(json) => serde_json::from_str(json).context("bad JSON parameters")?,
+                None => serde_json::Value::Null,
+            };
+            let reply = control_request(&info, method, params)?;
+            if reply["ok"] == true {
+                println!("{}", serde_json::to_string_pretty(&reply["result"])?);
+            } else {
+                bail!("{}", reply["error"].as_str().unwrap_or("request failed"));
+            }
+        }
         "info" => {
             let input = args.get(1).map(PathBuf::from).unwrap_or_else(|| usage());
             let doc = snapcraft_io::open(&input)?;
@@ -372,6 +400,61 @@ fn main() -> Result<()> {
         _ => usage(),
     }
     Ok(())
+}
+
+/// SnapCraft's data folder, found as the app finds it
+/// (`snapcraft_ui::Paths::detect`): `data` next to the program in portable
+/// mode, else the user's application data.
+fn data_dir() -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    if let Some(dir) = exe_dir.filter(|d| d.join("portable.txt").exists()) {
+        return dir.join("data");
+    }
+    directories::ProjectDirs::from("app", "SnapCraft", "SnapCraft")
+        .map(|d| d.data_dir().to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("snapcraft-data"))
+}
+
+/// Send one request over the control channel described by `info`
+/// (`control.json`, written by `snapcraft --control PORT`).
+fn control_request(
+    info: &std::path::Path,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value> {
+    use std::io::{BufRead, BufReader, Write};
+    let text = std::fs::read_to_string(info).with_context(|| {
+        format!(
+            "{} not found: start SnapCraft with --control 0",
+            info.display()
+        )
+    })?;
+    let info: serde_json::Value = serde_json::from_str(&text)?;
+    let port = info["port"].as_u64().context("control.json has no port")?;
+    let token = info["token"]
+        .as_str()
+        .context("control.json has no token")?;
+    let port = u16::try_from(port)?;
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
+        .context("SnapCraft is not listening (did it exit?)")?;
+    let mut lines = BufReader::new(stream.try_clone()?);
+    let mut exchange = |req: serde_json::Value| -> Result<serde_json::Value> {
+        writeln!(stream, "{req}")?;
+        let mut line = String::new();
+        if lines.read_line(&mut line)? == 0 {
+            bail!("SnapCraft closed the connection");
+        }
+        Ok(serde_json::from_str(&line)?)
+    };
+    let auth = exchange(serde_json::json!({
+        "id": 0, "method": "auth", "params": { "token": token }
+    }))?;
+    if auth["ok"] != true {
+        bail!("authentication failed: control.json is stale?");
+    }
+    exchange(serde_json::json!({ "id": 1, "method": method, "params": params }))
 }
 
 /// A document exercising every annotation type and a few effects

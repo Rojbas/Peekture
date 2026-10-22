@@ -17,10 +17,75 @@ use crate::theme::ThemeChoice;
 use egui::{Context, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use serde_json::{Value, json};
 use snapcraft_engine::{CommandError, Tool, commands as doc_commands};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, CommandError>;
 type Enabled = fn(&SnapCraftApp) -> std::result::Result<(), &'static str>;
+
+/// Who runs a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Caller {
+    /// The user, through a menu, shortcut, button or dialog.
+    #[default]
+    User,
+    /// Another program, through the control channel.
+    Control,
+}
+
+/// `path` resolved, if it lies inside one of `roots` (which are canonical).
+/// A file that does not exist yet is judged by its folder.
+pub fn within_roots(path: &Path, roots: &[PathBuf]) -> std::result::Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(format!("“{}” is not an absolute path", path.display()));
+    }
+    let canonical = match path.canonicalize() {
+        Ok(p) => p,
+        Err(_) => {
+            let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+                return Err(format!("“{}” is not a file path", path.display()));
+            };
+            dir.canonicalize()
+                .map_err(|e| format!("“{}”: {e}", dir.display()))?
+                .join(name)
+        }
+    };
+    if roots.iter().any(|r| canonical.starts_with(r)) {
+        Ok(canonical)
+    } else {
+        Err(format!(
+            "“{}” is outside the folders the control channel may use (start SnapCraft with --control-root DIR to allow one)",
+            path.display()
+        ))
+    }
+}
+
+impl SnapCraftApp {
+    /// Whether what happens now comes from another program: a command sent
+    /// over the control channel, or the synthetic clicks and keys it sends.
+    pub(super) fn remote(&self) -> bool {
+        self.caller == Caller::Control || self.synthetic_input()
+    }
+
+    /// Every helper that reads, writes, renames or deletes a file calls this
+    /// first: a remote caller may only touch files inside the allowed folders.
+    pub(super) fn guard_path(&self, path: &Path) -> std::result::Result<(), String> {
+        if !self.remote() {
+            return Ok(());
+        }
+        within_roots(path, &self.control_roots).map(drop)
+    }
+
+    /// Native file and message dialogs block the UI thread (and with it the
+    /// control channel), and their choice is the user's: not for remote callers.
+    pub(super) fn native_dialog_allowed(&mut self) -> bool {
+        if self.remote() {
+            self.editor
+                .set_status("This needs a file dialog, which the control channel cannot open.");
+            return false;
+        }
+        true
+    }
+}
 
 pub struct AppCommand {
     pub id: &'static str,
@@ -143,12 +208,27 @@ pub fn parse_keys(s: &str) -> Vec<KeyboardShortcut> {
 impl SnapCraftApp {
     /// Run a command by id with JSON parameters, as a script or agent does.
     pub fn run(&mut self, ctx: &Context, id: &str, params: &Value) -> Result<Value> {
-        if let Some(c) = find(id) {
-            doc_commands::check_params(params)?;
-            (c.enabled)(self).map_err(CommandError::new)?;
-            return (c.run)(self, ctx, params);
-        }
-        self.editor.run(id, params)
+        self.run_as(ctx, id, params, Caller::User)
+    }
+
+    /// [`Self::run`] for `caller`: the control channel may only touch files
+    /// inside its allowed folders.
+    pub(super) fn run_as(
+        &mut self,
+        ctx: &Context,
+        id: &str,
+        params: &Value,
+        caller: Caller,
+    ) -> Result<Value> {
+        let Some(c) = find(id) else {
+            return self.editor.run(id, params);
+        };
+        doc_commands::check_params(params)?;
+        (c.enabled)(self).map_err(CommandError::new)?;
+        let outer = std::mem::replace(&mut self.caller, caller);
+        let out = (c.run)(self, ctx, params);
+        self.caller = outer;
+        out
     }
 
     /// [`Self::run`] for a user action: failures go to the status bar.
@@ -433,6 +513,18 @@ fn close(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
         ));
     }
     app.editor.close(i);
+    ok()
+}
+
+fn switch_to(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+    let i = p
+        .get("index")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n < app.editor.tabs.len())
+        .ok_or_else(|| bad("“index” must be the number of an open capture"))?;
+    app.editor.activate(i);
+    app.view = MainView::Editor;
     ok()
 }
 
@@ -747,6 +839,16 @@ const APP: &[AppCommand] = &[
         }),
     },
     AppCommand {
+        id: "file.switchTo",
+        label: "Switch Capture",
+        menu: "",
+        keys: &[],
+        params: r#"{"index":n}"#,
+        enabled: has_doc,
+        run: switch_to,
+        dialog: None,
+    },
+    AppCommand {
         id: "file.exit",
         label: "Exit SnapCraft",
         menu: "File",
@@ -1019,6 +1121,32 @@ mod tests {
             assert!(seen.insert(e.id), "duplicate id {}", e.id);
             assert!(!e.label.is_empty() && !e.params.is_empty(), "{}", e.id);
         }
+    }
+
+    #[test]
+    fn control_paths_stay_inside_the_roots() {
+        let base = std::env::temp_dir().join(format!("snapcraft-roots-{}", std::process::id()));
+        let root = base.join("allowed");
+        let other = base.join("other");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("secret.png"), b"x").unwrap();
+        let roots = vec![root.canonicalize().unwrap()];
+
+        // Existing and new files inside the root.
+        assert!(within_roots(&root.join("sub"), &roots).is_ok());
+        assert!(within_roots(&root.join("sub").join("new.png"), &roots).is_ok());
+        // Outside, also through `..`, a relative path or a missing folder.
+        assert!(within_roots(&other.join("secret.png"), &roots).is_err());
+        assert!(within_roots(&root.join("..").join("other").join("secret.png"), &roots).is_err());
+        assert!(within_roots(&root.join("..").join("other").join("new.png"), &roots).is_err());
+        assert!(within_roots(Path::new("relative.png"), &roots).is_err());
+        assert!(within_roots(&root.join("missing").join("x.png"), &roots).is_err());
+        // A sibling whose name starts like the root is outside.
+        let sibling = base.join("allowed-not");
+        std::fs::create_dir_all(&sibling).unwrap();
+        assert!(within_roots(&sibling.join("x.png"), &roots).is_err());
+        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]

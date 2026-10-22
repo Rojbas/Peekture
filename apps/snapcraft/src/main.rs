@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, TrayIconBuilder, TrayIconEvent};
 
+mod control_server;
+
 /// Lets OS callbacks (hotkey, tray) wake the UI.
 static EGUI_CTX: OnceLock<egui::Context> = OnceLock::new();
 
@@ -24,7 +26,26 @@ fn wake() {
 fn main() -> eframe::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     install_crash_log();
-    let open: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
+    let args = Args::parse(std::env::args().skip(1));
+    let open = args.open;
+
+    // The control channel (`--control PORT`), for agents and test scripts.
+    let (control_tx, control_rx) = channel();
+    let control = args.control.and_then(|port| {
+        let data = snapcraft_ui::Paths::detect().root;
+        match control_server::start(port, &data, control_tx, wake) {
+            Ok(s) => {
+                log::info!("control channel on 127.0.0.1:{}", s.port);
+                Some(s)
+            }
+            Err(e) => {
+                log::error!("control channel: {e}");
+                None
+            }
+        }
+    });
+    let control_on = control.is_some();
+    let control_roots = args.control_roots;
 
     let (tx, rx) = channel::<AppEvent>();
 
@@ -81,21 +102,59 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "SnapCraft",
         options,
         Box::new(move |cc| {
             let _ = EGUI_CTX.set(cc.egui_ctx.clone());
             // The tray icon must be created on the event-loop thread.
             let tray = build_tray(&tx, icon_rgba, iw, ih);
-            let app = SnapCraftApp::new(cc, Some(rx), open);
+            let mut app = SnapCraftApp::new(cc, Some(rx), open);
+            if control_on {
+                let roots = app.enable_control(control_rx, control_roots);
+                log::info!("control channel may use files in {roots:?}");
+            }
             Ok(Box::new(AppWithTray {
                 app,
                 _tray: tray,
                 _hotkeys: hotkeys,
             }))
         }),
-    )
+    );
+    // Removes control.json.
+    drop(control);
+    result
+}
+
+/// Command-line arguments: files to open, and the control channel.
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    open: Vec<PathBuf>,
+    /// `--control PORT`: listen for control requests (0 = any free port).
+    control: Option<u16>,
+    /// `--control-root DIR`: a folder the control channel may use.
+    control_roots: Vec<PathBuf>,
+}
+
+impl Args {
+    fn parse(args: impl IntoIterator<Item = String>) -> Self {
+        let mut out = Args::default();
+        let mut it = args.into_iter();
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "--control" => match it.next().map(|p| p.parse::<u16>()) {
+                    Some(Ok(port)) => out.control = Some(port),
+                    _ => log::error!("--control expects a port number"),
+                },
+                "--control-root" => match it.next() {
+                    Some(dir) => out.control_roots.push(PathBuf::from(dir)),
+                    None => log::error!("--control-root expects a folder"),
+                },
+                _ => out.open.push(PathBuf::from(a)),
+            }
+        }
+        out
+    }
 }
 
 /// Diagnostics (`SNAPCRAFT_TRACE_KEYS=1`): log every keyboard-related Windows
@@ -192,6 +251,10 @@ impl eframe::App for AppWithTray {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(ui, frame);
     }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.app.control_input_hook(ctx, raw_input);
+    }
 }
 
 fn build_tray(tx: &Sender<AppEvent>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tray_icon::TrayIcon> {
@@ -260,5 +323,24 @@ fn build_tray(tx: &Sender<AppEvent>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tr
             log::warn!("tray icon unavailable: {e}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments() {
+        let a = Args::parse(
+            ["a.png", "--control", "0", "--control-root", "D:/x", "b.png"].map(String::from),
+        );
+        assert_eq!(a.open, vec![PathBuf::from("a.png"), PathBuf::from("b.png")]);
+        assert_eq!(a.control, Some(0));
+        assert_eq!(a.control_roots, vec![PathBuf::from("D:/x")]);
+        assert_eq!(
+            Args::parse(["--control", "x"].map(String::from)).control,
+            None
+        );
     }
 }

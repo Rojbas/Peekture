@@ -2,6 +2,7 @@
 //! file/clipboard plumbing around the Editor, Library and Capture flows.
 
 mod commands;
+mod control;
 
 use crate::capture::{CaptureController, Captured, TITLE_PREFIX};
 use crate::editor::panels::{self, RightTab};
@@ -12,7 +13,8 @@ use crate::library_view::{LibraryAction, LibraryView};
 use crate::roadmap;
 use crate::settings::{CaptureMode, Paths, Settings, ShareTarget};
 use crate::theme::{self, Palette, ThemeChoice};
-pub use commands::{Entry as CommandEntry, catalogue};
+pub use commands::{Caller, Entry as CommandEntry, catalogue};
+pub use control::{ControlReply, ControlRequest};
 use egui::{Context, Key, RichText, ViewportCommand, vec2};
 use snapcraft_doc::{Document, RgbaImage};
 use snapcraft_engine::{Tool, ops};
@@ -96,6 +98,11 @@ pub struct SnapCraftApp {
     /// Last settings written to disk (JSON) and when we last checked.
     saved_settings: String,
     settings_checked: std::time::Instant,
+    /// Who runs the command in progress (see [`Caller`]).
+    caller: Caller,
+    /// Folders the control channel may read and write (canonical).
+    control_roots: Vec<PathBuf>,
+    control: Option<control::ControlState>,
 }
 
 impl SnapCraftApp {
@@ -146,6 +153,9 @@ impl SnapCraftApp {
             last_title: String::new(),
             saved_settings: String::new(),
             settings_checked: std::time::Instant::now(),
+            caller: Caller::User,
+            control_roots: Vec::new(),
+            control: None,
         };
         app.editor.tool = Tool::Arrow;
         app.editor.ocr.models_dir = app.paths.root.join("models");
@@ -191,6 +201,7 @@ impl SnapCraftApp {
     }
 
     fn open_file(&mut self, p: &Path) -> Result<(), String> {
+        self.guard_path(p)?;
         let doc = snapcraft_io::open(p).map_err(|e| e.to_string())?;
         self.editor.open(doc, Some(p.to_path_buf()));
         self.settings.push_recent(p.to_path_buf());
@@ -199,6 +210,9 @@ impl SnapCraftApp {
     }
 
     fn open_dialog(&mut self) {
+        if !self.native_dialog_allowed() {
+            return;
+        }
         let files = rfd::FileDialog::new()
             .set_title("Open")
             .add_filter("Images and captures", snapcraft_io::OPEN_EXTENSIONS)
@@ -252,6 +266,7 @@ impl SnapCraftApp {
 
     /// Save tab `i` as an editable `.snapcraft` file; the tab then belongs to it.
     fn save_to(&mut self, i: usize, path: &Path) -> Result<(), String> {
+        self.guard_path(path)?;
         let tab = self.editor.tabs.get_mut(i).ok_or("no such capture")?;
         snapcraft_io::save(&tab.doc, path).map_err(|e| e.to_string())?;
         tab.path = Some(path.to_path_buf());
@@ -266,6 +281,9 @@ impl SnapCraftApp {
     /// Save the editable document under a new name; the tab then belongs to
     /// that file.
     fn save_as(&mut self) {
+        if !self.native_dialog_allowed() {
+            return;
+        }
         let Some(i) = self.editor.active else { return };
         let mut dlg = rfd::FileDialog::new()
             .set_title("Save As")
@@ -292,6 +310,9 @@ impl SnapCraftApp {
 
     /// Write the flattened image (PNG, JPEG, …); the tab keeps its file.
     fn export(&mut self) {
+        if !self.native_dialog_allowed() {
+            return;
+        }
         let Some(i) = self.editor.active else { return };
         let mut dlg = rfd::FileDialog::new()
             .set_title("Export")
@@ -316,6 +337,7 @@ impl SnapCraftApp {
 
     /// Write the active document's flattened image to `path`.
     fn export_to(&mut self, path: &Path) -> Result<(), String> {
+        self.guard_path(path)?;
         let doc = self.editor.doc().ok_or("No image is open.")?;
         snapcraft_io::export(doc, path).map_err(|e| e.to_string())?;
         self.editor
@@ -340,6 +362,7 @@ impl SnapCraftApp {
             self.editor.tabs[i].name = Some(name.to_owned());
             return Ok(());
         };
+        self.guard_path(&old)?;
         self.autosave(i);
         let result = if self.is_library_path(&old) {
             match self.library.as_mut() {
@@ -393,6 +416,7 @@ impl SnapCraftApp {
             .path
             .clone()
             .ok_or("The capture has no file.")?;
+        self.guard_path(&path)?;
         let title = self.editor.tabs[i].title();
         trash::delete(&path)
             .map_err(|e| format!("Could not move “{title}” to the Recycle Bin:\n{e}"))?;
@@ -414,6 +438,9 @@ impl SnapCraftApp {
 
     /// Add image files to the library without opening them.
     fn import_to_library(&mut self) {
+        if !self.native_dialog_allowed() {
+            return;
+        }
         let Some(files) = rfd::FileDialog::new()
             .set_title("Import to Library")
             .add_filter("Images and captures", snapcraft_io::OPEN_EXTENSIONS)
@@ -437,6 +464,9 @@ impl SnapCraftApp {
 
     /// Add `files` to the library: how many were added, and what failed.
     fn import_files(&mut self, files: &[PathBuf]) -> Result<(usize, Vec<String>), String> {
+        for f in files {
+            self.guard_path(f)?;
+        }
         let lib = self
             .library
             .as_mut()
@@ -471,6 +501,9 @@ impl SnapCraftApp {
     fn close_tab(&mut self, i: usize) {
         self.autosave(i);
         if self.has_unsaved_file(i) {
+            if !self.native_dialog_allowed() {
+                return;
+            }
             let r = rfd::MessageDialog::new()
                 .set_title(TITLE_PREFIX)
                 .set_description("Save changes to this capture before closing?")
@@ -1347,9 +1380,14 @@ impl SnapCraftApp {
 }
 
 impl eframe::App for SnapCraftApp {
+    fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
+        self.control_input_hook(ctx, raw_input);
+    }
+
     /// Runs every frame, including while the window is hidden for a capture.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
+        self.poll_control(ctx);
         if let Some(c) = self.capture.logic(ctx) {
             self.on_captured(ctx, c);
         }

@@ -15,7 +15,9 @@ pub mod roadmap;
 pub mod settings;
 pub mod theme;
 
-pub use app::{AppEvent, CommandEntry, SnapCraftApp, catalogue};
+pub use app::{
+    AppEvent, Caller, CommandEntry, ControlReply, ControlRequest, SnapCraftApp, catalogue,
+};
 pub use settings::{CaptureMode, Paths, Settings};
 
 /// Application icon pixels (RGBA, `size`×`size`).

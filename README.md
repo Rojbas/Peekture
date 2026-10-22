@@ -96,6 +96,26 @@ snapcraft-cli run shot.png --cmd image.trim \
   --cmd 'image.resize={"width":800}' --cmd doc.info -o small.png
 ```
 
+### Control channel
+
+`snapcraft --control 0` lets scripts and agents drive the running app over
+JSON lines on `127.0.0.1` (off by default). Each launch writes a fresh token and
+the port to `<data>/control.json`; `snapcraft-cli control` reads it:
+
+```sh
+snapcraft --control 0 --control-root D:\work\shots
+snapcraft-cli control app.execute '{"command":"file.newImage","params":{"width":800,"height":500}}'
+snapcraft-cli control ui.screenshot '{"path":"D:/work/shots/editor.png"}'
+snapcraft-cli control ui.click '{"x":48,"y":14}'
+snapcraft-cli control ui.inspect
+```
+
+Methods: `app.commands`, `app.execute`, `ui.inspect`, `ui.screenshot`,
+`ui.move`, `ui.click`, `ui.key`, `ui.type` (see `crates/ui-egui/src/app/control.rs`).
+Anything sent over the channel, including its synthetic clicks and keys, may only
+read or write files in the Library, `<data>/automation` and the `--control-root`
+folders, and never opens a native file dialog.
+
 On Windows with the GNU toolchain (`x86_64-pc-windows-gnu`), a full
 mingw-w64 toolchain (for `dlltool`/`as`) must be on `PATH`, e.g. a portable
 [WinLibs](https://winlibs.com) folder. The MSVC toolchain needs nothing extra.

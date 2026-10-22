@@ -41,3 +41,9 @@ Visual check of the UI (offscreen, no window): `cargo run -p snapcraft-ui --exam
 and `--rects TEXT` (measured widget rectangles); options are listed at the top of
 `crates/ui-egui/examples/snapshot.rs`. Look at the PNG before reporting a UI change as done,
 at 100 % and 150 % scale.
+Drive the real app: put an empty `portable.txt` next to `target/debug/snapcraft.exe` (keeps
+your real Library out of it; remove it and `target/debug/data` afterwards), start
+`snapcraft --control 0 --control-root <dir>`, then `snapcraft-cli control METHOD [JSON]`
+(`ui.inspect`, `app.execute`, `ui.screenshot`, `ui.click`, `ui.key`, `ui.type`).
+A helper that reads, writes, renames or deletes a file calls `guard_path` first; one that
+opens a native dialog checks `native_dialog_allowed` (both in `app/commands.rs`).

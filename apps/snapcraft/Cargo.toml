@@ -18,6 +18,8 @@ global-hotkey.workspace = true
 tray-icon.workspace = true
 log.workspace = true
 env_logger.workspace = true
+serde_json.workspace = true
+getrandom.workspace = true
 
 
 

@@ -1,0 +1,173 @@
+// Test code: unwrap and panic are how a test fails.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+//! The control channel end to end, through an in-process channel instead of
+//! TCP: requests reach the app, commands run, files stay inside the roots.
+
+use egui_kittest::Harness;
+use serde_json::{Value, json};
+use snapcraft_ui::{ControlReply, ControlRequest, Paths, SnapCraftApp};
+use std::path::PathBuf;
+use std::sync::mpsc::{Sender, channel};
+
+struct Rig {
+    harness: Harness<'static, SnapCraftApp>,
+    tx: Sender<ControlRequest>,
+    data: PathBuf,
+}
+
+impl Rig {
+    fn new(name: &str) -> Self {
+        let data =
+            std::env::temp_dir().join(format!("snapcraft-control-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let paths = Paths {
+            root: data.clone(),
+            portable: true,
+        };
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_eframe(|cc| SnapCraftApp::with_paths(cc, None, Vec::new(), paths));
+        harness
+            .state_mut()
+            .settings_mut()
+            .show_capture_window_on_start = false;
+        let (tx, rx) = channel();
+        harness.state_mut().enable_control(rx, Vec::new());
+        harness.run();
+        Rig { harness, tx, data }
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> ControlReply {
+        let (reply, answer) = channel();
+        self.tx
+            .send(ControlRequest {
+                method: method.into(),
+                params,
+                reply,
+            })
+            .unwrap();
+        for _ in 0..20 {
+            // kittest does not call eframe's raw_input_hook: do its work here.
+            let ctx = self.harness.ctx.clone();
+            let mut raw = egui::RawInput::default();
+            self.harness.state_mut().control_input_hook(&ctx, &mut raw);
+            for e in raw.events {
+                self.harness.event(e);
+            }
+            self.harness.step();
+            if let Ok(a) = answer.try_recv() {
+                return a;
+            }
+        }
+        panic!("no reply to {method}");
+    }
+
+    fn execute(&mut self, command: &str, params: Value) -> ControlReply {
+        self.call(
+            "app.execute",
+            json!({ "command": command, "params": params }),
+        )
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.data).ok();
+    }
+}
+
+#[test]
+fn execute_and_inspect() {
+    let mut rig = Rig::new("exec");
+    let commands = rig.call("app.commands", Value::Null).unwrap();
+    let undo = commands
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "edit.undo")
+        .unwrap();
+    assert_eq!(undo["enabled"], false);
+
+    rig.execute("file.newImage", json!({ "width": 300, "height": 200 }))
+        .unwrap();
+    rig.execute("image.rotate", json!({ "direction": "left" }))
+        .unwrap();
+    let state = rig.call("ui.inspect", Value::Null).unwrap();
+    assert_eq!(state["view"], "editor");
+    let tab = &state["tabs"][state["active"].as_u64().unwrap() as usize];
+    assert_eq!(
+        (tab["width"].clone(), tab["height"].clone()),
+        (json!(200), json!(300))
+    );
+    assert_eq!(state["undo"], "Rotate Left");
+
+    assert!(rig.execute("image.resize", json!({ "width": 0 })).is_err());
+    assert!(rig.call("no.such.method", Value::Null).is_err());
+    assert!(rig.execute("no.such.command", Value::Null).is_err());
+}
+
+#[test]
+fn files_stay_inside_the_allowed_folders() {
+    let mut rig = Rig::new("files");
+    rig.execute("file.newImage", json!({ "width": 40, "height": 30 }))
+        .unwrap();
+    let inside = rig.data.join("automation").join("out.png");
+    rig.execute("file.export", json!({ "path": inside }))
+        .unwrap();
+    assert!(inside.exists());
+
+    let outside =
+        std::env::temp_dir().join(format!("snapcraft-outside-{}.png", std::process::id()));
+    let err = rig
+        .execute("file.export", json!({ "path": outside }))
+        .unwrap_err();
+    assert!(err.contains("outside"), "{err}");
+    assert!(!outside.exists());
+    let sneaky = rig
+        .data
+        .join("automation")
+        .join("..")
+        .join("..")
+        .join("x.png");
+    assert!(
+        rig.execute("file.saveAs", json!({ "path": sneaky }))
+            .is_err()
+    );
+    assert!(
+        rig.execute("file.open", json!({ "path": outside }))
+            .is_err()
+    );
+    assert!(
+        rig.execute("file.export", json!({ "path": "relative.png" }))
+            .is_err()
+    );
+}
+
+#[test]
+fn synthetic_keys_get_the_same_limits() {
+    let mut rig = Rig::new("keys");
+    let outside = std::env::temp_dir().join(format!("snapcraft-keep-{}.png", std::process::id()));
+    image::RgbaImage::new(20, 10).save(&outside).unwrap();
+    let doc = snapcraft_io::open(&outside).unwrap();
+    rig.harness
+        .state_mut()
+        .editor_mut()
+        .open(doc, Some(outside.clone()));
+    rig.harness.run();
+    // Ctrl+Del moves the capture's file to the Recycle Bin, and Ctrl+O
+    // opens a native dialog: neither for synthetic input.
+    rig.call("ui.key", json!({ "key": "Delete", "ctrl": true }))
+        .unwrap();
+    assert!(outside.exists());
+    rig.call("ui.key", json!({ "key": "O", "ctrl": true }))
+        .unwrap();
+    let state = rig.call("ui.inspect", Value::Null).unwrap();
+    assert!(
+        state["status"]
+            .as_str()
+            .is_some_and(|s| s.contains("file dialog")),
+        "{state}"
+    );
+    std::fs::remove_file(&outside).ok();
+}
