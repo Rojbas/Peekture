@@ -22,6 +22,11 @@ Clean-room alternative to the reference app in pure Rust: a workspace of
   come from the `keys` field. `run` never opens a native dialog (file names are
   parameters); `invoke` opens the command's dialog. Params are hostile: check them,
   return `CommandError`, add a case to `hostile_params_are_errors`.
+  A panic inside a command is caught (`guarded` in `commands.rs`, `run_as`), reported
+  and, for document commands, the document and history are restored; it is still a
+  bug. `no_command_panics_on_junk`, `crates/io/tests/fuzz_commands.rs` (random
+  sequences: save/reload, render, undo/redo) and `every_command_survives_junk` must
+  stay green: extend their parameter generators when a command gains a parameter.
 - Every document mutation in the UI goes through `Editor::edit` / `Editor::commit`
   so it lands in undo history. History is snapshot-based (`Document` clones are
   cheap: pixels are `Arc`ed).

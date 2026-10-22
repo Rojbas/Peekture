@@ -145,7 +145,34 @@ pub fn find(id: &str) -> Option<&'static CommandSpec> {
 pub fn execute(s: &mut Session, c: &CommandSpec, params: &Value) -> Result<Value> {
     check_params(params)?;
     (c.enabled)(s).map_err(CommandError::new)?;
-    (c.run)(s, params)
+    guarded(s, c.label, |s| (c.run)(s, params))
+}
+
+/// Run `f`, turning a panic (a bug) into an error that leaves the document,
+/// its history and the selection as they were.
+fn guarded(
+    s: &mut Session,
+    label: &str,
+    f: impl FnOnce(&mut Session) -> Result<Value>,
+) -> Result<Value> {
+    let doc = s.doc.clone();
+    let history = s.history.clone();
+    let selection = s.selection.clone();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(s))) {
+        Ok(out) => out,
+        Err(payload) => {
+            *s.doc = doc;
+            *s.history = history;
+            s.selection = selection;
+            s.changed = false;
+            s.resized = false;
+            s.status = None;
+            Err(CommandError::new(format!(
+                "{}; the image was left as it was.",
+                panic_message(label, payload.as_ref())
+            )))
+        }
+    }
 }
 
 /// Look up `id` and [`execute`] it.
@@ -175,6 +202,16 @@ pub fn check_params(params: &Value) -> Result<()> {
         Value::Null | Value::Object(_) => walk(params, 0),
         _ => Err(CommandError::new("parameters must be a JSON object")),
     }
+}
+
+/// "Rotate failed (index out of bounds)": what a caught panic tells the user.
+pub fn panic_message(label: &str, payload: &(dyn std::any::Any + Send)) -> String {
+    let why = payload
+        .downcast_ref::<&str>()
+        .map(|m| (*m).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown error".into());
+    format!("{} failed ({why})", label.trim_end_matches('…'))
 }
 
 /// The canvas a document's objects would grow it to stays within [`MAX_SIDE`].
@@ -1096,6 +1133,132 @@ mod tests {
         // Nothing was recorded and the image is untouched.
         assert!(!h.can_undo());
         assert_eq!((d.width(), d.height()), (100, 80));
+    }
+
+    #[test]
+    fn a_panicking_command_leaves_everything_as_it_was() {
+        let (mut d, mut h) = (doc(), History::default());
+        run(&mut d, &mut h, "object.add", arrow()).unwrap();
+        let mut s = Session::new(&mut d, &mut h, vec![1]);
+        let err = guarded(&mut s, "Break…", |s| {
+            s.doc.objects.clear();
+            s.selection.clear();
+            s.history.push(
+                "half done",
+                Document::new(snapcraft_doc::RgbaImage::new(1, 1)),
+            );
+            s.changed = true;
+            panic!("boom");
+        })
+        .unwrap_err();
+        assert!(err.0.starts_with("Break failed (boom)"), "{err}");
+        assert_eq!(s.doc.objects.len(), 1);
+        assert_eq!(s.selection, vec![1]);
+        assert!(!s.changed);
+        assert_ne!(s.history.undo_label(), Some("half done"));
+        execute_id(&mut s, "edit.undo", &json!({})).unwrap();
+        assert!(s.doc.objects.is_empty());
+        assert!(!s.history.can_undo());
+    }
+
+    /// Junk for every parameter name the commands read, in every shape.
+    fn junk() -> Vec<Value> {
+        let names = [
+            "width",
+            "height",
+            "x",
+            "y",
+            "left",
+            "right",
+            "top",
+            "bottom",
+            "direction",
+            "ids",
+            "id",
+            "kind",
+            "style",
+            "dx",
+            "dy",
+            "index",
+            "effect",
+            "from",
+            "to",
+            "percent",
+            "keepAspect",
+            "vertical",
+            "start",
+            "end",
+        ];
+        let shapes = [
+            json!(null),
+            json!(true),
+            json!(-1),
+            json!(0),
+            json!(0.5),
+            json!(1e6),
+            json!(-1e6),
+            json!("x"),
+            json!([]),
+            json!([1e6, -1]),
+            json!({}),
+            json!({ "x": "y" }),
+        ];
+        let mut out = vec![json!(null), json!({})];
+        for shape in &shapes {
+            out.push(Value::Object(
+                names
+                    .iter()
+                    .map(|n| ((*n).to_owned(), shape.clone()))
+                    .collect(),
+            ));
+            for n in names {
+                out.push(json!({ n: shape }));
+            }
+        }
+        out
+    }
+
+    /// Documents in the states commands care about: tiny, with objects and
+    /// a selection, with history to undo and redo.
+    fn states() -> Vec<(Document, History, Vec<u64>)> {
+        let tiny = (
+            Document::new(snapcraft_doc::RgbaImage::new(1, 1)),
+            History::default(),
+            Vec::new(),
+        );
+        let (mut d, mut h) = (doc(), History::default());
+        run(&mut d, &mut h, "object.add", arrow()).unwrap();
+        let text = json!({ "kind": { "Text": { "rect": { "min": { "x": 1, "y": 1 }, "max": { "x": 30, "y": 12 } }, "text": "hi" } } });
+        run(&mut d, &mut h, "object.add", text).ok();
+        run(
+            &mut d,
+            &mut h,
+            "effects.add",
+            json!({ "effect": "Grayscale" }),
+        )
+        .ok();
+        run(&mut d, &mut h, "edit.undo", json!({})).ok();
+        let ids: Vec<u64> = d.objects.iter().map(|o| o.id).collect();
+        vec![tiny, (doc(), History::default(), Vec::new()), (d, h, ids)]
+    }
+
+    #[test]
+    fn no_command_panics_on_junk() {
+        for (d, h, sel) in states() {
+            for c in specs() {
+                for p in junk() {
+                    let (mut d, mut h) = (d.clone(), h.clone());
+                    let mut s = Session::new(&mut d, &mut h, sel.clone());
+                    // Unguarded on purpose: a panic fails the test.
+                    if check_params(&p).is_ok() && (c.enabled)(&s).is_ok() {
+                        let out = (c.run)(&mut s, &p);
+                        if out.is_ok() {
+                            check_extent(s.doc).unwrap_or_else(|e| panic!("{} {p}: {e}", c.id));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

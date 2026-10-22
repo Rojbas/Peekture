@@ -226,9 +226,17 @@ impl SnapCraftApp {
         doc_commands::check_params(params)?;
         (c.enabled)(self).map_err(CommandError::new)?;
         let outer = std::mem::replace(&mut self.caller, caller);
-        let out = (c.run)(self, ctx, params);
+        // A panic is a bug: report it and keep the app (and every other
+        // open capture) alive. Document commands restore their document.
+        let out =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (c.run)(self, ctx, params)));
         self.caller = outer;
-        out
+        out.unwrap_or_else(|payload| {
+            Err(CommandError::new(doc_commands::panic_message(
+                c.label,
+                payload.as_ref(),
+            )))
+        })
     }
 
     /// [`Self::run`] for a user action: failures go to the status bar.

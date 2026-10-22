@@ -88,7 +88,11 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Document> {
     let mut entries = std::collections::HashMap::new();
     for _ in 0..count {
         r.read_exact(&mut u32b)?;
-        let mut name = vec![0u8; u32::from_le_bytes(u32b) as usize];
+        let name_len = u32::from_le_bytes(u32b) as usize;
+        if name_len > bytes.len() {
+            return Err(IoError::Io(std::io::ErrorKind::UnexpectedEof.into()));
+        }
+        let mut name = vec![0u8; name_len];
         r.read_exact(&mut name)?;
         r.read_exact(&mut u64b)?;
         let len = u64::from_le_bytes(u64b) as usize;

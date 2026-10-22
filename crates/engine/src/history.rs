@@ -5,11 +5,13 @@
 
 use snapcraft_doc::Document;
 
+#[derive(Clone)]
 struct Entry {
     label: String,
     doc: Document,
 }
 
+#[derive(Clone)]
 pub struct History {
     undo: Vec<Entry>,
     redo: Vec<Entry>,

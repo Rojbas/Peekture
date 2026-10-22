@@ -145,6 +145,44 @@ fn files_stay_inside_the_allowed_folders() {
 }
 
 #[test]
+fn every_command_survives_junk() {
+    let mut rig = Rig::new("junk");
+    // These reach the screen, the network (OCR models) or end the app.
+    let skip = [
+        "file.newCapture",
+        "file.exit",
+        "edit.grabText",
+        "image.smartRedact",
+    ];
+    let junk = [
+        json!(null),
+        json!({}),
+        json!({ "path": "", "index": 99, "width": -1, "percent": "x", "kind": 3 }),
+        json!({ "path": 5, "index": -1, "height": 1e6, "command": {}, "discard": "no" }),
+    ];
+    let commands = rig.call("app.commands", Value::Null).unwrap();
+    for c in commands.as_array().unwrap() {
+        let id = c["id"].as_str().unwrap();
+        if skip.contains(&id) {
+            continue;
+        }
+        for p in &junk {
+            // With and without an image open: some commands just closed it.
+            if rig.call("ui.inspect", Value::Null).unwrap()["tabs"]
+                .as_array()
+                .is_none_or(|t| t.is_empty())
+            {
+                rig.execute("file.newImage", json!({ "width": 60, "height": 40 }))
+                    .unwrap();
+            }
+            if let Err(e) = rig.execute(id, p.clone()) {
+                assert!(!e.contains("failed ("), "{id} {p}: {e}");
+            }
+        }
+    }
+}
+
+#[test]
 fn synthetic_keys_get_the_same_limits() {
     let mut rig = Rig::new("keys");
     let outside = std::env::temp_dir().join(format!("snapcraft-keep-{}.png", std::process::id()));

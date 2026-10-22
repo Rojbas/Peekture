@@ -5237,6 +5237,7 @@ dependencies = [
  "serde",
  "serde_json",
  "snapcraft-doc",
+ "snapcraft-engine",
  "snapcraft-render",
  "thiserror 2.0.21",
 ]
