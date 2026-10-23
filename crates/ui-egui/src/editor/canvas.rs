@@ -1236,6 +1236,7 @@ fn on_release(ed: &mut Editor) {
         }
         Drag::CutOut { start, cur } => {
             let vertical = ed.cut_vertical;
+            let seam = ed.cut_seam;
             let (a, b) = if vertical {
                 (start.x, cur.x)
             } else {
@@ -1249,7 +1250,7 @@ fn on_release(ed: &mut Editor) {
             };
             ed.clear_selection();
             ed.edit("Cut Out", |d| {
-                ops::cut_out(d, vertical, a, b);
+                ops::cut_out(d, vertical, a, b, seam);
             });
         }
         Drag::Marquee { start, cur } if ed.tool == Tool::GrabText => {
@@ -1361,12 +1362,28 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
                     None => hp,
                 };
                 if over_canvas {
-                    let line = if ed.cut_vertical {
-                        [pos2(hp.x, dr.min.y), pos2(hp.x, dr.max.y)]
+                    // The line in the chosen seam's shape, sampled every 2 px.
+                    let len = if ed.cut_vertical {
+                        dr.height()
                     } else {
-                        [pos2(dr.min.x, hp.y), pos2(dr.max.x, hp.y)]
+                        dr.width()
                     };
-                    painter.line_segment(line, Stroke::new(3.0, Color32::from_white_alpha(200)));
+                    let steps = (len / 2.0).ceil().max(1.0) as usize;
+                    let line: Vec<Pos2> = (0..=steps)
+                        .map(|k| {
+                            let along = len * k as f32 / steps as f32;
+                            let off = ed.cut_seam.offset(along / xf.scale) * xf.scale;
+                            if ed.cut_vertical {
+                                pos2(hp.x + off, dr.min.y + along)
+                            } else {
+                                pos2(dr.min.x + along, hp.y + off)
+                            }
+                        })
+                        .collect();
+                    painter.add(Shape::line(
+                        line.clone(),
+                        Stroke::new(3.0, Color32::from_white_alpha(200)),
+                    ));
                     painter.extend(Shape::dashed_line(
                         &line,
                         Stroke::new(1.5, pal.capture_red),

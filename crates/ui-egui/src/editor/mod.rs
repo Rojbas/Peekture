@@ -191,6 +191,8 @@ pub struct Editor {
     pub text_edit: Option<TextEditState>,
     pub crop: Option<Rect>,
     pub cut_vertical: bool,
+    /// How Cut Out joins the parts (Tool Properties).
+    pub cut_seam: snapcraft_engine::ops::Seam,
     /// Objects copied with Ctrl+C (the whole selection, in stacking order).
     pub clipboard_objects: Vec<Object>,
     pub cache: CanvasCache,
@@ -220,6 +222,7 @@ impl Default for Editor {
             text_edit: None,
             crop: None,
             cut_vertical: false,
+            cut_seam: Default::default(),
             clipboard_objects: Vec::new(),
             cache: CanvasCache {
                 pixels: Vec::new(),

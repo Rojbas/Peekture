@@ -120,6 +120,7 @@ fn params(r: &mut Rng, id: &str, doc: &Document) -> Value {
         "image.rotate" => json!({ "direction": r.pick(&["right", "left", "180", "up"]) }),
         "image.cutOut" => json!({
             "vertical": r.below(2) == 0, "from": r.num(-20, 200), "to": r.num(-20, 200),
+            "seam": r.pick(&["straight", "wave", "saw", "zigzag"]),
         }),
         "object.add" => json!({ "kind": kind(r) }),
         "object.setStyle" => json!({

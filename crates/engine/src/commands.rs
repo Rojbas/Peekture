@@ -620,9 +620,16 @@ fn flip_vertical(s: &mut Session, _: &Value) -> Result<Value> {
 fn cut_out(s: &mut Session, p: &Value) -> Result<Value> {
     let vertical = flag(p, "vertical")?.unwrap_or(false);
     let (from, to) = (req_num(p, "from")? as f32, req_num(p, "to")? as f32);
+    let seam = match text(p, "seam")? {
+        None => ops::Seam::Straight,
+        Some(name) => ops::Seam::ALL
+            .into_iter()
+            .find(|s| s.name().eq_ignore_ascii_case(name))
+            .ok_or_else(|| bad("“seam” must be straight, wave or saw"))?,
+    };
     s.selection.clear();
     s.edit("Cut Out", |d| {
-        if ops::cut_out(d, vertical, from, to) {
+        if ops::cut_out(d, vertical, from, to, seam) {
             Ok(())
         } else {
             Err(bad("the band to cut out is empty or outside the image"))
@@ -934,7 +941,7 @@ const SPECS: &[CommandSpec] = &[
         label: "Cut Out",
         menu: "",
         keys: &[],
-        params: r#"{"vertical":bool=false,"from":px,"to":px}"#,
+        params: r#"{"vertical":bool=false,"from":px,"to":px,"seam":"straight|wave|saw"=straight}"#,
         enabled: always,
         run: cut_out,
     },
@@ -1110,6 +1117,11 @@ mod tests {
             ),
             ("image.rotate", json!({ "direction": "up" })),
             ("image.cutOut", json!({ "from": 3 })),
+            (
+                "image.cutOut",
+                json!({ "from": 3, "to": 9, "seam": "zigzag" }),
+            ),
+            ("image.cutOut", json!({ "from": 3, "to": 9, "seam": 2 })),
             ("object.add", json!({ "kind": "Arrow" })),
             ("object.add", json!({ "kind": { "Pen": { "points": [] } } })),
             (
@@ -1186,6 +1198,7 @@ mod tests {
             "percent",
             "keepAspect",
             "vertical",
+            "seam",
             "start",
             "end",
         ];

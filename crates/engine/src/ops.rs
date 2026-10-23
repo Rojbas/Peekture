@@ -211,9 +211,50 @@ pub fn trim(doc: &mut Document) -> bool {
     }
 }
 
+/// How Cut Out joins the two parts: edge to edge, or with a narrow see-through
+/// gap shaped like a wave or saw teeth, so the cut stays visible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Seam {
+    #[default]
+    Straight,
+    Wave,
+    Saw,
+}
+
+impl Seam {
+    pub const ALL: [Seam; 3] = [Seam::Straight, Seam::Wave, Seam::Saw];
+    /// How far the seam swings to either side of the cut line, in pixels.
+    pub const AMPLITUDE: f32 = 5.0;
+    /// Length of one wave or tooth along the cut, in pixels.
+    pub const PERIOD: f32 = 28.0;
+    /// Width of the see-through gap, in pixels.
+    pub const GAP: f32 = 6.0;
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Seam::Straight => "Straight",
+            Seam::Wave => "Wave",
+            Seam::Saw => "Saw",
+        }
+    }
+
+    /// Offset of the seam from the cut line at `along` pixels along it.
+    pub fn offset(self, along: f32) -> f32 {
+        let t = along / Self::PERIOD;
+        let f = match self {
+            Seam::Straight => 0.0,
+            Seam::Wave => (t * std::f32::consts::TAU).sin(),
+            // Triangle wave: up and down in straight lines.
+            Seam::Saw => 1.0 - 4.0 * ((t + 0.25).rem_euclid(1.0) - 0.5).abs(),
+        };
+        f * Self::AMPLITUDE
+    }
+}
+
 /// Cut Out: remove the horizontal (`vertical == false`) or vertical band
-/// `[from, to)` and join the remaining parts.
-pub fn cut_out(doc: &mut Document, vertical: bool, from: f32, to: f32) -> bool {
+/// `[from, to)` and join the remaining parts along `seam`.
+pub fn cut_out(doc: &mut Document, vertical: bool, from: f32, to: f32, seam: Seam) -> bool {
     doc.original = None;
     let (w, h) = (doc.width(), doc.height());
     let limit = if vertical { w } else { h };
@@ -235,7 +276,7 @@ pub fn cut_out(doc: &mut Document, vertical: bool, from: f32, to: f32) -> bool {
     let hit = objects_overlapping(doc, band_rect);
     flatten_objects(doc, &hit);
     let src = &*doc.base;
-    let img = if vertical {
+    let mut img = if vertical {
         let mut out = RgbaImage::new(w - band, h);
         imageops::replace(
             &mut out,
@@ -266,6 +307,9 @@ pub fn cut_out(doc: &mut Document, vertical: bool, from: f32, to: f32) -> bool {
         );
         out
     };
+    if seam != Seam::Straight {
+        cut_seam_gap(&mut img, vertical, a as f32, seam);
+    }
     doc.base = Arc::new(img);
     let shift = if vertical {
         Pt::new(-(band as f32), 0.0)
@@ -280,6 +324,34 @@ pub fn cut_out(doc: &mut Document, vertical: bool, from: f32, to: f32) -> bool {
         }
     }
     true
+}
+
+/// Make the pixels along a Cut Out seam at `at` see-through: a band [`Seam::GAP`]
+/// wide that follows `seam`, with soft (anti-aliased) edges.
+fn cut_seam_gap(img: &mut RgbaImage, vertical: bool, at: f32, seam: Seam) {
+    let (w, h) = img.dimensions();
+    let (along_len, across_len) = if vertical { (h, w) } else { (w, h) };
+    let half = Seam::GAP / 2.0;
+    let reach = (Seam::AMPLITUDE + half + 1.0).ceil();
+    let lo = (at - reach).max(0.0) as u32;
+    let hi = ((at + reach).ceil() as u32).min(across_len);
+    for along in 0..along_len {
+        let centre = at + seam.offset(along as f32 + 0.5);
+        for across in lo..hi {
+            let d = (across as f32 + 0.5 - centre).abs() - half;
+            if d >= 1.0 {
+                continue;
+            }
+            let keep = d.max(0.0);
+            let (x, y) = if vertical {
+                (across, along)
+            } else {
+                (along, across)
+            };
+            let p = img.get_pixel_mut(x, y);
+            p.0[3] = (p.0[3] as f32 * keep).round() as u8;
+        }
+    }
 }
 
 /// Flood fill on the base pixels starting at `p` (Fill tool).
@@ -493,22 +565,43 @@ mod tests {
     #[test]
     fn cutting_from_side_to_side_leaves_one_row() {
         let mut d = doc(100, 60);
-        assert!(cut_out(&mut d, false, 0.0, 60.0));
+        assert!(cut_out(&mut d, false, 0.0, 60.0, Seam::Straight));
         assert_eq!((d.width(), d.height()), (100, 1));
         // Nothing is left to cut after that.
-        assert!(!cut_out(&mut d, false, 0.0, 1.0));
+        assert!(!cut_out(&mut d, false, 0.0, 1.0, Seam::Straight));
         let mut d = doc(100, 60);
-        assert!(cut_out(&mut d, true, 100.0, 0.0));
+        assert!(cut_out(&mut d, true, 100.0, 0.0, Seam::Straight));
         assert_eq!((d.width(), d.height()), (1, 60));
     }
 
     #[test]
     fn cut_out_removes_band() {
         let mut d = doc(100, 80);
-        assert!(cut_out(&mut d, false, 10.0, 30.0));
+        assert!(cut_out(&mut d, false, 10.0, 30.0, Seam::Straight));
         assert_eq!((d.width(), d.height()), (100, 60));
-        assert!(cut_out(&mut d, true, 0.0, 50.0));
+        assert!(cut_out(&mut d, true, 0.0, 50.0, Seam::Straight));
         assert_eq!((d.width(), d.height()), (50, 60));
+    }
+
+    #[test]
+    fn cut_out_seams_leave_a_shaped_gap() {
+        for seam in [Seam::Wave, Seam::Saw] {
+            let mut d = doc(112, 80);
+            assert!(cut_out(&mut d, false, 30.0, 40.0, seam));
+            assert_eq!((d.width(), d.height()), (112, 70));
+            let alpha = |x: u32, y: u32| d.base.get_pixel(x, y).0[3];
+            // See-through on the seam, untouched away from it.
+            assert_eq!(alpha(0, 30), 0, "{seam:?}");
+            assert_eq!(alpha(0, 10), 255, "{seam:?}");
+            assert_eq!(alpha(0, 60), 255, "{seam:?}");
+            // The gap moves with the wave: a quarter period on, it sits
+            // AMPLITUDE pixels off the cut line.
+            let q = (Seam::PERIOD / 4.0) as u32;
+            assert_eq!(alpha(q, 35), 0, "{seam:?}");
+            assert_eq!(alpha(q, 26), 255, "{seam:?}");
+        }
+        assert_eq!(Seam::Saw.offset(Seam::PERIOD / 4.0), Seam::AMPLITUDE);
+        assert_eq!(Seam::Straight.offset(3.0), 0.0);
     }
 
     #[test]
@@ -559,7 +652,7 @@ mod tests {
             },
             plain,
         );
-        assert!(cut_out(&mut d, false, 30.0, 40.0));
+        assert!(cut_out(&mut d, false, 30.0, 40.0, Seam::Straight));
         assert!(d.get(crossing).is_none(), "crossing object was flattened");
         assert_eq!(d.base.get_pixel(15, 15).0, Color::RED.to_array());
         let b = d

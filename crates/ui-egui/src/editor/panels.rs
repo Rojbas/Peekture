@@ -72,9 +72,19 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         }
         Tool::CutOut => {
             ui.label("Drag across the image to remove a band and join the rest.");
+            ui.add_space(6.0);
+            ui.label(RichText::new("Direction").strong());
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut ed.cut_vertical, false, "Horizontal band");
                 ui.selectable_value(&mut ed.cut_vertical, true, "Vertical band");
+            });
+            ui.add_space(6.0);
+            ui.label(RichText::new("Style").strong())
+                .on_hover_text("How the two parts meet: edge to edge, or with a gap shaped like a wave or saw teeth so the cut stays visible.");
+            ui.horizontal(|ui| {
+                for seam in snapcraft_engine::ops::Seam::ALL {
+                    ui.selectable_value(&mut ed.cut_seam, seam, seam.name());
+                }
             });
             return;
         }

@@ -1,7 +1,7 @@
 # The reference app UI parity
 
 The reference app 2025/2026 (Windows) against SnapCraft, area by area. Status:
-**done**, **P3–P6** (current plan, see [ROADMAP.md](../ROADMAP.md)), **M2–M7**
+**done**, **P4–P6** (current plan, see [ROADMAP.md](../ROADMAP.md)), **M2–M7**
 (later milestone, already shown disabled in the UI), **out** (out of scope).
 Every command, with its id and shortcut, is in [commands.md](commands.md).
 
@@ -41,9 +41,9 @@ Every command, with its id and shortcut, is in [commands.md](commands.md).
 | The reference app | Status |
 |---|---|
 | Arrow, Line, Text, Callout, Shape, Stamp, Fill, Move, Selection, Blur, Step, Magnify, Spotlight, Crop, Cut Out, Pen, Highlight, Eraser, Grab Text | done |
-| Crop look: blue handles, thirds grid, Crop/Cancel under the image | P3 |
-| Cut Out preview line and styles | P3 |
-| Corner rounding diamond on the corner, up to 50 % | P3 |
+| Crop look: blue handles, thirds grid, Crop/Cancel under the image | done |
+| Cut Out preview line and styles (straight, wave, saw) | done |
+| Corner rounding diamond, up to 50 % | done |
 | Colour picker with My Colors | P6 |
 | Magic Wand, Simplify, Smart Move | M4 |
 | Custom stamps, text formatting (underline, alignment, padding) | M3 |

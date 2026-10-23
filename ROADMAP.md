@@ -10,17 +10,17 @@ One page; the details live in [docs/gaps.md](docs/gaps.md) (ranked work list),
   panoramic), editor with 18 tools, Quick Styles, effects, image operations,
   Library, export, Grab Text and Smart Redact (OCR).
 - **The reference app look**: editor window, toolbar, menus, side panel, status bar, tray
-  and Capture Window laid out like the reference app 2025/2026 (P1, P2).
+  and Capture Window laid out like the reference app 2025/2026 (P1, P2); crop, Cut Out and
+  corner rounding like the reference app (P3).
 - **Foundations**: every action is a command (menus, shortcuts, CLI, scripts);
   local control channel to drive the running app; `ATTRIBUTION.md` for every asset, checked by `cargo xtask assets`; crash-safe saving and File › Recover after a crash; crash guard around commands,
   every part of the window; fuzz, junk-parameter, UI smoke and contrast tests;
   our own check box and radio widgets enforced by clippy.
 
-## Now: the reference app parity, plan P3–P6
+## Now: the reference app parity, plan P4–P6 (P3 done)
 
 | Step | Contents |
 |---|---|
-| P3 | Canvas: corner diamond on the corner, rounding up to 50 % of the shorter side, reference-style crop (blue handles, thirds grid, Crop/Cancel under the image), Cut Out preview line and styles |
 | P4 | Tray: newest capture on the left, mouse wheel scrolls sideways |
 | P5 | Capture Window: selection list, Effects and Share lists, Time Delay popup, Reset tooltip |
 | P6 | Colour picker with My Colors |
