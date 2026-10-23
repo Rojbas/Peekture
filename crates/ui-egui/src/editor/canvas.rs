@@ -1543,13 +1543,16 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
 
 // ------------------------------------------------------------- context menu
 
-/// The yellow diamond on the image's top edge: drag it inward to round the
-/// image's corners (the document's corner radius), like the reference app's.
+/// The yellow diamond on the image's top-right corner: drag it inward along
+/// the top edge to round the image's corners (the document's corner radius),
+/// up to half the shorter side, like the reference app's.
 fn corner_handle(ui: &mut Ui, ed: &mut Editor, img_rect: ERect, scale: f32) {
     let Some(doc) = ed.doc() else { return };
     let max = doc.width().min(doc.height()) as f32 / 2.0;
     let radius = doc.corner_radius;
-    let at = pos2(img_rect.right() - radius * scale, img_rect.top() - 6.0);
+    // Centred on the corner at radius 0, then on the top edge where the
+    // rounding starts.
+    let at = pos2(img_rect.right() - radius.min(max) * scale, img_rect.top());
     let hit = ERect::from_center_size(at, vec2(16.0, 16.0));
     let resp = ui
         .interact(hit, ui.id().with("corner-radius"), Sense::drag())

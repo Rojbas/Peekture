@@ -1103,7 +1103,11 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
     let (fx0, r0, c0) = (fx.clone(), radius, canvas);
 
     collapsing(ui, "Canvas", true, |ui| {
-        slider(ui, "Corners", &mut radius, 0.0..=120.0, " px");
+        // Up to half the shorter side: then the short sides are fully round.
+        let max = (doc.width().min(doc.height()) as f32 / 2.0)
+            .floor()
+            .max(1.0);
+        slider(ui, "Corners", &mut radius, 0.0..=max, " px");
         color_row(ui, "Canvas", &mut canvas);
     });
 
