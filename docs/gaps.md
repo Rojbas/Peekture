@@ -12,7 +12,6 @@ None known.
 
 | # | Gap | Hours |
 |---|---|---|
-| 6 | P3 Crop like the reference app: blue handles, rule-of-thirds grid, Crop and Cancel buttons under the image | 5 |
 | 7 | P3 Cut Out: preview line under the pointer, cut styles (straight, wave, saw) | 6 |
 | 8 | P4 Tray: newest capture first (left), mouse wheel scrolls sideways | 2 |
 | 9 | P5 Capture Window: Selection, Effects and Share lists, Time Delay popup, Reset tooltip | 6 |

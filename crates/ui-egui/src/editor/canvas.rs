@@ -297,6 +297,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
 
     // ---- overlays
     draw_overlays(&painter, ed, xf, &pal, ui);
+    crop_buttons(ui, ed, xf, rect, &pal);
     text_edit_area(ui, ed, xf);
 }
 
@@ -416,7 +417,8 @@ pub fn select_tool(ed: &mut Editor, t: Tool) {
 }
 
 pub fn apply_crop(ed: &mut Editor) {
-    if let Some(r) = ed.crop.take() {
+    let whole = ed.doc().map(|d| d.bounds());
+    if let Some(r) = ed.crop.take().filter(|r| Some(*r) != whole) {
         ed.clear_selection();
         ed.edit("Crop", |d| {
             ops::crop(d, r);
@@ -563,8 +565,15 @@ fn handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(u64, HandleId)> {
         .map(|(h, _)| (obj.id, h))
 }
 
+/// The crop box: the one being edited, or the whole image while the Crop tool
+/// is active (its handles are on the image edges, like the reference app's).
+pub fn crop_rect(ed: &Editor) -> Option<Rect> {
+    ed.crop
+        .or_else(|| (ed.tool == Tool::Crop).then(|| ed.doc().map(|d| d.bounds()))?)
+}
+
 fn crop_handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<Handle> {
-    let r = ed.crop?;
+    let r = crop_rect(ed)?;
     r.handles()
         .into_iter()
         .find(|(_, hp)| xf.to_screen(*hp).distance(pos) <= HANDLE_RADIUS + 4.0)
@@ -666,6 +675,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
     }
     if ed.tool == Tool::Crop {
         if let Some(h) = crop_handle_at(ed, pos, xf) {
+            ed.crop = crop_rect(ed);
             ed.drag = Drag::CropHandle { handle: h };
         } else {
             ed.drag = Drag::Crop {
@@ -1281,8 +1291,9 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
     let accent = pal.accent;
     let doc_rect = ed.doc().map(|d| xf.rect_to_screen(d.bounds()));
 
-    // Crop: dim everything outside the crop rect.
-    if let (Some(r), Some(dr)) = (ed.crop, doc_rect) {
+    // Crop: dim everything outside the crop box, thirds grid inside, blue
+    // corner brackets and edge bars as handles.
+    if let (Some(r), Some(dr)) = (crop_rect(ed), doc_rect) {
         let cr = xf.rect_to_screen(r);
         let dim = Color32::from_black_alpha(130);
         for band in [
@@ -1295,12 +1306,21 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
                 painter.rect_filled(band, 0, dim);
             }
         }
-        painter.rect_stroke(cr, 0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
-        for (_, hp) in r.handles() {
-            handle_square(painter, xf.to_screen(hp), accent);
+        let grid = Stroke::new(1.0, Color32::from_white_alpha(150));
+        for k in [1.0 / 3.0, 2.0 / 3.0] {
+            let x = cr.left() + cr.width() * k;
+            let y = cr.top() + cr.height() * k;
+            painter.line_segment([pos2(x, cr.top()), pos2(x, cr.bottom())], grid);
+            painter.line_segment([pos2(cr.left(), y), pos2(cr.right(), y)], grid);
         }
-        let label = format!("{} × {}", r.width().round(), r.height().round());
-        pill(painter, cr.center_top() - vec2(0.0, 14.0), &label);
+        painter.rect_stroke(cr, 0, Stroke::new(1.0, accent), StrokeKind::Outside);
+        for (h, hp) in r.handles() {
+            crop_handle(painter, h, xf.to_screen(hp), accent);
+        }
+        if ed.crop.is_some() {
+            let label = format!("{} × {}", r.width().round(), r.height().round());
+            pill(painter, cr.center_top() - vec2(0.0, 16.0), &label);
+        }
     }
 
     match &ed.drag {
@@ -1429,6 +1449,90 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
     }
 }
 
+/// A crop handle: an L-shaped bracket at a corner, a short bar on an edge,
+/// drawn just outside the box with a white rim so it shows on any image.
+fn crop_handle(painter: &egui::Painter, h: Handle, at: Pos2, accent: Color32) {
+    const LEN: f32 = 16.0;
+    const THICK: f32 = 4.0;
+    // Which way the box lies from the handle (-1, 0, 1 per axis).
+    let (sx, sy) = match h {
+        Handle::TopLeft => (1.0, 1.0),
+        Handle::Top => (0.0, 1.0),
+        Handle::TopRight => (-1.0, 1.0),
+        Handle::Right => (-1.0, 0.0),
+        Handle::BottomRight => (-1.0, -1.0),
+        Handle::Bottom => (0.0, -1.0),
+        Handle::BottomLeft => (1.0, -1.0),
+        Handle::Left => (1.0, 0.0),
+    };
+    let o = at - vec2(sx, sy) * (THICK / 2.0);
+    let bars: Vec<ERect> = match (sx == 0.0, sy == 0.0) {
+        // Edge bars along the edge.
+        (true, _) => vec![ERect::from_center_size(o, vec2(LEN + 6.0, THICK))],
+        (_, true) => vec![ERect::from_center_size(o, vec2(THICK, LEN + 6.0))],
+        _ => vec![
+            ERect::from_two_pos(
+                o - vec2(sx, sy) * (THICK / 2.0),
+                o + vec2(sx * LEN, sy * THICK / 2.0),
+            ),
+            ERect::from_two_pos(
+                o - vec2(sx, sy) * (THICK / 2.0),
+                o + vec2(sx * THICK / 2.0, sy * LEN),
+            ),
+        ],
+    };
+    for b in &bars {
+        painter.rect_filled(b.expand(1.0), 1, Color32::WHITE);
+    }
+    for b in bars {
+        painter.rect_filled(b, 0, accent);
+    }
+}
+
+/// Crop and Cancel, centred under the image (inside the canvas when the
+/// image reaches its bottom), while the Crop tool is active.
+fn crop_buttons(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect, pal: &Palette) {
+    if ed.tool != Tool::Crop || !matches!(ed.drag, Drag::None) {
+        return;
+    }
+    let Some(doc) = ed.doc() else { return };
+    let dr = xf.rect_to_screen(doc.bounds());
+    let changed = ed.crop.is_some_and(|r| r != doc.bounds());
+    let size = vec2(84.0, 30.0);
+    let gap = 8.0;
+    // Under the image; if there is no room, inside it above the bottom handle.
+    let below = dr.bottom() + 14.0;
+    let y = if below + size.y + 10.0 <= canvas.bottom() {
+        below
+    } else {
+        (dr.bottom() - size.y - 18.0).min(canvas.bottom() - size.y - 10.0)
+    };
+    let x = dr
+        .center()
+        .x
+        .clamp(canvas.left() + size.x + gap, canvas.right() - size.x - gap);
+    let crop = ERect::from_min_size(pos2(x - size.x - gap / 2.0, y), size);
+    let cancel = ERect::from_min_size(pos2(x + gap / 2.0, y), size);
+    let label = |t: &str, c: Color32| egui::RichText::new(t).strong().color(c);
+    let crop_btn = egui::Button::new(label("Crop", pal.on_accent)).fill(pal.accent);
+    if ui
+        .put(crop, crop_btn)
+        .on_hover_text("Keep the area inside the box (Enter)")
+        .clicked()
+        && changed
+    {
+        apply_crop(ed);
+    }
+    let cancel_btn = egui::Button::new(label("Cancel", pal.text)).fill(pal.panel);
+    if ui
+        .put(cancel, cancel_btn)
+        .on_hover_text("Put the box back around the whole image (Esc)")
+        .clicked()
+    {
+        ed.crop = None;
+    }
+}
+
 fn handle_square(painter: &egui::Painter, c: Pos2, accent: Color32) {
     let r = ERect::from_center_size(c, vec2(HANDLE_RADIUS * 2.0, HANDLE_RADIUS * 2.0));
     painter.rect_filled(r, 2, Color32::WHITE);
@@ -1547,12 +1651,19 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
 /// the top edge to round the image's corners (the document's corner radius),
 /// up to half the shorter side, like the reference app's.
 fn corner_handle(ui: &mut Ui, ed: &mut Editor, img_rect: ERect, scale: f32) {
+    // The crop box has its own handle on that corner.
+    if ed.tool == Tool::Crop {
+        return;
+    }
     let Some(doc) = ed.doc() else { return };
     let max = doc.width().min(doc.height()) as f32 / 2.0;
     let radius = doc.corner_radius;
-    // Centred on the corner at radius 0, then on the top edge where the
-    // rounding starts.
-    let at = pos2(img_rect.right() - radius.min(max) * scale, img_rect.top());
+    // On the top edge where the rounding starts. Unrounded, it rests 5 % of
+    // the shorter side in from the corner (the reference app does the same), clear of
+    // the corner and its handles; only dragging it changes the radius.
+    let rest = (max * 0.1).max(12.0 / scale);
+    let shown = if radius > 0.0 { radius.min(max) } else { rest };
+    let at = pos2(img_rect.right() - shown * scale, img_rect.top());
     let hit = ERect::from_center_size(at, vec2(16.0, 16.0));
     let resp = ui
         .interact(hit, ui.id().with("corner-radius"), Sense::drag())
@@ -1572,13 +1683,21 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, img_rect: ERect, scale: f32) {
         }
     }
     if resp.drag_stopped() {
-        if let Some(before) = ed.style_edit_before.take() {
+        if let Some(before) = ed.style_edit_before.take()
+            && ed
+                .doc()
+                .is_some_and(|d| d.corner_radius != before.corner_radius)
+        {
             ed.commit("Round Corners", before);
         }
     }
     if resp.hovered() || resp.dragged() {
         let r = ed.doc().map_or(0.0, |d| d.corner_radius);
-        resp.show_tooltip_text(format!("Radius: {r}"));
+        resp.show_tooltip_text(if r > 0.0 {
+            format!("Radius: {r}")
+        } else {
+            "Drag to round the corners".to_owned()
+        });
     }
     let s = 5.0;
     ui.painter().add(egui::Shape::convex_polygon(

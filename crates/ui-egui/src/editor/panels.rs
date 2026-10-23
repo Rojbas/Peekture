@@ -227,7 +227,7 @@ fn collapsing(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
 }
 
 fn crop_controls(ui: &mut Ui, ed: &mut Editor) {
-    ui.label("Drag on the image to choose the area to keep, then press Enter or Apply.");
+    ui.label("Drag the blue handles, or drag across the image, to choose the area to keep; then click Crop or press Enter.");
     match ed.crop {
         Some(r) => {
             ui.label(format!(
@@ -238,7 +238,7 @@ fn crop_controls(ui: &mut Ui, ed: &mut Editor) {
                 r.min.y.round()
             ));
             ui.horizontal(|ui| {
-                if ui.button("Apply crop").clicked() {
+                if ui.button("Crop").clicked() {
                     apply_crop(ed);
                 }
                 if ui.button("Cancel").clicked() {
