@@ -1,7 +1,7 @@
 # The reference app UI parity
 
 The reference app 2025/2026 (Windows) against SnapCraft, area by area. Status:
-**done**, **P5–P6** (current plan, see [ROADMAP.md](../ROADMAP.md)), **M2–M7**
+**done**, **P6** (current plan, see [ROADMAP.md](../ROADMAP.md)), **M2–M7**
 (later milestone, already shown disabled in the UI), **out** (out of scope).
 Every command, with its id and shortcut, is in [commands.md](commands.md).
 
@@ -55,7 +55,7 @@ Every command, with its id and shortcut, is in [commands.md](commands.md).
 |---|---|
 | All-in-One, Region, Window, Fullscreen, Scrolling, Panoramic | done |
 | Capture Window: modes, Preview in Editor, Copy to Clipboard, presets, Capture button | done |
-| Capture Window: Selection, Effects, Share lists; Time Delay popup; Reset tooltip | P5 |
+| Capture Window: Selection, Effects, Share lists; Time Delay popup; Reset tooltip; Presets show/hide | done |
 | Capture Cursor, effects on capture, preset hotkeys, Object/Menu/Freehand selection | M7 |
 | Step Capture | M4 |
 | Video, GIF, webcam, audio | out |

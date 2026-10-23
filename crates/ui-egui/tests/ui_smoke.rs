@@ -246,3 +246,80 @@ fn the_corner_diamond_follows_the_pointer_past_the_corner() {
         .corner_radius;
     assert!((r - 40.0).abs() <= 1.0, "radius {r}");
 }
+
+/// Click the lowest widget labelled exactly `text` (the Capture Window sits
+/// below the menu bar, whose "Image" menu shares a name with its tab).
+fn click_lowest(rig: &mut Rig, text: &str) {
+    let b = rig
+        .harness
+        .query_all_by_label(text)
+        .filter_map(|n| n.accesskit_node().bounding_box())
+        .max_by(|a, b| a.y0.total_cmp(&b.y0))
+        .unwrap_or_else(|| panic!("no widget labelled {text}"));
+    // Accessibility bounds are in pixels.
+    let ppp = rig.harness.ctx.pixels_per_point();
+    let at = egui::pos2((b.x0 + b.x1) as f32, (b.y0 + b.y1) as f32) / (2.0 * ppp);
+    rig.harness.hover_at(at);
+    rig.harness.step();
+    rig.harness.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    rig.harness.step();
+    rig.harness.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    rig.frames(text);
+}
+
+#[test]
+fn the_capture_window_switches_tabs_resets_and_shows_its_popups() {
+    use snapcraft_ui::settings::{CaptureMode, CaptureOptions, ShareTarget};
+    for (dark, scale) in [(false, 1.0), (true, 1.5)] {
+        let mut rig = Rig::new(&format!("cw-{dark}"), dark, scale);
+        rig.harness.state_mut().show_capture_window();
+        rig.frames("Capture Window");
+        let mode = |rig: &mut Rig| rig.harness.state_mut().settings_mut().capture.mode;
+        assert_eq!(mode(&mut rig), CaptureMode::AllInOne);
+
+        // Image picks a selection; All-in-One and back keeps it.
+        click_lowest(&mut rig, "Image");
+        assert_eq!(mode(&mut rig), CaptureMode::Region);
+        assert!(span(&rig, "Effects").is_some(), "Effects shown on Image");
+        rig.harness.state_mut().settings_mut().capture.mode = CaptureMode::Window;
+        click_lowest(&mut rig, "All-in-One");
+        assert_eq!(mode(&mut rig), CaptureMode::AllInOne);
+        click_lowest(&mut rig, "Image");
+        assert_eq!(mode(&mut rig), CaptureMode::Window);
+
+        // Reset puts everything back, keeping the Image tab.
+        {
+            let c = &mut rig.harness.state_mut().settings_mut().capture;
+            c.share = ShareTarget::File;
+            c.delay_secs = 9;
+            c.copy_to_clipboard = true;
+        }
+        click_lowest(&mut rig, "Reset");
+        let c = rig.harness.state_mut().settings_mut().capture;
+        assert_eq!(
+            c,
+            CaptureOptions {
+                mode: CaptureMode::Region,
+                ..CaptureOptions::default()
+            }
+        );
+
+        // Time Delay and Selection options open their popups.
+        click_lowest(&mut rig, "Time Delay settings");
+        assert!(span(&rig, "Schedule (Milestone 7)").is_some());
+        rig.escape();
+        click_lowest(&mut rig, "Selection options");
+        assert!(span(&rig, "Show Magnifier").is_some());
+        rig.escape();
+    }
+}

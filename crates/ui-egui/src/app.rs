@@ -215,6 +215,11 @@ impl SnapCraftApp {
         &mut self.settings
     }
 
+    /// Open the Capture Window, as the tray icon does.
+    pub fn show_capture_window(&mut self) {
+        self.capture.window_open = true;
+    }
+
     // ------------------------------------------------------------- files
 
     fn open_path(&mut self, p: &Path) {

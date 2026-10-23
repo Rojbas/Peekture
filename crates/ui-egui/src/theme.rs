@@ -207,7 +207,7 @@ pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, enabled: bool) -> egui::R
     let off = if ui.visuals().dark_mode {
         Color32::from_gray(90)
     } else {
-        Color32::from_rgb(176, 186, 196)
+        Color32::from_rgb(100, 110, 111)
     };
     let mut track = lerp_color(off, pal.accent, t);
     if !enabled {

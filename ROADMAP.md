@@ -17,11 +17,10 @@ One page; the details live in [docs/gaps.md](docs/gaps.md) (ranked work list),
   every part of the window; fuzz, junk-parameter, UI smoke and contrast tests;
   our own check box and radio widgets enforced by clippy.
 
-## Now: the reference app parity, plan P5–P6 (P3, P4 done)
+## Now: the reference app parity, plan P6 (P3–P5 done)
 
 | Step | Contents |
 |---|---|
-| P5 | Capture Window: selection list, Effects and Share lists, Time Delay popup, Reset tooltip |
 | P6 | Colour picker with My Colors |
 
 ## Later milestones

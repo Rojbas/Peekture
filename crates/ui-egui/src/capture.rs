@@ -9,7 +9,6 @@
 //! [`CaptureController::overlay_active`] is true.
 
 use crate::capture_stitch::{self, Job, PanelAction};
-use crate::editor::toolbar;
 use crate::icons::Icon;
 use crate::settings::{CaptureMode, CaptureOptions, Preset, Settings, ShareTarget};
 use crate::theme::Palette;
@@ -80,6 +79,12 @@ pub struct CaptureController {
     options: CaptureOptions,
     pub window_open: bool,
     tab: CaptureTab,
+    /// The Image tab's selection, kept while All-in-One is chosen.
+    image_mode: CaptureMode,
+    /// Seconds the Time Delay switch waits when turned on.
+    last_delay: u32,
+    /// The presets list is shown under the card.
+    presets_shown: bool,
     /// The Capture Window was open when the capture started.
     reopen_window: bool,
     saved: Option<SavedWindow>,
@@ -97,6 +102,9 @@ impl Default for CaptureController {
             options: CaptureOptions::default(),
             window_open: false,
             tab: CaptureTab::default(),
+            image_mode: CaptureMode::Region,
+            last_delay: DEFAULT_DELAY,
+            presets_shown: true,
             reopen_window: false,
             saved: None,
             reshaped: false,
@@ -492,13 +500,19 @@ impl CaptureController {
         if !self.window_open {
             return;
         }
+        let size = if self.presets_shown {
+            WINDOW_SIZE
+        } else {
+            WINDOW_SIZE_NO_PRESETS
+        };
         let builder = ViewportBuilder::default()
             .with_title(format!("{TITLE_PREFIX} Capture"))
-            .with_inner_size([700.0, 420.0])
-            .with_min_inner_size([640.0, 380.0])
+            .with_inner_size(size)
+            .with_min_inner_size([640.0, WINDOW_SIZE_NO_PRESETS.y])
             .with_resizable(true);
         let mut start: Option<CaptureOptions> = None;
         let mut close = false;
+        let mut resize = None;
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("snapcraft-capture-window"),
             builder,
@@ -508,73 +522,67 @@ impl CaptureController {
                     close = true;
                 }
                 let pal = Palette::get(&ctx);
-                // Left: what to capture.
-                egui::Panel::left("cw-tabs")
-                    .resizable(false)
-                    .exact_size(76.0)
-                    .frame(egui::Frame::new().fill(pal.toolbar).inner_margin(6))
-                    .show(ui, |ui| {
-                        for (t, label, icon) in [
-                            (CaptureTab::AllInOne, "All-in-One", Icon::AllInOne),
-                            (CaptureTab::Image, "Image", Icon::Image),
-                        ] {
-                            let sel = self.tab == t;
-                            if toolbar::big_button(ui, icon, label, sel, true, true).clicked() {
-                                self.tab = t;
+                let hotkey = key_name(&settings.capture_hotkey);
+                self.tab = if settings.capture.mode == CaptureMode::AllInOne {
+                    CaptureTab::AllInOne
+                } else {
+                    CaptureTab::Image
+                };
+                let frame = egui::Frame::new()
+                    .fill(pal.canvas_bg)
+                    .inner_margin(egui::Margin {
+                        left: 4,
+                        right: 10,
+                        top: 8,
+                        bottom: 4,
+                    });
+                egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+                    let o = &mut settings.capture;
+                    ui.horizontal_top(|ui| {
+                        // Left: what to capture.
+                        ui.vertical(|ui| {
+                            ui.set_width(TAB_WIDTH);
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            for (t, label, icon) in [
+                                (CaptureTab::AllInOne, "All-in-One", Icon::AllInOne),
+                                (CaptureTab::Image, "Image", Icon::Image),
+                            ] {
+                                if capture_tab(ui, icon, label, self.tab == t).clicked() {
+                                    match t {
+                                        CaptureTab::AllInOne if o.mode != CaptureMode::AllInOne => {
+                                            self.image_mode = o.mode;
+                                            o.mode = CaptureMode::AllInOne;
+                                        }
+                                        CaptureTab::Image if o.mode == CaptureMode::AllInOne => {
+                                            o.mode = self.image_mode;
+                                        }
+                                        _ => {}
+                                    }
+                                }
                             }
-                        }
-                    });
-                // Bottom: presets.
-                egui::Panel::bottom("cw-presets")
-                    .resizable(false)
-                    .exact_size(150.0)
-                    .frame(
-                        egui::Frame::new()
-                            .fill(pal.panel)
-                            .inner_margin(egui::Margin::symmetric(10, 6))
-                            .stroke(egui::Stroke::new(1.0, pal.border)),
-                    )
-                    .show(ui, |ui| {
-                        if let Some(o) = presets_list(ui, settings) {
-                            start = Some(o);
-                        }
-                    });
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(pal.panel).inner_margin(14))
-                    .show(ui, |ui| {
-                        if self.tab == CaptureTab::AllInOne {
-                            settings.capture.mode = CaptureMode::AllInOne;
-                        }
-                        ui.horizontal_top(|ui| {
-                            capture_choices(ui, &mut settings.capture, self.tab);
-                            ui.add_space(18.0);
-                            capture_switches(ui, &mut settings.capture);
-                            ui.with_layout(
-                                egui::Layout::top_down(egui::Align::Center),
-                                |ui| {
-                                    if capture_button(ui, &settings.capture_hotkey) {
-                                        start = Some(settings.capture);
-                                    }
-                                    if ui
-                                        .small_button("Reset")
-                                        .on_hover_text("Restore the default capture settings")
-                                        .clicked()
-                                    {
-                                        settings.capture = CaptureOptions::default();
-                                    }
-                                },
-                            );
                         });
-                        let hint = match settings.capture.mode {
-                            CaptureMode::Scrolling => Some("Pick a window or region; it is scrolled to the end automatically. Move the mouse to stop early."),
-                            CaptureMode::Panoramic => Some("Pick a region, press Start, then scroll or pan it yourself. Press Stop when done."),
-                            _ => None,
-                        };
-                        if let Some(h) = hint {
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new(h).small().color(pal.text_dim));
+                        if self.card(ui, o, &hotkey) {
+                            start = Some(*o);
                         }
                     });
+                    ui.add_space(4.0);
+                    if let Some(show) = self.presets_bar(ui, settings) {
+                        self.presets_shown = show;
+                        resize = Some(if show {
+                            WINDOW_SIZE
+                        } else {
+                            WINDOW_SIZE_NO_PRESETS
+                        });
+                    }
+                    if self.presets_shown
+                        && let Some(o) = presets_list(ui, settings)
+                    {
+                        start = Some(o);
+                    }
+                });
+                if let Some(size) = resize {
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+                }
             },
         );
         if close {
@@ -584,129 +592,568 @@ impl CaptureController {
             self.start(ctx, o);
         }
     }
-}
 
-/// Selection, Effects and Share drop-downs.
-fn capture_choices(ui: &mut egui::Ui, o: &mut CaptureOptions, tab: CaptureTab) {
-    let extras = crate::roadmap::CAPTURE_EXTRAS;
-    egui::Grid::new("cw-grid")
-        .num_columns(2)
-        .spacing([10.0, 12.0])
-        .show(ui, |ui| {
-            ui.label("Selection:");
-            ui.add_enabled_ui(tab == CaptureTab::Image, |ui| {
-                egui::ComboBox::from_id_salt("cw-sel")
-                    .width(150.0)
-                    .selected_text(o.mode.name())
-                    .show_ui(ui, |ui| {
-                        for m in [
-                            CaptureMode::AllInOne,
-                            CaptureMode::Region,
-                            CaptureMode::Window,
-                            CaptureMode::Fullscreen,
-                            CaptureMode::Scrolling,
-                            CaptureMode::Panoramic,
-                        ] {
-                            ui.selectable_value(&mut o.mode, m, m.name());
-                        }
-                        ui.menu_button("Advanced", |ui| {
-                            for name in ["Object", "Multiple Area", "Menu", "Freehand", "File"] {
-                                extras.menu_item(ui, name, "");
-                            }
-                        });
-                    });
+    /// The white card: lists, switches, the Capture button and Reset.
+    /// True when Capture was clicked.
+    fn card(&mut self, ui: &mut egui::Ui, o: &mut CaptureOptions, hotkey: &str) -> bool {
+        let pal = Palette::get(ui.ctx());
+        let mut capture = false;
+        let frame = egui::Frame::new()
+            .fill(pal.panel)
+            .corner_radius(6)
+            .stroke(Stroke::new(1.0, pal.border.gamma_multiply(0.5)))
+            .shadow(egui::Shadow {
+                offset: [0, 1],
+                blur: 4,
+                spread: 0,
+                color: Color32::from_black_alpha(18),
             })
-            .response
-            .on_disabled_hover_text("All-in-One picks a region, window or screen as you go");
-            ui.end_row();
-            ui.label("Effects:");
-            ui.add_enabled_ui(false, |ui| {
-                egui::ComboBox::from_id_salt("cw-effects")
-                    .width(150.0)
-                    .selected_text(extras.label("None"))
-                    .show_ui(ui, |_| {});
-            })
-            .response
-            .on_disabled_hover_text(extras.hover());
-            ui.end_row();
-            ui.label("Share:");
-            egui::ComboBox::from_id_salt("cw-share")
-                .width(150.0)
-                .selected_text(o.share.name())
-                .show_ui(ui, |ui| {
-                    for s in [ShareTarget::None, ShareTarget::Clipboard, ShareTarget::File] {
-                        ui.selectable_value(&mut o.share, s, s.name());
-                    }
+            .inner_margin(egui::Margin {
+                left: 6,
+                right: 4,
+                top: 11,
+                bottom: 8,
+            });
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(CARD_HEIGHT - 19.0);
+            let card = ui.max_rect();
+            ui.horizontal_top(|ui| {
+                capture_choices(ui, o, self.tab);
+                ui.add_space(34.0);
+                self.capture_switches(ui, o);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(100.0, CARD_HEIGHT - 19.0),
+                        egui::Layout::top_down(egui::Align::Center),
+                        |ui| {
+                            ui.add_space(11.0);
+                            capture = capture_button(ui, hotkey);
+                        },
+                    );
                 });
-            ui.end_row();
-        });
-}
-
-/// The on/off options, with the delay in seconds behind "›".
-fn capture_switches(ui: &mut egui::Ui, o: &mut CaptureOptions) {
-    let extras = crate::roadmap::CAPTURE_EXTRAS;
-    egui::Grid::new("cw-switches")
-        .num_columns(3)
-        .spacing([12.0, 10.0])
-        .show(ui, |ui| {
-            ui.label("Preview in Editor");
-            crate::theme::toggle_switch(ui, &mut o.preview_in_editor, true);
-            ui.end_row();
-            ui.label("Copy to Clipboard");
-            crate::theme::toggle_switch(ui, &mut o.copy_to_clipboard, true);
-            ui.end_row();
-            ui.add_enabled(false, egui::Label::new(extras.label("Capture Cursor")))
-                .on_disabled_hover_text(extras.hover());
-            crate::theme::toggle_switch(ui, &mut o.capture_cursor, false);
-            ui.end_row();
-            ui.label("Show Magnifier");
-            crate::theme::toggle_switch(ui, &mut o.magnifier, true);
-            ui.end_row();
-            let label = if o.delay_secs > 0 {
-                format!("Time Delay ({} s)", o.delay_secs)
-            } else {
-                "Time Delay".to_owned()
-            };
-            ui.label(label);
-            let mut on = o.delay_secs > 0;
-            if crate::theme::toggle_switch(ui, &mut on, true).changed() {
-                o.delay_secs = if on { 5 } else { 0 };
+            });
+            let r = Rect::from_center_size(
+                pos2(card.right() - 8.0, card.top() + 5.0),
+                vec2(22.0, 22.0),
+            );
+            let reset = ui.interact(r, ui.id().with("cw-reset"), Sense::click());
+            if reset.hovered() {
+                ui.painter().rect_filled(r, 4, pal.hover);
             }
-            let more = ui.small_button("›").on_hover_text("Delay in seconds");
-            egui::Popup::menu(&more).show(|ui| {
-                ui.add(
-                    egui::DragValue::new(&mut o.delay_secs)
-                        .range(0..=60)
-                        .suffix(" s"),
+            crate::icons::paint(ui.painter(), r.shrink(3.0), Icon::Reset, pal.icon);
+            reset
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Reset"));
+            if reset.on_hover_text("Reset to default settings").clicked() {
+                *o = CaptureOptions::default();
+                if self.tab == CaptureTab::Image {
+                    o.mode = CaptureMode::Region;
+                }
+                self.last_delay = DEFAULT_DELAY;
+            }
+        });
+        capture
+    }
+
+    /// The on/off options; "›" opens the Time Delay settings.
+    fn capture_switches(&mut self, ui: &mut egui::Ui, o: &mut CaptureOptions) {
+        let extras = crate::roadmap::CAPTURE_EXTRAS;
+        if o.delay_secs > 0 {
+            self.last_delay = o.delay_secs;
+        }
+        egui::Grid::new("cw-switches")
+            .num_columns(3)
+            .min_col_width(0.0)
+            .min_row_height(20.0)
+            .spacing([0.0, 16.0])
+            .show(ui, |ui| {
+                let label = |ui: &mut egui::Ui, text: &str, enabled: bool| {
+                    option_label(ui, text, (SWITCH_LABEL_WIDTH, 20.0), enabled);
+                };
+                label(ui, "Preview in Editor", true);
+                crate::theme::toggle_switch(ui, &mut o.preview_in_editor, true)
+                    .on_hover_text("Open the capture in the editor");
+                ui.end_row();
+                label(ui, "Copy to Clipboard", true);
+                crate::theme::toggle_switch(ui, &mut o.copy_to_clipboard, true)
+                    .on_hover_text("Also copy the capture to the clipboard");
+                ui.end_row();
+                label(ui, &extras.label("Cursor"), false);
+                crate::theme::toggle_switch(ui, &mut o.capture_cursor, false)
+                    .on_disabled_hover_text(extras.hover());
+                ui.end_row();
+                label(ui, "Time Delay", true);
+                let mut on = o.delay_secs > 0;
+                if crate::theme::toggle_switch(ui, &mut on, true)
+                    .on_hover_text(format!("Wait {} s before capturing", self.last_delay))
+                    .changed()
+                {
+                    o.delay_secs = if on { self.last_delay.max(1) } else { 0 };
+                }
+                let more = chevron_button(ui, "Time Delay settings");
+                egui::Popup::from_toggle_button_response(&more)
+                    .align(egui::RectAlign::BOTTOM_END)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| self.delay_popup(ui, o));
+                ui.end_row();
+            });
+    }
+
+    /// Time Delay: seconds to wait; Interval and Schedule are planned.
+    fn delay_popup(&mut self, ui: &mut egui::Ui, o: &mut CaptureOptions) {
+        let extras = crate::roadmap::CAPTURE_EXTRAS;
+        ui.set_width(200.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Time Delay").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label("?").on_hover_text(
+                    "Turn Time Delay on to wait before capturing, \
+                     time to open a menu or move the pointer.",
                 );
             });
-            ui.end_row();
+        });
+        let on = o.delay_secs > 0;
+        ui.add_enabled_ui(on, |ui| {
+            crate::theme::radio(ui, true, "Delay");
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                let mut secs = self.last_delay;
+                if ui
+                    .add(egui::DragValue::new(&mut secs).range(1..=60))
+                    .on_hover_text("Seconds to wait (1–60)")
+                    .changed()
+                {
+                    self.last_delay = secs;
+                    o.delay_secs = secs;
+                }
+                ui.label("Seconds");
+            });
+            for name in ["Interval", "Schedule"] {
+                ui.add_enabled(
+                    false,
+                    crate::theme::RadioButton::new(false, extras.label(name)),
+                )
+                .on_disabled_hover_text(extras.hover());
+            }
+        })
+        .response
+        .on_disabled_hover_text("Turn Time Delay on first");
+    }
+
+    /// "⚙ Presets" (shows or hides the list), "+ ▾" and Open Editor.
+    /// `Some(shown)` when the list was shown or hidden.
+    fn presets_bar(&mut self, ui: &mut egui::Ui, settings: &mut Settings) -> Option<bool> {
+        let pal = Palette::get(ui.ctx());
+        let mut toggled = None;
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            let (rect, presets) = ui.allocate_exact_size(vec2(80.0, 26.0), Sense::click());
+            let fill = if presets.hovered() {
+                pal.hover
+            } else if self.presets_shown {
+                pal.chrome
+            } else {
+                Color32::TRANSPARENT
+            };
+            ui.painter().rect_filled(rect, 4, fill);
+            if self.presets_shown {
+                ui.painter()
+                    .rect_stroke(rect, 4, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+            }
+            let r =
+                Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(14.0, 14.0));
+            crate::icons::paint(ui.painter(), r, Icon::Gear, pal.icon);
+            ui.painter().text(
+                pos2(rect.left() + 30.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                "Presets",
+                FontId::proportional(13.0),
+                pal.text,
+            );
+            presets.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Button,
+                    true,
+                    self.presets_shown,
+                    "Presets",
+                )
+            });
+            let presets = presets.on_hover_text(if self.presets_shown {
+                "Hide the presets"
+            } else {
+                "Show the presets"
+            });
+            if presets.clicked() {
+                toggled = Some(!self.presets_shown);
+            }
+            ui.add_space(6.0);
+            let (rect, add) = ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
+            if add.hovered() {
+                ui.painter().rect_filled(rect, 4, pal.hover);
+            }
+            let c = pos2(rect.left() + 11.0, rect.center().y);
+            let pen = Stroke::new(1.5, pal.icon);
+            ui.painter()
+                .line_segment([c - vec2(5.0, 0.0), c + vec2(5.0, 0.0)], pen);
+            ui.painter()
+                .line_segment([c - vec2(0.0, 5.0), c + vec2(0.0, 5.0)], pen);
+            let t = pos2(rect.left() + 22.0, rect.center().y - 1.0);
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![
+                    t + vec2(-3.0, -1.5),
+                    t + vec2(3.0, -1.5),
+                    t + vec2(0.0, 2.0),
+                ],
+                pal.icon,
+                Stroke::NONE,
+            ));
+            add.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "New preset")
+            });
+            let add = add.on_hover_text("New preset");
+            egui::Popup::menu(&add).show(|ui| {
+                if ui
+                    .add(crate::theme::menu_item("New Preset from Current Settings"))
+                    .clicked()
+                {
+                    let o = &settings.capture;
+                    settings.presets.push(Preset {
+                        name: format!("{} preset", o.mode.name()),
+                        mode: o.mode,
+                        delay_secs: o.delay_secs,
+                        share: o.share,
+                        preview_in_editor: o.preview_in_editor,
+                        copy_to_clipboard: o.copy_to_clipboard,
+                    });
+                    self.presets_shown = true;
+                    ui.close();
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let open = ui
+                    .add(egui::Button::new("Open Editor").frame(false))
+                    .on_hover_text("Show the editor window");
+                let r = Rect::from_center_size(
+                    pos2(open.rect.left() - 10.0, open.rect.center().y),
+                    vec2(15.0, 15.0),
+                );
+                crate::icons::paint(ui.painter(), r, Icon::Edit, pal.icon);
+                if open.clicked() {
+                    let root = ViewportId::ROOT;
+                    ui.ctx()
+                        .send_viewport_cmd_to(root, ViewportCommand::Minimized(false));
+                    ui.ctx()
+                        .send_viewport_cmd_to(root, ViewportCommand::Visible(true));
+                    ui.ctx().send_viewport_cmd_to(root, ViewportCommand::Focus);
+                }
+                ui.add_space(20.0);
+            });
+        });
+        toggled
+    }
+}
+
+/// Capture Window size (points): the reference app's, less its own title row.
+const WINDOW_SIZE: Vec2 = vec2(730.0, 350.0);
+/// The same with the presets hidden.
+const WINDOW_SIZE_NO_PRESETS: Vec2 = vec2(730.0, 200.0);
+const TAB_WIDTH: f32 = 70.0;
+const CARD_HEIGHT: f32 = 152.0;
+const SWITCH_LABEL_WIDTH: f32 = 155.0;
+/// Seconds the Time Delay switch waits until set otherwise.
+pub const DEFAULT_DELAY: u32 = 5;
+
+/// A Capture Window tab: an icon over its name; the chosen one's icon sits
+/// on an accent square.
+fn capture_tab(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> egui::Response {
+    let pal = Palette::get(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(vec2(TAB_WIDTH, 46.0), Sense::click());
+    let at = Rect::from_center_size(pos2(rect.center().x, rect.top() + 14.0), vec2(26.0, 26.0));
+    let color = if selected {
+        ui.painter().rect_filled(at, 4, pal.accent);
+        pal.on_accent
+    } else {
+        if resp.hovered() {
+            ui.painter().rect_filled(at, 4, pal.hover);
+        }
+        pal.icon
+    };
+    crate::icons::paint(ui.painter(), at.shrink(4.0), icon, color);
+    ui.painter().text(
+        pos2(rect.center().x, rect.bottom() - 8.0),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(13.0),
+        pal.text,
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, label)
+    });
+    resp
+}
+
+/// A planned entry in a list: greyed out, named with its milestone.
+fn planned_choice(ui: &mut egui::Ui, planned: crate::roadmap::Planned, name: &str) {
+    let pal = Palette::get(ui.ctx());
+    let w = ui.available_width().max(150.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+    let text = planned.label(name);
+    ui.painter().text(
+        pos2(rect.left() + 30.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        &text,
+        FontId::proportional(13.0),
+        pal.text_dim,
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, false, &text));
+    resp.on_hover_text(planned.hover());
+}
+
+/// A left-aligned option name in a fixed-width cell.
+fn option_label(ui: &mut egui::Ui, text: &str, (width, h): (f32, f32), enabled: bool) {
+    let pal = Palette::get(ui.ctx());
+    let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+    let color = if enabled { pal.text } else { pal.text_dim };
+    ui.painter().text(
+        r.left_center(),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(13.0),
+        color,
+    );
+}
+
+/// A small "›" button; its popup opens to the right.
+fn chevron_button(ui: &mut egui::Ui, name: &str) -> egui::Response {
+    let pal = Palette::get(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 3, pal.hover);
+    }
+    let c = rect.center();
+    ui.painter().line(
+        vec![
+            pos2(c.x - 2.5, c.y - 5.0),
+            pos2(c.x + 2.5, c.y),
+            pos2(c.x - 2.5, c.y + 5.0),
+        ],
+        Stroke::new(1.6, pal.icon),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    resp.on_hover_text(name)
+}
+
+/// A list entry with its icon, for the Selection list.
+fn icon_choice(
+    ui: &mut egui::Ui,
+    icon: Option<Icon>,
+    text: &str,
+    selected: bool,
+) -> egui::Response {
+    let pal = Palette::get(ui.ctx());
+    let w = ui.available_width().max(150.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+    if selected {
+        ui.painter().rect_filled(rect, 3, pal.accent_soft);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, 3, pal.hover);
+    }
+    let r = Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(16.0, 16.0));
+    if let Some(icon) = icon {
+        crate::icons::paint(ui.painter(), r, icon, pal.icon);
+    }
+    ui.painter().text(
+        pos2(rect.left() + 30.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(13.0),
+        pal.text,
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, text)
+    });
+    resp
+}
+
+/// Selection, Effects and Share lists. All-in-One picks the selection as
+/// you go and has no Effects.
+fn capture_choices(ui: &mut egui::Ui, o: &mut CaptureOptions, tab: CaptureTab) {
+    let extras = crate::roadmap::CAPTURE_EXTRAS;
+    let pal = Palette::get(ui.ctx());
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 24.0;
+        // Lists are white with a border, as in the reference app.
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = pal.panel;
+        w.inactive.bg_stroke = Stroke::new(1.0, pal.border);
+        w.hovered.weak_bg_fill = pal.hover;
+        egui::Grid::new("cw-grid")
+            .num_columns(2)
+            .min_col_width(0.0)
+            .spacing([0.0, 10.0])
+            .show(ui, |ui| {
+                let label =
+                    |ui: &mut egui::Ui, text: &str| option_label(ui, text, (87.0, 24.0), true);
+                label(ui, "Selection:");
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.add_enabled_ui(tab == CaptureTab::Image, |ui| {
+                        egui::ComboBox::from_id_salt("cw-sel")
+                            .width(138.0)
+                            .selected_text(o.mode.name())
+                            .show_ui(ui, |ui| {
+                                for m in [
+                                    CaptureMode::Region,
+                                    CaptureMode::Window,
+                                    CaptureMode::Fullscreen,
+                                    CaptureMode::Scrolling,
+                                    CaptureMode::Panoramic,
+                                ] {
+                                    if icon_choice(ui, Some(mode_icon(m)), m.name(), o.mode == m)
+                                        .clicked()
+                                    {
+                                        o.mode = m;
+                                        ui.close();
+                                    }
+                                }
+                                ui.separator();
+                                ui.menu_button("Advanced", |ui| {
+                                    for name in
+                                        ["Object", "Multiple Area", "Menu", "Freehand", "File"]
+                                    {
+                                        extras.menu_item(ui, name, "");
+                                    }
+                                });
+                            });
+                    })
+                    .response
+                    .on_disabled_hover_text(
+                        "All-in-One picks a region, window or screen as you go",
+                    );
+                    selection_options(ui, o);
+                });
+                ui.end_row();
+                if tab == CaptureTab::Image {
+                    label(ui, "Effects:");
+                    egui::ComboBox::from_id_salt("cw-effects")
+                        .width(164.0)
+                        .height(400.0)
+                        .selected_text("None")
+                        .show_ui(ui, |ui| {
+                            ui.set_min_width(190.0);
+                            let _ = icon_choice(ui, None, "None", true);
+                            ui.separator();
+                            for name in
+                                ["Border", "Edges", "Shadow", "Caption", "Watermark", "Color"]
+                            {
+                                planned_choice(ui, extras, name);
+                            }
+                        })
+                        .response
+                        .on_hover_text("Effects added to every capture");
+                    ui.end_row();
+                }
+                label(ui, "Share:");
+                egui::ComboBox::from_id_salt("cw-share")
+                    .width(164.0)
+                    .height(400.0)
+                    .selected_text(o.share.name())
+                    .show_ui(ui, |ui| {
+                        ui.set_min_width(190.0);
+                        for (s, icon) in [
+                            (ShareTarget::None, None),
+                            (ShareTarget::Clipboard, Some(Icon::Clipboard)),
+                            (ShareTarget::File, Some(Icon::Save)),
+                        ] {
+                            if icon_choice(ui, icon, s.name(), o.share == s).clicked() {
+                                o.share = s;
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        planned_choice(ui, crate::roadmap::PRINTING, "Printer");
+                        for name in ["Program", "Email"] {
+                            planned_choice(ui, crate::roadmap::CLOUD, name);
+                        }
+                    })
+                    .response
+                    .on_hover_text("Where the capture goes as well");
+                ui.end_row();
+            });
+    });
+}
+
+/// The ⚙ beside Selection: options of the selection itself.
+fn selection_options(ui: &mut egui::Ui, o: &mut CaptureOptions) {
+    let pal = Palette::get(ui.ctx());
+    let (r, gear) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    if gear.hovered() {
+        ui.painter().rect_filled(r, 4, pal.hover);
+    }
+    crate::icons::paint(ui.painter(), r.shrink(5.0), Icon::Gear, pal.icon);
+    gear.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Selection options")
+    });
+    let gear = gear.on_hover_text("Selection options");
+    egui::Popup::from_toggle_button_response(&gear)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(240.0);
+            ui.horizontal(|ui| {
+                ui.label("Show Magnifier");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    crate::theme::toggle_switch(ui, &mut o.magnifier, true)
+                        .on_hover_text("A zoomed view of the pixels under the pointer");
+                });
+            });
+            let hint = match o.mode {
+                CaptureMode::Scrolling => Some(
+                    "Scrolling: pick a window or region; it is scrolled to the end \
+                     automatically. Move the mouse to stop early.",
+                ),
+                CaptureMode::Panoramic => Some(
+                    "Panoramic: pick a region, press Start, then scroll or pan it \
+                     yourself. Press Stop when done.",
+                ),
+                _ => None,
+            };
+            if let Some(h) = hint {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(h).small().color(pal.text_dim));
+            }
         });
 }
 
 /// The big red round Capture button with its hotkey; true when clicked.
 fn capture_button(ui: &mut egui::Ui, hotkey: &str) -> bool {
     let pal = Palette::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(82.0, 82.0), Sense::click());
     let c = if resp.hovered() {
-        pal.capture_red.gamma_multiply(0.85)
+        pal.capture_red.gamma_multiply(0.88)
     } else {
         pal.capture_red
     };
-    ui.painter().circle_filled(rect.center(), 40.0, c);
+    let ring = Color32::from_rgb(
+        pal.capture_red.r() / 4 * 3,
+        pal.capture_red.g() / 4 * 3,
+        pal.capture_red.b() / 4 * 3,
+    );
+    ui.painter()
+        .circle(rect.center(), 40.0, c, Stroke::new(1.5, ring));
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
         "Capture",
-        FontId::proportional(15.0),
+        FontId::proportional(14.0),
         Color32::WHITE,
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Capture"));
-    let shown = key_name(hotkey);
-    let clicked = resp.on_hover_text(format!("Capture ({shown})")).clicked();
-    ui.label(egui::RichText::new(shown).color(pal.text_dim));
+    let clicked = resp.on_hover_text(format!("Capture ({hotkey})")).clicked();
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new(hotkey).size(13.0).color(pal.text_dim));
     clicked
 }
+// ------------------------------------------------------------ window
 
 /// "PrintScreen" → "Print Screen": a key name as people write it.
 fn key_name(key: &str) -> String {
@@ -722,46 +1169,20 @@ fn key_name(key: &str) -> String {
     out
 }
 
-/// Presets: click one to capture with it; "+" saves the current settings.
+/// Presets: click one to capture with it; ⚙ renames or deletes it.
 fn presets_list(ui: &mut egui::Ui, settings: &mut Settings) -> Option<CaptureOptions> {
     let pal = Palette::get(ui.ctx());
     let extras = crate::roadmap::CAPTURE_EXTRAS;
     let mut run = None;
     let mut remove = None;
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Presets").strong());
-        if ui
-            .small_button("+")
-            .on_hover_text("Save the current settings as a preset")
-            .clicked()
-        {
-            let o = &settings.capture;
-            settings.presets.push(Preset {
-                name: format!("{} preset", o.mode.name()),
-                mode: o.mode,
-                delay_secs: o.delay_secs,
-                share: o.share,
-                preview_in_editor: o.preview_in_editor,
-                copy_to_clipboard: o.copy_to_clipboard,
-            });
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.link("Open Editor").clicked() {
-                let root = ViewportId::ROOT;
-                ui.ctx()
-                    .send_viewport_cmd_to(root, ViewportCommand::Minimized(false));
-                ui.ctx()
-                    .send_viewport_cmd_to(root, ViewportCommand::Visible(true));
-                ui.ctx().send_viewport_cmd_to(root, ViewportCommand::Focus);
-            }
-        });
-    });
-    ui.separator();
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             for (i, p) in settings.presets.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
+                    ui.set_min_height(30.0);
+                    ui.add_space(26.0);
                     let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                     crate::icons::paint(ui.painter(), r, mode_icon(p.mode), pal.icon);
                     let name = ui

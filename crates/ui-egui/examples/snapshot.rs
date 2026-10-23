@@ -14,6 +14,7 @@
 //!   (repeat it to open several; the last one opened is the newest)
 //! * `--empty`             start without a document
 //! * `--crashed`           pretend the last session crashed (shows the Recover dialog)
+//! * `--capture-window`    open the Capture Window (drawn inside the main window)
 //!
 //! Interactions run in the order given, with a few frames in between:
 //!
@@ -68,6 +69,7 @@ struct Args {
     open: Vec<PathBuf>,
     empty: bool,
     crashed: bool,
+    capture_window: bool,
     steps: Vec<Step>,
     rects: Option<String>,
     objects: bool,
@@ -101,6 +103,7 @@ fn parse_args() -> Result<Args> {
         open: Vec::new(),
         empty: false,
         crashed: false,
+        capture_window: false,
         steps: Vec::new(),
         rects: None,
         objects: false,
@@ -113,6 +116,10 @@ fn parse_args() -> Result<Args> {
         }
         if flag == "--crashed" {
             a.crashed = true;
+            continue;
+        }
+        if flag == "--capture-window" {
+            a.capture_window = true;
             continue;
         }
         if flag == "--close" {
@@ -339,6 +346,9 @@ fn run(args: &Args) -> Result<()> {
         let settings = app.settings_mut();
         settings.theme = args.theme;
         settings.show_capture_window_on_start = false;
+        if args.capture_window {
+            app.show_capture_window();
+        }
         let editor = app.editor_mut();
         if args.open.is_empty() && !args.empty {
             editor.open(demo_document(), None);

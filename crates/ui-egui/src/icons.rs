@@ -41,6 +41,8 @@ pub enum Icon {
     Zoom,
     Gear,
     Back,
+    /// A circular arrow: back to the defaults.
+    Reset,
     Edit,
 }
 
@@ -320,6 +322,18 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
             pen.line(&[(0.38, 0.62), (0.34, 0.68)]);
         }
         Icon::Back => pen.line(&[(0.62, 0.18), (0.3, 0.5), (0.62, 0.82)]),
+        Icon::Reset => {
+            // Most of a circle, open at the top right, with an arrowhead
+            // pointing clockwise at its upper end.
+            let pts: Vec<(f32, f32)> = (0..=20)
+                .map(|i| {
+                    let a = (-75.0 - 300.0 * i as f32 / 20.0).to_radians();
+                    (0.5 + 0.32 * a.cos(), 0.52 + 0.32 * a.sin())
+                })
+                .collect();
+            pen.line(&pts);
+            pen.line(&[(0.47, 0.05), (0.6, 0.21), (0.4, 0.28)]);
+        }
         Icon::Create => {
             pen.circle(0.5, 0.5, 0.38);
             pen.line(&[(0.5, 0.3), (0.5, 0.7)]);
