@@ -161,3 +161,44 @@ fn small_windows_keep_tool_properties_and_a_tidy_status_bar() {
         );
     }
 }
+
+#[test]
+fn the_tray_shows_the_newest_capture_first_and_the_wheel_scrolls_it() {
+    let mut rig = Rig::new("tray", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    // 400 × 300 is already open; twelve more overflow the tray.
+    for i in 1..=12 {
+        rig.harness
+            .state_mut()
+            .run(
+                &ctx,
+                "file.newImage",
+                &json!({ "width": 400 + i, "height": 300 }),
+            )
+            .unwrap();
+    }
+    rig.frames("twelve captures");
+    let cell = |rig: &Rig, w: u32| span(rig, &format!("({w} × 300)"));
+    let newest = cell(&rig, 412).unwrap();
+    let older = cell(&rig, 411).unwrap();
+    assert!(newest.0 < older.0, "newest {newest:?} right of {older:?}");
+    let tray_y = (newest.2 + newest.3) / 2.0;
+
+    // The wheel (no Shift) scrolls the strip sideways.
+    rig.harness.hover_at(egui::pos2(600.0, tray_y as f32));
+    rig.harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -400.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    rig.frames("wheel over the tray");
+    for _ in 0..30 {
+        rig.harness.step();
+    }
+    let moved = cell(&rig, 412).unwrap();
+    assert!(
+        moved.0 < newest.0 - 100.0,
+        "tray did not scroll: {newest:?} → {moved:?}"
+    );
+}

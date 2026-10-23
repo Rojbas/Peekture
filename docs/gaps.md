@@ -8,11 +8,10 @@ Update this list when something lands or a new gap shows up.
 
 None known.
 
-## The reference app parity (plan P4–P6)
+## The reference app parity (plan P5–P6)
 
 | # | Gap | Hours |
 |---|---|---|
-| 8 | P4 Tray: newest capture first (left), mouse wheel scrolls sideways | 2 |
 | 9 | P5 Capture Window: Selection, Effects and Share lists, Time Delay popup, Reset tooltip | 6 |
 | 10 | P6 Colour picker with My Colors (saved colours) and an eyedropper | 8 |
 

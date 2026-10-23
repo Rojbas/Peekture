@@ -1662,7 +1662,7 @@ impl eframe::App for SnapCraftApp {
                     .inner_margin(egui::Margin::symmetric(8, 4)),
             )
             .exact_size(if self.settings.show_tool_labels {
-                60.0
+                64.0
             } else {
                 48.0
             })

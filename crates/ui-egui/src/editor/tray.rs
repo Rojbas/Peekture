@@ -91,21 +91,59 @@ fn details(tab: &super::Tab) -> String {
     s
 }
 
+/// "Library" as a raised white box with its icon, like the reference app's tray.
+fn library_button(ui: &mut Ui) -> egui::Response {
+    let pal = Palette::get(ui.ctx());
+    let font = FontId::proportional(14.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap("Library".into(), font, pal.text);
+    let size = vec2(16.0 + 18.0 + 10.0 + galley.size().x + 20.0, 36.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Library"));
+    let p = ui.painter();
+    let fill = if resp.hovered() {
+        pal.hover
+    } else {
+        pal.chrome
+    };
+    p.rect_filled(rect, 3, fill);
+    p.rect_stroke(rect, 3, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+    let icon = Rect::from_center_size(rect.left_center() + vec2(25.0, 0.0), vec2(18.0, 18.0));
+    crate::icons::paint(p, icon, crate::icons::Icon::Library, pal.icon);
+    p.galley(
+        pos2(rect.left() + 44.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        pal.text,
+    );
+    resp
+}
+
 pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> {
     let (tw, th) = size.thumb();
     let cell = vec2(tw + 6.0, th + 6.0);
     let pal = Palette::get(ui.ctx());
     let ctx = ui.ctx().clone();
     let mut action = None;
+    // The wheel scrolls the strip sideways, without Shift.
+    ui.style_mut().always_scroll_the_only_direction = true;
     egui::ScrollArea::horizontal()
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
-                for i in 0..ed.tabs.len() {
+                // Newest first: captures are appended, so walk them backwards.
+                for i in (0..ed.tabs.len()).rev() {
                     ensure_thumb(&ctx, ed, i);
                     let active = ed.active == Some(i);
                     let (rect, resp) = ui.allocate_exact_size(cell, Sense::click_and_drag());
+                    let name = {
+                        let t = &ed.tabs[i];
+                        format!("{} ({} × {})", t.title(), t.doc.width(), t.doc.height())
+                    };
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, &name)
+                    });
                     let p = ui.painter();
                     if active {
                         p.rect_filled(rect, 3, pal.accent_soft);
@@ -273,9 +311,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                     }
                 });
                 ui.add_space(10.0);
-                let lib = egui::Button::new("Library").min_size(vec2(100.0, 32.0));
-                if ui
-                    .add(lib)
+                if library_button(ui)
                     .on_hover_text("Browse all your captures")
                     .clicked()
                 {

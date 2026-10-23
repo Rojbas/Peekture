@@ -106,13 +106,18 @@ impl Pen<'_> {
 
 /// Paint `icon` inside `rect` using `color`.
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
+    paint_weight(painter, rect, icon, color, 1.0);
+}
+
+/// [`paint`] with lines `weight` times as thick (bolder toolbar icons).
+pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, weight: f32) {
     let side = rect.width().min(rect.height());
     let rect = Rect::from_center_size(rect.center(), vec2(side, side));
     let pen = Pen {
         painter,
         rect,
         color,
-        w: (side / 13.0).max(1.3),
+        w: (side / 13.0).max(1.3) * weight,
     };
     let red = Color32::from_rgb(226, 54, 45);
     match icon {

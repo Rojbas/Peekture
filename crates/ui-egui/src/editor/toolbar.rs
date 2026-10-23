@@ -205,19 +205,24 @@ enum Kind {
 impl Kind {
     fn font(self) -> FontId {
         match self {
-            Kind::Main => FontId::proportional(13.0),
-            Kind::Tool => FontId::proportional(11.0),
+            Kind::Main => FontId::proportional(14.0),
+            Kind::Tool => FontId::proportional(12.0),
         }
     }
     fn icon(self) -> f32 {
         match self {
             Kind::Main => 20.0,
-            Kind::Tool => 22.0,
+            Kind::Tool => 24.0,
         }
     }
 }
 
-const BUTTON_HEIGHT: f32 = 52.0;
+const BUTTON_HEIGHT: f32 = 56.0;
+/// Tool buttons hang lower than the main ones, like the reference app's: their hover
+/// and selection tile starts this far below the top.
+const TOOL_TILE_TOP: f32 = 8.0;
+/// Room between the tools and More, as in the reference app.
+const MORE_GAP: f32 = 14.0;
 
 /// Width of a toolbar button: its label (or icon) plus padding.
 fn button_width(ui: &Ui, kind: Kind, label: &str, show_label: bool) -> f32 {
@@ -229,7 +234,7 @@ fn button_width(ui: &Ui, kind: Kind, label: &str, show_label: bool) -> f32 {
         .layout_no_wrap(label.to_owned(), kind.font(), egui::Color32::BLACK)
         .size()
         .x;
-    (w + if kind == Kind::Main { 14.0 } else { 8.0 }).max(36.0)
+    (w + if kind == Kind::Main { 16.0 } else { 12.0 }).max(40.0)
 }
 
 /// A toolbar button as wide as its label: icon above, label below. The
@@ -254,8 +259,13 @@ fn toolbar_button(
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), sense);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     let p = ui.painter();
+    let tile = if kind == Kind::Tool && show_label {
+        egui::Rect::from_min_max(rect.min + vec2(0.0, TOOL_TILE_TOP), rect.max)
+    } else {
+        rect
+    };
     if selected {
-        p.rect_filled(rect, 0, pal.selected);
+        p.rect_filled(tile, 0, pal.selected);
         if kind == Kind::Tool {
             p.line_segment(
                 [rect.left_bottom(), rect.right_bottom()],
@@ -263,7 +273,7 @@ fn toolbar_button(
             );
         }
     } else if resp.hovered() && enabled {
-        p.rect_filled(rect, 0, pal.hover);
+        p.rect_filled(tile, 0, pal.hover);
     }
     let color = if !enabled {
         pal.text_dim.gamma_multiply(0.6)
@@ -274,7 +284,7 @@ fn toolbar_button(
     };
     let s = kind.icon();
     let icon_rect = if show_label {
-        let top = if kind == Kind::Main { 9.0 } else { 15.0 };
+        let top = if kind == Kind::Main { 9.0 } else { 17.0 };
         egui::Rect::from_min_size(
             egui::pos2(rect.center().x - s / 2.0, rect.top() + top),
             vec2(s, s),
@@ -282,7 +292,7 @@ fn toolbar_button(
     } else {
         egui::Rect::from_center_size(rect.center(), vec2(s, s))
     };
-    icons::paint(p, icon_rect, icon, color);
+    icons::paint_weight(p, icon_rect, icon, color, 1.3);
     if show_label {
         let text = if !enabled {
             pal.text_dim
@@ -291,7 +301,7 @@ fn toolbar_button(
         } else {
             pal.text
         };
-        let y = if kind == Kind::Main { 41.0 } else { 44.0 };
+        let y = if kind == Kind::Main { 41.0 } else { 49.0 };
         p.text(
             egui::pos2(rect.center().x, rect.top() + y),
             Align2::CENTER_CENTER,
@@ -315,24 +325,25 @@ fn more_button(ui: &mut Ui, selected: bool, enabled: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, BUTTON_HEIGHT), sense);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "More"));
     let p = ui.painter();
+    let tile = egui::Rect::from_min_max(rect.min + vec2(0.0, TOOL_TILE_TOP), rect.max);
     if selected {
-        p.rect_filled(rect, 0, pal.selected);
+        p.rect_filled(tile, 0, pal.selected);
         p.line_segment(
             [rect.left_bottom(), rect.right_bottom()],
             egui::Stroke::new(2.0, pal.accent),
         );
     } else if resp.hovered() && enabled {
-        p.rect_filled(rect, 0, pal.hover);
+        p.rect_filled(tile, 0, pal.hover);
     }
     let color = if enabled { pal.text } else { pal.text_dim };
     p.text(
-        egui::pos2(rect.center().x, rect.top() + 22.0),
+        egui::pos2(rect.center().x, rect.top() + 29.0),
         Align2::CENTER_CENTER,
         "More",
         Kind::Tool.font(),
         color,
     );
-    let c = egui::pos2(rect.center().x, rect.top() + 33.0);
+    let c = egui::pos2(rect.center().x, rect.top() + 40.0);
     p.add(egui::Shape::convex_polygon(
         vec![
             c + vec2(-3.5, -2.0),
@@ -423,6 +434,7 @@ pub fn show(
             .map(|t| width(ui, t.name()))
             .collect();
         let fixed = width(ui, "Favorites")
+            + MORE_GAP
             + width(ui, "More").max(40.0)
             + width(ui, "Undo")
             + width(ui, "Redo")
@@ -467,6 +479,7 @@ pub fn show(
                 select_tool(ed, t);
             }
         }
+        ui.add_space(MORE_GAP);
         // More ▾: the other tools, each with its icon.
         let more_selected = editing && !shown.contains(&ed.tool);
         let more = more_button(ui, more_selected, editing).on_hover_text("More tools");

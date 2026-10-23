@@ -11,6 +11,7 @@
 //! * `--theme light|dark|system`
 //! * `--tool NAME`         active tool, by its name in the toolbar (`arrow`, `cut out`, …)
 //! * `--open FILE`         image or `.snapcraft` file to show instead of the demo document
+//!   (repeat it to open several; the last one opened is the newest)
 //! * `--empty`             start without a document
 //! * `--crashed`           pretend the last session crashed (shows the Recover dialog)
 //!
@@ -19,6 +20,7 @@
 //! * `--click-label TEXT`  click the first widget labelled TEXT (a menu, button or tab)
 //! * `--click X,Y`, `--right-click X,Y`, `--hover X,Y`   pointer input at a point
 //! * `--drag X1,Y1:X2,Y2`  press at the first point, move to the second, release
+//! * `--wheel X,Y:DY`      turn the mouse wheel over a point (negative DY scrolls down)
 //! * `--close`           press the window's close button (shows Save Changes? if needed)
 //!
 //! * `--rects TEXT`        after the last frame, print role, label and rectangle (points)
@@ -51,6 +53,7 @@ enum Step {
     RightClick(Pos2),
     Hover(Pos2),
     Drag(Pos2, Pos2),
+    Wheel(Pos2, f32),
     Close,
 }
 
@@ -60,7 +63,7 @@ struct Args {
     scale: f32,
     theme: ThemeChoice,
     tool: Option<Tool>,
-    open: Option<PathBuf>,
+    open: Vec<PathBuf>,
     empty: bool,
     crashed: bool,
     steps: Vec<Step>,
@@ -93,7 +96,7 @@ fn parse_args() -> Result<Args> {
         scale: 1.0,
         theme: ThemeChoice::Light,
         tool: None,
-        open: None,
+        open: Vec::new(),
         empty: false,
         crashed: false,
         steps: Vec::new(),
@@ -136,7 +139,14 @@ fn parse_args() -> Result<Args> {
                 }
             }
             "--tool" => a.tool = Some(parse_tool(&value)?),
-            "--open" => a.open = Some(PathBuf::from(value)),
+            "--open" => a.open.push(PathBuf::from(value)),
+            "--wheel" => {
+                let (at, dy) = value
+                    .split_once(':')
+                    .ok_or_else(|| format!("expected X,Y:DY, got `{value}`"))?;
+                let dy = dy.parse().map_err(|_| format!("bad wheel amount `{dy}`"))?;
+                a.steps.push(Step::Wheel(point(at)?, dy));
+            }
             "--click-label" => a.steps.push(Step::ClickLabel(value)),
             "--click" => a.steps.push(Step::Click(point(&value)?)),
             "--right-click" => a.steps.push(Step::RightClick(point(&value)?)),
@@ -228,6 +238,15 @@ fn run_step(harness: &mut Harness<'_, SnapCraftApp>, step: &Step) -> Result<()> 
         Step::Click(p) => click(harness, *p, PointerButton::Primary),
         Step::RightClick(p) => click(harness, *p, PointerButton::Secondary),
         Step::Hover(p) => harness.hover_at(*p),
+        Step::Wheel(p, dy) => {
+            harness.hover_at(*p);
+            harness.event(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, *dy),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            });
+        }
         Step::Close => {
             let events = &mut harness
                 .input_mut()
@@ -302,7 +321,7 @@ fn run(args: &Args) -> Result<()> {
     if args.crashed {
         plant_crashed_session(&data)?;
     }
-    let open: Vec<PathBuf> = args.open.iter().cloned().collect();
+    let open = args.open.clone();
 
     let mut harness = Harness::builder()
         .with_size(args.size)
@@ -316,7 +335,7 @@ fn run(args: &Args) -> Result<()> {
         settings.theme = args.theme;
         settings.show_capture_window_on_start = false;
         let editor = app.editor_mut();
-        if args.open.is_none() && !args.empty {
+        if args.open.is_empty() && !args.empty {
             editor.open(demo_document(), None);
         }
         if let Some(tool) = args.tool {

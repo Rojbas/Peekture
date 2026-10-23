@@ -1,7 +1,7 @@
 # The reference app UI parity
 
 The reference app 2025/2026 (Windows) against SnapCraft, area by area. Status:
-**done**, **P4–P6** (current plan, see [ROADMAP.md](../ROADMAP.md)), **M2–M7**
+**done**, **P5–P6** (current plan, see [ROADMAP.md](../ROADMAP.md)), **M2–M7**
 (later milestone, already shown disabled in the UI), **out** (out of scope).
 Every command, with its id and shortcut, is in [commands.md](commands.md).
 
@@ -11,12 +11,13 @@ Every command, with its id and shortcut, is in [commands.md](commands.md).
 |---|---|
 | Toolbar: Library · Assets · Capture · Create on the left | done (Assets M3) |
 | Toolbar centre: Favorites, tools, More, Undo, Redo | done (Favorites M3) |
+| Toolbar sizes as measured in the reference app: 64 pt row, 24 pt tool icons, 12/14 pt labels, gap before More | done |
 | Toolbar right: Copy All, Share ▾ | done |
 | Fixed 260 px side panel: Quick Styles, Theme, Tool Properties | done (Theme M3) |
 | Effects panel: Quick Effects, effect rows | done (Quick Effects M3) |
 | Status bar: Hide Recent, Tag, zoom, image size, Effects/Properties switch | done (Tag M6) |
 | Recent Captures tray: thumbnails, type badge, close ×, details | done |
-| Tray: newest first, wheel scrolls sideways | P4 |
+| Tray: newest first, wheel scrolls sideways | done |
 | Light and dark themes, follow Windows | done |
 
 ## Menus
