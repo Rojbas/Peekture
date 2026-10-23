@@ -24,7 +24,7 @@ fn from32(c: Color32) -> Color {
 
 /// Side panel margin; header bands reach over it to the panel edges.
 pub const PANEL_MARGIN: f32 = 10.0;
-const HEADER_HEIGHT: f32 = 30.0;
+const HEADER_HEIGHT: f32 = 34.0;
 
 /// A header band across the whole panel with a centered title (like
 /// The reference app's panel headers) and an optional help text behind a "?" button.
@@ -92,7 +92,7 @@ pub fn header_with_add(ui: &mut Ui, title: &str, enabled: bool, tip: &str) -> bo
 /// A left-aligned header with a "?" help button that can be dragged up and
 /// down (a splitter), like the reference app's Tool Properties header.
 pub fn header_drag(ui: &mut Ui, title: &str, help: &str) -> egui::Response {
-    let rect = header_band_at(ui, title, Align2::LEFT_CENTER);
+    let rect = header_band(ui, title);
     let pal = Palette::get(ui.ctx());
     let q = Rect::from_center_size(
         rect.right_center() - vec2(PANEL_MARGIN + 6.0, 0.0),
@@ -123,14 +123,9 @@ pub fn header_drag(ui: &mut Ui, title: &str, help: &str) -> egui::Response {
     r
 }
 
-/// Paint the band and title; returns the band rect (panel edge to edge).
+/// Paint the band and its bold, centred title; returns the band rect (panel
+/// edge to edge).
 fn header_band(ui: &mut Ui, title: &str) -> Rect {
-    header_band_at(ui, title, Align2::CENTER_CENTER)
-}
-
-/// Like [`header_band`], with the title placed by `align` (a left title keeps
-/// the panel margin). Titles are bold.
-fn header_band_at(ui: &mut Ui, title: &str, align: Align2) -> Rect {
     let pal = Palette::get(ui.ctx());
     let (row, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::hover());
@@ -141,12 +136,14 @@ fn header_band_at(ui: &mut Ui, title: &str, align: Align2) -> Rect {
         [rect.left_bottom(), rect.right_bottom()],
         Stroke::new(1.0, pal.border),
     );
-    let at = if align == Align2::LEFT_CENTER {
-        row.left_center()
-    } else {
-        rect.center()
-    };
-    bold_text(p, at, align, title, 14.0, pal.text);
+    bold_text(
+        p,
+        rect.center(),
+        Align2::CENTER_CENTER,
+        title,
+        14.0,
+        pal.text,
+    );
     rect
 }
 

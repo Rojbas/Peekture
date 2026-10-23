@@ -204,7 +204,7 @@ fn the_tray_shows_the_newest_capture_first_and_the_wheel_scrolls_it() {
 }
 
 #[test]
-fn the_corner_diamond_follows_the_pointer_past_the_corner() {
+fn the_corner_diamond_measures_the_radius_from_the_corner() {
     let mut rig = Rig::new("diamond", false, 1.0);
     rig.frames("open");
     let d = span(&rig, "Corner radius").unwrap();
@@ -215,36 +215,67 @@ fn the_corner_diamond_follows_the_pointer_past_the_corner() {
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
+    let radius = |rig: &mut Rig| {
+        rig.harness
+            .state_mut()
+            .editor_mut()
+            .doc()
+            .unwrap()
+            .corner_radius
+    };
+    let diamond_x = |rig: &Rig| {
+        let d = span(rig, "Corner radius").unwrap();
+        ((d.0 + d.1) / 2.0) as f32
+    };
     rig.harness.hover_at(start);
     rig.harness.step();
     rig.harness.event(button(start, true));
     rig.harness.step();
-    // Out past the image's right edge: it stays under the pointer.
+    // Out past the image's right edge: it stops on the corner, unrounded.
     for dx in [20.0, 60.0, 100.0] {
         rig.harness.hover_at(start + egui::vec2(dx, 0.0));
         rig.harness.step();
     }
-    let held = span(&rig, "Corner radius").unwrap();
-    let x = ((held.0 + held.1) / 2.0) as f32;
+    let corner = diamond_x(&rig);
     assert!(
-        (x - (start.x + 100.0)).abs() < 2.0,
-        "diamond at {x}, pointer at {}",
-        start.x + 100.0
+        corner > start.x + 5.0 && corner < start.x + 30.0,
+        "diamond at {corner}, rest at {}",
+        start.x
     );
-    // Back inward: it rounds by as much as it moved past its resting place.
-    rig.harness.hover_at(start - egui::vec2(40.0, 0.0));
-    rig.harness.step();
-    rig.harness
-        .event(button(start - egui::vec2(40.0, 0.0), false));
-    rig.frames("released");
-    let r = rig
+    assert_eq!(radius(&mut rig), 0.0);
+    // Back inward: the radius is the distance from the corner.
+    let zoom = rig
         .harness
         .state_mut()
         .editor_mut()
-        .doc()
+        .tab()
         .unwrap()
-        .corner_radius;
-    assert!((r - 40.0).abs() <= 1.0, "radius {r}");
+        .view
+        .zoom;
+    let to = egui::pos2(corner - 40.0, start.y);
+    rig.harness.hover_at(to);
+    rig.harness.step();
+    assert!(
+        (diamond_x(&rig) - to.x).abs() < 1.0,
+        "not under the pointer"
+    );
+    rig.harness.event(button(to, false));
+    rig.frames("released");
+    let r = radius(&mut rig);
+    assert!((r - 40.0 / zoom).abs() <= 1.0, "radius {r} at zoom {zoom}");
+    // Dragged back onto the corner it rests in from it again.
+    let at = diamond_x(&rig);
+    rig.harness.hover_at(egui::pos2(at, start.y));
+    rig.harness.step();
+    rig.harness.event(button(egui::pos2(at, start.y), true));
+    rig.harness.step();
+    rig.harness.hover_at(egui::pos2(corner + 50.0, start.y));
+    rig.harness.step();
+    rig.harness
+        .event(button(egui::pos2(corner + 50.0, start.y), false));
+    rig.frames("back on the corner");
+    assert_eq!(radius(&mut rig), 0.0);
+    assert!((diamond_x(&rig) - start.x).abs() < 1.0);
 }
 
 /// Click the lowest widget labelled exactly `text` (the Capture Window sits
@@ -322,4 +353,74 @@ fn the_capture_window_switches_tabs_resets_and_shows_its_popups() {
         assert!(span(&rig, "Show Magnifier").is_some());
         rig.escape();
     }
+}
+
+#[test]
+fn the_crop_buttons_take_clicks_instead_of_starting_a_new_box() {
+    for (button, width) in [("Crop", 200), ("Cancel", 400)] {
+        let mut rig = Rig::new(&format!("crop-{button}"), false, 1.0);
+        {
+            let ed = rig.harness.state_mut().editor_mut();
+            ed.tool = Tool::Crop;
+            ed.crop = Some(snapcraft_doc::Rect::from_xywh(50.0, 40.0, 200.0, 150.0));
+        }
+        rig.frames("crop box");
+        click_lowest(&mut rig, button);
+        rig.frames(button);
+        let w = rig.harness.state_mut().editor_mut().doc().unwrap().width();
+        assert_eq!(w, width, "{button}");
+        if button == "Cancel" {
+            assert!(rig.harness.state_mut().editor_mut().crop.is_none());
+        }
+    }
+}
+
+#[test]
+fn objects_copied_from_another_image_paste_in_the_middle_of_the_view() {
+    let mut rig = Rig::new("paste", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let mut id = 0;
+    rig.harness.state_mut().editor_mut().edit("Add", |d| {
+        id = snapcraft_engine::ops::paste_image(
+            d,
+            image::RgbaImage::new(20, 10),
+            Some(snapcraft_doc::Pt::new(30.0, 20.0)),
+        )
+    });
+    {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.select_only(id);
+        assert!(ed.copy_selected());
+    }
+    rig.harness
+        .state_mut()
+        .run(
+            &ctx,
+            "file.newImage",
+            &json!({ "width": 1600, "height": 1200 }),
+        )
+        .unwrap();
+    rig.frames("big image");
+    // Scrolled to the lower right, far from where the copy sat.
+    rig.harness
+        .state_mut()
+        .editor_mut()
+        .tab_mut()
+        .unwrap()
+        .view
+        .pan = egui::vec2(-150.0, -100.0);
+    rig.frames("panned");
+    rig.harness
+        .state_mut()
+        .run(&ctx, "edit.paste", &json!({}))
+        .unwrap();
+    rig.frames("pasted");
+    let ed = rig.harness.state_mut().editor_mut();
+    let view = ed.tab().unwrap().view.visible.unwrap();
+    let pasted = ed.selected_object().unwrap().bounds();
+    let (c, v) = (pasted.center(), view.center());
+    assert!(
+        (c.x - v.x).abs() <= 1.0 && (c.y - v.y).abs() <= 1.0,
+        "pasted at {c:?}, view centre {v:?}"
+    );
 }

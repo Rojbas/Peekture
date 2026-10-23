@@ -426,7 +426,7 @@ fn theme_row(ui: &mut Ui) {
 /// Height kept free below the Quick Styles grid: the Tool Properties header
 /// plus room for a few property rows and the Select All button, so a short
 /// window shrinks the Quick Styles instead of hiding the properties.
-const TOOL_PROPERTIES_MIN_HEIGHT: f32 = 36.0 + PROPERTIES_MIN_HEIGHT;
+const TOOL_PROPERTIES_MIN_HEIGHT: f32 = 40.0 + PROPERTIES_MIN_HEIGHT;
 /// Below this the property rows are left out (only in a tiny window).
 const PROPERTIES_MIN_HEIGHT: f32 = 150.0;
 

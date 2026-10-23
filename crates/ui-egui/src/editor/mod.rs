@@ -23,6 +23,9 @@ pub struct ViewState {
     pub pan: Vec2,
     /// Re-fit to the window on next frame.
     pub fit_pending: bool,
+    /// The part of the document the canvas showed last frame (document
+    /// coordinates; may reach past the image).
+    pub visible: Option<Rect>,
 }
 
 impl Default for ViewState {
@@ -31,6 +34,7 @@ impl Default for ViewState {
             zoom: 1.0,
             pan: Vec2::ZERO,
             fit_pending: true,
+            visible: None,
         }
     }
 }
@@ -195,6 +199,8 @@ pub struct Editor {
     pub cut_seam: snapcraft_engine::ops::Seam,
     /// Objects copied with Ctrl+C (the whole selection, in stacking order).
     pub clipboard_objects: Vec<Object>,
+    /// The tab (by id) the copied objects came from.
+    pub clipboard_from: Option<u64>,
     pub cache: CanvasCache,
     /// Snapshot taken when a continuous style edit (slider drag) began.
     pub style_edit_before: Option<Document>,
@@ -224,6 +230,7 @@ impl Default for Editor {
             cut_vertical: false,
             cut_seam: Default::default(),
             clipboard_objects: Vec::new(),
+            clipboard_from: None,
             cache: CanvasCache {
                 pixels: Vec::new(),
                 tiles: Vec::new(),
@@ -616,18 +623,37 @@ impl Editor {
             return false;
         }
         self.clipboard_objects = objs;
+        self.clipboard_from = self.tab().map(|t| t.id);
         true
     }
 
-    /// Paste the copied objects 16 px down-right and select all of them.
+    /// Paste the copied objects and select all of them: 16 px down-right
+    /// of the copies in the same image while they are in view, otherwise
+    /// in the middle of what the canvas shows.
     pub fn paste_object(&mut self) -> bool {
         if self.clipboard_objects.is_empty() {
             return false;
         }
-        let offset = Pt::new(16.0, 16.0);
+        let here = self.tab().map(|t| t.id);
+        let visible = self.tab().and_then(|t| t.view.visible);
+        let mut offset = Pt::new(16.0, 16.0);
+        let group = self
+            .clipboard_objects
+            .iter()
+            .map(|o| o.bounds().translate(offset))
+            .reduce(|a, b| a.union(&b));
+        if let (Some(v), Some(g)) = (visible, group) {
+            let in_view = v.contains(g.min) && v.contains(g.max);
+            if here != self.clipboard_from || !in_view {
+                let (c, gc) = (v.center(), g.center());
+                offset = Pt::new(offset.x + c.x - gc.x, offset.y + c.y - gc.y);
+                offset = Pt::new(offset.x.round(), offset.y.round());
+            }
+        }
         for o in &mut self.clipboard_objects {
             o.translate(offset);
         }
+        self.clipboard_from = here;
         let objs = self.clipboard_objects.clone();
         let mut new_ids = Vec::new();
         self.edit("Paste", |d| {
@@ -639,6 +665,11 @@ impl Editor {
         self.extra = new_ids.iter().skip(1).copied().collect();
         self.sync_tool_to_selection();
         true
+    }
+
+    /// The middle of what the canvas shows (document coordinates).
+    pub fn view_center(&self) -> Option<Pt> {
+        self.tab().and_then(|t| t.view.visible).map(|v| v.center())
     }
 
     pub fn duplicate_selected(&mut self) {

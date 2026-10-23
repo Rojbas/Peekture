@@ -658,8 +658,9 @@ impl SnapCraftApp {
         if let Some(img) = Self::clipboard_image() {
             if self.editor.active.is_some() {
                 let mut id = 0;
+                let at = self.editor.view_center();
                 self.editor
-                    .edit("Paste Image", |d| id = ops::paste_image(d, img, None));
+                    .edit("Paste Image", |d| id = ops::paste_image(d, img, at));
                 self.editor.select_only(id);
                 self.editor.tool = Tool::Move;
             } else {

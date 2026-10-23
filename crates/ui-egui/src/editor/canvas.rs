@@ -265,6 +265,9 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         scale,
         origin: ed.cache.origin,
     };
+    if let Some(t) = ed.tab_mut() {
+        t.view.visible = Some(Rect::from_points(xf.to_doc(rect.min), xf.to_doc(rect.max)));
+    }
 
     // ---- image
     // Transparency: one check per image pixel (the texture is 2×2 checks).
@@ -292,7 +295,10 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
 
     // ---- input
     handle_keys(ui, ed);
-    handle_pointer(ui, &resp, ed, settings, xf);
+    // The crop buttons sit over the canvas, which also senses drags: a press
+    // on them must not start a new crop box.
+    let buttons = crop_button_rects(ed, xf, rect);
+    handle_pointer(ui, &resp, ed, settings, xf, &buttons);
     context_menu(&resp, ed, xf);
 
     // ---- overlays
@@ -455,6 +461,7 @@ fn handle_pointer(
     ed: &mut Editor,
     settings: &mut Settings,
     xf: Xf,
+    buttons: &[ERect],
 ) {
     let ctx = ui.ctx();
     // Must be queried outside `ctx.input(..)`: calling back into the context
@@ -475,6 +482,7 @@ fn handle_pointer(
     });
     let Some(pos) = pos else { return };
     let p = xf.to_doc(pos);
+    let over_canvas = resp.hovered() && !buttons.iter().any(|r| r.contains(pos));
 
     // Middle mouse or Space+drag pans.
     if (middle_down || (space && down)) && resp.hovered() || matches!(ed.drag, Drag::Pan) {
@@ -490,11 +498,11 @@ fn handle_pointer(
         ed.drag = Drag::None;
     }
 
-    if resp.hovered() && matches!(ed.drag, Drag::None) {
+    if over_canvas && matches!(ed.drag, Drag::None) {
         ctx.set_cursor_icon(hover_cursor(ed, p, pos, xf));
     }
 
-    if double && resp.hovered() {
+    if double && over_canvas {
         if let Some(id) = ed.doc().and_then(|d| d.hit_test(p, 4.0 / xf.scale)) {
             if ed
                 .doc()
@@ -509,7 +517,7 @@ fn handle_pointer(
         }
     }
 
-    if pressed && resp.hovered() {
+    if pressed && over_canvas {
         on_press(ed, settings, p, pos, xf, mods);
     } else if down && !matches!(ed.drag, Drag::None) {
         on_drag(ed, p, mods, snap_tolerance(xf, mods));
@@ -1362,17 +1370,18 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
                     None => hp,
                 };
                 if over_canvas {
-                    // The line in the chosen seam's shape, sampled every 2 px.
+                    // A fine dark wiggle across the image, as the reference app draws it
+                    // whatever the seam style: a 6 px wave, 1 px either side.
                     let len = if ed.cut_vertical {
                         dr.height()
                     } else {
                         dr.width()
                     };
-                    let steps = (len / 2.0).ceil().max(1.0) as usize;
+                    let steps = len.ceil().max(1.0) as usize;
                     let line: Vec<Pos2> = (0..=steps)
                         .map(|k| {
                             let along = len * k as f32 / steps as f32;
-                            let off = ed.cut_seam.offset(along / xf.scale) * xf.scale;
+                            let off = (along * std::f32::consts::TAU / 6.0).sin();
                             if ed.cut_vertical {
                                 pos2(hp.x + off, dr.min.y + along)
                             } else {
@@ -1380,16 +1389,7 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
                             }
                         })
                         .collect();
-                    painter.add(Shape::line(
-                        line.clone(),
-                        Stroke::new(3.0, Color32::from_white_alpha(200)),
-                    ));
-                    painter.extend(Shape::dashed_line(
-                        &line,
-                        Stroke::new(1.5, pal.capture_red),
-                        8.0,
-                        5.0,
-                    ));
+                    painter.add(Shape::line(line, Stroke::new(1.5, Color32::from_gray(64))));
                 }
             }
         }
@@ -1509,27 +1509,12 @@ fn crop_handle(painter: &egui::Painter, h: Handle, at: Pos2, accent: Color32) {
 /// Crop and Cancel, centred under the image (inside the canvas when the
 /// image reaches its bottom), while the Crop tool is active.
 fn crop_buttons(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect, pal: &Palette) {
-    if ed.tool != Tool::Crop || !matches!(ed.drag, Drag::None) {
+    let [crop, cancel] = crop_button_rects(ed, xf, canvas)[..] else {
         return;
-    }
-    let Some(doc) = ed.doc() else { return };
-    let dr = xf.rect_to_screen(doc.bounds());
-    let changed = ed.crop.is_some_and(|r| r != doc.bounds());
-    let size = vec2(84.0, 30.0);
-    let gap = 8.0;
-    // Under the image; if there is no room, inside it above the bottom handle.
-    let below = dr.bottom() + 14.0;
-    let y = if below + size.y + 10.0 <= canvas.bottom() {
-        below
-    } else {
-        (dr.bottom() - size.y - 18.0).min(canvas.bottom() - size.y - 10.0)
     };
-    let x = dr
-        .center()
-        .x
-        .clamp(canvas.left() + size.x + gap, canvas.right() - size.x - gap);
-    let crop = ERect::from_min_size(pos2(x - size.x - gap / 2.0, y), size);
-    let cancel = ERect::from_min_size(pos2(x + gap / 2.0, y), size);
+    let changed = ed
+        .doc()
+        .is_some_and(|d| ed.crop.is_some_and(|r| r != d.bounds()));
     let label = |t: &str, c: Color32| egui::RichText::new(t).strong().color(c);
     let crop_btn = egui::Button::new(label("Crop", pal.on_accent)).fill(pal.accent);
     if ui
@@ -1548,6 +1533,34 @@ fn crop_buttons(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect, pal: &Palet
     {
         ed.crop = None;
     }
+}
+
+/// Where Crop and Cancel go (screen), or nothing when they are not shown.
+fn crop_button_rects(ed: &Editor, xf: Xf, canvas: ERect) -> Vec<ERect> {
+    if ed.tool != Tool::Crop || !matches!(ed.drag, Drag::None) {
+        return Vec::new();
+    }
+    let Some(doc) = ed.doc() else {
+        return Vec::new();
+    };
+    let dr = xf.rect_to_screen(doc.bounds());
+    let size = vec2(84.0, 30.0);
+    let gap = 8.0;
+    // Under the image; if there is no room, inside it above the bottom handle.
+    let below = dr.bottom() + 14.0;
+    let y = if below + size.y + 10.0 <= canvas.bottom() {
+        below
+    } else {
+        (dr.bottom() - size.y - 18.0).min(canvas.bottom() - size.y - 10.0)
+    };
+    let x = dr
+        .center()
+        .x
+        .clamp(canvas.left() + size.x + gap, canvas.right() - size.x - gap);
+    vec![
+        ERect::from_min_size(pos2(x - size.x - gap / 2.0, y), size),
+        ERect::from_min_size(pos2(x + gap / 2.0, y), size),
+    ]
 }
 
 fn handle_square(painter: &egui::Painter, c: Pos2, accent: Color32) {
@@ -1675,21 +1688,19 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, img_rect: ERect, scale: f32) {
     let Some(doc) = ed.doc() else { return };
     let max = doc.width().min(doc.height()) as f32 / 2.0;
     let radius = doc.corner_radius;
-    // On the top edge where the rounding starts. Unrounded, it rests 3 % of
-    // the shorter side in from the corner (the reference app does the same), clear of
-    // the corner and its handles; only dragging it changes the radius, by
-    // as much as it moved inward from there.
+    // On the top edge where the rounding starts: the radius is its distance
+    // from the corner. Unrounded, it rests 3 % of the shorter side in from
+    // the corner (the reference app does the same) only so it is easy to grab.
     let rest = (max * 0.06).max(10.0 / scale);
-    let mut at = pos2(
-        img_rect.right() - (rest + radius.min(max)) * scale,
-        img_rect.top(),
-    );
-    // While dragged it stays under the pointer, also past the corner.
+    let shown = if radius > 0.0 { radius.min(max) } else { rest };
+    let mut at = pos2(img_rect.right() - shown * scale, img_rect.top());
+    // While dragged it follows the pointer between the corner and the
+    // largest radius, and stops at either end.
     let id = ui.id().with("corner-radius");
     if ui.ctx().is_being_dragged(id)
         && let Some(p) = ui.ctx().pointer_interact_pos()
     {
-        at.x = p.x;
+        at.x = p.x.clamp(img_rect.right() - max * scale, img_rect.right());
     }
     let hit = ERect::from_center_size(at, vec2(16.0, 16.0));
     let resp = ui
@@ -1701,9 +1712,7 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, img_rect: ERect, scale: f32) {
     }
     if resp.dragged() {
         if let (Some(p), Some(i)) = (resp.interact_pointer_pos(), ed.active) {
-            let r = ((img_rect.right() - p.x) / scale - rest)
-                .clamp(0.0, max)
-                .round();
+            let r = ((img_rect.right() - p.x) / scale).clamp(0.0, max).round();
             let t = &mut ed.tabs[i];
             if t.doc.corner_radius != r {
                 t.doc.corner_radius = r;
