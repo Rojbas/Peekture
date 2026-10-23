@@ -120,30 +120,11 @@ impl RenderCache {
                 draw_object(&mut pm, obj);
                 continue;
             }
-            let (ox, oy, local) = local_object(obj);
-            let key = layer_key(&local);
-            let hit = self.layers.get(&obj.id).is_some_and(|l| l.key == key);
-            if !hit {
-                match rasterize_layer(&local) {
-                    Some(layer) => {
-                        self.layers.insert(
-                            obj.id,
-                            CachedLayer {
-                                key,
-                                pm: layer,
-                                used: true,
-                            },
-                        );
-                    }
-                    None => continue,
-                }
-            }
-            if let Some(l) = self.layers.get_mut(&obj.id) {
-                l.used = true;
+            if let Some((ox, oy, layer)) = self.layer(obj) {
                 pm.draw_pixmap(
                     ox,
                     oy,
-                    l.pm.as_ref(),
+                    layer.as_ref(),
                     &PixmapPaint::default(),
                     Transform::identity(),
                     None,
@@ -153,6 +134,67 @@ impl RenderCache {
         // Forget layers of deleted objects.
         self.layers.retain(|_, l| l.used);
         pm
+    }
+
+    /// The object's finished layer and its canvas position, reused from the
+    /// cache when the object only moved by whole pixels.
+    fn layer(&mut self, obj: &Object) -> Option<(i32, i32, &Pixmap)> {
+        let (ox, oy, local) = local_object(obj);
+        let key = layer_key(&local);
+        if self.layers.get(&obj.id).is_none_or(|l| l.key != key) {
+            let pm = rasterize_layer(&local)?;
+            self.layers.insert(
+                obj.id,
+                CachedLayer {
+                    key,
+                    pm,
+                    used: true,
+                },
+            );
+        }
+        let l = self.layers.get_mut(&obj.id)?;
+        l.used = true;
+        Some((ox, oy, &l.pm))
+    }
+
+    /// `objs` drawn on their own and not clipped to the canvas, for the
+    /// screen to show above the rest of the document while they are
+    /// dragged. The image's `origin` is the document origin inside it.
+    /// `None` when one of them is drawn from the pixels below it (blur,
+    /// spotlight, magnify, highlight).
+    pub fn render_overlay(&mut self, objs: &[&Object]) -> Option<DisplayImage> {
+        let mut parts = Vec::with_capacity(objs.len());
+        for obj in objs {
+            if !is_layered(obj) {
+                return None;
+            }
+            let (x, y, l) = self.layer(obj)?;
+            parts.push((obj.id, x, y, l.width() as i32, l.height() as i32));
+        }
+        let x0 = parts.iter().map(|p| p.1).min()?;
+        let y0 = parts.iter().map(|p| p.2).min()?;
+        let x1 = parts.iter().map(|p| p.1 + p.3).max()?;
+        let y1 = parts.iter().map(|p| p.2 + p.4).max()?;
+        let mut pm = Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32)?;
+        for (id, x, y, ..) in parts {
+            if let Some(l) = self.layers.get(&id) {
+                pm.draw_pixmap(
+                    x - x0,
+                    y - y0,
+                    l.pm.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+        Some(DisplayImage {
+            width: pm.width(),
+            height: pm.height(),
+            data: pm.take(),
+            premultiplied: true,
+            origin: Pt::new(-x0 as f32, -y0 as f32),
+        })
     }
 
     /// Render for the screen. Skips the un-premultiply pass when there are no
@@ -285,5 +327,44 @@ mod tests {
             cache.render_canvas(&doc, &RenderOptions::default()).data(),
             fresh.data()
         );
+    }
+
+    #[test]
+    fn the_overlay_reaches_past_the_canvas_and_skips_raster_effects() {
+        let mut doc = Document::new(image::RgbaImage::new(100, 80));
+        let arrow = doc.add(
+            ObjectKind::Arrow {
+                a: Pt::new(50.0, 40.0),
+                b: Pt::new(160.0, 40.0),
+            },
+            Style::default(),
+        );
+        let blur = doc.add(
+            ObjectKind::Blur {
+                rect: Rect::from_xywh(0.0, 0.0, 20.0, 20.0),
+            },
+            Style::default(),
+        );
+        let mut cache = RenderCache::new();
+        let pick = |id| {
+            doc.objects
+                .iter()
+                .filter(|o| o.id == id)
+                .collect::<Vec<_>>()
+        };
+        let over = cache.render_overlay(&pick(arrow)).unwrap();
+        assert!(over.premultiplied);
+        // Its right end is the arrow's head, 60 px past the canvas.
+        let right = over.width as f32 - over.origin.x;
+        assert!(right > 160.0, "ends at {right}");
+        let head = |x: f32| {
+            let (x, y) = (
+                (x + over.origin.x) as usize,
+                (40.0 + over.origin.y) as usize,
+            );
+            over.data[(y * over.width as usize + x) * 4 + 3]
+        };
+        assert!(head(150.0) > 200, "head not drawn");
+        assert!(cache.render_overlay(&pick(blur)).is_none());
     }
 }

@@ -156,8 +156,9 @@ pub struct Settings {
     pub presets_version: u32,
 }
 
-/// Quick Styles show four and a half rows by default (like the reference app).
-pub const QUICK_STYLES_HEIGHT: f32 = 4.5 * 60.0 - 2.0;
+/// Room between the Quick Styles and Tool Properties headers: the Theme
+/// row and four and a half rows of styles by default (like the reference app).
+pub const QUICK_STYLES_HEIGHT: f32 = 38.0 + 4.5 * 60.0 - 2.0;
 
 /// Bump when new built-in presets are added; older settings get the new
 /// ones once, presets the user deleted later stay deleted.
@@ -222,8 +223,8 @@ impl Settings {
         {
             s.toolbar = Tool::DEFAULT_TOOLBAR.to_vec();
         }
-        // The old default (three rows) becomes the new one.
-        if s.quick_styles_height == 176.0 {
+        // Old defaults (three rows; the grid alone) become the new one.
+        if [176.0, 4.5 * 60.0 - 2.0].contains(&s.quick_styles_height) {
             s.quick_styles_height = QUICK_STYLES_HEIGHT;
         }
         if s.presets_version < PRESETS_VERSION {

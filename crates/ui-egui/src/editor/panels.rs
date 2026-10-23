@@ -2,7 +2,7 @@
 
 use super::canvas::{ERASER_WIDTH, apply_crop};
 use super::{Editor, props, to_texture};
-use crate::settings::Settings;
+use crate::settings::{QUICK_STYLES_HEIGHT, Settings};
 use crate::theme::Palette;
 use egui::{Color32, ComboBox, RichText, Slider, TextureOptions, Ui, vec2};
 use snapcraft_doc::{
@@ -134,18 +134,35 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             .or_default()
             .push(style.clone());
     }
-    theme_row(ui);
-    let shown = quick_styles(ui, ed, settings, tool, &mut style);
-    // The Tool Properties header is the handle: drag it up or down to give
-    // Quick Styles less or more room (remembered in the settings), from no
-    // styles at all to as many as fit above the properties.
+    // The Tool Properties header is the splitter, remembered in the
+    // settings: all the way up it sits right under the Quick Styles header,
+    // all the way down at the bottom of the panel, with no properties.
+    let avail = (ui.available_height() - props::HEADER_HEIGHT).max(0.0);
+    let (room, short) = splitter_room(settings.quick_styles_height, avail);
+    let top = ui.cursor().top();
+    if room >= THEME_ROW_HEIGHT {
+        theme_row(ui);
+        let grid = room - (ui.cursor().top() - top);
+        quick_styles(ui, ed, settings, tool, &mut style, grid, short);
+    }
+    // Until it is dragged, the header follows the styles of the tool; once
+    // dragged, it stays where it was left (blank below a short grid).
+    let used = ui.cursor().top() - top;
+    let shown = if settings.quick_styles_height == QUICK_STYLES_HEIGHT {
+        used.min(room)
+    } else {
+        room
+    };
+    if shown > used {
+        ui.add_space(shown - used);
+    }
     let drag = props::header_drag(
         ui,
         "Tool Properties",
         "Settings of the current tool, or of the selected objects. Drag this header up or down to show fewer or more Quick Styles.",
     );
     if drag.dragged() {
-        settings.quick_styles_height = (shown + drag.drag_delta().y).clamp(0.0, 4000.0);
+        settings.quick_styles_height = (shown + drag.drag_delta().y).clamp(0.0, avail);
     }
     let before_props = style.clone();
     // "Select All (Tool)" sits at the bottom of the panel; the properties
@@ -423,17 +440,25 @@ fn theme_row(ui: &mut Ui) {
     ui.add_space(6.0);
 }
 
-/// Height kept free below the Quick Styles grid: the Tool Properties header
-/// plus room for a few property rows and the Select All button, so a short
-/// window shrinks the Quick Styles instead of hiding the properties.
-const TOOL_PROPERTIES_MIN_HEIGHT: f32 = 40.0 + PROPERTIES_MIN_HEIGHT;
-/// Below this the property rows are left out (only in a tiny window).
+/// Below this the property rows are left out (only in a tiny window, or
+/// with the splitter dragged down). It is also the room the properties keep
+/// in a short window until the splitter is dragged.
 const PROPERTIES_MIN_HEIGHT: f32 = 150.0;
+/// The Theme row shows once there is this much room under its header.
+const THEME_ROW_HEIGHT: f32 = 30.0;
 
-/// Height of the Quick Styles grid: as dragged with the splitter, but not
-/// taller than all styles (`full`) nor than the `room` left in the panel.
-fn quick_styles_height(dragged: f32, full: f32, room: f32) -> f32 {
-    dragged.min(full).min(room).max(0.0)
+/// Room between the Quick Styles and Tool Properties headers, out of
+/// `avail`: as dragged (`stored`), from none (the headers touch) to all of
+/// it (no properties). Until the splitter is dragged, a short panel shrinks
+/// it so the properties keep their room; true then, and the grid shows
+/// whole rows only, since a sliver of a row looks broken.
+fn splitter_room(stored: f32, avail: f32) -> (f32, bool) {
+    if stored == QUICK_STYLES_HEIGHT {
+        let limit = (avail - PROPERTIES_MIN_HEIGHT).max(0.0);
+        (stored.min(limit), stored > limit)
+    } else {
+        (stored.clamp(0.0, avail), false)
+    }
 }
 
 fn quick_styles(
@@ -442,7 +467,9 @@ fn quick_styles(
     settings: &mut Settings,
     tool: Tool,
     style: &mut Style,
-) -> f32 {
+    room: f32,
+    whole_rows: bool,
+) {
     let builtin = tool.quick_styles();
     let custom = settings
         .custom_quick_styles
@@ -512,11 +539,16 @@ fn quick_styles(
     // Properties keeps its room; further rows scroll inside this grid only.
     let rows = all.len().div_ceil(4).max(1) as f32;
     let full = rows * h + (rows - 1.0) * gap + 1.0;
-    let room = (ui.available_height() - TOOL_PROPERTIES_MIN_HEIGHT).max(0.0);
-    // Whole rows only when space is short: a sliver of a row looks broken.
     let pitch = h + gap;
-    let room = (((room + gap) / pitch).floor() * pitch - gap + 1.0).max(0.0);
-    let max_h = quick_styles_height(settings.quick_styles_height, full, room);
+    let room = if whole_rows {
+        ((room + gap) / pitch).floor() * pitch - gap + 1.0
+    } else {
+        room
+    };
+    let max_h = room.min(full);
+    if max_h < 1.0 {
+        return;
+    }
     // Centered when the panel is wider than one row.
     let grid_w = 4.0 * w + 3.0 * gap;
     let side = ((ui.available_width() - grid_w) / 2.0).max(0.0).floor();
@@ -692,7 +724,6 @@ fn quick_styles(
         }
         _ => {}
     }
-    max_h
 }
 
 // ----------------------------------------------------------- tool props
@@ -879,12 +910,13 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             props::group_separator(ui);
             // Start cap, line, end cap across the panel, as in the reference app.
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 props::cap_picker(ui, &mut s.start_cap, false, "start");
-                let gap = ui.spacing().item_spacing.x;
-                let w = (ui.available_width() - 2.0 * 52.0 - 2.0 * gap - 2.0).clamp(40.0, 200.0);
+                let w = (ui.available_width() - 2.0 * props::CAP_W - 12.0 - 1.0).clamp(40.0, 200.0);
                 props::line_style_picker(ui, &mut s.dashed, &mut s.dotted, w);
                 props::cap_picker(ui, &mut s.end_cap, true, "end");
             });
+            ui.add_space(4.0);
             props::slider_row(ui, "Width", &mut s.width, 1.0..=40.0, "", true);
             opacity_row(ui, s);
             props::slider_row(
@@ -1402,13 +1434,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quick_styles_take_the_dragged_height_within_limits() {
-        // As dragged, when the styles and the panel allow it.
-        assert_eq!(quick_styles_height(176.0, 300.0, 500.0), 176.0);
-        // Not taller than all the styles, nor than the room left.
-        assert_eq!(quick_styles_height(400.0, 300.0, 500.0), 300.0);
-        assert_eq!(quick_styles_height(400.0, 900.0, 250.0), 250.0);
-        // Dragged shut: only the header stays.
-        assert_eq!(quick_styles_height(0.0, 300.0, 500.0), 0.0);
+    fn the_splitter_goes_all_the_way_up_and_down() {
+        // As dragged, from the headers touching to the panel's bottom.
+        assert_eq!(splitter_room(176.0, 500.0), (176.0, false));
+        assert_eq!(splitter_room(0.0, 500.0), (0.0, false));
+        assert_eq!(splitter_room(900.0, 500.0), (500.0, false));
+        // Not dragged yet: a short panel keeps room for the properties.
+        let d = QUICK_STYLES_HEIGHT;
+        assert_eq!(splitter_room(d, 900.0), (d, false));
+        assert_eq!(
+            splitter_room(d, 300.0),
+            (300.0 - PROPERTIES_MIN_HEIGHT, true)
+        );
     }
 }

@@ -376,6 +376,149 @@ fn the_crop_buttons_take_clicks_instead_of_starting_a_new_box() {
 }
 
 #[test]
+fn an_arrow_drawn_past_the_edge_shows_before_the_button_is_released() {
+    let mut rig = Rig::new("past-edge", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Arrow;
+    rig.frames("arrow tool");
+    let canvas = rig
+        .harness
+        .query_all_by_label("Canvas")
+        .find_map(|n| n.accesskit_node().bounding_box())
+        .unwrap();
+    let ppp = rig.harness.ctx.pixels_per_point();
+    let view = rig
+        .harness
+        .state_mut()
+        .editor_mut()
+        .tab()
+        .unwrap()
+        .view
+        .visible
+        .unwrap();
+    // Document pixel → screen point.
+    let at = |x: f32, y: f32| {
+        let min = egui::pos2(canvas.x0 as f32, canvas.y0 as f32) / ppp;
+        let size = egui::vec2(
+            (canvas.x1 - canvas.x0) as f32,
+            (canvas.y1 - canvas.y0) as f32,
+        ) / ppp;
+        min + egui::vec2(
+            (x - view.min.x) / view.width() * size.x,
+            (y - view.min.y) / view.height() * size.y,
+        )
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let shown = |rig: &mut Rig| rig.harness.state_mut().editor_mut().cache.size;
+    assert_eq!(shown(&mut rig), [400, 300]);
+    rig.harness.hover_at(at(200.0, 150.0));
+    rig.harness.step();
+    rig.harness.event(button(at(200.0, 150.0), true));
+    rig.harness.step();
+    for x in [300.0, 420.0, 480.0] {
+        rig.harness.hover_at(at(x, 150.0));
+        rig.harness.step();
+    }
+    // The canvas renders before it reads the pointer: one more frame.
+    rig.harness.step();
+    // Still held: the canvas is unchanged and the arrow, drawn above it,
+    // already reaches past the edge to its head.
+    assert_eq!(shown(&mut rig), [400, 300]);
+    let over = rig
+        .harness
+        .state_mut()
+        .editor_mut()
+        .cache
+        .overlay
+        .as_ref()
+        .map(|o| o.1);
+    assert!(over.is_some_and(|r| r.max.x >= 480.0), "overlay {over:?}");
+    assert_eq!(
+        rig.harness.state_mut().editor_mut().doc().unwrap().width(),
+        400
+    );
+    let still = rig
+        .harness
+        .state_mut()
+        .editor_mut()
+        .tab()
+        .unwrap()
+        .view
+        .visible
+        .unwrap();
+    assert!(
+        (still.min.x - view.min.x).abs() < 0.5,
+        "{still:?} vs {view:?}"
+    );
+    rig.harness.event(button(at(480.0, 150.0), false));
+    rig.frames("released");
+    // Released: the canvas grew to hold it and is one image again.
+    let ed = rig.harness.state_mut().editor_mut();
+    assert!(ed.cache.overlay.is_none());
+    let w = ed.doc().unwrap().width() as usize;
+    assert!(w >= 480, "width {w}");
+    assert_eq!(ed.cache.size, [w, 300]);
+}
+
+#[test]
+fn the_tool_properties_header_drags_all_the_way_up_and_down() {
+    let mut rig = Rig::new("splitter", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Arrow;
+    rig.frames("arrow tool");
+    let header = |rig: &Rig| {
+        let ppp = rig.harness.ctx.pixels_per_point() as f64;
+        rig.harness
+            .query_all_by_label("Tool Properties")
+            .find_map(|n| n.accesskit_node().bounding_box())
+            .map(|b| (b.y0 / ppp, b.y1 / ppp, (b.x0 + b.x1) / 2.0 / ppp))
+            .unwrap()
+    };
+    let drag = |rig: &mut Rig, dy: f32| {
+        let (y0, y1, x) = header(rig);
+        let from = egui::pos2(x as f32, ((y0 + y1) / 2.0) as f32);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        rig.harness.hover_at(from);
+        rig.harness.step();
+        rig.harness.event(button(from, true));
+        rig.harness.step();
+        for i in 1..=10 {
+            rig.harness
+                .hover_at(from + egui::vec2(0.0, dy * i as f32 / 10.0));
+            rig.harness.step();
+        }
+        rig.harness.event(button(from + egui::vec2(0.0, dy), false));
+        rig.frames("dragged");
+    };
+    let start = header(&rig);
+    assert!(span(&rig, "Select All (Arrow)").is_some());
+    // All the way up: right under the Quick Styles header, no Theme row.
+    drag(&mut rig, -800.0);
+    let up = header(&rig);
+    assert!(up.0 < start.0 - 200.0, "{start:?} → {up:?}");
+    assert!(rig.harness.query_by_label("Theme:").is_none());
+    assert!(span(&rig, "Select All (Arrow)").is_some());
+    // All the way down: at the bottom of the panel, no properties.
+    drag(&mut rig, 1200.0);
+    let down = header(&rig);
+    let toggle = span(&rig, "Effects").unwrap();
+    assert!(
+        down.1 > toggle.2 - 60.0,
+        "{down:?} vs status bar at {toggle:?}"
+    );
+    assert!(span(&rig, "Select All (Arrow)").is_none());
+    assert!(rig.harness.query_by_label("Theme:").is_some());
+}
+
+#[test]
 fn objects_copied_from_another_image_paste_in_the_middle_of_the_view() {
     let mut rig = Rig::new("paste", false, 1.0);
     let ctx = rig.harness.ctx.clone();

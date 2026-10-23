@@ -179,6 +179,11 @@ pub struct CanvasCache {
     /// Document origin inside the rendered image (effects can add margins).
     pub origin: Pt,
     pub size: [usize; 2],
+    /// While objects are dragged: the tab and the objects left out of
+    /// `pixels`, which are drawn on their own above it (`overlay`).
+    pub live: Option<(usize, Vec<u64>)>,
+    /// The dragged objects and the document rectangle they cover.
+    pub overlay: Option<(TextureHandle, Rect)>,
     pub checker: Option<TextureHandle>,
     /// Per-object layer cache so unchanged annotations are not re-rasterized.
     pub renderer: snapcraft_render::RenderCache,
@@ -238,6 +243,8 @@ impl Default for Editor {
                 key: None,
                 origin: Pt::ZERO,
                 size: [0, 0],
+                live: None,
+                overlay: None,
                 checker: None,
                 renderer: Default::default(),
             },
@@ -542,6 +549,23 @@ impl Editor {
             .copied()
             .filter(|id| doc.get(*id).is_some())
             .collect()
+    }
+
+    /// The objects a drag in progress is changing: the canvas shows them
+    /// above the rest of the document until the button is released.
+    pub fn live_objects(&self) -> Vec<u64> {
+        match &self.drag {
+            Drag::Create { id, .. }
+            | Drag::Handle { id, .. }
+            | Drag::BoxMove { id, .. }
+            | Drag::Stroke { id, .. } => vec![*id],
+            Drag::Move { id, moved, .. } if *moved => {
+                // The whole multi-selection moves when it holds the object.
+                let group = self.selection();
+                if group.contains(id) { group } else { vec![*id] }
+            }
+            _ => Vec::new(),
+        }
     }
 
     pub fn is_selected(&self, id: u64) -> bool {

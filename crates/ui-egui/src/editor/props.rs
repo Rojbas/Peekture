@@ -11,7 +11,15 @@ use snapcraft_doc::{ArrowCap, CalloutShape, Color, ShapeKind};
 pub const TILE: egui::Vec2 = egui::Vec2::new(47.0, 47.0);
 /// Side of the square option cells in dropdowns.
 const OPT: f32 = 40.0;
-const LABEL_W: f32 = 86.0;
+/// Narrowest label column of a property row; a longer label widens it for
+/// every row of the panel (see `label_column`).
+const LABEL_W: f32 = 52.0;
+/// Property rows are this tall, `ROW_GAP` apart (the reference app's are 28 px apart).
+const ROW_HEIGHT: f32 = 20.0;
+const ROW_GAP: f32 = 8.0;
+/// Width of the number box at the end of a slider row.
+const VALUE_W: f32 = 47.0;
+const LABEL_SIZE: f32 = 12.0;
 
 fn to32(c: Color) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
@@ -24,7 +32,7 @@ fn from32(c: Color32) -> Color {
 
 /// Side panel margin; header bands reach over it to the panel edges.
 pub const PANEL_MARGIN: f32 = 10.0;
-const HEADER_HEIGHT: f32 = 34.0;
+pub const HEADER_HEIGHT: f32 = 34.0;
 
 /// A header band across the whole panel with a centered title (like
 /// The reference app's panel headers) and an optional help text behind a "?" button.
@@ -102,6 +110,7 @@ pub fn header_drag(ui: &mut Ui, title: &str, help: &str) -> egui::Response {
     let r = ui
         .interact(handle, ui.id().with(("header-drag", title)), Sense::drag())
         .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, title));
     if r.hovered() || r.dragged() {
         ui.painter().line_segment(
             [rect.left_top(), rect.right_top()],
@@ -182,26 +191,34 @@ pub fn group_separator(ui: &mut Ui) {
     ui.add_space(4.0);
 }
 
-/// A row of tiles, centered in the panel. The row width is measured in the
-/// previous frame (egui lays out in one pass).
+/// A row of tiles spread evenly across the panel, like the reference app's: two tiles
+/// sit a tile's width apart, four close together. The number of tiles is
+/// counted in the previous frame (egui lays out in one pass).
 #[track_caller]
 pub fn tile_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    // One remembered width per call site (not per screen position): rows of
+    // One remembered count per call site (not per screen position): rows of
     // different tools at the same height used to share it, so switching tools
     // padded a row too much and widened the panel.
     let site = std::panic::Location::caller();
     let id = ui.make_persistent_id(("tile-row", site.file(), site.line(), site.column()));
-    let prev: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let prev: usize = ui.data(|d| d.get_temp(id)).unwrap_or(1);
     // Never wraps: the panel minimum width always fits a row, and wrapping
     // made the row flip between one and two lines while resizing.
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-        let pad = ((ui.available_width() - prev) / 2.0).max(0.0);
+        let n = prev.max(1) as f32;
+        let avail = ui.available_width();
+        let gap = ((avail - n * TILE.x) / (n + 1.0)).clamp(6.0, TILE.x);
+        ui.spacing_mut().item_spacing = vec2(gap, 4.0);
+        let pad = ((avail - n * TILE.x - (n - 1.0) * gap) / 2.0)
+            .max(0.0)
+            .floor();
+        let start = ui.cursor().left();
         ui.add_space(pad);
         add(ui);
-        let width = ui.min_rect().width() - pad;
-        if (width - prev).abs() > 0.5 {
-            ui.data_mut(|d| d.insert_temp(id, width));
+        let width = ui.min_rect().right() - start - pad;
+        let count = ((width + gap) / (TILE.x + gap)).round().max(1.0) as usize;
+        if count != prev {
+            ui.data_mut(|d| d.insert_temp(id, count));
             ui.ctx().request_repaint();
         }
     });
@@ -226,6 +243,7 @@ fn tile_frame(ui: &mut Ui, caption: &str, id: &str) -> (Response, Rect) {
     let tile = Rect::from_min_size(rect.min + vec2(0.0, 16.0), TILE);
     let resp = ui.interact(tile, ui.id().with(("tile", id)), Sense::click());
     let bg = if resp.hovered() { pal.hover } else { tile_bg };
+    tile_shadow(ui, tile);
     ui.painter().rect_filled(tile, 4, bg);
     ui.painter()
         .rect_stroke(tile, 4, Stroke::new(1.0, pal.border), StrokeKind::Inside);
@@ -650,6 +668,7 @@ pub fn shadow_tile(ui: &mut Ui, on: &mut bool, dir: &mut [i8; 2]) {
             }
         });
     let grid = Rect::from_min_size(rect.min + vec2(0.0, 16.0), TILE);
+    tile_shadow(ui, grid);
     ui.painter().rect_filled(grid, 4, tile_bg(ui));
     ui.painter()
         .rect_stroke(grid, 4, Stroke::new(1.0, pal.border), StrokeKind::Inside);
@@ -699,7 +718,10 @@ pub fn shadow_tile(ui: &mut Ui, on: &mut bool, dir: &mut [i8; 2]) {
     }
 }
 
-/// "Label  ——o———  [ 42 ]"
+/// "Label  ——o———  [ 42 ]", the reference app's way: a thin rail, darker left of a
+/// round white thumb, and a white number box. Ranges of ten or more step by
+/// whole numbers; smaller ones (a zoom factor) by tenths. The unit
+/// (`suffix`) shows in the box's tooltip, as the reference app shows bare numbers.
 pub fn slider_row(
     ui: &mut Ui,
     label: &str,
@@ -708,39 +730,191 @@ pub fn slider_row(
     suffix: &str,
     enabled: bool,
 ) {
+    let step = if range.end() - range.start() >= 10.0 {
+        1.0
+    } else {
+        0.1
+    };
     ui.add_enabled_ui(enabled, |ui| {
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                vec2(LABEL_W, 20.0),
-                egui::Label::new(egui::RichText::new(label)).halign(egui::Align::RIGHT),
-            );
+        row(ui, label, |ui| {
             // Fill exactly the space left in the row (never more, or the side
             // panel would grow every frame).
             let gap = ui.spacing().item_spacing.x;
-            ui.spacing_mut().slider_width =
-                (ui.available_width() - 56.0 - 2.0 * gap - 2.0).clamp(30.0, 220.0);
-            ui.add(egui::Slider::new(v, range.clone()).show_value(false));
-            ui.add_sized(
-                vec2(56.0, 20.0),
-                egui::DragValue::new(v)
-                    .range(range)
-                    .suffix(suffix)
-                    .speed(0.5)
-                    .max_decimals(1),
-            );
+            let w = (ui.available_width() - VALUE_W - gap - 1.0).max(30.0);
+            rail_slider(ui, label, v, &range, step, w);
+            value_box(ui, v, &range, step, suffix);
         });
     });
 }
 
-/// A labelled row for arbitrary widgets.
+/// The slider of a `slider_row`.
+fn rail_slider(
+    ui: &mut Ui,
+    label: &str,
+    v: &mut f32,
+    range: &std::ops::RangeInclusive<f32>,
+    step: f32,
+    width: f32,
+) {
+    let pal = Palette::get(ui.ctx());
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click_and_drag());
+    let (lo, hi) = (*range.start(), *range.end());
+    let r = 7.0; // thumb radius
+    let (x0, x1) = (rect.left() + r, rect.right() - r);
+    let snap = |x: f32| ((x / step).round() * step).clamp(lo, hi);
+    if let Some(p) = resp.interact_pointer_pos()
+        && (resp.dragged() || resp.clicked())
+    {
+        let t = ((p.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
+        let nv = snap(lo + t * (hi - lo));
+        if nv != *v {
+            *v = nv;
+            resp.mark_changed();
+        }
+    }
+    if resp.has_focus() {
+        let d = ui.input(|i| {
+            i.num_presses(egui::Key::ArrowRight) as f32 - i.num_presses(egui::Key::ArrowLeft) as f32
+        });
+        if d != 0.0 {
+            *v = snap(*v + d * step);
+            resp.mark_changed();
+        }
+    }
+    resp.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), *v as f64, label));
+    let t = ((*v - lo) / (hi - lo).max(f32::EPSILON)).clamp(0.0, 1.0);
+    let cx = x0 + t * (x1 - x0);
+    let cy = rect.center().y;
+    let dark = ui.visuals().dark_mode;
+    let (rail, done) = if dark {
+        (Color32::from_gray(78), Color32::from_gray(160))
+    } else {
+        (Color32::from_gray(212), Color32::from_gray(120))
+    };
+    let p = ui.painter();
+    let rail_rect = Rect::from_min_max(pos2(x0, cy - 2.0), pos2(x1, cy + 2.0));
+    p.rect_filled(rail_rect, 2, rail);
+    p.rect_filled(
+        Rect::from_min_max(rail_rect.min, pos2(cx, rail_rect.max.y)),
+        2,
+        done,
+    );
+    let thumb = if dark {
+        Color32::from_gray(225)
+    } else {
+        Color32::WHITE
+    };
+    let rim = if resp.hovered() || resp.dragged() || resp.has_focus() {
+        pal.accent
+    } else {
+        Color32::from_gray(150)
+    };
+    p.circle(pos2(cx, cy), r, thumb, Stroke::new(1.0, rim));
+}
+
+/// The number box of a `slider_row`: white, bordered, the value right-aligned.
+fn value_box(
+    ui: &mut Ui,
+    v: &mut f32,
+    range: &std::ops::RangeInclusive<f32>,
+    step: f32,
+    suffix: &str,
+) {
+    // Whole numbers show without decimals ("3", not "3.0").
+    let resp = ui.add_sized(
+        vec2(VALUE_W, ROW_HEIGHT),
+        egui::DragValue::new(v)
+            .range(range.clone())
+            .speed(step)
+            .custom_formatter(|v, _| {
+                if (v - v.round()).abs() < 1e-3 {
+                    format!("{v:.0}")
+                } else {
+                    format!("{v:.1}")
+                }
+            }),
+    );
+    if !suffix.trim().is_empty() {
+        resp.on_hover_text(suffix.trim());
+    }
+}
+
+/// The reference app's compact property fields: white boxes and dropdowns with a thin
+/// border, 12 px text, rows `ROW_HEIGHT` tall.
+fn field_style(ui: &mut Ui) {
+    let pal = Palette::get(ui.ctx());
+    let s = ui.style_mut();
+    s.override_font_id = Some(FontId::proportional(LABEL_SIZE));
+    s.spacing.interact_size.y = ROW_HEIGHT;
+    s.spacing.button_padding.y = 1.0;
+    let dark = s.visuals.dark_mode;
+    let w = &mut s.visuals.widgets;
+    for (v, edge) in [
+        (&mut w.inactive, pal.border),
+        (&mut w.hovered, pal.accent),
+        (&mut w.active, pal.accent),
+        (&mut w.open, pal.accent),
+    ] {
+        v.weak_bg_fill = tile_bg_dark(dark);
+        v.bg_fill = v.weak_bg_fill;
+        v.bg_stroke = Stroke::new(1.0, edge);
+        v.corner_radius = 2.into();
+        v.expansion = 0.0;
+    }
+}
+
+/// Width of the label column of the property rows: the widest label laid out
+/// in the previous frame (at least `LABEL_W`), so the sliders of one tool
+/// start at the same x however long its labels are, like the reference app's.
+fn label_column(ui: &Ui, text_width: f32) -> f32 {
+    let id = egui::Id::new("props-label-column");
+    let frame = ui.ctx().cumulative_frame_nr();
+    // (width used this frame, frame it was measured in, widest seen so far in it)
+    let (used, seen_in, widest) = ui
+        .data(|d| d.get_temp::<(f32, u64, f32)>(id))
+        .unwrap_or((LABEL_W, frame, 0.0));
+    let (used, widest) = if seen_in == frame {
+        (used, widest.max(text_width))
+    } else {
+        (widest.max(LABEL_W), text_width)
+    };
+    if widest.max(LABEL_W) > used + 0.5 {
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| d.insert_temp(id, (used, frame, widest)));
+    used
+}
+
+/// A labelled row for arbitrary widgets: the label right-aligned in the
+/// label column.
 pub fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            vec2(LABEL_W, 20.0),
-            egui::Label::new(egui::RichText::new(label)).halign(egui::Align::RIGHT),
-        );
-        add(ui);
+    ui.scope(|ui| {
+        field_style(ui);
+        // The item spacing after the row makes up the rest of the gap.
+        let below = (ROW_GAP - ui.spacing().item_spacing.y).max(0.0);
+        ui.horizontal(|ui| {
+            ui.set_min_height(ROW_HEIGHT + below);
+            labelled(ui, label, add);
+        });
     });
+}
+
+/// The right-aligned label of a `row`, then its widgets.
+fn labelled(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    let text = egui::RichText::new(label).size(LABEL_SIZE);
+    let galley = egui::WidgetText::from(text.clone()).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let w = label_column(ui, galley.size().x.ceil());
+    ui.add_sized(
+        vec2(w, ROW_HEIGHT),
+        egui::Label::new(text).halign(egui::Align::RIGHT),
+    );
+    ui.add_space(6.0);
+    add(ui);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -774,7 +948,7 @@ pub fn line_style_picker(ui: &mut Ui, dashed: &mut bool, dotted: &mut bool, widt
     } else {
         LineStyle::Solid
     };
-    let (r, resp) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
     let pal = Palette::get(ui.ctx());
     ui.painter().rect_filled(
         r,
@@ -794,16 +968,7 @@ pub fn line_style_picker(ui: &mut Ui, dashed: &mut bool, dotted: &mut bool, widt
         cur,
         pal.text,
     );
-    let c = r.right_center() - vec2(10.0, 0.0);
-    ui.painter().add(Shape::convex_polygon(
-        vec![
-            c + vec2(-4.0, -2.0),
-            c + vec2(4.0, -2.0),
-            c + vec2(0.0, 2.5),
-        ],
-        pal.text,
-        Stroke::NONE,
-    ));
+    chevron(ui.painter(), r.right_center() - vec2(10.0, 0.0), pal.text);
     egui::Popup::menu(&resp)
         .align(egui::RectAlign::BOTTOM)
         .show(|ui| {
@@ -873,10 +1038,13 @@ fn paint_cap(p: &egui::Painter, r: Rect, cap: ArrowCap, at_end: bool, color: Col
     }
 }
 
-/// Visual arrow-cap picker for one end of a line.
+/// Width of an arrow-cap dropdown.
+pub const CAP_W: f32 = 48.0;
+
+/// Visual arrow-cap dropdown for one end of a line: "[ ➔ ▾ ]".
 pub fn cap_picker(ui: &mut Ui, cap: &mut ArrowCap, at_end: bool, id: &str) {
     let pal = Palette::get(ui.ctx());
-    let (r, resp) = ui.allocate_exact_size(vec2(52.0, 22.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(CAP_W, ROW_HEIGHT), Sense::click());
     ui.painter().rect_filled(
         r,
         3,
@@ -888,13 +1056,9 @@ pub fn cap_picker(ui: &mut Ui, cap: &mut ArrowCap, at_end: bool, id: &str) {
     );
     ui.painter()
         .rect_stroke(r, 3, Stroke::new(1.0, pal.border), StrokeKind::Inside);
-    paint_cap(
-        ui.painter(),
-        r.shrink2(vec2(2.0, 0.0)),
-        *cap,
-        at_end,
-        pal.text,
-    );
+    let glyph = Rect::from_min_max(r.min + vec2(3.0, 0.0), pos2(r.max.x - 17.0, r.max.y));
+    paint_cap(ui.painter(), glyph, *cap, at_end, pal.text);
+    chevron(ui.painter(), r.right_center() - vec2(9.0, 0.0), pal.text);
     let resp = resp.on_hover_text(if at_end { "End" } else { "Start" });
     egui::Popup::menu(&resp)
         .align(egui::RectAlign::BOTTOM)
@@ -937,11 +1101,42 @@ pub fn cap_picker(ui: &mut Ui, cap: &mut ArrowCap, at_end: bool, id: &str) {
 
 /// Tile background that works in both themes.
 fn tile_bg(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
+    tile_bg_dark(ui.visuals().dark_mode)
+}
+
+fn tile_bg_dark(dark: bool) -> Color32 {
+    if dark {
         Color32::from_gray(58)
     } else {
         Color32::WHITE
     }
+}
+
+/// The soft drop shadow under the reference app's property tiles.
+fn tile_shadow(ui: &Ui, r: Rect) {
+    let alpha = if ui.visuals().dark_mode { 90 } else { 38 };
+    ui.painter().add(
+        egui::epaint::Shadow {
+            offset: [1, 2],
+            blur: 5,
+            spread: 0,
+            color: Color32::from_black_alpha(alpha),
+        }
+        .as_shape(r, 4),
+    );
+}
+
+/// A ▾ centered on `c`.
+fn chevron(p: &egui::Painter, c: Pos2, color: Color32) {
+    p.add(Shape::convex_polygon(
+        vec![
+            c + vec2(-4.0, -2.0),
+            c + vec2(4.0, -2.0),
+            c + vec2(0.0, 2.5),
+        ],
+        color,
+        Stroke::NONE,
+    ));
 }
 
 /// Callout pointer style: two square options (wedge / arrow).

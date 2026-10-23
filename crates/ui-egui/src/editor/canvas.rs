@@ -143,12 +143,17 @@ fn ensure_tiles(ctx: &egui::Context, ed: &mut Editor, zoom: f32) {
 }
 
 /// Re-render the active document if it changed since the last frame.
-fn ensure_render(ed: &mut Editor) {
+fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
     let Some(i) = ed.active else { return };
-    let tab = &ed.tabs[i];
     let editing = ed.text_edit.as_ref().map(|t| t.id);
+    let live = ed.live_objects();
+    if editing.is_none() && !live.is_empty() && render_live(ctx, ed, i, live) {
+        return;
+    }
+    ed.cache.overlay = None;
+    let tab = &ed.tabs[i];
     let key = (i, tab.version, editing);
-    if ed.cache.key == Some(key) && !ed.cache.pixels.is_empty() {
+    if ed.cache.key == Some(key) && ed.cache.live.is_none() && !ed.cache.pixels.is_empty() {
         return;
     }
     let renderer = &mut ed.cache.renderer;
@@ -162,6 +167,57 @@ fn ensure_render(ed: &mut Editor) {
     } else {
         renderer.render_display(&tab.doc, &RenderOptions::default())
     };
+    store_render(ed, out);
+    ed.cache.key = Some(key);
+    ed.cache.live = None;
+}
+
+/// While objects are dragged, the rest of the document is rendered once and
+/// the dragged objects alone each frame, shown above it and not clipped to
+/// the canvas: one drawn past the edge shows before the canvas grows on
+/// release. False when they cannot be drawn on their own (blur and the
+/// like are drawn from the pixels below them).
+fn render_live(ctx: &egui::Context, ed: &mut Editor, i: usize, live: Vec<u64>) -> bool {
+    let tab = &ed.tabs[i];
+    let objs: Vec<_> = tab
+        .doc
+        .objects
+        .iter()
+        .filter(|o| live.contains(&o.id))
+        .collect();
+    let Some(over) = ed.cache.renderer.render_overlay(&objs) else {
+        return false;
+    };
+    let live = Some((i, live));
+    if ed.cache.live != live {
+        let mut rest = tab.doc.clone();
+        rest.objects.retain(|o| !objs.iter().any(|l| l.id == o.id));
+        let out = ed
+            .cache
+            .renderer
+            .render_display(&rest, &RenderOptions::default());
+        store_render(ed, out);
+        ed.cache.key = None;
+        ed.cache.live = live;
+    }
+    let (w, h) = (over.width as usize, over.height as usize);
+    let at = Rect::from_xywh(-over.origin.x, -over.origin.y, w as f32, h as f32);
+    let image = egui::ColorImage::from_rgba_premultiplied([w, h], &over.data);
+    match &mut ed.cache.overlay {
+        Some((tex, r)) => {
+            tex.set(image, canvas_texture_options(0));
+            *r = at;
+        }
+        None => {
+            let tex = ctx.load_texture("canvas-live", image, canvas_texture_options(0));
+            ed.cache.overlay = Some((tex, at));
+        }
+    }
+    true
+}
+
+/// Keep a finished render as the canvas image.
+fn store_render(ed: &mut Editor, out: snapcraft_render::DisplayImage) {
     let size = [out.width as usize, out.height as usize];
     let mut pixels = out.data;
     if !out.premultiplied {
@@ -174,7 +230,6 @@ fn ensure_render(ed: &mut Editor) {
     }
     ed.cache.pixels = pixels;
     ed.cache.level = None;
-    ed.cache.key = Some(key);
     ed.cache.origin = out.origin;
     ed.cache.size = size;
 }
@@ -203,6 +258,7 @@ fn checker_texture(ctx: &egui::Context, ed: &mut Editor) -> egui::TextureId {
 pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     let pal = Palette::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Canvas"));
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0, pal.canvas_bg);
 
@@ -211,7 +267,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         return;
     }
     let ctx = ui.ctx().clone();
-    ensure_render(ed);
+    ensure_render(&ctx, ed);
     let ppp = ctx.pixels_per_point();
     ed.ppp = ppp;
     let [w, h] = ed.cache.size;
@@ -288,6 +344,16 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
                 img_rect.min + vec2(x1, y1) * scale,
             ),
             ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+    if let Some((tex, r)) = &ed.cache.overlay {
+        let uv = ERect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        let to = |p: Pt| xf.to_screen(p);
+        painter.image(
+            tex.id(),
+            ERect::from_min_max(to(r.min), to(r.max)),
+            uv,
             Color32::WHITE,
         );
     }

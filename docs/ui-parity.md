@@ -14,6 +14,9 @@ Every command, with its id and shortcut, is in [commands.md](commands.md).
 | Toolbar sizes as measured in the reference app: 64 pt row, 24 pt tool icons, 12/14 pt labels, gap before More | done |
 | Toolbar right: Copy All, Share ▾ | done |
 | Fixed 260 px side panel: Quick Styles, Theme, Tool Properties | done (Theme M3) |
+| Tool Properties header drags all the way up (headers touch) and down (no properties) | done |
+| Tool Properties rows as in the reference app: 28 px apart, rail sliders, white number boxes and dropdowns, tile shadows | done |
+| Annotations drawn past the image edge show while dragging; the canvas grows on release | done |
 | Effects panel: Quick Effects, effect rows | done (Quick Effects M3) |
 | Status bar: Hide Recent, Tag, zoom, image size, Effects/Properties switch | done (Tag M6) |
 | Recent Captures tray: thumbnails, type badge, close ×, details | done |
