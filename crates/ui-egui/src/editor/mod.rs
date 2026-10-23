@@ -80,6 +80,12 @@ impl Tab {
     }
 }
 
+/// The document and selection to go back to after a panic in UI code.
+pub struct GuardPoint {
+    doc: Option<(usize, Document)>,
+    selection: (Option<u64>, Vec<u64>),
+}
+
 /// An interaction in progress on the canvas.
 pub enum Drag {
     None,
@@ -337,28 +343,47 @@ impl Editor {
     /// status message: the document goes back to how it was before the
     /// interaction in progress, which is abandoned.
     pub fn guarded_ui<R>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
-        let snapshot = self.active.zip(self.interaction_start());
-        let selection = (self.selected, self.extra.clone());
+        let point = self.guard_point();
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))) {
             Ok(r) => Some(r),
             Err(payload) => {
-                self.drag = Drag::None;
-                self.text_edit = None;
-                self.crop = None;
-                self.style_edit_before = None;
-                if let Some((i, doc)) = snapshot
-                    && let Some(t) = self.tabs.get_mut(i)
-                {
-                    t.doc = doc;
-                    t.version += 1;
-                }
-                (self.selected, self.extra) = selection;
-                self.cache.key = None;
-                let msg = commands::panic_message(what, payload.as_ref());
-                self.set_status(format!("{msg}; the image was left as it was."));
+                self.restore_after_panic(point, what, payload.as_ref());
                 None
             }
         }
+    }
+
+    /// What [`Self::restore_after_panic`] goes back to: taken before UI code
+    /// that may panic (see [`Self::guarded_ui`]).
+    pub fn guard_point(&self) -> GuardPoint {
+        GuardPoint {
+            doc: self.active.zip(self.interaction_start()),
+            selection: (self.selected, self.extra.clone()),
+        }
+    }
+
+    /// Abandon the interaction in progress, put the document and selection
+    /// back as they were at `point` and report the panic in the status bar.
+    pub fn restore_after_panic(
+        &mut self,
+        point: GuardPoint,
+        what: &str,
+        payload: &(dyn std::any::Any + Send),
+    ) {
+        self.drag = Drag::None;
+        self.text_edit = None;
+        self.crop = None;
+        self.style_edit_before = None;
+        if let Some((i, doc)) = point.doc
+            && let Some(t) = self.tabs.get_mut(i)
+        {
+            t.doc = doc;
+            t.version += 1;
+        }
+        (self.selected, self.extra) = point.selection;
+        self.cache.key = None;
+        let msg = commands::panic_message(what, payload);
+        self.set_status(format!("{msg}; the image was left as it was."));
     }
 
     /// The active document as it was before the interaction in progress.

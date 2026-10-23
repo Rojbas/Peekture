@@ -128,7 +128,7 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     let shown = quick_styles(ui, ed, settings, tool, &mut style);
     // The Tool Properties header is the handle: drag it up or down to give
     // Quick Styles less or more room (remembered in the settings), from no
-    // styles at all to the header resting at the bottom of the panel.
+    // styles at all to as many as fit above the properties.
     let drag = props::header_drag(
         ui,
         "Tool Properties",
@@ -141,8 +141,7 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     // "Select All (Tool)" sits at the bottom of the panel; the properties
     // take the room above it and scroll when they need more. The scroll bar
     // floats over the content, so it cannot shift the centered rows.
-    // Dragged all the way down, only the header shows.
-    let room = ui.available_height() >= 100.0;
+    let room = ui.available_height() >= PROPERTIES_MIN_HEIGHT / 2.0;
     if room {
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
             ui.add_space(10.0);
@@ -414,8 +413,12 @@ fn theme_row(ui: &mut Ui) {
     ui.add_space(6.0);
 }
 
-/// Height kept free below the Quick Styles grid: the Tool Properties header.
-const TOOL_PROPERTIES_MIN_HEIGHT: f32 = 36.0;
+/// Height kept free below the Quick Styles grid: the Tool Properties header
+/// plus room for a few property rows and the Select All button, so a short
+/// window shrinks the Quick Styles instead of hiding the properties.
+const TOOL_PROPERTIES_MIN_HEIGHT: f32 = 36.0 + PROPERTIES_MIN_HEIGHT;
+/// Below this the property rows are left out (only in a tiny window).
+const PROPERTIES_MIN_HEIGHT: f32 = 150.0;
 
 /// Height of the Quick Styles grid: as dragged with the splitter, but not
 /// taller than all styles (`full`) nor than the `room` left in the panel.
@@ -500,6 +503,9 @@ fn quick_styles(
     let rows = all.len().div_ceil(4).max(1) as f32;
     let full = rows * h + (rows - 1.0) * gap + 1.0;
     let room = (ui.available_height() - TOOL_PROPERTIES_MIN_HEIGHT).max(0.0);
+    // Whole rows only when space is short: a sliver of a row looks broken.
+    let pitch = h + gap;
+    let room = (((room + gap) / pitch).floor() * pitch - gap + 1.0).max(0.0);
     let max_h = quick_styles_height(settings.quick_styles_height, full, room);
     // Centered when the panel is wider than one row.
     let grid_w = 4.0 * w + 3.0 * gap;

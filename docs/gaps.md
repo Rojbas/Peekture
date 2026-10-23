@@ -6,11 +6,7 @@ Update this list when something lands or a new gap shows up.
 
 ## Known problems
 
-| # | Gap | Hours |
-|---|---|---|
-| 1 | Tool Properties is empty in short windows (about 900 px tall): the rule that hides it below 100 px leaves nothing | 2 |
-| 2 | Status bar: "Tag (Milestone 6)" overlaps the zoom control in narrow windows | 1 |
-| 3 | A panic in the toolbar, tray, dialogs or Library view still ends the app (commands, canvas and side panel are guarded) | 3 |
+None known.
 
 ## The reference app parity (plan P3–P6)
 

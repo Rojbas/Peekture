@@ -29,6 +29,9 @@ Clean-room alternative to the reference app in pure Rust: a workspace of
   bug. `no_command_panics_on_junk`, `crates/io/tests/fuzz_commands.rs` (random
   sequences: save/reload, render, undo/redo) and `every_command_survives_junk` must
   stay green: extend their parameter generators when a command gains a parameter.
+  UI code is guarded too: `Editor::guarded_ui` (canvas, side panel) and
+  `SnapCraftApp::guarded` (menus, toolbar, tray, status bar, dialogs, Library);
+  new top-level UI goes inside one of them.
 - Files are written with `snapcraft_io::write_atomic` (temporary file, flush, rename,
   folder flush), never `std::fs::write` over a user file. Unsaved captures are copied to
   `<data>/recovery/` every 20 s (`recovery.rs`); File ▸ Recover… reopens them after a crash.

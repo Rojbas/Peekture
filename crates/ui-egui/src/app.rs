@@ -25,6 +25,9 @@ use std::sync::mpsc::Receiver;
 
 /// Height of the status bar below the canvas (the reference app: 38 px at 100 %).
 const STATUS_BAR_HEIGHT: f32 = 38.0;
+/// Canvas column width below which the status bar shows icons only on its left:
+/// Hide Recent and Tag (about 280) plus zoom and size (300) and a gap.
+const STATUS_FULL_WIDTH: f32 = 620.0;
 
 /// Events from outside the UI thread (tray icon, global hotkey).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1348,7 +1351,7 @@ impl SnapCraftApp {
     /// size centered under the canvas, the Effects | Properties switch under
     /// the side panel.
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        use crate::editor::toolbar::{bar_button, segment_button};
+        use crate::editor::toolbar::{bar_button_ex, segment_button};
         use crate::icons::Icon;
         let pal = Palette::get(ui.ctx());
         let full = ui.max_rect();
@@ -1357,34 +1360,52 @@ impl SnapCraftApp {
         let region = |x0: f32, x1: f32| egui::Rect::from_x_y_ranges(x0..=x1, full.y_range());
         let mut resize: Option<(u32, u32)> = None;
 
-        // Left: tray toggle, tags, then transient messages.
-        let left = region(full.left(), canvas_mid - 150.0);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let recent = if self.settings.show_tray {
-                    "Hide Recent"
-                } else {
-                    "Show Recent"
-                };
-                if bar_button(ui, Icon::Timer, recent, true).clicked() {
-                    self.settings.show_tray = !self.settings.show_tray;
-                }
-                let tags = roadmap::LIBRARY;
-                bar_button(ui, Icon::Tag, &tags.label("Tag"), false)
-                    .on_disabled_hover_text(tags.hover());
-                ui.add_space(8.0);
-                if let Some((msg, at)) = &self.editor.status {
-                    if at.elapsed().as_secs() < 4 {
+        // Left: tray toggle and tags; icons only when the canvas column is
+        // too narrow for them and the zoom and size controls side by side.
+        let compact = panel_left - full.left() < STATUS_FULL_WIDTH;
+        let left = region(full.left(), panel_left);
+        let buttons_right = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let recent = if self.settings.show_tray {
+                        "Hide Recent"
+                    } else {
+                        "Show Recent"
+                    };
+                    let r = bar_button_ex(ui, Icon::Timer, recent, true, !compact);
+                    let r = if compact { r.on_hover_text(recent) } else { r };
+                    if r.clicked() {
+                        self.settings.show_tray = !self.settings.show_tray;
+                    }
+                    let tags = roadmap::LIBRARY;
+                    bar_button_ex(ui, Icon::Tag, &tags.label("Tag"), false, !compact)
+                        .on_disabled_hover_text(tags.hover())
+                        .rect
+                        .right()
+                })
+                .inner
+            })
+            .inner;
+
+        // Center: zoom and image size, never over the buttons on the left.
+        let center_left = (canvas_mid - 150.0).max(buttons_right + 12.0);
+        let center = region(center_left, center_left + 300.0);
+
+        // Transient messages between the two.
+        let messages = region(buttons_right + 8.0, center_left - 8.0);
+        if messages.width() > 24.0 {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(messages), |ui| {
+                ui.horizontal_centered(|ui| {
+                    if let Some((msg, at)) = &self.editor.status
+                        && at.elapsed().as_secs() < 4
+                    {
                         ui.add(egui::Label::new(RichText::new(msg).color(pal.accent)).truncate());
                     }
-                }
-                crate::ocr_ui::status_ui(ui, &self.editor);
+                    crate::ocr_ui::status_ui(ui, &self.editor);
+                });
             });
-        });
-
-        // Center: zoom and image size.
-        let center = region(canvas_mid - 150.0, canvas_mid + 150.0);
+        }
         ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
             ui.horizontal_centered(|ui| {
                 let Some(t) = self.editor.tab_mut() else {
@@ -1551,7 +1572,7 @@ impl eframe::App for SnapCraftApp {
                     .inner_margin(egui::Margin::symmetric(6, 2)),
             )
             .show(root, |ui| {
-                self.menu_bar(ui, ctx);
+                self.guarded("Menu", |app| app.menu_bar(ui, ctx));
             });
         egui::Panel::top("toolbar")
             .frame(
@@ -1574,9 +1595,11 @@ impl eframe::App for SnapCraftApp {
                     ],
                     egui::Stroke::new(1.0, pal.accent),
                 );
-                if let Some(a) =
-                    toolbar::show(ui, &mut self.editor, &mut self.settings, &mut self.view)
-                {
+                let mut action = None;
+                self.guarded("Toolbar", |app| {
+                    action = toolbar::show(ui, &mut app.editor, &mut app.settings, &mut app.view);
+                });
+                if let Some(a) = action {
                     let id = match a {
                         ToolbarAction::Capture => "file.newCapture",
                         ToolbarAction::NewImage => "file.newImage",
@@ -1606,9 +1629,11 @@ impl eframe::App for SnapCraftApp {
                         .exact_size(self.settings.tray_size.tray_height())
                         .resizable(false)
                         .show(root, |ui| {
-                            if let Some(a) =
-                                tray::show(ui, &mut self.editor, self.settings.tray_size)
-                            {
+                            let mut action = None;
+                            self.guarded("Recent Captures", |app| {
+                                action = tray::show(ui, &mut app.editor, app.settings.tray_size);
+                            });
+                            if let Some(a) = action {
                                 match a {
                                     TrayAction::Close(i) => self.close_tab(i),
                                     TrayAction::Open => self.invoke(ctx, "file.open"),
@@ -1698,7 +1723,9 @@ impl eframe::App for SnapCraftApp {
                     )
                     .exact_size(STATUS_BAR_HEIGHT)
                     .resizable(false)
-                    .show(root, |ui| self.status_bar(ui));
+                    .show(root, |ui| {
+                        self.guarded("Status bar", |app| app.status_bar(ui))
+                    });
                 // Fixed width, like the reference app's side panel (View ▸ Side Bar).
                 if self.settings.show_side_panel {
                     egui::Panel::right("properties")
@@ -1728,7 +1755,11 @@ impl eframe::App for SnapCraftApp {
             }
             MainView::Library => {
                 egui::CentralPanel::default().show(root, |ui| {
-                    if let Some(a) = self.library_view.show(ui, self.library.as_ref()) {
+                    let mut action = None;
+                    self.guarded("Library", |app| {
+                        action = app.library_view.show(ui, app.library.as_ref());
+                    });
+                    if let Some(a) = action {
                         match a {
                             LibraryAction::Open(p) => {
                                 if let Some(i) = self
@@ -1767,7 +1798,7 @@ impl eframe::App for SnapCraftApp {
             }
         }
 
-        self.dialogs(ctx);
+        self.guarded("Dialog", |app| app.dialogs(ctx));
         crate::ocr_ui::show(ctx, &mut self.editor);
 
         let title = match self.editor.tab() {
@@ -1814,6 +1845,19 @@ impl SnapCraftApp {
     pub(crate) fn reveal_folder(&mut self, path: &Path) {
         if self.native_dialog_allowed() {
             open_in_file_manager(path);
+        }
+    }
+
+    /// Run UI code that may change anything in the app (menus, toolbar, tray,
+    /// status bar, dialogs, Library view). A panic is a bug: it is reported,
+    /// the document goes back as in [`Editor::guarded_ui`] and an open dialog
+    /// closes, and the app keeps running.
+    fn guarded(&mut self, what: &str, f: impl FnOnce(&mut Self)) {
+        let point = self.editor.guard_point();
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))) {
+            self.dialog = None;
+            self.editor
+                .restore_after_panic(point, what, payload.as_ref());
         }
     }
 
@@ -1978,7 +2022,40 @@ fn rename_problem(name: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::rename_problem;
+    #![allow(clippy::unwrap_used, clippy::panic)]
+    use super::*;
+
+    #[test]
+    fn a_panic_in_app_ui_is_reported_and_undone() {
+        let data = std::env::temp_dir().join(format!("snapcraft-guard-{}", std::process::id()));
+        let paths = Paths {
+            root: data.clone(),
+            portable: true,
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| SnapCraftApp::with_paths(cc, None, Vec::new(), paths));
+        let app = harness.state_mut();
+        app.disable_native_ui();
+        app.editor.open(Document::new(RgbaImage::new(10, 10)), None);
+        app.dialog = Some(Dialog::About);
+        app.guarded("Toolbar", |app| {
+            if let Some(t) = app.editor.tab_mut() {
+                t.doc = Document::new(RgbaImage::new(5, 5));
+            }
+            panic!("boom");
+        });
+        assert_eq!(app.editor.doc().unwrap().width(), 10);
+        assert!(app.dialog.is_none());
+        let status = app.editor.status.as_ref().map(|(m, _)| m.clone());
+        assert!(
+            status
+                .as_deref()
+                .is_some_and(|m| m.contains("Toolbar failed (boom)")),
+            "{status:?}"
+        );
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
 
     #[test]
     fn rename_accepts_file_names_only() {

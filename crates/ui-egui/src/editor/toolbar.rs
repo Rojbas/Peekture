@@ -38,6 +38,18 @@ const RIGHT_BUTTONS_WIDTH: f32 = RIGHT_MARGIN + SHARE_WIDTH + COPY_ALL_WIDTH + 1
 
 /// A flat "icon + label" button for the status bar.
 pub fn bar_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> Response {
+    bar_button_ex(ui, icon, label, enabled, true)
+}
+
+/// [`bar_button`] with only its icon when `show_label` is off (narrow windows);
+/// the label stays its accessible name.
+pub fn bar_button_ex(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    enabled: bool,
+    show_label: bool,
+) -> Response {
     let pal = Palette::get(ui.ctx());
     let font = FontId::proportional(13.0);
     let text_w = ui
@@ -45,7 +57,11 @@ pub fn bar_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> Respon
         .layout_no_wrap(label.to_owned(), font.clone(), pal.text)
         .size()
         .x;
-    let size = vec2(8.0 + 16.0 + 6.0 + text_w + 8.0, 28.0);
+    let size = if show_label {
+        vec2(8.0 + 16.0 + 6.0 + text_w + 8.0, 28.0)
+    } else {
+        vec2(32.0, 28.0)
+    };
     let sense = if enabled {
         Sense::click()
     } else {
@@ -63,13 +79,15 @@ pub fn bar_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> Respon
     let icon_rect =
         egui::Rect::from_center_size(rect.left_center() + vec2(16.0, 0.0), vec2(16.0, 16.0));
     icons::paint(ui.painter(), icon_rect, icon, color);
-    ui.painter().text(
-        rect.left_center() + vec2(30.0, 0.0),
-        Align2::LEFT_CENTER,
-        label,
-        font,
-        color,
-    );
+    if show_label {
+        ui.painter().text(
+            rect.left_center() + vec2(30.0, 0.0),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            color,
+        );
+    }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     resp
 }

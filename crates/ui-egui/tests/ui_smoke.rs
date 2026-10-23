@@ -6,7 +6,7 @@
 //! panic ("… failed (…)" in the status bar) or an escaped one.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 use snapcraft_engine::Tool;
 use snapcraft_ui::theme::ThemeChoice;
@@ -131,4 +131,33 @@ fn every_dialog_opens() {
             rig.escape();
         }
     });
+}
+
+/// Bounding box (x0, x1, y0, y1) of the first widget whose label contains `text`.
+fn span(rig: &Rig, text: &str) -> Option<(f64, f64, f64, f64)> {
+    rig.harness
+        .query_all_by_label_contains(text)
+        .next()
+        .and_then(|n| n.accesskit_node().bounding_box())
+        .map(|b| (b.x0, b.x1, b.y0, b.y1))
+}
+
+#[test]
+fn small_windows_keep_tool_properties_and_a_tidy_status_bar() {
+    for scale in [1.0, 1.5] {
+        let mut rig = Rig::new(&format!("small-{scale}"), false, scale);
+        // Short: Quick Styles shrink, Tool Properties stays.
+        rig.harness.set_size(egui::vec2(1200.0, 640.0));
+        rig.frames("short window");
+        assert!(span(&rig, "Select All (Arrow)").is_some(), "{scale}");
+        // Narrow: Tag and the zoom control do not overlap.
+        rig.harness.set_size(egui::vec2(820.0, 640.0));
+        rig.frames("narrow window");
+        let tag = span(&rig, "Tag").unwrap();
+        let zoom = span(&rig, "%").unwrap();
+        assert!(
+            tag.1 <= zoom.0,
+            "{scale}: Tag {tag:?} runs into zoom {zoom:?}"
+        );
+    }
 }

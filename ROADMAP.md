@@ -13,7 +13,7 @@ One page; the details live in [docs/gaps.md](docs/gaps.md) (ranked work list),
   and Capture Window laid out like the reference app 2025/2026 (P1, P2).
 - **Foundations**: every action is a command (menus, shortcuts, CLI, scripts);
   local control channel to drive the running app; `ATTRIBUTION.md` for every asset, checked by `cargo xtask assets`; crash-safe saving and File › Recover after a crash; crash guard around commands,
-  the canvas and the side panel; fuzz, junk-parameter, UI smoke and contrast tests;
+  every part of the window; fuzz, junk-parameter, UI smoke and contrast tests;
   our own check box and radio widgets enforced by clippy.
 
 ## Now: the reference app parity, plan P3–P6
