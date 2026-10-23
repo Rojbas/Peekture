@@ -40,6 +40,10 @@ Windows, GNU toolchain, no admin. Put the portable mingw-w64 first on PATH:
 ## Checks
 `cargo xtask ci` (fmt, clippy, layers, tests). There is no CI server; enable the
 local gate once per clone with `git config core.hooksPath .githooks`.
+Docs: `ROADMAP.md`, `docs/gaps.md` (update when a gap closes or appears), `docs/ui-parity.md`;
+`docs/commands.md` is generated (`cargo xtask parity`, checked by a test).
+Widgets: use `theme::checkbox`/`radio`/`radio_value`/`toggle_switch`, not egui's (clippy denies them).
+Tests never open native windows: call `disable_native_ui()` on the app.
 Visual check of the renderer: `cargo run -p snapcraft-cli -- demo -o target/check/demo.png`.
 Visual check of the UI (offscreen, no window): `cargo run -p snapcraft-ui --example snapshot --
 --out target/check/ui.png` with `--theme`, `--scale`, `--tool`, `--click-label`, `--right-click X,Y`

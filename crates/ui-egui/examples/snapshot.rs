@@ -278,6 +278,7 @@ fn run(args: &Args) -> Result<()> {
         .build_eframe(|cc| SnapCraftApp::with_paths(cc, None, open, paths));
     {
         let app = harness.state_mut();
+        app.disable_native_ui();
         let settings = app.settings_mut();
         settings.theme = args.theme;
         settings.show_capture_window_on_start = false;

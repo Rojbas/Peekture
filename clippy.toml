@@ -2,3 +2,14 @@ too-many-arguments-threshold = 10
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+
+# Our own widgets (crates/ui-egui/src/theme.rs) instead of egui's, so the
+# look stays consistent.
+disallowed-methods = [
+    { path = "egui::Ui::checkbox", reason = "use theme::checkbox" },
+    { path = "egui::Ui::radio", reason = "use theme::radio" },
+    { path = "egui::Ui::radio_value", reason = "use theme::radio_value" },
+    { path = "egui::Checkbox::new", reason = "use theme::Checkbox" },
+    { path = "egui::Checkbox::without_text", reason = "use theme::Checkbox" },
+    { path = "egui::RadioButton::new", reason = "use theme::RadioButton" },
+]

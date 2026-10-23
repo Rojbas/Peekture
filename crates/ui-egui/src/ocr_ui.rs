@@ -357,11 +357,11 @@ pub fn smart_redact_panel(ui: &mut Ui, ed: &mut Editor, style: &Style) {
         Some("Find text in the image and blur it automatically."),
     );
     let o = &mut ed.ocr.redact;
-    ui.checkbox(&mut o.emails, "Email addresses");
-    ui.checkbox(&mut o.phones, "Phone numbers");
-    ui.checkbox(&mut o.cards, "Credit card numbers");
-    ui.checkbox(&mut o.ips, "IP addresses");
-    ui.checkbox(&mut o.urls, "URLs");
+    crate::theme::checkbox(ui, &mut o.emails, "Email addresses");
+    crate::theme::checkbox(ui, &mut o.phones, "Phone numbers");
+    crate::theme::checkbox(ui, &mut o.cards, "Credit card numbers");
+    crate::theme::checkbox(ui, &mut o.ips, "IP addresses");
+    crate::theme::checkbox(ui, &mut o.urls, "URLs");
     ui.label("Custom text (comma-separated):");
     ui.add(
         egui::TextEdit::singleline(&mut o.keywords)

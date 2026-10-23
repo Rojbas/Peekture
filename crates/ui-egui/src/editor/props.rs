@@ -645,10 +645,10 @@ pub fn shadow_tile(ui: &mut Ui, on: &mut bool, dir: &mut [i8; 2]) {
     egui::Popup::menu(&cap)
         .align(egui::RectAlign::BOTTOM)
         .show(|ui| {
-            if ui.radio(!*on, "No shadow").clicked() {
+            if crate::theme::radio(ui, !*on, "No shadow").clicked() {
                 *on = false;
             }
-            if ui.radio(*on, "Drop shadow").clicked() {
+            if crate::theme::radio(ui, *on, "Drop shadow").clicked() {
                 *on = true;
             }
         });

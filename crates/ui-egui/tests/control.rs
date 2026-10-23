@@ -28,6 +28,8 @@ impl Rig {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(1200.0, 800.0))
             .build_eframe(|cc| SnapCraftApp::with_paths(cc, None, Vec::new(), paths));
+        // No file pickers or Explorer windows on the desktop running the tests.
+        harness.state_mut().disable_native_ui();
         harness
             .state_mut()
             .settings_mut()

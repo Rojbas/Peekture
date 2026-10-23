@@ -327,6 +327,54 @@ impl Editor {
         }
     }
 
+    /// Run UI code that edits the document directly (canvas mouse and
+    /// keyboard handling, Tool Properties), turning a panic (a bug) into a
+    /// status message: the document goes back to how it was before the
+    /// interaction in progress, which is abandoned.
+    pub fn guarded_ui<R>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        let snapshot = self.active.zip(self.interaction_start());
+        let selection = (self.selected, self.extra.clone());
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))) {
+            Ok(r) => Some(r),
+            Err(payload) => {
+                self.drag = Drag::None;
+                self.text_edit = None;
+                self.crop = None;
+                self.style_edit_before = None;
+                if let Some((i, doc)) = snapshot
+                    && let Some(t) = self.tabs.get_mut(i)
+                {
+                    t.doc = doc;
+                    t.version += 1;
+                }
+                (self.selected, self.extra) = selection;
+                self.cache.key = None;
+                let msg = commands::panic_message(what, payload.as_ref());
+                self.set_status(format!("{msg}; the image was left as it was."));
+                None
+            }
+        }
+    }
+
+    /// The active document as it was before the interaction in progress.
+    fn interaction_start(&self) -> Option<Document> {
+        let from_drag = match &self.drag {
+            Drag::Pending { before, .. }
+            | Drag::Create { before, .. }
+            | Drag::Move { before, .. }
+            | Drag::Handle { before, .. }
+            | Drag::BoxMove { before, .. }
+            | Drag::Stroke { before, .. }
+            | Drag::Erase { before, .. } => Some(before),
+            _ => None,
+        };
+        from_drag
+            .or(self.text_edit.as_ref().map(|t| &t.before))
+            .or(self.style_edit_before.as_ref())
+            .or(self.tab().map(|t| &t.doc))
+            .cloned()
+    }
+
     /// Apply an undoable edit to the active document.
     pub fn edit(&mut self, label: &str, f: impl FnOnce(&mut Document)) {
         if let Some(t) = self.tab_mut() {
@@ -613,6 +661,42 @@ pub fn to_texture(
 mod tests {
     use super::*;
     use snapcraft_render::{RenderCache, RenderOptions};
+
+    #[test]
+    fn a_panic_mid_drag_restores_the_document() {
+        let mut ed = Editor::default();
+        ed.open(Document::new(image::RgbaImage::new(40, 30)), None);
+        let before = ed.doc().unwrap().clone();
+        let id = ed.tab_mut().unwrap().doc.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(1.0, 1.0, 5.0, 5.0),
+            },
+            Style::default(),
+        );
+        ed.drag = Drag::Create {
+            before,
+            id,
+            start: Pt::new(1.0, 1.0),
+        };
+        let out = ed.guarded_ui("Canvas", |ed| {
+            let d = &mut ed.tab_mut().unwrap().doc;
+            let extra = d.objects[0].clone();
+            d.objects.push(extra);
+            panic!("boom");
+        });
+        assert!(out.is_none());
+        assert!(ed.doc().unwrap().objects.is_empty());
+        assert!(matches!(ed.drag, Drag::None));
+        assert!(
+            ed.status
+                .as_ref()
+                .unwrap()
+                .0
+                .starts_with("Canvas failed (boom)")
+        );
+        // Still usable afterwards.
+        assert_eq!(ed.guarded_ui("Canvas", |_| 7), Some(7));
+    }
 
     #[test]
     fn copy_paste_keeps_whole_selection() {

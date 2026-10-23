@@ -232,7 +232,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                         ui.separator();
                         ui.menu_button("Thumbnail Size", |ui| {
                             for s in TraySize::ALL {
-                                if ui.radio(s == size, s.name()).clicked() {
+                                if crate::theme::radio(ui, s == size, s.name()).clicked() {
                                     pick(TrayAction::Size(s));
                                 }
                             }

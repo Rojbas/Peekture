@@ -500,7 +500,7 @@ pub fn show(
             ui.add_space(RIGHT_MARGIN);
             let share = egui::Button::new(
                 egui::RichText::new("Share    ")
-                    .color(egui::Color32::WHITE)
+                    .color(pal.on_accent)
                     .strong(),
             )
             .fill(pal.accent)
@@ -515,7 +515,7 @@ pub fn show(
                     c + vec2(4.0, -2.0),
                     c + vec2(0.0, 3.0),
                 ],
-                egui::Color32::WHITE,
+                pal.on_accent,
                 egui::Stroke::NONE,
             ));
             egui::Popup::menu(&sr).show(|ui| {

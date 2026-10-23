@@ -100,6 +100,8 @@ pub struct SnapCraftApp {
     settings_checked: std::time::Instant,
     /// Who runs the command in progress (see [`Caller`]).
     caller: Caller,
+    /// Native file dialogs and file-manager windows may open (off in tests).
+    native_ui: bool,
     /// Folders the control channel may read and write (canonical).
     control_roots: Vec<PathBuf>,
     control: Option<control::ControlState>,
@@ -154,6 +156,7 @@ impl SnapCraftApp {
             saved_settings: String::new(),
             settings_checked: std::time::Instant::now(),
             caller: Caller::User,
+            native_ui: true,
             control_roots: Vec::new(),
             control: None,
         };
@@ -850,19 +853,21 @@ impl SnapCraftApp {
                     ui.separator();
                     self.menu_command(ui, "view.effects", None);
                     self.menu_command(ui, "view.properties", None);
-                    ui.checkbox(&mut self.settings.show_side_panel, "Side Bar");
+                    self.menu_toggle(ui, "view.sideBar", self.settings.show_side_panel);
                     ui.separator();
                     self.menu_command(ui, "view.library", None);
-                    ui.checkbox(&mut self.settings.show_tray, "Recent Captures");
-                    ui.checkbox(&mut self.settings.show_tool_labels, "Toolbar Labels");
+                    self.menu_toggle(ui, "view.recentCaptures", self.settings.show_tray);
+                    self.menu_toggle(ui, "view.toolbarLabels", self.settings.show_tool_labels);
                     ui.separator();
-                    ui.radio_value(&mut self.settings.theme, ThemeChoice::Light, "Light Theme");
-                    ui.radio_value(&mut self.settings.theme, ThemeChoice::Dark, "Dark Theme");
-                    ui.radio_value(
-                        &mut self.settings.theme,
-                        ThemeChoice::System,
-                        "System Theme",
-                    );
+                    for (choice, name, label) in [
+                        (ThemeChoice::Light, "light", "Light Theme"),
+                        (ThemeChoice::Dark, "dark", "Dark Theme"),
+                        (ThemeChoice::System, "system", "System Theme"),
+                    ] {
+                        let on = self.settings.theme == choice;
+                        let p = serde_json::json!({ "theme": name });
+                        self.menu_choice(ui, "view.theme", p, on, label);
+                    }
                 })
                 .response,
             );
@@ -928,7 +933,7 @@ impl SnapCraftApp {
                         }
                         ui.end_row();
                     });
-                    ui.checkbox(keep, "Keep aspect ratio");
+                    crate::theme::checkbox(ui, keep, "Keep aspect ratio");
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button("Resize").clicked() {
@@ -1037,7 +1042,7 @@ impl SnapCraftApp {
                                 |m| roadmap::by_milestone(m).label(t.name()),
                             );
                             if ui
-                                .add_enabled(t.implemented(), egui::Checkbox::new(&mut on, name))
+                                .add_enabled(t.implemented(), crate::theme::Checkbox::new(&mut on, name))
                                 .changed()
                             {
                                 if on {
@@ -1069,13 +1074,13 @@ impl SnapCraftApp {
                         .show(ui, |ui| {
                             ui.label("Theme");
                             ui.horizontal(|ui| {
-                                ui.radio_value(
+                                crate::theme::radio_value(ui,
                                     &mut self.settings.theme,
                                     ThemeChoice::Light,
                                     "Light",
                                 );
-                                ui.radio_value(&mut self.settings.theme, ThemeChoice::Dark, "Dark");
-                                ui.radio_value(
+                                crate::theme::radio_value(ui, &mut self.settings.theme, ThemeChoice::Dark, "Dark");
+                                crate::theme::radio_value(ui,
                                     &mut self.settings.theme,
                                     ThemeChoice::System,
                                     "System",
@@ -1087,13 +1092,13 @@ impl SnapCraftApp {
                             ui.label(RichText::new(&self.settings.capture_hotkey).monospace());
                             ui.end_row();
                             ui.label("Library");
-                            ui.checkbox(
+                            crate::theme::checkbox(ui,
                                 &mut self.settings.auto_save_to_library,
                                 "Automatically save captures to the Library",
                             );
                             ui.end_row();
                             ui.label("Startup");
-                            ui.checkbox(
+                            crate::theme::checkbox(ui,
                                 &mut self.settings.show_capture_window_on_start,
                                 "Show Capture Window on start",
                             );
@@ -1546,8 +1551,9 @@ impl eframe::App for SnapCraftApp {
                                             .get(i)
                                             .and_then(|t| t.path.as_ref())
                                             .and_then(|p| p.parent())
+                                            .map(Path::to_path_buf)
                                         {
-                                            reveal_folder(dir);
+                                            self.reveal_folder(&dir);
                                         }
                                     }
                                     TrayAction::Details(i) => {
@@ -1608,11 +1614,16 @@ impl eframe::App for SnapCraftApp {
                         .exact_size(panels::PANEL_WIDTH)
                         .resizable(false)
                         .show(root, |ui| {
-                            panels::show(ui, &mut self.editor, &mut self.settings, self.right_tab);
+                            let (settings, tab) = (&mut self.settings, self.right_tab);
+                            self.editor.guarded_ui("Side panel", |ed| {
+                                panels::show(ui, ed, settings, tab);
+                            });
                         });
                 }
                 egui::CentralPanel::no_frame().show(root, |ui| {
-                    canvas::show(ui, &mut self.editor, &mut self.settings);
+                    let settings = &mut self.settings;
+                    self.editor
+                        .guarded_ui("Canvas", |ed| canvas::show(ui, ed, settings));
                 });
             }
             MainView::Library => {
@@ -1648,7 +1659,7 @@ impl eframe::App for SnapCraftApp {
                                 self.library_view.invalidate(&p);
                             }
                             LibraryAction::RevealFolder => {
-                                reveal_folder(&self.paths.library_dir());
+                                self.reveal_folder(&self.paths.library_dir());
                             }
                         }
                     }
@@ -1695,8 +1706,22 @@ impl eframe::App for SnapCraftApp {
     }
 }
 
-/// Open a folder in the platform's file manager.
-fn reveal_folder(path: &Path) {
+impl SnapCraftApp {
+    /// Open a folder in the platform's file manager; refused like a native
+    /// dialog (control channel, tests).
+    pub(crate) fn reveal_folder(&mut self, path: &Path) {
+        if self.native_dialog_allowed() {
+            open_in_file_manager(path);
+        }
+    }
+
+    /// Never open native file dialogs or file-manager windows (for tests).
+    pub fn disable_native_ui(&mut self) {
+        self.native_ui = false;
+    }
+}
+
+fn open_in_file_manager(path: &Path) {
     let program = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -1808,7 +1833,7 @@ impl SizeEdit {
             }
             ui.end_row();
         });
-        ui.checkbox(&mut self.lock, "Keep aspect ratio");
+        crate::theme::checkbox(ui, &mut self.lock, "Keep aspect ratio");
         let planned = roadmap::PRINTING;
         ui.add_enabled(
             false,

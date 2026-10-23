@@ -1,0 +1,134 @@
+// Test code: unwrap and panic are how a test fails.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+//! The whole window, frame by frame: every menu, every tool's properties and
+//! every dialog draws in both themes at 100 % and 150 % without a caught
+//! panic ("… failed (…)" in the status bar) or an escaped one.
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use serde_json::json;
+use snapcraft_engine::Tool;
+use snapcraft_ui::theme::ThemeChoice;
+use snapcraft_ui::{Paths, SnapCraftApp, catalogue};
+use std::path::PathBuf;
+
+struct Rig {
+    harness: Harness<'static, SnapCraftApp>,
+    data: PathBuf,
+}
+
+impl Rig {
+    fn new(name: &str, dark: bool, scale: f32) -> Self {
+        let data =
+            std::env::temp_dir().join(format!("snapcraft-smoke-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let paths = Paths {
+            root: data.clone(),
+            portable: true,
+        };
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1360.0, 860.0))
+            .with_pixels_per_point(scale)
+            .build_eframe(|cc| SnapCraftApp::with_paths(cc, None, Vec::new(), paths));
+        // No file pickers or Explorer windows on the desktop running the tests.
+        harness.state_mut().disable_native_ui();
+        let s = harness.state_mut().settings_mut();
+        s.show_capture_window_on_start = false;
+        s.theme = if dark {
+            ThemeChoice::Dark
+        } else {
+            ThemeChoice::Light
+        };
+        harness.run();
+        let ctx = harness.ctx.clone();
+        harness
+            .state_mut()
+            .run(
+                &ctx,
+                "file.newImage",
+                &json!({ "width": 400, "height": 300 }),
+            )
+            .unwrap();
+        harness.run();
+        Rig { harness, data }
+    }
+
+    fn frames(&mut self, what: &str) {
+        for _ in 0..3 {
+            self.harness.step();
+        }
+        let status = self
+            .harness
+            .state_mut()
+            .editor_mut()
+            .status
+            .as_ref()
+            .map(|(s, _)| s.clone())
+            .unwrap_or_default();
+        assert!(!status.contains("failed ("), "{what}: {status}");
+    }
+
+    fn escape(&mut self) {
+        self.harness.key_press(egui::Key::Escape);
+        self.harness.step();
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.data).ok();
+    }
+}
+
+fn each_look(f: impl Fn(&mut Rig)) {
+    for (n, (dark, scale)) in [(false, 1.0), (true, 1.0), (false, 1.5), (true, 1.5)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut rig = Rig::new(&format!("look{n}"), dark, scale);
+        f(&mut rig);
+    }
+}
+
+#[test]
+fn every_menu_opens() {
+    each_look(|rig| {
+        for menu in ["File", "Edit", "Image", "Share", "View", "Help"] {
+            rig.harness.get_by_label(menu).click();
+            rig.frames(menu);
+            rig.escape();
+        }
+    });
+}
+
+#[test]
+fn every_tool_shows_its_properties_and_effects() {
+    each_look(|rig| {
+        let ctx = rig.harness.ctx.clone();
+        for t in Tool::ALL.iter().filter(|t| t.implemented()) {
+            let p = json!({ "tool": format!("{t:?}") });
+            rig.harness
+                .state_mut()
+                .run(&ctx, "tool.select", &p)
+                .unwrap_or_else(|e| panic!("{p}: {e}"));
+            rig.frames(t.name());
+        }
+        for id in ["view.effects", "view.properties"] {
+            rig.harness.state_mut().run(&ctx, id, &json!({})).unwrap();
+            rig.frames(id);
+        }
+    });
+}
+
+#[test]
+fn every_dialog_opens() {
+    each_look(|rig| {
+        let ctx = rig.harness.ctx.clone();
+        for e in catalogue().iter().filter(|e| e.dialog) {
+            rig.harness.state_mut().invoke(&ctx, e.id);
+            rig.frames(e.id);
+            rig.escape();
+        }
+    });
+}

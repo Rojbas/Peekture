@@ -832,8 +832,11 @@ fn planned_row(ui: &mut Ui, label: &str, planned: crate::roadmap::Planned) {
 fn planned_check(ui: &mut Ui, label: &str, planned: crate::roadmap::Planned) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        ui.add_enabled(false, egui::Checkbox::new(&mut false, planned.label(label)))
-            .on_disabled_hover_text(planned.hover());
+        ui.add_enabled(
+            false,
+            crate::theme::Checkbox::new(&mut false, planned.label(label)),
+        )
+        .on_disabled_hover_text(planned.hover());
     });
 }
 
@@ -1194,7 +1197,7 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                     ui.indent("filters", |ui| {
                         for n in names {
                             let mut on = fx.iter().any(|e| e.name() == n);
-                            if ui.checkbox(&mut on, n).changed() {
+                            if crate::theme::checkbox(ui, &mut on, n).changed() {
                                 set(&mut fx, n, on);
                             }
                         }
@@ -1240,10 +1243,10 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                         } => {
                             slider(ui, "Size", size, 4.0..=60.0, " px");
                             ui.horizontal_wrapped(|ui| {
-                                ui.checkbox(top, "Top");
-                                ui.checkbox(right, "Right");
-                                ui.checkbox(bottom, "Bottom");
-                                ui.checkbox(left, "Left");
+                                crate::theme::checkbox(ui, top, "Top");
+                                crate::theme::checkbox(ui, right, "Right");
+                                crate::theme::checkbox(ui, bottom, "Bottom");
+                                crate::theme::checkbox(ui, left, "Left");
                             });
                         }
                         Effect::ColorAdjust {

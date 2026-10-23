@@ -71,6 +71,8 @@ panic = "deny"
 unreachable = "deny"
 unimplemented = "deny"
 todo = "deny"
+# Our own widgets instead of egui's (list in clippy.toml).
+disallowed_methods = "deny"
 
 [profile.dev]
 opt-level = 1

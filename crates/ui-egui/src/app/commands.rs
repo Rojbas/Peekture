@@ -8,7 +8,7 @@
 //! name takes it as a parameter. `invoke` opens the command's dialog when it
 //! has one, so the user can fill it in.
 
-use super::{Dialog, SnapCraftApp, reveal_folder};
+use super::{Dialog, SnapCraftApp};
 use crate::editor::canvas;
 use crate::editor::panels::RightTab;
 use crate::editor::toolbar::MainView;
@@ -81,6 +81,11 @@ impl SnapCraftApp {
         if self.remote() {
             self.editor
                 .set_status("This needs a file dialog, which the control channel cannot open.");
+            return false;
+        }
+        if !self.native_ui {
+            self.editor
+                .set_status("Native dialogs and windows are switched off.");
             return false;
         }
         true
@@ -298,6 +303,33 @@ impl SnapCraftApp {
         if resp.clicked() {
             let ctx = ui.ctx().clone();
             self.invoke(&ctx, id);
+        }
+    }
+
+    /// A menu check box for an on/off command (`{"show":bool}`).
+    pub(super) fn menu_toggle(&mut self, ui: &mut egui::Ui, id: &str, on: bool) {
+        let Some(e) = catalogue().into_iter().find(|e| e.id == id) else {
+            return;
+        };
+        let mut next = on;
+        if crate::theme::checkbox(ui, &mut next, e.label).changed() {
+            let ctx = ui.ctx().clone();
+            self.run_reporting(&ctx, id, &serde_json::json!({ "show": next }));
+        }
+    }
+
+    /// A menu radio button that runs `id` with `params` (`view.theme`).
+    pub(super) fn menu_choice(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: &str,
+        params: Value,
+        selected: bool,
+        label: &str,
+    ) {
+        if crate::theme::radio(ui, selected, label).clicked() && !selected {
+            let ctx = ui.ctx().clone();
+            self.run_reporting(&ctx, id, &params);
         }
     }
 
@@ -684,7 +716,8 @@ fn theme(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
 }
 
 fn library_folder(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
-    reveal_folder(&app.paths.library_dir());
+    let dir = app.paths.library_dir();
+    app.reveal_folder(&dir);
     ok()
 }
 

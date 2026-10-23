@@ -7,6 +7,7 @@
 //!     (`dotnet tool install --global wix`).
 //! * `icon` — regenerate `assets/snapcraft.ico` from the procedural app icon.
 //! * `layers` — check the crate layering (see `layers.rs`).
+//! * `parity` — regenerate `docs/commands.md` from the command catalogue.
 //! * `ci` — the full local gate: fmt, clippy, layers, tests. Run it before
 //!   committing; `.githooks/pre-commit` runs it automatically once enabled with
 //!   `git config core.hooksPath .githooks`.
@@ -23,9 +24,10 @@ fn main() -> Result<()> {
         "dist" => dist(),
         "icon" => icon(),
         "layers" => layers::check(cargo_in_root()),
+        "parity" => parity(),
         "ci" => ci(),
         _ => {
-            eprintln!("usage: cargo xtask <dist|icon|layers|ci>");
+            eprintln!("usage: cargo xtask <dist|icon|layers|parity|ci>");
             std::process::exit(2)
         }
     }
@@ -52,6 +54,14 @@ fn ci() -> Result<()> {
     layers::check(cargo_in_root())?;
     run(cargo_in_root().args(["test", "--workspace", "--locked"]))?;
     eprintln!("ci: all checks passed");
+    Ok(())
+}
+
+fn parity() -> Result<()> {
+    run(cargo_in_root()
+        .args(["test", "-p", "snapcraft-ui", "--test", "docs"])
+        .env("SNAPCRAFT_UPDATE_DOCS", "1"))?;
+    eprintln!("parity: docs/commands.md updated");
     Ok(())
 }
 
