@@ -411,6 +411,13 @@ fn has_doc(app: &SnapCraftApp) -> std::result::Result<(), &'static str> {
     }
 }
 
+fn has_recovered(app: &SnapCraftApp) -> std::result::Result<(), &'static str> {
+    match app.recovered.is_empty() {
+        true => Err("There is nothing to recover: SnapCraft closed properly last time."),
+        false => Ok(()),
+    }
+}
+
 fn has_file(app: &SnapCraftApp) -> std::result::Result<(), &'static str> {
     match app.editor.tab().map(|t| t.path.is_some()) {
         Some(true) => Ok(()),
@@ -472,6 +479,17 @@ fn open(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
     let path = path_param(p)?;
     app.open_file(&path).map_err(bad)?;
     ok()
+}
+
+fn recover(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+    let discard = match p.get("discard").filter(|v| !v.is_null()) {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| bad("“discard” must be true or false"))?,
+    };
+    let (done, failed) = app.recover(discard).map_err(bad)?;
+    Ok(json!({ "recovered": done, "failed": failed }))
 }
 
 fn save(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
@@ -793,6 +811,16 @@ const APP: &[AppCommand] = &[
         enabled: always,
         run: open,
         dialog: Some(|app, _| app.open_dialog()),
+    },
+    AppCommand {
+        id: "file.recover",
+        label: "Recover…",
+        menu: "File",
+        keys: &[],
+        params: r#"{"discard":bool=false}"#,
+        enabled: has_recovered,
+        run: recover,
+        dialog: Some(|app, _| app.dialog = Some(Dialog::Recover)),
     },
     AppCommand {
         id: "file.save",

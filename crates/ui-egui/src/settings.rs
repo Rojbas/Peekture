@@ -241,7 +241,7 @@ impl Settings {
         let _ = std::fs::create_dir_all(&paths.root);
         match serde_json::to_vec_pretty(self) {
             Ok(b) => {
-                if let Err(e) = std::fs::write(paths.settings_file(), b) {
+                if let Err(e) = snapcraft_io::write_atomic(&paths.settings_file(), &b) {
                     log::warn!("saving settings failed: {e}");
                 }
             }

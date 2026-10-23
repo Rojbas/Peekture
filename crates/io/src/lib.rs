@@ -117,11 +117,56 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Document> {
 }
 
 pub fn save(doc: &Document, path: &Path) -> Result<()> {
-    // Write-then-rename so a crash never leaves a half-written file.
-    let tmp = path.with_extension("snapcraft.tmp");
-    std::fs::write(&tmp, to_bytes(doc)?)?;
-    std::fs::rename(&tmp, path)?;
+    write_atomic(path, &to_bytes(doc)?)
+}
+
+/// Write `bytes` to `path` so that a crash or power cut leaves either the old
+/// file or the complete new one: write a temporary file next to it, flush it
+/// to disk, rename it over `path`, then flush the folder so the rename sticks.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| IoError::Io(std::io::ErrorKind::InvalidInput.into()))?;
+    let mut tmp_name = name.to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = path.with_file_name(tmp_name);
+    let written = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = written {
+        std::fs::remove_file(&tmp).ok();
+        return Err(e.into());
+    }
+    if let Some(dir) = path.parent() {
+        sync_dir(dir).ok();
+    }
     Ok(())
+}
+
+/// Flush a folder's entries (the rename) to disk. Best effort: not every file
+/// system allows it, and the data itself is already on disk.
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    #[cfg(windows)]
+    let opened = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_BACKUP_SEMANTICS: needed to open a folder at all.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(0x0200_0000)
+            .open(dir)
+    };
+    #[cfg(not(windows))]
+    let opened = std::fs::File::open(dir);
+    opened.and_then(|d| d.sync_all())
 }
 
 pub fn load(path: &Path) -> Result<Document> {
@@ -180,15 +225,15 @@ pub fn write_image(img: &RgbaImage, path: &Path) -> Result<()> {
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     let format = ImageFormat::from_extension(&ext).ok_or_else(|| IoError::Format(ext.clone()))?;
+    let mut bytes = Cursor::new(Vec::new());
     match format {
         // No alpha channel: composite on white.
         ImageFormat::Jpeg | ImageFormat::Bmp => {
-            let rgb = flatten_on(img, [255, 255, 255]);
-            rgb.save_with_format(path, format)?;
+            flatten_on(img, [255, 255, 255]).write_to(&mut bytes, format)?;
         }
-        _ => img.save_with_format(path, format)?,
+        _ => img.write_to(&mut bytes, format)?,
     }
-    Ok(())
+    write_atomic(path, bytes.get_ref())
 }
 
 fn flatten_on(img: &RgbaImage, bg: [u8; 3]) -> image::RgbImage {
@@ -204,6 +249,26 @@ fn flatten_on(img: &RgbaImage, bg: [u8; 3]) -> image::RgbImage {
 mod tests {
     use super::*;
     use snapcraft_doc::{Effect, Pt, Rect, Style};
+
+    #[test]
+    fn atomic_writes_replace_the_file_and_leave_no_temporary() {
+        let dir = std::env::temp_dir().join(format!("snapcraft-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.png");
+        write_atomic(&path, b"old").unwrap();
+        write_atomic(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(!dir.join("a.png.tmp").exists());
+        sync_dir(&dir).unwrap();
+        // A failed write leaves no temporary file either.
+        assert!(write_atomic(&dir.join("missing").join("b.png"), b"x").is_err());
+        let img = RgbaImage::from_pixel(3, 2, image::Rgba([1, 2, 3, 128]));
+        write_image(&img, &dir.join("c.jpg")).unwrap();
+        assert_eq!(image::open(dir.join("c.jpg")).unwrap().width(), 3);
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn container_round_trip() {

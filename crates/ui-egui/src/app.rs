@@ -10,6 +10,7 @@ use crate::editor::toolbar::{self, MainView, ToolbarAction};
 use crate::editor::tray::{self, TrayAction};
 use crate::editor::{Editor, canvas};
 use crate::library_view::{LibraryAction, LibraryView};
+use crate::recovery::{Recovered, Recovery};
 use crate::roadmap;
 use crate::settings::{CaptureMode, Paths, Settings, ShareTarget};
 use crate::theme::{self, Palette, ThemeChoice};
@@ -63,6 +64,8 @@ enum Dialog {
         h: u32,
         color: egui::Color32,
     },
+    /// Captures left behind by a crash (File ▸ Recover…).
+    Recover,
 }
 
 impl Dialog {
@@ -105,6 +108,10 @@ pub struct SnapCraftApp {
     /// Folders the control channel may read and write (canonical).
     control_roots: Vec<PathBuf>,
     control: Option<control::ControlState>,
+    /// Writes unsaved captures for crash recovery (`None` once closed cleanly).
+    recovery: Option<Recovery>,
+    /// Captures a crashed session left behind, not yet recovered or discarded.
+    recovered: Vec<Recovered>,
 }
 
 impl SnapCraftApp {
@@ -159,7 +166,15 @@ impl SnapCraftApp {
             native_ui: true,
             control_roots: Vec::new(),
             control: None,
+            recovery: None,
+            recovered: Vec::new(),
         };
+        let recovery = Recovery::start(app.paths.root.join("recovery"));
+        app.recovered = recovery.find();
+        app.recovery = Some(recovery);
+        if !app.recovered.is_empty() {
+            app.dialog = Some(Dialog::Recover);
+        }
         app.editor.tool = Tool::Arrow;
         app.editor.ocr.models_dir = app.paths.root.join("models");
         // Fill the tray with the most recent captures.
@@ -395,6 +410,47 @@ impl SnapCraftApp {
         self.editor.tabs[i].path = Some(new);
         self.editor.set_status(format!("Renamed to {name}"));
         Ok(())
+    }
+
+    /// Reopen the captures a crash left behind, with their unsaved changes
+    /// (or throw them away); returns how many opened and how many failed.
+    fn recover(&mut self, discard: bool) -> Result<(usize, usize), String> {
+        // Reopening reads only SnapCraft's own files; throwing the user's
+        // work away is not for a remote caller outside its folders.
+        if discard {
+            for r in &self.recovered {
+                self.guard_path(&r.file)?;
+            }
+        }
+        let found = std::mem::take(&mut self.recovered);
+        let (mut done, mut failed) = (0, 0);
+        if !discard {
+            for r in &found {
+                match snapcraft_io::load(&r.file) {
+                    Ok(doc) => {
+                        let i = self.editor.open(doc, r.path.clone());
+                        if let Some(t) = self.editor.tabs.get_mut(i) {
+                            t.dirty = true;
+                            if r.path.is_none() {
+                                t.name = Some(r.title.clone());
+                            }
+                        }
+                        done += 1;
+                    }
+                    Err(e) => {
+                        log::warn!("recovering {} failed: {e}", r.file.display());
+                        failed += 1;
+                    }
+                }
+            }
+            self.view = MainView::Editor;
+        }
+        if let Some(rec) = &mut self.recovery {
+            // Their new recovery files are written before the old ones go.
+            rec.tick(&self.editor.tabs, true);
+            rec.forget(&found);
+        }
+        Ok((done, failed))
     }
 
     /// A copy of the active document as a new capture.
@@ -700,6 +756,7 @@ impl SnapCraftApp {
                     });
                     roadmap::TEMPLATES.menu_item(ui, "Create Image from Template…", "Ctrl+Alt+T");
                     self.menu_command(ui, "file.open", None);
+                    self.menu_command(ui, "file.recover", None);
                     ui.menu_button("Open Recent", |ui| {
                         let recent = self.settings.recent_files.clone();
                         if recent.is_empty() {
@@ -1201,6 +1258,46 @@ impl SnapCraftApp {
                         }
                     });
                 }
+                Dialog::Recover => {
+                    ui.heading("Recover Captures");
+                    ui.add_space(6.0);
+                    ui.label("SnapCraft did not close properly. These captures had unsaved changes:");
+                    ui.add_space(4.0);
+                    let dim = ui.visuals().weak_text_color();
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for r in &self.recovered {
+                                ui.label(RichText::new(&r.title).strong());
+                                let from = r.path.as_ref().map_or_else(
+                                    || "Not saved to a file".to_owned(),
+                                    |p| p.display().to_string(),
+                                );
+                                ui.label(RichText::new(format!("{from} · {}", r.saved)).color(dim));
+                                ui.add_space(4.0);
+                            }
+                        });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        for (label, discard) in [("Recover", false), ("Discard", true)] {
+                            if ui.button(label).clicked() {
+                                let ctx = ctx.clone();
+                                apply = Some(Box::new(move |app| {
+                                    let p = serde_json::json!({ "discard": discard });
+                                    app.run_reporting(&ctx, "file.recover", &p);
+                                }));
+                                close = true;
+                            }
+                        }
+                        if ui
+                            .button("Later")
+                            .on_hover_text("Keep them for File ▸ Recover…")
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                }
                 Dialog::Message(m) => {
                     ui.label(m.as_str());
                     if ui.button("OK").clicked() {
@@ -1398,6 +1495,9 @@ impl eframe::App for SnapCraftApp {
         }
         if let Some(e) = self.capture.error.take() {
             self.dialog = Some(Dialog::Message(format!("Capture failed: {e}")));
+        }
+        if let Some(r) = &mut self.recovery {
+            r.tick(&self.editor.tabs, false);
         }
     }
 
@@ -1702,6 +1802,8 @@ impl eframe::App for SnapCraftApp {
                 self.autosave(i);
             }
             self.settings.save(&self.paths);
+            // A clean exit: nothing to recover next time.
+            self.recovery = None;
         }
     }
 }

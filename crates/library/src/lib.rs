@@ -66,9 +66,10 @@ impl Library {
     }
 
     fn write_index(&self) -> Result<()> {
-        let tmp = self.dir.join("index.json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&self.entries)?)?;
-        std::fs::rename(tmp, self.dir.join(INDEX))?;
+        snapcraft_io::write_atomic(
+            &self.dir.join(INDEX),
+            &serde_json::to_vec_pretty(&self.entries)?,
+        )?;
         Ok(())
     }
 

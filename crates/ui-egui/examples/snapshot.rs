@@ -12,6 +12,7 @@
 //! * `--tool NAME`         active tool, by its name in the toolbar (`arrow`, `cut out`, …)
 //! * `--open FILE`         image or `.snapcraft` file to show instead of the demo document
 //! * `--empty`             start without a document
+//! * `--crashed`           pretend the last session crashed (shows the Recover dialog)
 //!
 //! Interactions run in the order given, with a few frames in between:
 //!
@@ -59,6 +60,7 @@ struct Args {
     tool: Option<Tool>,
     open: Option<PathBuf>,
     empty: bool,
+    crashed: bool,
     steps: Vec<Step>,
     rects: Option<String>,
     objects: bool,
@@ -91,6 +93,7 @@ fn parse_args() -> Result<Args> {
         tool: None,
         open: None,
         empty: false,
+        crashed: false,
         steps: Vec::new(),
         rects: None,
         objects: false,
@@ -99,6 +102,10 @@ fn parse_args() -> Result<Args> {
     while let Some(flag) = it.next() {
         if flag == "--empty" {
             a.empty = true;
+            continue;
+        }
+        if flag == "--crashed" {
+            a.crashed = true;
             continue;
         }
         if flag == "--objects" {
@@ -269,6 +276,9 @@ fn run(args: &Args) -> Result<()> {
         root: data.clone(),
         portable: true,
     };
+    if args.crashed {
+        plant_crashed_session(&data)?;
+    }
     let open: Vec<PathBuf> = args.open.iter().cloned().collect();
 
     let mut harness = Harness::builder()
@@ -327,4 +337,27 @@ fn main() {
         eprintln!("snapshot: {e}");
         std::process::exit(1);
     }
+}
+
+/// A session folder as a crash leaves it: two captures with unsaved changes.
+fn plant_crashed_session(data: &std::path::Path) -> Result<()> {
+    let dir = data.join("recovery").join("1-1");
+    std::fs::create_dir_all(&dir)?;
+    let rows = [
+        (1, "Login screen", "null"),
+        (2, "Invoice", r#""C:/Users/me/Pictures/Invoice.png""#),
+    ];
+    for (id, title, path) in rows {
+        let doc = Document::new(image::RgbaImage::from_pixel(
+            320,
+            200,
+            image::Rgba([90, 140, 200, 255]),
+        ));
+        snapcraft_io::save(&doc, &dir.join(format!("{id}.snapcraft")))?;
+        std::fs::write(
+            dir.join(format!("{id}.json")),
+            format!(r#"{{"title":"{title}","path":{path},"saved":"2026-10-23 14:0{id}"}}"#),
+        )?;
+    }
+    Ok(())
 }

@@ -12,6 +12,7 @@ use serde_json::Value;
 use snapcraft_doc::{Document, HandleId, Object, ObjectKind, Pt, Rect, Style};
 use snapcraft_engine::{CommandError, History, Session, Tool, commands};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// Zoom / pan of one tab.
@@ -35,6 +36,8 @@ impl Default for ViewState {
 }
 
 pub struct Tab {
+    /// Unique for the run of the app (crash recovery files are named after it).
+    pub id: u64,
     pub doc: Document,
     pub history: History,
     /// File backing this tab (library `.snapcraft` or a user file).
@@ -51,7 +54,9 @@ pub struct Tab {
 
 impl Tab {
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             doc,
             history: History::default(),
             path,

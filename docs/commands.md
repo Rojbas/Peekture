@@ -23,6 +23,7 @@ Run them with `snapcraft-cli run` (document commands) or over the control channe
 | Edit | Select All Objects | `edit.selectAll` | Ctrl+A | `{}` |
 | Edit | Deselect All | `edit.deselectAll` | Ctrl+D | `{}` |
 | File | Open… (dialog) | `file.open` | Ctrl+O | `{"path":"file"}` |
+| File | Recover… (dialog) | `file.recover` |  | `{"discard":bool=false}` |
 | File | Save (dialog) | `file.save` | Ctrl+S | `{}` |
 | File | Save As… (dialog) | `file.saveAs` | Ctrl+Shift+S | `{"path":"file.snapcraft"}` |
 | File | Rename (dialog) | `file.rename` | F2 | `{"name":"new name"}` |

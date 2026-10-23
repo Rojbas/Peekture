@@ -185,6 +185,46 @@ fn every_command_survives_junk() {
 }
 
 #[test]
+fn captures_left_by_a_crash_are_offered_and_recovered() {
+    // A session that crashed: its folder has no fresh "alive" mark.
+    let name = "recover";
+    let data =
+        std::env::temp_dir().join(format!("snapcraft-control-{name}-{}", std::process::id()));
+    let old = data.join("recovery").join("1-1");
+    std::fs::create_dir_all(&old).unwrap();
+    let doc = snapcraft_doc::Document::new(image::RgbaImage::new(33, 22));
+    snapcraft_io::save(&doc, &old.join("9.snapcraft")).unwrap();
+    std::fs::write(
+        old.join("9.json"),
+        r#"{"title":"Login screen","path":null,"saved":"2026-10-23 14:05"}"#,
+    )
+    .unwrap();
+
+    let mut rig = Rig::new(name);
+    let state = rig.call("ui.inspect", Value::Null).unwrap();
+    assert_eq!(state["dialog"], "recover", "{state}");
+    assert!(
+        rig.execute("file.recover", json!({ "discard": "yes" }))
+            .is_err()
+    );
+    let done = rig.execute("file.recover", json!({})).unwrap();
+    assert_eq!(done, json!({ "recovered": 1, "failed": 0 }));
+    let state = rig.call("ui.inspect", Value::Null).unwrap();
+    let tab = &state["tabs"][state["active"].as_u64().unwrap() as usize];
+    assert_eq!(tab["width"], 33);
+    assert_eq!(tab["dirty"], true);
+    assert_eq!(tab["title"], "Login screen", "{tab}");
+    // The old session goes once the reopened capture is safe in this one.
+    let start = std::time::Instant::now();
+    while old.exists() {
+        assert!(start.elapsed().as_secs() < 10, "old session still there");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let err = rig.execute("file.recover", json!({})).unwrap_err();
+    assert!(err.contains("nothing to recover"), "{err}");
+}
+
+#[test]
 fn synthetic_keys_get_the_same_limits() {
     let mut rig = Rig::new("keys");
     let outside = std::env::temp_dir().join(format!("snapcraft-keep-{}.png", std::process::id()));
