@@ -8,7 +8,8 @@
 //! * `icon` — regenerate `assets/snapcraft.ico` from the procedural app icon.
 //! * `layers` — check the crate layering (see `layers.rs`).
 //! * `parity` — regenerate `docs/commands.md` from the command catalogue.
-//! * `ci` — the full local gate: fmt, clippy, layers, tests. Run it before
+//! * `assets` — check that `ATTRIBUTION.md` lists every asset file (see `assets.rs`).
+//! * `ci` — the full local gate: fmt, clippy, layers, assets, tests. Run it before
 //!   committing; `.githooks/pre-commit` runs it automatically once enabled with
 //!   `git config core.hooksPath .githooks`.
 
@@ -16,6 +17,7 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod assets;
 mod layers;
 
 fn main() -> Result<()> {
@@ -25,9 +27,10 @@ fn main() -> Result<()> {
         "icon" => icon(),
         "layers" => layers::check(cargo_in_root()),
         "parity" => parity(),
+        "assets" => assets::check(&root()),
         "ci" => ci(),
         _ => {
-            eprintln!("usage: cargo xtask <dist|icon|layers|parity|ci>");
+            eprintln!("usage: cargo xtask <dist|icon|layers|parity|assets|ci>");
             std::process::exit(2)
         }
     }
@@ -52,6 +55,7 @@ fn ci() -> Result<()> {
     run(cargo_in_root().args(["fmt", "--all", "--check"]))?;
     run(cargo_in_root().args(["clippy", "--workspace", "--all-targets", "--locked"]))?;
     layers::check(cargo_in_root())?;
+    assets::check(&root())?;
     run(cargo_in_root().args(["test", "--workspace", "--locked"]))?;
     eprintln!("ci: all checks passed");
     Ok(())
@@ -152,7 +156,12 @@ fn dist() -> Result<()> {
     for f in [exe("snapcraft"), exe("snapcraft-cli")] {
         std::fs::copy(bin.join(&f), stage.join(&f)).with_context(|| format!("copy {f}"))?;
     }
-    for f in ["LICENSE-MIT", "LICENSE-APACHE", "README.md"] {
+    for f in [
+        "LICENSE-MIT",
+        "LICENSE-APACHE",
+        "README.md",
+        "ATTRIBUTION.md",
+    ] {
         std::fs::copy(root.join(f), stage.join(f)).with_context(|| format!("copy {f}"))?;
     }
     std::fs::write(
@@ -161,6 +170,7 @@ fn dist() -> Result<()> {
          settings and the capture library are stored in the 'data' folder next to snapcraft.exe.\r\n\
          Delete this file to use the per-user application data folder instead.\r\n",
     )?;
+    font_licenses(&stage.join("licenses").join("fonts"))?;
 
     let zip = dist.join(format!("{name}.zip"));
     if zip.exists() {
@@ -188,6 +198,35 @@ fn dist() -> Result<()> {
             Err(e) => eprintln!(
                 "installer skipped: {e:#}\n  (install WiX with `dotnet tool install --global wix`)"
             ),
+        }
+    }
+    Ok(())
+}
+
+/// The licence texts of egui's built-in fonts, which are compiled into the
+/// executable (see ATTRIBUTION.md).
+fn font_licenses(out: &Path) -> Result<()> {
+    let meta = cargo_in_root()
+        .args(["metadata", "--format-version", "1", "--locked"])
+        .output()
+        .context("failed to run cargo metadata")?;
+    let meta: serde_json::Value = serde_json::from_slice(&meta.stdout)?;
+    let manifest = meta["packages"]
+        .as_array()
+        .and_then(|p| p.iter().find(|p| p["name"] == "epaint_default_fonts"))
+        .and_then(|p| p["manifest_path"].as_str())
+        .context("epaint_default_fonts not in cargo metadata")?;
+    let fonts = Path::new(manifest)
+        .parent()
+        .context("bad manifest path")?
+        .join("fonts");
+    std::fs::create_dir_all(out)?;
+    for entry in std::fs::read_dir(&fonts).with_context(|| format!("read {}", fonts.display()))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "txt")
+            && let Some(name) = path.file_name()
+        {
+            std::fs::copy(&path, out.join(name))?;
         }
     }
     Ok(())

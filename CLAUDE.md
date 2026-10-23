@@ -6,6 +6,8 @@ Clean-room alternative to the reference app in pure Rust: a workspace of
 ## Rules
 - Clean-room: never copy the reference vendor's code, icons, images or text. Icons are
   drawn in `crates/ui-egui/src/icons.rs`; the app icon is procedural.
+  Every asset file (image, font, model) gets a row in `ATTRIBUTION.md`
+  (`cargo xtask assets`, part of `ci`, checks it).
 - Layering: `geom → doc → render → engine → io/library → ui-egui → apps`.
   `doc` is pure data; nothing below `ui-egui` depends on egui. Enforced by
   `cargo xtask layers`; register a new crate in `xtask/src/layers.rs`.

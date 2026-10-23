@@ -12,7 +12,7 @@ One page; the details live in [docs/gaps.md](docs/gaps.md) (ranked work list),
 - **The reference app look**: editor window, toolbar, menus, side panel, status bar, tray
   and Capture Window laid out like the reference app 2025/2026 (P1, P2).
 - **Foundations**: every action is a command (menus, shortcuts, CLI, scripts);
-  local control channel to drive the running app; crash guard around commands,
+  local control channel to drive the running app; `ATTRIBUTION.md` for every asset, checked by `cargo xtask assets`; crash guard around commands,
   the canvas and the side panel; fuzz, junk-parameter, UI smoke and contrast tests;
   our own check box and radio widgets enforced by clippy.
 

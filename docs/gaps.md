@@ -28,7 +28,6 @@ Update this list when something lands or a new gap shows up.
 
 | # | Gap | Hours |
 |---|---|---|
-| 11 | `ATTRIBUTION.md` with one row per asset file, checked by `cargo xtask assets` | 2 |
 | 12 | Kittest tests for canvas drawing (create, move, resize, text editing per tool) | 8 |
 | 13 | Fuzz canvas interactions (random drags and keys), not only commands | 4 |
 
