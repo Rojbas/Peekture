@@ -1675,10 +1675,10 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, img_rect: ERect, scale: f32) {
     let Some(doc) = ed.doc() else { return };
     let max = doc.width().min(doc.height()) as f32 / 2.0;
     let radius = doc.corner_radius;
-    // On the top edge where the rounding starts. Unrounded, it rests 5 % of
+    // On the top edge where the rounding starts. Unrounded, it rests 3 % of
     // the shorter side in from the corner (the reference app does the same), clear of
     // the corner and its handles; only dragging it changes the radius.
-    let rest = (max * 0.1).max(12.0 / scale);
+    let rest = (max * 0.06).max(10.0 / scale);
     let shown = if radius > 0.0 { radius.min(max) } else { rest };
     let at = pos2(img_rect.right() - shown * scale, img_rect.top());
     let hit = ERect::from_center_size(at, vec2(16.0, 16.0));
