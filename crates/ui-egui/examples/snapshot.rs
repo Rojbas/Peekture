@@ -20,6 +20,7 @@
 //! * `--click-label TEXT`  click the first widget labelled TEXT (a menu, button or tab)
 //! * `--click X,Y`, `--right-click X,Y`, `--hover X,Y`   pointer input at a point
 //! * `--drag X1,Y1:X2,Y2`  press at the first point, move to the second, release
+//! * `--hold X1,Y1:X2,Y2`  the same without releasing (the picture shows the drag)
 //! * `--wheel X,Y:DY`      turn the mouse wheel over a point (negative DY scrolls down)
 //! * `--close`           press the window's close button (shows Save Changes? if needed)
 //!
@@ -52,7 +53,8 @@ enum Step {
     Click(Pos2),
     RightClick(Pos2),
     Hover(Pos2),
-    Drag(Pos2, Pos2),
+    /// From, to, and whether the button is released at the end.
+    Drag(Pos2, Pos2, bool),
     Wheel(Pos2, f32),
     Close,
 }
@@ -151,11 +153,12 @@ fn parse_args() -> Result<Args> {
             "--click" => a.steps.push(Step::Click(point(&value)?)),
             "--right-click" => a.steps.push(Step::RightClick(point(&value)?)),
             "--hover" => a.steps.push(Step::Hover(point(&value)?)),
-            "--drag" => {
+            "--drag" | "--hold" => {
                 let (from, to) = value
                     .split_once(':')
                     .ok_or_else(|| format!("expected X1,Y1:X2,Y2, got `{value}`"))?;
-                a.steps.push(Step::Drag(point(from)?, point(to)?));
+                let release = flag == "--drag";
+                a.steps.push(Step::Drag(point(from)?, point(to)?, release));
             }
             "--rects" => a.rects = Some(value),
             _ => {
@@ -264,7 +267,7 @@ fn run_step(harness: &mut Harness<'_, SnapCraftApp>, step: &Step) -> Result<()> 
                 .events
                 .clear();
         }
-        Step::Drag(from, to) => {
+        Step::Drag(from, to, release) => {
             let button = |pos, pressed| Event::PointerButton {
                 pos,
                 button: PointerButton::Primary,
@@ -280,7 +283,9 @@ fn run_step(harness: &mut Harness<'_, SnapCraftApp>, step: &Step) -> Result<()> 
                 harness.hover_at(pos);
                 harness.run_steps(1);
             }
-            harness.event(button(*to, false));
+            if *release {
+                harness.event(button(*to, false));
+            }
         }
     }
     harness.run_steps(SETTLE_FRAMES);

@@ -202,3 +202,47 @@ fn the_tray_shows_the_newest_capture_first_and_the_wheel_scrolls_it() {
         "tray did not scroll: {newest:?} → {moved:?}"
     );
 }
+
+#[test]
+fn the_corner_diamond_follows_the_pointer_past_the_corner() {
+    let mut rig = Rig::new("diamond", false, 1.0);
+    rig.frames("open");
+    let d = span(&rig, "Corner radius").unwrap();
+    let start = egui::pos2(((d.0 + d.1) / 2.0) as f32, ((d.2 + d.3) / 2.0) as f32);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    rig.harness.hover_at(start);
+    rig.harness.step();
+    rig.harness.event(button(start, true));
+    rig.harness.step();
+    // Out past the image's right edge: it stays under the pointer.
+    for dx in [20.0, 60.0, 100.0] {
+        rig.harness.hover_at(start + egui::vec2(dx, 0.0));
+        rig.harness.step();
+    }
+    let held = span(&rig, "Corner radius").unwrap();
+    let x = ((held.0 + held.1) / 2.0) as f32;
+    assert!(
+        (x - (start.x + 100.0)).abs() < 2.0,
+        "diamond at {x}, pointer at {}",
+        start.x + 100.0
+    );
+    // Back inward: it rounds by as much as it moved past its resting place.
+    rig.harness.hover_at(start - egui::vec2(40.0, 0.0));
+    rig.harness.step();
+    rig.harness
+        .event(button(start - egui::vec2(40.0, 0.0), false));
+    rig.frames("released");
+    let r = rig
+        .harness
+        .state_mut()
+        .editor_mut()
+        .doc()
+        .unwrap()
+        .corner_radius;
+    assert!((r - 40.0).abs() <= 1.0, "radius {r}");
+}

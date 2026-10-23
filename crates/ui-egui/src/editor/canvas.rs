@@ -1677,20 +1677,33 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, img_rect: ERect, scale: f32) {
     let radius = doc.corner_radius;
     // On the top edge where the rounding starts. Unrounded, it rests 3 % of
     // the shorter side in from the corner (the reference app does the same), clear of
-    // the corner and its handles; only dragging it changes the radius.
+    // the corner and its handles; only dragging it changes the radius, by
+    // as much as it moved inward from there.
     let rest = (max * 0.06).max(10.0 / scale);
-    let shown = if radius > 0.0 { radius.min(max) } else { rest };
-    let at = pos2(img_rect.right() - shown * scale, img_rect.top());
+    let mut at = pos2(
+        img_rect.right() - (rest + radius.min(max)) * scale,
+        img_rect.top(),
+    );
+    // While dragged it stays under the pointer, also past the corner.
+    let id = ui.id().with("corner-radius");
+    if ui.ctx().is_being_dragged(id)
+        && let Some(p) = ui.ctx().pointer_interact_pos()
+    {
+        at.x = p.x;
+    }
     let hit = ERect::from_center_size(at, vec2(16.0, 16.0));
     let resp = ui
-        .interact(hit, ui.id().with("corner-radius"), Sense::drag())
+        .interact(hit, id, Sense::drag())
         .on_hover_cursor(CursorIcon::ResizeHorizontal);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, "Corner radius"));
     if resp.drag_started() {
         ed.style_edit_before = ed.doc().cloned();
     }
     if resp.dragged() {
         if let (Some(p), Some(i)) = (resp.interact_pointer_pos(), ed.active) {
-            let r = ((img_rect.right() - p.x) / scale).clamp(0.0, max).round();
+            let r = ((img_rect.right() - p.x) / scale - rest)
+                .clamp(0.0, max)
+                .round();
             let t = &mut ed.tabs[i];
             if t.doc.corner_radius != r {
                 t.doc.corner_radius = r;
