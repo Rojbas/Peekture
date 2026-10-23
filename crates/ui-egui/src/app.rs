@@ -69,6 +69,8 @@ enum Dialog {
     },
     /// Captures left behind by a crash (File ▸ Recover…).
     Recover,
+    /// Closing with unsaved changes to files outside the Library.
+    ConfirmExit,
 }
 
 impl Dialog {
@@ -96,6 +98,8 @@ pub struct SnapCraftApp {
     /// Whether the dark theme is the one applied (`None` before the first frame).
     applied_dark: Option<bool>,
     quitting: bool,
+    /// The user chose to close despite unsaved files (or saved them).
+    exit_confirmed: bool,
     /// Ctrl+V state last frame (image-only pastes never reach egui as events).
     paste_chord_down: bool,
     /// Keyboard focus has been requested once at startup.
@@ -160,6 +164,7 @@ impl SnapCraftApp {
             dialog: None,
             applied_dark: None,
             quitting: false,
+            exit_confirmed: false,
             paste_chord_down: false,
             focus_requested: false,
             last_title: String::new(),
@@ -558,6 +563,34 @@ impl SnapCraftApp {
             .tabs
             .get(i)
             .is_some_and(|t| t.dirty && !t.path.as_ref().is_some_and(|p| self.is_library_path(p)))
+    }
+
+    /// Tabs whose changes only a save outside the library keeps.
+    fn unsaved_files(&self) -> Vec<usize> {
+        (0..self.editor.tabs.len())
+            .filter(|&i| self.has_unsaved_file(i))
+            .collect()
+    }
+
+    /// Close the window now, without asking about unsaved files again.
+    fn exit_now(&mut self, ctx: &Context) {
+        self.exit_confirmed = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
+    /// Save every capture with unsaved changes (Save As for those without a
+    /// `.snapcraft` file), then close if nothing is left unsaved.
+    fn save_all_and_exit(&mut self, ctx: &Context) {
+        for i in self.unsaved_files() {
+            self.editor.activate(i);
+            self.save();
+        }
+        if self.unsaved_files().is_empty() {
+            self.exit_now(ctx);
+        } else {
+            self.editor
+                .set_status("Not every capture was saved, so SnapCraft stays open.");
+        }
     }
 
     fn close_tab(&mut self, i: usize) {
@@ -962,6 +995,22 @@ impl SnapCraftApp {
     // ------------------------------------------------------------- dialogs
 
     fn dialogs(&mut self, ctx: &Context) {
+        // Read before the dialog borrows `self`: what Save Changes? lists.
+        let unsaved: Vec<(String, String)> = match self.dialog {
+            Some(Dialog::ConfirmExit) => self
+                .unsaved_files()
+                .into_iter()
+                .filter_map(|i| self.editor.tabs.get(i))
+                .map(|t| {
+                    let from = t.path.as_ref().map_or_else(
+                        || "Not saved to a file".to_owned(),
+                        |p| p.display().to_string(),
+                    );
+                    (t.title(), from)
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let Some(dialog) = &mut self.dialog else {
             return;
         };
@@ -1297,6 +1346,38 @@ impl SnapCraftApp {
                             .on_hover_text("Keep them for File ▸ Recover…")
                             .clicked()
                         {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::ConfirmExit => {
+                    ui.heading("Save Changes?");
+                    ui.add_space(6.0);
+                    ui.label("These captures have changes that are not saved:");
+                    ui.add_space(4.0);
+                    let dim = ui.visuals().weak_text_color();
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for (title, from) in &unsaved {
+                                ui.label(RichText::new(title).strong());
+                                ui.label(RichText::new(from).color(dim));
+                                ui.add_space(4.0);
+                            }
+                        });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let ctx = ctx.clone();
+                        if ui.button("Save").clicked() {
+                            let ctx = ctx.clone();
+                            apply = Some(Box::new(move |app| app.save_all_and_exit(&ctx)));
+                            close = true;
+                        }
+                        if ui.button("Don't Save").clicked() {
+                            apply = Some(Box::new(move |app| app.exit_now(&ctx)));
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
                             close = true;
                         }
                     });
@@ -1831,6 +1912,12 @@ impl eframe::App for SnapCraftApp {
         if ctx.input(|i| i.viewport().close_requested()) {
             for i in 0..self.editor.tabs.len() {
                 self.autosave(i);
+            }
+            // Files outside the Library are not saved automatically: ask first.
+            if !self.exit_confirmed && !self.unsaved_files().is_empty() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.dialog = Some(Dialog::ConfirmExit);
+                return;
             }
             self.settings.save(&self.paths);
             // A clean exit: nothing to recover next time.

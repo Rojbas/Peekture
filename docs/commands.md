@@ -30,7 +30,7 @@ Run them with `snapcraft-cli run` (document commands) or over the control channe
 | File | Duplicate | `file.duplicate` | Ctrl+Shift+D | `{}` |
 | File | Move to Recycle Bin | `file.moveToRecycleBin` | Ctrl+Del | `{}` |
 | File | Export… (dialog) | `file.export` |  | `{"path":"file.png\|jpg\|bmp\|…"}` |
-| File | Exit SnapCraft | `file.exit` | Alt+F4 | `{}` |
+| File | Exit SnapCraft | `file.exit` | Alt+F4 | `{"discard":bool=false}` |
 | File/Import | Import to Library… (dialog) | `file.importToLibrary` |  | `{"paths":["file"]}` |
 | File/New | New Image… (dialog) | `file.newImage` | Ctrl+N | `{"width":px=last,"height":px=last,"color":"#RRGGBBAA"="#FFFFFF"}` |
 | File/New | New Capture | `file.newCapture` |  | `{"mode":"AllInOne\|Region\|Window\|Fullscreen\|Scrolling\|Panoramic"=settings}` |

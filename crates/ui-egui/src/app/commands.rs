@@ -586,7 +586,15 @@ fn switch_to(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
     ok()
 }
 
-fn exit(app: &mut SnapCraftApp, ctx: &Context, _: &Value) -> Result<Value> {
+fn exit(app: &mut SnapCraftApp, ctx: &Context, p: &Value) -> Result<Value> {
+    // With unsaved files outside the Library the window asks first, unless
+    // the caller already chose to throw those changes away.
+    if let Some(v) = p.get("discard").filter(|v| !v.is_null()) {
+        let discard = v
+            .as_bool()
+            .ok_or_else(|| bad("“discard” must be true or false"))?;
+        app.exit_confirmed = discard;
+    }
     app.quitting = true;
     ctx.send_viewport_cmd(ViewportCommand::Close);
     ok()
@@ -922,7 +930,7 @@ const APP: &[AppCommand] = &[
         label: "Exit SnapCraft",
         menu: "File",
         keys: &["Alt+F4"],
-        params: "{}",
+        params: r#"{"discard":bool=false}"#,
         enabled: always,
         run: exit,
         dialog: None,

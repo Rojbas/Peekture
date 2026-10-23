@@ -266,6 +266,7 @@ impl SnapCraftApp {
             Dialog::Rename { .. } => "rename",
             Dialog::NewImage { .. } => "newImage",
             Dialog::Recover => "recover",
+            Dialog::ConfirmExit => "confirmExit",
         });
         let message = match &self.dialog {
             Some(Dialog::Message(m)) => Some(m.as_str()),

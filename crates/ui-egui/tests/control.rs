@@ -225,6 +225,45 @@ fn captures_left_by_a_crash_are_offered_and_recovered() {
 }
 
 #[test]
+fn closing_with_unsaved_files_asks_first() {
+    let mut rig = Rig::new("exit");
+    let dir = rig.data.join("automation");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("shot.png");
+    image::RgbaImage::new(20, 10).save(&file).unwrap();
+    rig.execute("file.open", json!({ "path": file })).unwrap();
+    rig.execute("image.rotate", json!({ "direction": "left" }))
+        .unwrap();
+
+    let close = |rig: &mut Rig| {
+        rig.harness
+            .input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        rig.harness.step();
+        rig.harness
+            .input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .clear();
+    };
+    close(&mut rig);
+    let state = rig.call("ui.inspect", Value::Null).unwrap();
+    assert_eq!(state["dialog"], "confirmExit", "{state}");
+    assert!(
+        rig.execute("file.exit", json!({ "discard": "yes" }))
+            .is_err()
+    );
+    // The edit is still there, and the file untouched.
+    assert_eq!(image::open(&file).unwrap().width(), 20);
+}
+
+#[test]
 fn synthetic_keys_get_the_same_limits() {
     let mut rig = Rig::new("keys");
     let outside = std::env::temp_dir().join(format!("snapcraft-keep-{}.png", std::process::id()));

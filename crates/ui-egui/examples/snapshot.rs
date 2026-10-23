@@ -19,6 +19,7 @@
 //! * `--click-label TEXT`  click the first widget labelled TEXT (a menu, button or tab)
 //! * `--click X,Y`, `--right-click X,Y`, `--hover X,Y`   pointer input at a point
 //! * `--drag X1,Y1:X2,Y2`  press at the first point, move to the second, release
+//! * `--close`           press the window's close button (shows Save Changes? if needed)
 //!
 //! * `--rects TEXT`        after the last frame, print role, label and rectangle (points)
 //!   of every widget whose label contains TEXT (`--rects ""` lists all): measured
@@ -50,6 +51,7 @@ enum Step {
     RightClick(Pos2),
     Hover(Pos2),
     Drag(Pos2, Pos2),
+    Close,
 }
 
 struct Args {
@@ -106,6 +108,10 @@ fn parse_args() -> Result<Args> {
         }
         if flag == "--crashed" {
             a.crashed = true;
+            continue;
+        }
+        if flag == "--close" {
+            a.steps.push(Step::Close);
             continue;
         }
         if flag == "--objects" {
@@ -222,6 +228,23 @@ fn run_step(harness: &mut Harness<'_, SnapCraftApp>, step: &Step) -> Result<()> 
         Step::Click(p) => click(harness, *p, PointerButton::Primary),
         Step::RightClick(p) => click(harness, *p, PointerButton::Secondary),
         Step::Hover(p) => harness.hover_at(*p),
+        Step::Close => {
+            let events = &mut harness
+                .input_mut()
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .events;
+            events.push(egui::ViewportEvent::Close);
+            harness.step();
+            harness
+                .input_mut()
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .events
+                .clear();
+        }
         Step::Drag(from, to) => {
             let button = |pos, pressed| Event::PointerButton {
                 pos,
