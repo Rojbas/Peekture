@@ -10,9 +10,6 @@ use egui::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     Close(usize),
-    Open,
-    NewImage,
-    FromClipboard,
     /// Paste capture `src` into the active capture as a layer.
     Combine(usize),
     CloseAll,
@@ -105,8 +102,15 @@ fn library_button(ui: &mut Ui) -> egui::Response {
     let fill = if resp.hovered() {
         pal.hover
     } else {
-        pal.chrome
+        ui.visuals().extreme_bg_color
     };
+    let shadow = egui::epaint::Shadow {
+        offset: [0, 1],
+        blur: 3,
+        spread: 0,
+        color: Color32::from_black_alpha(35),
+    };
+    p.add(shadow.as_shape(rect, 3));
     p.rect_filled(rect, 3, fill);
     p.rect_stroke(rect, 3, Stroke::new(1.0, pal.border), StrokeKind::Inside);
     let icon = Rect::from_center_size(rect.left_center() + vec2(25.0, 0.0), vec2(18.0, 18.0));
@@ -145,11 +149,8 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                         egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, &name)
                     });
                     let p = ui.painter();
-                    if active {
-                        p.rect_filled(rect, 3, pal.accent_soft);
-                        p.rect_stroke(rect, 3, Stroke::new(2.0, pal.accent), StrokeKind::Inside);
-                    } else if resp.hovered() {
-                        p.rect_filled(rect, 3, pal.hover);
+                    if resp.hovered() && !active {
+                        p.rect_filled(rect, 4, pal.hover);
                     }
                     if let Some((_, tex)) = &ed.tabs[i].thumb {
                         let sz = tex.size_vec2();
@@ -163,18 +164,48 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                             Color32::WHITE,
                         );
                     }
+                    if active {
+                        p.rect_stroke(rect, 4, Stroke::new(3.0, pal.accent), StrokeKind::Inside);
+                    }
                     if let Some(badge) = type_badge(ed.tabs[i].path.as_deref()) {
-                        let galley =
-                            p.layout_no_wrap(badge, FontId::proportional(10.0), Color32::WHITE);
-                        let b = Rect::from_min_size(
-                            rect.left_bottom() + vec2(4.0, -galley.size().y - 6.0),
-                            galley.size() + vec2(6.0, 2.0),
+                        // The reference app's badge: an image icon and the type in bold.
+                        let galley = p.layout_no_wrap(
+                            badge.clone(),
+                            FontId::proportional(11.0),
+                            Color32::WHITE,
                         );
-                        p.rect_filled(b, 2, Color32::from_black_alpha(170));
-                        p.galley(b.min + vec2(3.0, 1.0), galley, Color32::WHITE);
+                        let b = Rect::from_min_size(
+                            rect.left_bottom() + vec2(4.0, -galley.size().y - 7.0),
+                            galley.size() + vec2(20.0, 2.0),
+                        );
+                        p.rect_filled(b, 2, Color32::from_black_alpha(190));
+                        crate::icons::paint(
+                            p,
+                            Rect::from_min_size(
+                                b.min + vec2(2.0, 1.0),
+                                vec2(13.0, b.height() - 2.0),
+                            ),
+                            crate::icons::Icon::Image,
+                            Color32::WHITE,
+                        );
+                        super::props::bold_text(
+                            p,
+                            b.min + vec2(16.0, 1.0),
+                            Align2::LEFT_TOP,
+                            &badge,
+                            11.0,
+                            Color32::WHITE,
+                        );
                     }
                     if ed.tabs[i].dirty {
-                        p.circle_filled(rect.right_top() + vec2(-6.0, 6.0), 3.5, pal.accent);
+                        // Unsaved changes: the reference app's orange disc with a white ✱.
+                        let c = rect.left_top() + vec2(7.0, 7.0);
+                        p.circle_filled(c, 7.0, Color32::from_rgb(232, 150, 40));
+                        for k in 0..3 {
+                            let a = k as f32 * std::f32::consts::PI / 3.0;
+                            let d = vec2(a.cos(), a.sin()) * 4.0;
+                            p.line_segment([c - d, c + d], Stroke::new(1.3, Color32::WHITE));
+                        }
                     }
                     // A close "×" in the corner while the pointer is over the cell.
                     if resp.contains_pointer() {
@@ -277,44 +308,10 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                         });
                     });
                 }
-                let (rect, resp) = ui.allocate_exact_size(vec2(36.0, cell.y), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(rect, 3, pal.hover);
-                }
-                crate::icons::paint(
-                    ui.painter(),
-                    Rect::from_center_size(rect.center(), vec2(20.0, 20.0)),
-                    crate::icons::Icon::Plus,
-                    pal.icon,
-                );
-                let resp =
-                    resp.on_hover_text("New image, open a file, or paste from the clipboard");
-                egui::Popup::menu(&resp).show(|ui| {
-                    ui.set_min_width(220.0);
-                    if ui
-                        .add(crate::theme::menu_item("New Image…\tCtrl+N"))
-                        .clicked()
-                    {
-                        action = Some(TrayAction::NewImage);
-                    }
-                    if ui
-                        .add(crate::theme::menu_item("Open File…\tCtrl+O"))
-                        .clicked()
-                    {
-                        action = Some(TrayAction::Open);
-                    }
-                    if ui
-                        .add(crate::theme::menu_item("New from Clipboard\tCtrl+Shift+N"))
-                        .clicked()
-                    {
-                        action = Some(TrayAction::FromClipboard);
-                    }
-                });
-                ui.add_space(10.0);
-                if library_button(ui)
-                    .on_hover_text("Browse all your captures")
-                    .clicked()
-                {
+                ui.add_space(4.0);
+                let lib = library_button(ui).on_hover_text("Browse all your captures");
+                let rect = lib.rect;
+                if lib.clicked() {
                     action = Some(TrayAction::Library);
                 }
                 if ed.tabs.is_empty() {

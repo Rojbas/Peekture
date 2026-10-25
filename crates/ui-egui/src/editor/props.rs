@@ -38,22 +38,13 @@ pub const HEADER_HEIGHT: f32 = 34.0;
 /// The reference app's panel headers) and an optional help text behind a "?" button.
 pub fn header(ui: &mut Ui, title: &str, help: Option<&str>) {
     let rect = header_band(ui, title);
-    let pal = Palette::get(ui.ctx());
     if let Some(help) = help {
         let q = Rect::from_center_size(
             rect.right_center() - vec2(PANEL_MARGIN + 6.0, 0.0),
-            vec2(18.0, 18.0),
+            vec2(22.0, 22.0),
         );
         let r = ui.interact(q, ui.id().with(("help", title)), Sense::hover());
-        ui.painter()
-            .circle_stroke(q.center(), 8.0, Stroke::new(1.0, pal.text_dim));
-        ui.painter().text(
-            q.center(),
-            Align2::CENTER_CENTER,
-            "?",
-            FontId::proportional(12.0),
-            pal.text_dim,
-        );
+        help_mark(ui, q);
         r.on_hover_text(help);
     }
     ui.add_space(6.0);
@@ -104,7 +95,7 @@ pub fn header_drag(ui: &mut Ui, title: &str, help: &str) -> egui::Response {
     let pal = Palette::get(ui.ctx());
     let q = Rect::from_center_size(
         rect.right_center() - vec2(PANEL_MARGIN + 6.0, 0.0),
-        vec2(18.0, 18.0),
+        vec2(22.0, 22.0),
     );
     let handle = Rect::from_min_max(rect.min, pos2(q.left() - 2.0, rect.max.y));
     let r = ui
@@ -117,19 +108,30 @@ pub fn header_drag(ui: &mut Ui, title: &str, help: &str) -> egui::Response {
             Stroke::new(2.0, pal.accent),
         );
     }
-    ui.painter()
-        .circle_stroke(q.center(), 8.0, Stroke::new(1.0, pal.text_dim));
-    ui.painter().text(
-        q.center(),
-        Align2::CENTER_CENTER,
-        "?",
-        FontId::proportional(12.0),
-        pal.text_dim,
-    );
+    help_mark(ui, q);
     ui.interact(q, ui.id().with(("help", title)), Sense::hover())
         .on_hover_text(help);
     ui.add_space(6.0);
     r
+}
+
+/// The reference app's "?" button: a white disc with a thin border.
+fn help_mark(ui: &Ui, q: Rect) {
+    let pal = Palette::get(ui.ctx());
+    let p = ui.painter();
+    p.circle(
+        q.center(),
+        10.0,
+        ui.visuals().extreme_bg_color,
+        Stroke::new(1.0, pal.border),
+    );
+    p.text(
+        q.center(),
+        Align2::CENTER_CENTER,
+        "?",
+        FontId::proportional(13.0),
+        pal.text,
+    );
 }
 
 /// Paint the band and its bold, centred title; returns the band rect (panel
@@ -759,7 +761,7 @@ fn rail_slider(
     let pal = Palette::get(ui.ctx());
     let (rect, mut resp) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click_and_drag());
     let (lo, hi) = (*range.start(), *range.end());
-    let r = 7.0; // thumb radius
+    let r = 6.5; // thumb radius
     let (x0, x1) = (rect.left() + r, rect.right() - r);
     let snap = |x: f32| ((x / step).round() * step).clamp(lo, hi);
     if let Some(p) = resp.interact_pointer_pos()
@@ -799,15 +801,26 @@ fn rail_slider(
         2,
         done,
     );
+    // The reference app's thumb: a light grey disc lifted by a soft shadow.
     let thumb = if dark {
-        Color32::from_gray(225)
+        Color32::from_gray(215)
     } else {
-        Color32::WHITE
+        Color32::from_gray(240)
     };
+    let shadow = egui::epaint::Shadow {
+        offset: [0, 1],
+        blur: 3,
+        spread: 0,
+        color: Color32::from_black_alpha(60),
+    };
+    p.add(shadow.as_shape(
+        Rect::from_center_size(pos2(cx, cy), vec2(2.0 * r, 2.0 * r)),
+        r as u8,
+    ));
     let rim = if resp.hovered() || resp.dragged() || resp.has_focus() {
         pal.accent
     } else {
-        Color32::from_gray(150)
+        Color32::from_gray(175)
     };
     p.circle(pos2(cx, cy), r, thumb, Stroke::new(1.0, rim));
 }
@@ -843,7 +856,7 @@ fn value_box(
 
 /// The reference app's compact property fields: white boxes and dropdowns with a thin
 /// border, 12 px text, rows `ROW_HEIGHT` tall.
-fn field_style(ui: &mut Ui) {
+pub fn field_style(ui: &mut Ui) {
     let pal = Palette::get(ui.ctx());
     let s = ui.style_mut();
     s.override_font_id = Some(FontId::proportional(LABEL_SIZE));
@@ -887,6 +900,18 @@ fn label_column(ui: &Ui, text_width: f32) -> f32 {
     used
 }
 
+/// A row without a label, its widget starting where the sliders do (the reference app's
+/// checkboxes under the sliders).
+pub fn unlabelled(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let w = ui
+        .data(|d| d.get_temp::<(f32, u64, f32)>(egui::Id::new("props-label-column")))
+        .map_or(LABEL_W, |t| t.0);
+    ui.horizontal(|ui| {
+        ui.add_space(w + 6.0 + ui.spacing().item_spacing.x);
+        add(ui);
+    });
+}
+
 /// A labelled row for arbitrary widgets: the label right-aligned in the
 /// label column.
 pub fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
@@ -926,8 +951,9 @@ enum LineStyle {
     Dotted,
 }
 
-fn paint_line(p: &egui::Painter, a: Pos2, b: Pos2, style: LineStyle, color: Color32) {
-    let s = Stroke::new(2.5, color);
+/// `bold`: the thick glyph of the closed dropdown, as in the reference app.
+fn paint_line(p: &egui::Painter, a: Pos2, b: Pos2, style: LineStyle, color: Color32, bold: bool) {
+    let s = Stroke::new(if bold { 4.0 } else { 2.5 }, color);
     match style {
         LineStyle::Solid => {
             p.line_segment([a, b], s);
@@ -969,6 +995,7 @@ pub fn line_style_picker(ui: &mut Ui, dashed: &mut bool, dotted: &mut bool, widt
         r.right_center() - vec2(22.0, 0.0),
         cur,
         pal.text,
+        true,
     );
     chevron(ui.painter(), r.right_center() - vec2(10.0, 0.0), pal.text);
     egui::Popup::menu(&resp)
@@ -994,6 +1021,7 @@ pub fn line_style_picker(ui: &mut Ui, dashed: &mut bool, dotted: &mut bool, widt
                         rr.right_center() - vec2(6.0, 0.0),
                         s,
                         pal.text,
+                        false,
                     );
                     let name = match s {
                         LineStyle::Solid => "Solid",
@@ -1010,29 +1038,38 @@ pub fn line_style_picker(ui: &mut Ui, dashed: &mut bool, dotted: &mut bool, widt
         });
 }
 
-fn paint_cap(p: &egui::Painter, r: Rect, cap: ArrowCap, at_end: bool, color: Color32) {
+/// `bold`: the thick glyph of the closed dropdown, as in the reference app.
+fn paint_cap(p: &egui::Painter, r: Rect, cap: ArrowCap, at_end: bool, color: Color32, bold: bool) {
+    let k = if bold { 1.5 } else { 1.0 };
     let (a, b) = (
         r.left_center() + vec2(4.0, 0.0),
         r.right_center() - vec2(4.0, 0.0),
     );
     let (tip, tail) = if at_end { (b, a) } else { (a, b) };
     let d = if at_end { 1.0 } else { -1.0 };
-    p.line_segment([tail, tip - vec2(4.0 * d, 0.0)], Stroke::new(2.0, color));
+    p.line_segment(
+        [tail, tip - vec2(4.0 * d, 0.0)],
+        Stroke::new(2.0 * k, color),
+    );
     match cap {
         ArrowCap::None => {}
         ArrowCap::Arrow => {
             p.add(Shape::convex_polygon(
-                vec![tip, tip + vec2(-9.0 * d, -5.0), tip + vec2(-9.0 * d, 5.0)],
+                vec![
+                    tip,
+                    tip + vec2(-9.0 * k * d, -5.0 * k),
+                    tip + vec2(-9.0 * k * d, 5.0 * k),
+                ],
                 color,
                 Stroke::NONE,
             ));
         }
         ArrowCap::Circle => {
-            p.circle_filled(tip - vec2(3.0 * d, 0.0), 4.0, color);
+            p.circle_filled(tip - vec2(3.0 * k * d, 0.0), 4.0 * k, color);
         }
         ArrowCap::Square => {
             p.rect_filled(
-                Rect::from_center_size(tip - vec2(3.0 * d, 0.0), vec2(8.0, 8.0)),
+                Rect::from_center_size(tip - vec2(3.0 * k * d, 0.0), vec2(8.0, 8.0) * k),
                 0,
                 color,
             );
@@ -1041,7 +1078,9 @@ fn paint_cap(p: &egui::Painter, r: Rect, cap: ArrowCap, at_end: bool, color: Col
 }
 
 /// Width of an arrow-cap dropdown.
-pub const CAP_W: f32 = 48.0;
+pub const CAP_W: f32 = 47.0;
+/// Width of the line-style dropdown between two cap dropdowns.
+pub const LINE_W: f32 = 121.0;
 
 /// Visual arrow-cap dropdown for one end of a line: "[ ➔ ▾ ]".
 pub fn cap_picker(ui: &mut Ui, cap: &mut ArrowCap, at_end: bool, id: &str) {
@@ -1059,7 +1098,7 @@ pub fn cap_picker(ui: &mut Ui, cap: &mut ArrowCap, at_end: bool, id: &str) {
     ui.painter()
         .rect_stroke(r, 3, Stroke::new(1.0, pal.border), StrokeKind::Inside);
     let glyph = Rect::from_min_max(r.min + vec2(3.0, 0.0), pos2(r.max.x - 17.0, r.max.y));
-    paint_cap(ui.painter(), glyph, *cap, at_end, pal.text);
+    paint_cap(ui.painter(), glyph, *cap, at_end, pal.text, true);
     chevron(ui.painter(), r.right_center() - vec2(9.0, 0.0), pal.text);
     let resp = resp.on_hover_text(if at_end { "End" } else { "Start" });
     egui::Popup::menu(&resp)
@@ -1091,6 +1130,7 @@ pub fn cap_picker(ui: &mut Ui, cap: &mut ArrowCap, at_end: bool, id: &str) {
                         c,
                         at_end,
                         pal.text,
+                        false,
                     );
                     if re.on_hover_text(format!("{c:?}")).clicked() {
                         *cap = c;

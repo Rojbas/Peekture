@@ -33,6 +33,8 @@ pub enum Icon {
     Panoramic,
     Menu,
     Timer,
+    /// A clock with an arrow running back round it (Hide Recent).
+    History,
     Cursor,
     Tag,
     Assets,
@@ -95,6 +97,12 @@ impl Pen<'_> {
         self.painter
             .circle_filled(self.p(x, y), r * self.rect.width(), c);
     }
+    /// A line `k` times as thick as the pen's.
+    fn thick(&self, pts: &[(f32, f32)], k: f32) {
+        let v: Vec<Pos2> = pts.iter().map(|(x, y)| self.p(*x, *y)).collect();
+        self.painter
+            .add(Shape::line(v, Stroke::new(self.w * k, self.color)));
+    }
     fn text(&self, x: f32, y: f32, t: &str, size: f32) {
         self.painter.text(
             self.p(x, y),
@@ -125,14 +133,16 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
     match icon {
         Icon::Tool(t) => tool_icon(&pen, t),
         Icon::Capture => {
-            pen.circle_fill(0.5, 0.5, 0.42, red);
-            pen.circle_fill(0.5, 0.5, 0.16, Color32::WHITE);
+            pen.circle_fill(0.5, 0.5, 0.44, Color32::from_gray(205));
+            pen.circle_fill(0.5, 0.5, 0.33, red);
         }
         Icon::Library => {
-            pen.rect(0.12, 0.18, 0.42, 0.46, 2);
-            pen.rect(0.58, 0.18, 0.88, 0.46, 2);
-            pen.rect(0.12, 0.56, 0.42, 0.84, 2);
-            pen.rect(0.58, 0.56, 0.88, 0.84, 2);
+            // Nine solid squares.
+            for y in [0.14, 0.4, 0.66] {
+                for x in [0.14, 0.4, 0.66] {
+                    pen.rect_fill(x, y, x + 0.2, y + 0.2, 1, color);
+                }
+            }
         }
         Icon::Share => {
             pen.line(&[(0.5, 0.62), (0.5, 0.12)]);
@@ -161,28 +171,8 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
                 pen.circle_fill(x, 0.5, 0.07, color);
             }
         }
-        Icon::Undo => {
-            pen.line(&[
-                (0.2, 0.42),
-                (0.65, 0.42),
-                (0.8, 0.52),
-                (0.8, 0.7),
-                (0.65, 0.8),
-                (0.4, 0.8),
-            ]);
-            pen.line(&[(0.35, 0.25), (0.18, 0.42), (0.35, 0.58)]);
-        }
-        Icon::Redo => {
-            pen.line(&[
-                (0.8, 0.42),
-                (0.35, 0.42),
-                (0.2, 0.52),
-                (0.2, 0.7),
-                (0.35, 0.8),
-                (0.6, 0.8),
-            ]);
-            pen.line(&[(0.65, 0.25), (0.82, 0.42), (0.65, 0.58)]);
-        }
+        Icon::Undo => curved_arrow(&pen, false),
+        Icon::Redo => curved_arrow(&pen, true),
         Icon::Region => {
             dashed_rect(&pen, 0.15, 0.2, 0.85, 0.8);
             pen.line(&[(0.5, 0.05), (0.5, 0.35)]);
@@ -243,12 +233,7 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
             pen.circle_fill(0.25, 0.3, 0.05, color);
             pen.circle_fill(0.85, 0.75, 0.05, color);
         }
-        Icon::Properties => {
-            for (y, x) in [(0.25, 0.35), (0.5, 0.65), (0.75, 0.45)] {
-                pen.line(&[(0.12, y), (0.88, y)]);
-                pen.circle_fill(x, y, 0.08, color);
-            }
-        }
+        Icon::Properties | Icon::Gear => gear(&pen, color),
         Icon::Plus => {
             pen.line(&[(0.5, 0.18), (0.5, 0.82)]);
             pen.line(&[(0.18, 0.5), (0.82, 0.5)]);
@@ -290,36 +275,49 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
             pen.line(&[(0.5, 0.55), (0.65, 0.62)]);
             pen.line(&[(0.4, 0.1), (0.6, 0.1)]);
         }
+        Icon::History => {
+            let pts: Vec<(f32, f32)> = (0..=20)
+                .map(|i| {
+                    let a = (200.0 + 300.0 * i as f32 / 20.0).to_radians();
+                    (0.52 + 0.36 * a.cos(), 0.5 + 0.36 * a.sin())
+                })
+                .collect();
+            pen.line(&pts);
+            pen.fill(&[(0.02, 0.36), (0.28, 0.33), (0.13, 0.58)], color);
+            pen.line(&[(0.52, 0.28), (0.52, 0.52), (0.68, 0.62)]);
+        }
         Icon::Cursor => cursor_shape(&pen, color),
         Icon::Tag => {
             // A luggage tag pointing left, with its hole.
-            pen.closed(&[
-                (0.12, 0.5),
-                (0.42, 0.18),
-                (0.88, 0.18),
-                (0.88, 0.82),
-                (0.42, 0.82),
-            ]);
-            pen.circle_fill(0.4, 0.5, 0.07, color);
+            pen.fill(
+                &[
+                    (0.12, 0.5),
+                    (0.42, 0.18),
+                    (0.88, 0.18),
+                    (0.88, 0.82),
+                    (0.42, 0.82),
+                ],
+                color,
+            );
+            pen.circle_fill(0.42, 0.5, 0.07, pen_bg(color));
         }
         Icon::Assets => {
             // Three stacked shapes: a circle on two squares.
-            pen.circle(0.5, 0.28, 0.16);
-            pen.rect(0.12, 0.52, 0.44, 0.84, 2);
-            pen.rect(0.56, 0.52, 0.88, 0.84, 2);
+            pen.circle_fill(0.5, 0.28, 0.17, color);
+            pen.rect_fill(0.1, 0.52, 0.45, 0.87, 2, color);
+            pen.rect_fill(0.55, 0.52, 0.9, 0.87, 2, color);
         }
-        Icon::Favorites => star(&pen, 0.5, 0.52, 0.42, color),
+        Icon::Favorites => solid_star(&pen, 0.5, 0.54, 0.46, color),
         Icon::Edit => {
-            // A pencil over a square.
-            pen.line(&[
-                (0.45, 0.2),
-                (0.15, 0.2),
-                (0.15, 0.85),
-                (0.8, 0.85),
-                (0.8, 0.55),
-            ]);
-            pen.line(&[(0.38, 0.62), (0.82, 0.18)]);
-            pen.line(&[(0.38, 0.62), (0.34, 0.68)]);
+            // A solid square with a pencil across it.
+            pen.rect_fill(0.1, 0.18, 0.82, 0.9, 3, color);
+            let cut = Pen {
+                color: pen_bg(color),
+                ..pen
+            };
+            cut.thick(&[(0.3, 0.7), (0.78, 0.22)], 2.6);
+            pen.thick(&[(0.36, 0.64), (0.9, 0.1)], 1.2);
+            pen.fill(&[(0.26, 0.74), (0.3, 0.6), (0.4, 0.7)], pen_bg(color));
         }
         Icon::Back => pen.line(&[(0.62, 0.18), (0.3, 0.5), (0.62, 0.82)]),
         Icon::Reset => {
@@ -335,25 +333,17 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
             pen.line(&[(0.47, 0.05), (0.6, 0.21), (0.4, 0.28)]);
         }
         Icon::Create => {
-            pen.circle(0.5, 0.5, 0.38);
-            pen.line(&[(0.5, 0.3), (0.5, 0.7)]);
-            pen.line(&[(0.3, 0.5), (0.7, 0.5)]);
+            pen.circle_fill(0.5, 0.5, 0.42, color);
+            let plus = Pen {
+                color: pen_bg(color),
+                ..pen
+            };
+            plus.thick(&[(0.5, 0.28), (0.5, 0.72)], 1.3);
+            plus.thick(&[(0.28, 0.5), (0.72, 0.5)], 1.3);
         }
         Icon::Zoom => {
             pen.circle(0.42, 0.42, 0.28);
             pen.line(&[(0.62, 0.62), (0.88, 0.88)]);
-        }
-        Icon::Gear => {
-            pen.circle(0.5, 0.5, 0.14);
-            pen.circle(0.5, 0.5, 0.3);
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::FRAC_PI_4;
-                let (s, c) = a.sin_cos();
-                pen.line(&[
-                    (0.5 + 0.3 * c, 0.5 + 0.3 * s),
-                    (0.5 + 0.42 * c, 0.5 + 0.42 * s),
-                ]);
-            }
         }
     }
 }
@@ -385,6 +375,54 @@ fn star(pen: &Pen, cx: f32, cy: f32, r: f32, c: Color32) {
     pen.circle_fill(cx, cy, r * 0.35, c);
 }
 
+/// A five-pointed star, filled: a pentagon and its five points.
+fn solid_star(pen: &Pen, cx: f32, cy: f32, r: f32, c: Color32) {
+    let at = |i: usize, rr: f32| {
+        let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        (cx + a.cos() * rr, cy + a.sin() * rr)
+    };
+    let inner = r * 0.45;
+    let pentagon: Vec<(f32, f32)> = (0..5).map(|k| at(2 * k + 1, inner)).collect();
+    pen.fill(&pentagon, c);
+    for k in 0..5 {
+        pen.fill(
+            &[at(2 * k + 9, inner), at(2 * k, r), at(2 * k + 1, inner)],
+            c,
+        );
+    }
+}
+
+/// Undo (`redo` false) or Redo: a solid arrowhead and a thick tail curving
+/// down and back under it.
+fn curved_arrow(pen: &Pen, redo: bool) {
+    let m = |x: f32| if redo { 1.0 - x } else { x };
+    pen.fill(&[(m(0.04), 0.42), (m(0.4), 0.14), (m(0.4), 0.7)], pen.color);
+    let tail: Vec<(f32, f32)> = (0..=12)
+        .map(|i| {
+            let a = (-90.0 + 80.0 * i as f32 / 12.0).to_radians();
+            (m(0.36 + 0.48 * a.cos()), 0.9 + 0.48 * a.sin())
+        })
+        .collect();
+    pen.thick(&tail, 1.9);
+}
+
+/// A solid gear with a hole.
+fn gear(pen: &Pen, color: Color32) {
+    pen.circle_fill(0.5, 0.5, 0.32, color);
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::FRAC_PI_4;
+        let (s, c) = a.sin_cos();
+        pen.thick(
+            &[
+                (0.5 + 0.28 * c, 0.5 + 0.28 * s),
+                (0.5 + 0.45 * c, 0.5 + 0.45 * s),
+            ],
+            1.6,
+        );
+    }
+    pen.circle_fill(0.5, 0.5, 0.13, pen_bg(color));
+}
+
 fn cursor_shape(pen: &Pen, color: Color32) {
     let pts = [
         (0.3, 0.1),
@@ -406,47 +444,55 @@ fn tool_icon(pen: &Pen, t: Tool) {
     let c = pen.color;
     match t {
         Tool::Move => {
-            pen.line(&[(0.5, 0.1), (0.5, 0.9)]);
-            pen.line(&[(0.1, 0.5), (0.9, 0.5)]);
+            // A solid pointer with a small move cross at its foot.
+            pen.fill(&[(0.18, 0.04), (0.18, 0.68), (0.36, 0.52)], c);
+            pen.fill(&[(0.18, 0.04), (0.36, 0.52), (0.6, 0.48)], c);
+            pen.thick(&[(0.7, 0.56), (0.7, 0.96)], 0.9);
+            pen.thick(&[(0.5, 0.76), (0.9, 0.76)], 0.9);
             for (a, b, d) in [
-                ((0.38, 0.22), (0.5, 0.1), (0.62, 0.22)),
-                ((0.38, 0.78), (0.5, 0.9), (0.62, 0.78)),
+                ((0.64, 0.62), (0.7, 0.54), (0.76, 0.62)),
+                ((0.64, 0.9), (0.7, 0.98), (0.76, 0.9)),
+                ((0.56, 0.7), (0.48, 0.76), (0.56, 0.82)),
+                ((0.84, 0.7), (0.92, 0.76), (0.84, 0.82)),
             ] {
-                pen.line(&[a, b, d]);
+                pen.fill(&[a, b, d], c);
             }
-            pen.line(&[(0.22, 0.38), (0.1, 0.5), (0.22, 0.62)]);
-            pen.line(&[(0.78, 0.38), (0.9, 0.5), (0.78, 0.62)]);
         }
         Tool::Selection => dashed_rect(pen, 0.12, 0.2, 0.88, 0.8),
         Tool::Arrow => {
-            pen.line(&[(0.18, 0.82), (0.72, 0.28)]);
-            pen.fill(&[(0.85, 0.15), (0.48, 0.3), (0.7, 0.52)], c);
+            // Pointing up-left, like the reference app's.
+            pen.thick(&[(0.85, 0.85), (0.3, 0.3)], 1.3);
+            pen.fill(&[(0.12, 0.12), (0.58, 0.2), (0.2, 0.58)], c);
         }
-        Tool::Text => {
-            pen.line(&[(0.2, 0.22), (0.8, 0.22)]);
-            pen.line(&[(0.5, 0.22), (0.5, 0.85)]);
-            pen.line(&[(0.38, 0.85), (0.62, 0.85)]);
-        }
+        Tool::Text => pen.text(0.5, 0.42, "a", 1.15),
         Tool::Callout => {
-            pen.closed(&[
-                (0.15, 0.18),
-                (0.85, 0.18),
-                (0.85, 0.65),
-                (0.45, 0.65),
-                (0.25, 0.85),
-                (0.3, 0.65),
-                (0.15, 0.65),
-            ]);
+            // A solid bubble with an "a" in it.
+            pen.rect_fill(0.1, 0.12, 0.9, 0.72, 3, c);
+            pen.fill(&[(0.55, 0.7), (0.82, 0.7), (0.8, 0.92)], c);
+            let inv = Pen {
+                color: pen_bg(c),
+                ..*pen
+            };
+            inv.text(0.5, 0.38, "a", 0.62);
         }
         Tool::Shape => {
-            pen.rect(0.1, 0.25, 0.6, 0.75, 1);
-            pen.circle(0.65, 0.5, 0.25);
+            // A solid square over a lighter circle.
+            pen.circle_fill(0.62, 0.62, 0.3, c.gamma_multiply(0.55));
+            pen.rect_fill(0.1, 0.1, 0.62, 0.62, 3, c);
         }
-        Tool::Stamp => star(pen, 0.5, 0.52, 0.42, c),
+        Tool::Stamp => {
+            // A rubber stamp: knob, neck, base and the mark under it.
+            pen.circle_fill(0.5, 0.22, 0.15, c);
+            pen.rect_fill(0.42, 0.3, 0.58, 0.56, 1, c);
+            pen.rect_fill(0.14, 0.54, 0.86, 0.74, 2, c);
+            pen.thick(&[(0.14, 0.88), (0.86, 0.88)], 1.2);
+        }
         Tool::Fill => {
-            pen.closed(&[(0.2, 0.45), (0.5, 0.15), (0.8, 0.45), (0.5, 0.75)]);
-            pen.fill(&[(0.2, 0.45), (0.8, 0.45), (0.5, 0.75)], c);
-            pen.circle_fill(0.85, 0.75, 0.07, c);
+            // A solid tipped bucket and a drop.
+            pen.fill(&[(0.1, 0.48), (0.46, 0.12), (0.8, 0.46), (0.44, 0.82)], c);
+            pen.thick(&[(0.46, 0.12), (0.34, 0.02)], 1.0);
+            pen.circle_fill(0.86, 0.74, 0.09, c);
+            pen.fill(&[(0.78, 0.72), (0.86, 0.54), (0.94, 0.72)], c);
         }
         Tool::Blur => {
             for (i, y) in [0.25, 0.45, 0.65].iter().enumerate() {

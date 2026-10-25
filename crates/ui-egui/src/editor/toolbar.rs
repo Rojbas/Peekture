@@ -236,36 +236,29 @@ const TOOL_TILE_TOP: f32 = 8.0;
 /// Room between the tools and More, as in the reference app.
 const MORE_GAP: f32 = 14.0;
 
-/// Width of a toolbar button: its label (or icon) plus padding. The tool
-/// strip's buttons all share the width of the widest of them.
+/// Width of a toolbar button: its label (or icon) plus padding. Tools are
+/// at least `TOOL_MIN_WIDTH` wide, so short labels sit 44 px apart as in
+/// The reference app and a long one ("Favorites") gets a little more.
 fn button_width(ui: &Ui, kind: Kind, label: &str, show_label: bool) -> f32 {
     if !show_label {
         return 36.0;
     }
-    if kind == Kind::Tool
-        && let Some(w) = ui.data(|d| d.get_temp::<f32>(tool_width_id()))
-    {
-        return w;
-    }
-    natural_width(ui, kind, label)
-}
-
-fn tool_width_id() -> egui::Id {
-    egui::Id::new("snapcraft-tool-strip-width")
-}
-
-/// A button just wide enough for its label.
-fn natural_width(ui: &Ui, kind: Kind, label: &str) -> f32 {
     let w = ui
         .painter()
         .layout_no_wrap(label.to_owned(), kind.font(), egui::Color32::BLACK)
         .size()
         .x;
-    (w + if kind == Kind::Main { 16.0 } else { 8.0 }).max(40.0)
+    match kind {
+        Kind::Main => (w + 16.0).max(40.0),
+        Kind::Tool => (w + 6.0).max(TOOL_MIN_WIDTH),
+    }
 }
 
+/// Narrowest tool button (the reference app's tools are 44 px apart).
+const TOOL_MIN_WIDTH: f32 = 44.0;
+
 /// A toolbar button as wide as its label: icon above, label below. The
-/// selected one is grey with an accent line along its bottom.
+/// selected tool is a grey tile with its icon in the accent colour.
 fn toolbar_button(
     ui: &mut Ui,
     kind: Kind,
@@ -293,12 +286,6 @@ fn toolbar_button(
     };
     if selected {
         p.rect_filled(tile, 0, pal.selected);
-        if kind == Kind::Tool {
-            p.line_segment(
-                [rect.left_bottom(), rect.right_bottom()],
-                egui::Stroke::new(2.0, pal.accent),
-            );
-        }
     } else if resp.hovered() && enabled {
         p.rect_filled(tile, 0, pal.hover);
     }
@@ -321,13 +308,7 @@ fn toolbar_button(
     };
     icons::paint_weight(p, icon_rect, icon, color, 1.3);
     if show_label {
-        let text = if !enabled {
-            pal.text_dim
-        } else if selected && kind == Kind::Tool {
-            pal.accent
-        } else {
-            pal.text
-        };
+        let text = if enabled { pal.text } else { pal.text_dim };
         let y = if kind == Kind::Main { 41.0 } else { 49.0 };
         p.text(
             egui::pos2(rect.center().x, rect.top() + y),
@@ -343,7 +324,7 @@ fn toolbar_button(
 /// "More" with a small ▾ under its label, like the reference app's.
 fn more_button(ui: &mut Ui, selected: bool, enabled: bool) -> Response {
     let pal = Palette::get(ui.ctx());
-    let w = button_width(ui, Kind::Tool, "More", true).max(40.0);
+    let w = button_width(ui, Kind::Tool, "More", true);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -355,10 +336,6 @@ fn more_button(ui: &mut Ui, selected: bool, enabled: bool) -> Response {
     let tile = egui::Rect::from_min_max(rect.min + vec2(0.0, TOOL_TILE_TOP), rect.max);
     if selected {
         p.rect_filled(tile, 0, pal.selected);
-        p.line_segment(
-            [rect.left_bottom(), rect.right_bottom()],
-            egui::Stroke::new(2.0, pal.accent),
-        );
     } else if resp.hovered() && enabled {
         p.rect_filled(tile, 0, pal.hover);
     }
@@ -454,21 +431,14 @@ pub fn show(
         // The strip (Favorites, tools, More, Undo, Redo) sits between the
         // left buttons and Copy All / Share, centered where there is room.
         // Tools that do not fit move into More.
-        // All of them as wide as the widest label among them.
-        let uniform = if labels {
-            settings
-                .toolbar
-                .iter()
-                .map(|t| t.name())
-                .chain(["Favorites", "More", "Undo", "Redo"])
-                .map(|l| natural_width(ui, Kind::Tool, l))
-                .fold(40.0, f32::max)
-        } else {
-            36.0
-        };
-        ui.data_mut(|d| d.insert_temp(tool_width_id(), uniform));
-        let widths = vec![uniform; settings.toolbar.len()];
-        let fixed = 4.0 * uniform + MORE_GAP + 12.0;
+        let width = |l: &str| button_width(ui, Kind::Tool, l, labels);
+        let widths: Vec<f32> = settings.toolbar.iter().map(|t| width(t.name())).collect();
+        let fixed = ["Favorites", "More", "Undo", "Redo"]
+            .map(width)
+            .iter()
+            .sum::<f32>()
+            + MORE_GAP
+            + 12.0;
         let cur = ui.cursor().min.x + 12.0;
         let limit = ui.max_rect().right() - RIGHT_BUTTONS_WIDTH;
         let visible = visible_tools(limit - cur, &widths, fixed);

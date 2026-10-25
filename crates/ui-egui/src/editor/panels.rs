@@ -235,9 +235,7 @@ fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
         .unwrap_or_default();
     let all_selected = !ids.is_empty() && ids.iter().all(|id| ed.is_selected(*id));
     let label = format!("Select All ({})", tool.name());
-    let button = egui::Button::new(RichText::new(label).strong()).min_size(vec2(220.0, 32.0));
-    if ui
-        .add_enabled(!ids.is_empty() && !all_selected, button)
+    if select_all_button(ui, &label, tool, !ids.is_empty() && !all_selected)
         .on_hover_text(format!("Select every {} to edit them at once", tool.name()))
         .clicked()
     {
@@ -245,6 +243,57 @@ fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
         ed.selected = ids.first().copied();
         ed.extra = ids[1..].to_vec();
     }
+}
+
+/// The reference app's Select All button: white, bordered and lifted by a soft shadow,
+/// with the tool's icon before the label.
+fn select_all_button(ui: &mut Ui, label: &str, tool: Tool, enabled: bool) -> egui::Response {
+    let pal = crate::theme::Palette::get(ui.ctx());
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(220.0, 32.0), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let p = ui.painter();
+    let shadow = egui::epaint::Shadow {
+        offset: [0, 1],
+        blur: 3,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(if enabled { 40 } else { 15 }),
+    };
+    p.add(shadow.as_shape(rect, 3));
+    let fill = if enabled && resp.hovered() {
+        pal.hover
+    } else {
+        ui.visuals().extreme_bg_color
+    };
+    p.rect(
+        rect,
+        3,
+        fill,
+        egui::Stroke::new(1.0, pal.border),
+        egui::StrokeKind::Inside,
+    );
+    let color = if enabled { pal.text } else { pal.text_dim };
+    let font = egui::FontId::proportional(13.0);
+    let text_w = p
+        .layout_no_wrap(label.to_owned(), font.clone(), color)
+        .size()
+        .x;
+    let left = rect.center().x - (16.0 + 8.0 + text_w) / 2.0;
+    let icon =
+        egui::Rect::from_center_size(egui::pos2(left + 8.0, rect.center().y), vec2(16.0, 16.0));
+    crate::icons::paint(p, icon, crate::icons::Icon::Tool(tool), color);
+    p.text(
+        egui::pos2(left + 24.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font,
+        color,
+    );
+    resp
 }
 
 fn collapsing(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
@@ -423,20 +472,30 @@ fn hash_styles(v: &[Style]) -> u64 {
     h.finish()
 }
 
-/// "Theme: [Basic ▾]" above the Quick Styles; style themes come later.
+/// "Theme: [Basic ▾]" above the Quick Styles, a white field as in the reference app,
+/// with a line under the row; more style themes come later.
 fn theme_row(ui: &mut Ui) {
     let planned = crate::roadmap::TEMPLATES;
     ui.horizontal(|ui| {
+        props::field_style(ui);
         ui.label("Theme:");
-        ui.add_enabled_ui(false, |ui| {
-            egui::ComboBox::from_id_salt("qs-theme")
-                .width(ui.available_width())
-                .selected_text(planned.label("Basic"))
-                .show_ui(ui, |_| {});
-        })
-        .response
-        .on_disabled_hover_text(planned.hover());
+        egui::ComboBox::from_id_salt("qs-theme")
+            .width(ui.available_width())
+            .selected_text("Basic")
+            .show_ui(ui, |ui| {
+                let _ = ui.selectable_label(true, "Basic");
+                planned.menu_item(ui, "More Themes", "");
+            });
     });
+    ui.add_space(6.0);
+    let pal = crate::theme::Palette::get(ui.ctx());
+    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    let line = line.expand2(vec2(props::PANEL_MARGIN, 0.0));
+    ui.painter().hline(
+        line.x_range(),
+        line.center().y,
+        egui::Stroke::new(1.0, pal.border),
+    );
     ui.add_space(6.0);
 }
 
@@ -871,8 +930,7 @@ fn planned_row(ui: &mut Ui, label: &str, planned: crate::roadmap::Planned) {
 
 /// A disabled checkbox for a later milestone.
 fn planned_check(ui: &mut Ui, label: &str, planned: crate::roadmap::Planned) {
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
+    props::unlabelled(ui, |ui| {
         ui.add_enabled(
             false,
             crate::theme::Checkbox::new(&mut false, planned.label(label)),
@@ -904,9 +962,11 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             props::group_separator(ui);
             // Start cap, line, end cap across the panel, as in the reference app.
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = 7.0;
+                let w = props::LINE_W.min(ui.available_width() - 2.0 * props::CAP_W - 15.0);
+                let used = 2.0 * props::CAP_W + w + 14.0;
+                ui.add_space(((ui.available_width() - used) / 2.0).max(0.0).floor());
                 props::cap_picker(ui, &mut s.start_cap, false, "start");
-                let w = (ui.available_width() - 2.0 * props::CAP_W - 12.0 - 1.0).clamp(40.0, 200.0);
                 props::line_style_picker(ui, &mut s.dashed, &mut s.dotted, w);
                 props::cap_picker(ui, &mut s.end_cap, true, "end");
             });

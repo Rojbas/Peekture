@@ -1442,6 +1442,7 @@ impl SnapCraftApp {
         use crate::icons::Icon;
         let pal = Palette::get(ui.ctx());
         let full = ui.max_rect();
+        status_gradient(ui, &pal);
         let panel_left = full.right() - panels::PANEL_WIDTH + 8.0;
         let canvas_mid = (full.left() + panel_left) / 2.0;
         let region = |x0: f32, x1: f32| egui::Rect::from_x_y_ranges(x0..=x1, full.y_range());
@@ -1460,7 +1461,7 @@ impl SnapCraftApp {
                     } else {
                         "Show Recent"
                     };
-                    let r = bar_button_ex(ui, Icon::Timer, recent, true, !compact);
+                    let r = bar_button_ex(ui, Icon::History, recent, true, !compact);
                     let r = if compact { r.on_hover_text(recent) } else { r };
                     if r.clicked() {
                         self.settings.show_tray = !self.settings.show_tray;
@@ -1529,7 +1530,7 @@ impl SnapCraftApp {
                             }
                         });
                     });
-                ui.separator();
+                ui.add_space(14.0);
                 // Image size: width and height (pixels or percent) with a
                 // lock for the aspect ratio, applied with Resize.
                 let (w, h) = (t.doc.width(), t.doc.height());
@@ -1723,11 +1724,6 @@ impl eframe::App for SnapCraftApp {
                             if let Some(a) = action {
                                 match a {
                                     TrayAction::Close(i) => self.close_tab(i),
-                                    TrayAction::Open => self.invoke(ctx, "file.open"),
-                                    TrayAction::NewImage => self.invoke(ctx, "file.newImage"),
-                                    TrayAction::FromClipboard => {
-                                        self.invoke(ctx, "file.newFromClipboard")
-                                    }
                                     TrayAction::CloseAll => {
                                         for i in (0..self.editor.tabs.len()).rev() {
                                             self.close_tab(i);
@@ -1993,8 +1989,26 @@ fn open_in_file_manager(path: &Path) {
 }
 
 /// A flat status-bar button with a small ▾ after its text.
+/// The reference app's status bar is a light grey band, darker at its top edge.
+fn status_gradient(ui: &egui::Ui, pal: &Palette) {
+    let rect = ui.max_rect().expand2(vec2(8.0, 0.0));
+    let (top, bottom) = if ui.visuals().dark_mode {
+        (pal.chrome.gamma_multiply(0.85), pal.chrome)
+    } else {
+        (egui::Color32::from_gray(222), egui::Color32::from_gray(238))
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    ui.painter().add(mesh);
+}
+
 fn drop_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let r = ui.add(egui::Button::new(format!("{text}    ")).frame(false));
+    let r = ui.add(egui::Button::new(RichText::new(format!("{text}    ")).size(12.0)).frame(false));
     let c = r.rect.right_center() - vec2(10.0, 0.0);
     let color = Palette::get(ui.ctx()).icon;
     ui.painter().add(egui::Shape::convex_polygon(

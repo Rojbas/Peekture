@@ -30,29 +30,30 @@ Found by comparing the editor with the reference app screenshot by screenshot. S
 
 | # | The reference app | Group | Status |
 |---|---|---|---|
-| 1 | Toolbar icons solid/filled: star, arrow pointing up-left, "a" for Text, filled bubble, two overlapping squares, filled stamp, fill and undo/redo, cursor with move cross | look | open |
-| 2 | Active tool: grey tile and blue icon, no underline, label stays dark | look | open |
-| 3 | Tools about 44 px apart; tool labels ~11 px, left-group labels ~13 px | look | open |
-| 4 | Left group: Library 3×3 dot grid, Capture solid red dot with grey ring, Create filled black circle with white +, Assets ↗ mark | look | open |
+| 1 | Toolbar icons solid/filled: star, arrow pointing up-left, "a" for Text, filled bubble, two overlapping squares, filled stamp, fill and undo/redo, cursor with move cross | look | done |
+| 2 | Active tool: grey tile and blue icon, no underline, label stays dark | look | done |
+| 3 | Tools about 44 px apart; tool labels ~11 px, left-group labels ~13 px | look | done |
+| 4 | Left group: Library 3×3 dot grid, Capture solid red dot with grey ring, Create filled black circle with white + | look | done |
+| 4b | Assets ↗ mark (the reference app opens a web page; ours is M3) | look | M3 |
 | 5 | Slot after Move holds the last tool picked from More | feature | open |
 | 6 | Blue strip with × above Quick Styles hides the panel | feature | open |
 | 7 | Cut Out: Quick Styles tiles (horizontal/vertical × straight/wave/saw/zigzag) instead of buttons, empty Tool Properties | feature | open |
 | 8a | Quick Styles show whole rows only, never a sliver of the next row; scrollbar | fix | done |
 | 8b | Default arrow styles thick (≈10) with drop shadow, pointing down-left; ★ badge on the default | feature | open |
-| 9 | Theme combo white and enabled, line under the Theme row | look | open |
-| 10 | Header "?" is a white filled circle with a border | look | open |
+| 9 | Theme combo white and enabled, line under the Theme row | look | done |
+| 10 | Header "?" is a white filled circle with a border | look | done |
 | 11 | Shadow tile is a 3×3 direction grid (empty = off) | feature | open |
-| 12 | Line-style row centred: cap shape, thick line preview, filled arrowhead (≈55/120/55 px) | look | open |
+| 12 | Line-style row centred: cap shape, thick line preview, filled arrowhead (≈55/120/55 px) | look | done |
 | 13a | Slider labels in title case ("Start Size"), numbers right-aligned in the box | fix | done |
-| 13b | Slider thumb smaller (r≈6), light grey with soft shadow; slider a bit wider | look | open |
-| 14 | Bezier Curve checkbox under the slider column | look | open |
-| 15 | Select All: white button with border, shadow and cube icon, ≈32 px tall, line above | look | open |
+| 13b | Slider thumb smaller (r≈6), light grey with soft shadow; slider a bit wider | look | done |
+| 14 | Bezier Curve checkbox under the slider column | look | done |
+| 15 | Select All: white button with border, shadow and cube icon, ≈32 px tall, line above | look | done |
 | 16 | Panel edge: one line plus a soft shadow, not a double line | fix | done |
 | 17 | Effects/Properties switch: the active one is white and raised (border, shadow), the other flat | fix | done |
-| 17b | Properties switch icon is a gear | look | open |
-| 18 | Status bar: grey gradient, smaller text, no divider between zoom and size, history-arrow icon for Hide Recent, filled tag icon | look | open |
-| 19 | Tray thumbnail: bold badge with image icon + extension, orange ✱ for unsaved changes, 3 px rounded blue border without fill | look | open |
-| 20 | Tray: no "+" cell; Library button with the 3×3 icon, white with shadow | look | open |
+| 17b | Properties switch icon is a gear | look | done |
+| 18 | Status bar: grey gradient, smaller text, no divider between zoom and size, history-arrow icon for Hide Recent, filled tag icon | look | done |
+| 19 | Tray thumbnail: bold badge with image icon + extension, orange ✱ for unsaved changes, 3 px rounded blue border without fill | look | done |
+| 20 | Tray: no "+" cell; Library button with the 3×3 icon, white with shadow | look | done |
 
 ## Menus
 
