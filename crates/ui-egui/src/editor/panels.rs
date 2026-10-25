@@ -138,12 +138,12 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     // settings: all the way up it sits right under the Quick Styles header,
     // all the way down at the bottom of the panel, with no properties.
     let avail = (ui.available_height() - props::HEADER_HEIGHT).max(0.0);
-    let (room, short) = splitter_room(settings.quick_styles_height, avail);
+    let room = splitter_room(settings.quick_styles_height, avail);
     let top = ui.cursor().top();
     if room >= THEME_ROW_HEIGHT {
         theme_row(ui);
         let grid = room - (ui.cursor().top() - top);
-        quick_styles(ui, ed, settings, tool, &mut style, grid, short);
+        quick_styles(ui, ed, settings, tool, &mut style, grid);
     }
     // Until it is dragged, the header follows the styles of the tool; once
     // dragged, it stays where it was left (blank below a short grid).
@@ -450,14 +450,12 @@ const THEME_ROW_HEIGHT: f32 = 30.0;
 /// Room between the Quick Styles and Tool Properties headers, out of
 /// `avail`: as dragged (`stored`), from none (the headers touch) to all of
 /// it (no properties). Until the splitter is dragged, a short panel shrinks
-/// it so the properties keep their room; true then, and the grid shows
-/// whole rows only, since a sliver of a row looks broken.
-fn splitter_room(stored: f32, avail: f32) -> (f32, bool) {
+/// it so the properties keep their room.
+fn splitter_room(stored: f32, avail: f32) -> f32 {
     if stored == QUICK_STYLES_HEIGHT {
-        let limit = (avail - PROPERTIES_MIN_HEIGHT).max(0.0);
-        (stored.min(limit), stored > limit)
+        stored.min((avail - PROPERTIES_MIN_HEIGHT).max(0.0))
     } else {
-        (stored.clamp(0.0, avail), false)
+        stored.clamp(0.0, avail)
     }
 }
 
@@ -468,7 +466,6 @@ fn quick_styles(
     tool: Tool,
     style: &mut Style,
     room: f32,
-    whole_rows: bool,
 ) {
     let builtin = tool.quick_styles();
     let custom = settings
@@ -540,11 +537,8 @@ fn quick_styles(
     let rows = all.len().div_ceil(4).max(1) as f32;
     let full = rows * h + (rows - 1.0) * gap + 1.0;
     let pitch = h + gap;
-    let room = if whole_rows {
-        ((room + gap) / pitch).floor() * pitch - gap + 1.0
-    } else {
-        room
-    };
+    // Whole rows only, as in the reference app: a sliver of a row looks broken.
+    let room = ((room + gap) / pitch).floor() * pitch - gap + 1.0;
     let max_h = room.min(full);
     if max_h < 1.0 {
         return;
@@ -832,7 +826,7 @@ fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
             });
         props::color_button(ui, "text-color", &mut s.text_color, false);
     });
-    props::slider_row(ui, "Font size", &mut s.font_size, 6.0..=160.0, "", true);
+    props::slider_row(ui, "Font Size", &mut s.font_size, 6.0..=160.0, "", true);
 }
 
 /// The folding "Advanced" group of Text and Callout: text style, alignment,
@@ -855,7 +849,7 @@ fn advanced(ui: &mut Ui, id: &str, s: &mut Style) {
             planned_row(ui, "Alignment", planned);
             opacity_row(ui, s);
             planned_row(ui, "Padding", planned);
-            props::row(ui, "Line style", |ui| {
+            props::row(ui, "Line Style", |ui| {
                 let w = (ui.available_width() - 2.0).clamp(60.0, 220.0);
                 props::line_style_picker(ui, &mut s.dashed, &mut s.dotted, w);
             });
@@ -921,7 +915,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             opacity_row(ui, s);
             props::slider_row(
                 ui,
-                "Start size",
+                "Start Size",
                 &mut s.start_size,
                 1.0..=8.0,
                 "",
@@ -929,7 +923,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             );
             props::slider_row(
                 ui,
-                "End size",
+                "End Size",
                 &mut s.end_size,
                 1.0..=8.0,
                 "",
@@ -960,7 +954,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             });
             props::group_separator(ui);
             font_controls(ui, ed, s);
-            props::slider_row(ui, "Outline width", &mut s.width, 0.0..=20.0, "", true);
+            props::slider_row(ui, "Outline Width", &mut s.width, 0.0..=20.0, "", true);
             props::group_separator(ui);
             advanced(ui, "text", s);
         }
@@ -973,14 +967,14 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             });
             props::group_separator(ui);
             font_controls(ui, ed, s);
-            props::slider_row(ui, "Outline width", &mut s.width, 0.0..=20.0, "", true);
+            props::slider_row(ui, "Outline Width", &mut s.width, 0.0..=20.0, "", true);
             if s.callout != CalloutShape::Arrow {
                 props::group_separator(ui);
-                props::row(ui, "Pointer style", |ui| {
+                props::row(ui, "Pointer Style", |ui| {
                     props::pointer_picker(ui, &mut s.pointer)
                 });
-                planned_row(ui, "Pointer color", crate::roadmap::TEMPLATES);
-                planned_row(ui, "Pointer size", crate::roadmap::TEMPLATES);
+                planned_row(ui, "Pointer Color", crate::roadmap::TEMPLATES);
+                planned_row(ui, "Pointer Size", crate::roadmap::TEMPLATES);
             }
             props::group_separator(ui);
             advanced(ui, "callout", s);
@@ -1436,15 +1430,12 @@ mod tests {
     #[test]
     fn the_splitter_goes_all_the_way_up_and_down() {
         // As dragged, from the headers touching to the panel's bottom.
-        assert_eq!(splitter_room(176.0, 500.0), (176.0, false));
-        assert_eq!(splitter_room(0.0, 500.0), (0.0, false));
-        assert_eq!(splitter_room(900.0, 500.0), (500.0, false));
+        assert_eq!(splitter_room(176.0, 500.0), 176.0);
+        assert_eq!(splitter_room(0.0, 500.0), 0.0);
+        assert_eq!(splitter_room(900.0, 500.0), 500.0);
         // Not dragged yet: a short panel keeps room for the properties.
         let d = QUICK_STYLES_HEIGHT;
-        assert_eq!(splitter_room(d, 900.0), (d, false));
-        assert_eq!(
-            splitter_room(d, 300.0),
-            (300.0 - PROPERTIES_MIN_HEIGHT, true)
-        );
+        assert_eq!(splitter_room(d, 900.0), d);
+        assert_eq!(splitter_room(d, 300.0), 300.0 - PROPERTIES_MIN_HEIGHT);
     }
 }

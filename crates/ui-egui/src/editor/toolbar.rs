@@ -6,7 +6,7 @@ use super::canvas::select_tool;
 use crate::icons::{self, Icon};
 use crate::settings::Settings;
 use crate::theme::Palette;
-use egui::{Align, Align2, FontId, Layout, Response, Sense, Ui, vec2};
+use egui::{Align, Align2, Color32, FontId, Layout, Response, Sense, Stroke, Ui, vec2};
 use snapcraft_engine::Tool;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,14 +103,26 @@ pub fn segment_button(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> R
         .x;
     let size = vec2(10.0 + 16.0 + 6.0 + text_w + 12.0, 28.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let fill = if selected {
-        ui.visuals().extreme_bg_color
+    // The reference app's way: the selected one is a raised white button (border and a
+    // soft shadow), the other one flat until hovered.
+    if selected {
+        let shadow = egui::epaint::Shadow {
+            offset: [0, 1],
+            blur: 3,
+            spread: 0,
+            color: Color32::from_black_alpha(40),
+        };
+        ui.painter().add(shadow.as_shape(rect, 3));
+        ui.painter().rect(
+            rect,
+            3,
+            ui.visuals().extreme_bg_color,
+            Stroke::new(1.0, pal.border),
+            egui::StrokeKind::Inside,
+        );
     } else if resp.hovered() {
-        pal.hover
-    } else {
-        pal.header
-    };
-    ui.painter().rect_filled(rect, 3, fill);
+        ui.painter().rect_filled(rect, 3, pal.hover);
+    }
     let icon_rect =
         egui::Rect::from_center_size(rect.left_center() + vec2(18.0, 0.0), vec2(16.0, 16.0));
     icons::paint(ui.painter(), icon_rect, icon, pal.icon);

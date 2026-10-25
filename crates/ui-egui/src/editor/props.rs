@@ -820,10 +820,12 @@ fn value_box(
     step: f32,
     suffix: &str,
 ) {
-    // Whole numbers show without decimals ("3", not "3.0").
+    // Whole numbers show without decimals ("3", not "3.0"), right-aligned
+    // as in the reference app (the empty growing atom takes the room on the left).
     let resp = ui.add_sized(
         vec2(VALUE_W, ROW_HEIGHT),
         egui::DragValue::new(v)
+            .prefix(egui::Atom::grow())
             .range(range.clone())
             .speed(step)
             .custom_formatter(|v, _| {

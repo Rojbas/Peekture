@@ -1815,7 +1815,7 @@ impl eframe::App for SnapCraftApp {
                     });
                 // Fixed width, like the reference app's side panel (View ▸ Side Bar).
                 if self.settings.show_side_panel {
-                    egui::Panel::right("properties")
+                    let side = egui::Panel::right("properties")
                         .frame(
                             egui::Frame::new()
                                 .fill(pal.panel)
@@ -1827,12 +1827,15 @@ impl eframe::App for SnapCraftApp {
                         )
                         .exact_size(panels::PANEL_WIDTH)
                         .resizable(false)
+                        // The frame's border is the one edge line.
+                        .show_separator_line(false)
                         .show(root, |ui| {
                             let (settings, tab) = (&mut self.settings, self.right_tab);
                             self.editor.guarded_ui("Side panel", |ed| {
                                 panels::show(ui, ed, settings, tab);
                             });
                         });
+                    panel_shadow(ctx, side.response.rect);
                 }
                 egui::CentralPanel::no_frame().show(root, |ui| {
                     let settings = &mut self.settings;
@@ -1957,6 +1960,22 @@ impl SnapCraftApp {
     /// Never open native file dialogs or file-manager windows (for tests).
     pub fn disable_native_ui(&mut self) {
         self.native_ui = false;
+    }
+}
+
+/// The reference app's side panel casts a soft shadow onto the canvas at its left edge.
+fn panel_shadow(ctx: &Context, panel: egui::Rect) {
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Middle,
+        egui::Id::new("panel-shadow"),
+    ));
+    for i in 0..6u8 {
+        let x = panel.left() - 0.5 - f32::from(i);
+        painter.vline(
+            x,
+            panel.y_range(),
+            egui::Stroke::new(1.0, egui::Color32::from_black_alpha(18 - 3 * i)),
+        );
     }
 }
 
