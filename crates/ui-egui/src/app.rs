@@ -1442,7 +1442,6 @@ impl SnapCraftApp {
         use crate::icons::Icon;
         let pal = Palette::get(ui.ctx());
         let full = ui.max_rect();
-        status_gradient(ui, &pal);
         let panel_left = full.right() - panels::PANEL_WIDTH + 8.0;
         let canvas_mid = (full.left() + panel_left) / 2.0;
         let region = |x0: f32, x1: f32| egui::Rect::from_x_y_ranges(x0..=x1, full.y_range());
@@ -1499,11 +1498,12 @@ impl SnapCraftApp {
                 let Some(t) = self.editor.tab_mut() else {
                     return;
                 };
-                let (zr, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
-                crate::icons::paint(ui.painter(), zr, Icon::Zoom, pal.icon);
+                let (zr, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+                crate::icons::paint_weight(ui.painter(), zr.shrink(1.0), Icon::Zoom, pal.icon, 1.8);
+                ui.add_space(4.0);
                 // Zoom: Fit / Actual Size and a slider, in a popup.
                 let pct = (t.view.zoom * 100.0).round();
-                let zb = drop_button(ui, &format!("{pct}%"));
+                let zb = drop_button(ui, &format!("{pct}%"), 6.0);
                 egui::Popup::menu(&zb)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
@@ -1534,7 +1534,7 @@ impl SnapCraftApp {
                 // Image size: width and height (pixels or percent) with a
                 // lock for the aspect ratio, applied with Resize.
                 let (w, h) = (t.doc.width(), t.doc.height());
-                let sb = drop_button(ui, &format!("{w} x {h}px"));
+                let sb = drop_button(ui, &format!("{w} x {h}px"), 17.0);
                 let id = egui::Id::new("image-size-popup");
                 if sb.clicked() {
                     ui.data_mut(|d| d.insert_temp(id, SizeEdit::new(w, h)));
@@ -1668,21 +1668,29 @@ impl eframe::App for SnapCraftApp {
                     .fill(pal.toolbar)
                     .inner_margin(egui::Margin::symmetric(8, 4)),
             )
+            // One line under the toolbar, the accent one drawn below.
+            .show_separator_line(false)
             .exact_size(if self.settings.show_tool_labels {
                 64.0
             } else {
                 48.0
             })
             .show(root, |ui| {
-                // The accent line along the toolbar's bottom edge.
+                // The accent line along the toolbar's bottom edge, in the
+                // pixel row the panel separator would take.
                 let r = ui.max_rect().expand2(vec2(8.0, 4.0));
-                ui.painter().with_clip_rect(r).line_segment(
-                    [
-                        r.left_bottom() - vec2(0.0, 0.5),
-                        r.right_bottom() - vec2(0.0, 0.5),
-                    ],
-                    egui::Stroke::new(1.0, pal.accent),
-                );
+                ui.ctx()
+                    .layer_painter(egui::LayerId::new(
+                        egui::Order::Middle,
+                        egui::Id::new("toolbar-line"),
+                    ))
+                    .line_segment(
+                        [
+                            r.left_bottom() + vec2(0.0, 0.5),
+                            r.right_bottom() + vec2(0.0, 0.5),
+                        ],
+                        egui::Stroke::new(1.0, pal.accent),
+                    );
                 let mut action = None;
                 self.guarded("Toolbar", |app| {
                     action = toolbar::show(ui, &mut app.editor, &mut app.settings, &mut app.view);
@@ -1714,6 +1722,8 @@ impl eframe::App for SnapCraftApp {
                                 .fill(pal.tray)
                                 .inner_margin(egui::Margin::symmetric(6, 4)),
                         )
+                        // The status bar's frame draws the line above.
+                        .show_separator_line(false)
                         .exact_size(self.settings.tray_size.tray_height())
                         .resizable(false)
                         .show(root, |ui| {
@@ -1805,6 +1815,7 @@ impl eframe::App for SnapCraftApp {
                             .stroke(egui::Stroke::new(1.0, pal.border)),
                     )
                     .exact_size(STATUS_BAR_HEIGHT)
+                    .show_separator_line(false)
                     .resizable(false)
                     .show(root, |ui| {
                         self.guarded("Status bar", |app| app.status_bar(ui))
@@ -1812,18 +1823,12 @@ impl eframe::App for SnapCraftApp {
                 // Fixed width, like the reference app's side panel (View ▸ Side Bar).
                 if self.settings.show_side_panel {
                     let side = egui::Panel::right("properties")
-                        .frame(
-                            egui::Frame::new()
-                                .fill(pal.panel)
-                                .inner_margin(egui::Margin::symmetric(
-                                    crate::editor::props::PANEL_MARGIN as i8,
-                                    0,
-                                ))
-                                .stroke(egui::Stroke::new(1.0, pal.border)),
-                        )
+                        .frame(egui::Frame::new().fill(pal.panel).inner_margin(
+                            egui::Margin::symmetric(crate::editor::props::PANEL_MARGIN as i8, 0),
+                        ))
                         .exact_size(panels::PANEL_WIDTH)
                         .resizable(false)
-                        // The frame's border is the one edge line.
+                        // Its one edge line is drawn with the shadow.
                         .show_separator_line(false)
                         .show(root, |ui| {
                             let (settings, tab) = (&mut self.settings, self.right_tab);
@@ -1831,7 +1836,7 @@ impl eframe::App for SnapCraftApp {
                                 panels::show(ui, ed, settings, tab);
                             });
                         });
-                    panel_shadow(ctx, side.response.rect);
+                    panel_shadow(ctx, side.response.rect, pal.border);
                 }
                 egui::CentralPanel::no_frame().show(root, |ui| {
                     let settings = &mut self.settings;
@@ -1959,8 +1964,9 @@ impl SnapCraftApp {
     }
 }
 
-/// The reference app's side panel casts a soft shadow onto the canvas at its left edge.
-fn panel_shadow(ctx: &Context, panel: egui::Rect) {
+/// The side panel's left edge: one line, and a soft shadow on the canvas
+/// (the status bar's frame draws the line under the panel).
+fn panel_shadow(ctx: &Context, panel: egui::Rect, edge: egui::Color32) {
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Middle,
         egui::Id::new("panel-shadow"),
@@ -1973,6 +1979,11 @@ fn panel_shadow(ctx: &Context, panel: egui::Rect) {
             egui::Stroke::new(1.0, egui::Color32::from_black_alpha(18 - 3 * i)),
         );
     }
+    painter.vline(
+        panel.left() + 0.5,
+        panel.y_range(),
+        egui::Stroke::new(1.0, edge),
+    );
 }
 
 fn open_in_file_manager(path: &Path) {
@@ -1989,38 +2000,34 @@ fn open_in_file_manager(path: &Path) {
 }
 
 /// A flat status-bar button with a small ▾ after its text.
-/// The reference app's status bar is a light grey band, darker at its top edge.
-fn status_gradient(ui: &egui::Ui, pal: &Palette) {
-    let rect = ui.max_rect().expand2(vec2(8.0, 0.0));
-    let (top, bottom) = if ui.visuals().dark_mode {
-        (pal.chrome.gamma_multiply(0.85), pal.chrome)
-    } else {
-        (egui::Color32::from_gray(222), egui::Color32::from_gray(238))
-    };
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(rect.left_top(), top);
-    mesh.colored_vertex(rect.right_top(), top);
-    mesh.colored_vertex(rect.right_bottom(), bottom);
-    mesh.colored_vertex(rect.left_bottom(), bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    ui.painter().add(mesh);
-}
-
-fn drop_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let r = ui.add(egui::Button::new(RichText::new(format!("{text}    ")).size(12.0)).frame(false));
-    let c = r.rect.right_center() - vec2(10.0, 0.0);
-    let color = Palette::get(ui.ctx()).icon;
-    ui.painter().add(egui::Shape::convex_polygon(
+/// A flat "text ▾" dropdown of the status bar, the reference app's way: the ▾ centred
+/// on the text height, `gap` after it.
+fn drop_button(ui: &mut egui::Ui, text: &str, gap: f32) -> egui::Response {
+    let pal = Palette::get(ui.ctx());
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.0), pal.text);
+    let size = vec2(4.0 + galley.size().x + gap + 7.0 + 4.0, 24.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, text));
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, 3, pal.hover);
+    }
+    let text_rect = egui::Align2::LEFT_CENTER
+        .align_size_within_rect(galley.size(), rect.shrink2(vec2(4.0, 0.0)));
+    let c = egui::pos2(text_rect.right() + gap + 3.5, text_rect.center().y);
+    p.galley(text_rect.min, galley, pal.text);
+    p.add(egui::Shape::convex_polygon(
         vec![
             c + vec2(-3.5, -2.0),
             c + vec2(3.5, -2.0),
             c + vec2(0.0, 2.0),
         ],
-        color,
+        pal.icon,
         egui::Stroke::NONE,
     ));
-    r
+    resp
 }
 
 /// The image-size popup's state: width and height in pixels or percent,

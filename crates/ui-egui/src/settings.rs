@@ -131,6 +131,9 @@ impl Default for CaptureOptions {
 pub struct Settings {
     pub theme: ThemeChoice,
     pub toolbar: Vec<Tool>,
+    /// The last tool used from outside the toolbar (More, a shortcut): shown
+    /// after the toolbar's tools, like the reference app's.
+    pub recent_tool: Option<Tool>,
     pub show_tool_labels: bool,
     pub show_tray: bool,
     pub tool_styles: HashMap<Tool, Style>,
@@ -177,6 +180,7 @@ impl Default for Settings {
         Self {
             theme: ThemeChoice::Light,
             toolbar: Tool::DEFAULT_TOOLBAR.to_vec(),
+            recent_tool: Some(Tool::Selection),
             show_tool_labels: true,
             show_tray: true,
             tool_styles: HashMap::new(),
@@ -216,11 +220,10 @@ impl Settings {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        // The old default toolbar (with Blur and Step) becomes the new one.
-        if s.toolbar.len() == 10
-            && s.toolbar[..8] == Tool::DEFAULT_TOOLBAR
-            && s.toolbar[8..] == [Tool::Blur, Tool::Step]
-        {
+        // Old default toolbars (ending in Selection, or Selection, Blur and
+        // Step) become the new one; Selection is then the recent tool.
+        let old = [Tool::DEFAULT_TOOLBAR.as_slice(), &[Tool::Selection]].concat();
+        if s.toolbar == old || s.toolbar == [old.as_slice(), &[Tool::Blur, Tool::Step]].concat() {
             s.toolbar = Tool::DEFAULT_TOOLBAR.to_vec();
         }
         // Old defaults (three rows; the grid alone) become the new one.

@@ -35,7 +35,7 @@ Found by comparing the editor with the reference app screenshot by screenshot. S
 | 3 | Tools about 44 px apart; tool labels ~11 px, left-group labels ~13 px | look | done |
 | 4 | Left group: Library 3×3 dot grid, Capture solid red dot with grey ring, Create filled black circle with white + | look | done |
 | 4b | Assets ↗ mark (the reference app opens a web page; ours is M3) | look | M3 |
-| 5 | Slot after Move holds the last tool picked from More | feature | open |
+| 5 | Slot after Move holds the last tool picked from More | feature | done |
 | 6 | Blue strip with × above Quick Styles hides the panel | feature | open |
 | 7 | Cut Out: Quick Styles tiles (horizontal/vertical × straight/wave/saw/zigzag) instead of buttons, empty Tool Properties | feature | open |
 | 8a | Quick Styles show whole rows only, never a sliver of the next row; scrollbar | fix | done |
@@ -49,9 +49,43 @@ Found by comparing the editor with the reference app screenshot by screenshot. S
 | 14 | Bezier Curve checkbox under the slider column | look | done |
 | 15 | Select All: white button with border, shadow and cube icon, ≈32 px tall, line above | look | done |
 | 16 | Panel edge: one line plus a soft shadow, not a double line | fix | done |
-| 17 | Effects/Properties switch: the active one is white and raised (border, shadow), the other flat | fix | done |
+| 17 | Effects/Properties switch: the active one is white and raised (border, shadow) | fix | done |
 | 17b | Properties switch icon is a gear | look | done |
-| 18 | Status bar: grey gradient, smaller text, no divider between zoom and size, history-arrow icon for Hide Recent, filled tag icon | look | done |
+| 18 | Status bar: no divider between zoom and size, history-arrow icon for Hide Recent, filled tag icon | look | done |
+
+### Second pass (2026-10-25), checked against pixels
+
+The screenshots are composites: our window is pasted over the reference app's with a
+drop shadow, so the reference app pixels within ~40 px of a pasted edge are darkened.
+Two first-pass rows came from that shadow and were wrong (S1, S6). Every
+row below was measured away from the pasted edges.
+
+| # | The reference app (measured) | SnapCraft now | Status |
+|---|---|---|---|
+| S1 | Status bar background white (255); the grey gradient was the paste shadow | grey gradient (added in the first pass) | done |
+| S2 | One 1 px line (209,212,213) between panel/canvas and status bar | 3 px (panel, status frame and separator lines stacked) | done |
+| S3 | Zoom and size ▾ centred on the text height, ~6 px after "100%", ~17 px after "882 x 612px" | ▾ sits high and touches the text | done |
+| S4 | Magnifier small (~12 px) and heavy | 18 px, thin | done |
+| S5 | Status labels (Hide Recent, Tag, Effects, Properties) ~14 px ("Hide Recent" 76 px wide) | 13 px (68 px wide) | done |
+| S6 | Effects/Properties: the inactive one has a grey fill (244), the active one is white with border and shadow | inactive one has no fill (first-pass change) | done |
+| T1 | Share 105 × 24, label bold and centred on the whole button, ▾ 11 px from the right edge, 5 px from the window edge | 84 × 28, label left of centre, 12 px margin | done |
+| T2 | Copy All and Share sit low: Share's centre 45 px below the toolbar top (19 px above its bottom) | vertically centred (29 px) | done |
+| T3 | Copy All icon: back square top-left, front square bottom-right | mirrored | done |
+| T4 | Toolbar bottom: a single 1 px blue line (7,110,183) | blue line plus a grey line | done |
+| T5 | All strip buttons 44–45 px apart, More and Undo included (no extra gap before More) | 63 px from the last tool to More | done |
+| T6 | Slot after Move shows the last tool picked from More (Cut Out); Selection is not in the strip by default | Selection always shown (= row 5) | done |
+| T7 | Cut Out icon: a band with a wavy cut | scissors | done |
+| T8 | Tool icons ~18 px (arrow 18.5) | arrow ~22 px | done |
+| P1 | Header titles ~15 px ("Quick Styles" 87 px wide) | 13 px (74 px) | done |
+| P2 | Select All: bold label, a stacked-cards icon; the line above it runs panel edge to edge | regular label, tool icon, line inset by the margin | done |
+| P3 | Cut Out: Quick Styles grid without a Theme row; Tool Properties empty (= row 7) | own "Cut Out" section | open |
+| P4 | Quick Styles grid has a thin grey scrollbar when more styles exist | scrollbar only on hover | done |
+| P5 | Blue band with × above Quick Styles: both crops only show its panel part, so it may be a window-wide notification banner rather than a panel control (row 6 unconfirmed) | — | check |
+| R1 | Tray thumbnail fills its cell (cropped at the bottom), no side bars | fitted, with bars beside it | done |
+
+Measured and matching: panel width 260, header band (239,240,241), selected
+tool tile (226,228,229), tray (244,245,246), property rows 28 px apart,
+Color/Shadow tile positions, Copy All text size, status bar height 37.
 | 19 | Tray thumbnail: bold badge with image icon + extension, orange ✱ for unsaved changes, 3 px rounded blue border without fill | look | done |
 | 20 | Tray: no "+" cell; Library button with the 3×3 icon, white with shadow | look | done |
 

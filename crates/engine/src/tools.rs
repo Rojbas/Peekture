@@ -86,7 +86,7 @@ impl Tool {
     ];
 
     /// Tools shown in the toolbar by default (the rest live under "More").
-    pub const DEFAULT_TOOLBAR: [Tool; 8] = [
+    pub const DEFAULT_TOOLBAR: [Tool; 7] = [
         Tool::Arrow,
         Tool::Text,
         Tool::Callout,
@@ -94,7 +94,6 @@ impl Tool {
         Tool::Stamp,
         Tool::Fill,
         Tool::Move,
-        Tool::Selection,
     ];
 
     pub fn name(&self) -> &'static str {

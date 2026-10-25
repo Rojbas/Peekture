@@ -174,7 +174,7 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             ui.add_space(10.0);
             select_all_of_kind(ui, ed, tool);
             ui.add_space(4.0);
-            ui.separator();
+            props::group_separator(ui);
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
                 egui::ScrollArea::vertical()
@@ -235,7 +235,7 @@ fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
         .unwrap_or_default();
     let all_selected = !ids.is_empty() && ids.iter().all(|id| ed.is_selected(*id));
     let label = format!("Select All ({})", tool.name());
-    if select_all_button(ui, &label, tool, !ids.is_empty() && !all_selected)
+    if select_all_button(ui, &label, !ids.is_empty() && !all_selected)
         .on_hover_text(format!("Select every {} to edit them at once", tool.name()))
         .clicked()
     {
@@ -246,8 +246,8 @@ fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
 }
 
 /// The reference app's Select All button: white, bordered and lifted by a soft shadow,
-/// with the tool's icon before the label.
-fn select_all_button(ui: &mut Ui, label: &str, tool: Tool, enabled: bool) -> egui::Response {
+/// with stacked cards before its bold label.
+fn select_all_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
     let pal = crate::theme::Palette::get(ui.ctx());
     let sense = if enabled {
         egui::Sense::click()
@@ -285,12 +285,13 @@ fn select_all_button(ui: &mut Ui, label: &str, tool: Tool, enabled: bool) -> egu
     let left = rect.center().x - (16.0 + 8.0 + text_w) / 2.0;
     let icon =
         egui::Rect::from_center_size(egui::pos2(left + 8.0, rect.center().y), vec2(16.0, 16.0));
-    crate::icons::paint(p, icon, crate::icons::Icon::Tool(tool), color);
-    p.text(
+    crate::icons::paint(p, icon, crate::icons::Icon::Stack, color);
+    props::bold_text(
+        p,
         egui::pos2(left + 24.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
-        font,
+        13.0,
         color,
     );
     resp
@@ -608,7 +609,23 @@ fn quick_styles(
     ui.horizontal(|ui| {
         ui.add_space(side);
         ui.vertical(|ui| {
-            ui.set_width(grid_w + 1.0);
+            // More styles than fit: a thin grey scroll bar right of the grid
+            // (in the panel margin), always shown, like the reference app's.
+            let bar = 3.0;
+            let overflow = full > max_h + 0.5;
+            ui.spacing_mut().scroll = egui::style::ScrollStyle {
+                bar_width: bar,
+                bar_inner_margin: 4.0,
+                bar_outer_margin: 0.0,
+                dormant_background_opacity: 0.0,
+                active_background_opacity: 0.0,
+                interact_background_opacity: 0.0,
+                dormant_handle_opacity: 1.0,
+                active_handle_opacity: 1.0,
+                interact_handle_opacity: 1.0,
+                ..egui::style::ScrollStyle::solid()
+            };
+            ui.set_width(grid_w + 1.0 + if overflow { bar + 4.0 } else { 0.0 });
             egui::ScrollArea::vertical()
                 .id_salt(("quick-styles", tool))
                 .min_scrolled_height(max_h)

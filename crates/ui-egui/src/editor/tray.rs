@@ -153,14 +153,16 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                         p.rect_filled(rect, 4, pal.hover);
                     }
                     if let Some((_, tex)) = &ed.tabs[i].thumb {
+                        // The image fills the cell, like the reference app's: centred across,
+                        // from its top down, whatever does not fit is cut off.
+                        let r = rect.shrink(3.0);
                         let sz = tex.size_vec2();
-                        let s = (tw / sz.x).min(th / sz.y).min(1.0);
-                        let r = Rect::from_center_size(rect.center(), sz * s);
-                        p.rect_filled(r.expand(1.0), 0, Color32::from_black_alpha(40));
+                        let s = (r.width() / sz.x).max(r.height() / sz.y);
+                        let (u, v) = (r.width() / (sz.x * s), r.height() / (sz.y * s));
                         p.image(
                             tex.id(),
                             r,
-                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Rect::from_min_max(pos2(0.5 - u / 2.0, 0.0), pos2(0.5 + u / 2.0, v)),
                             Color32::WHITE,
                         );
                     }

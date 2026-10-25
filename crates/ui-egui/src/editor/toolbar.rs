@@ -29,12 +29,17 @@ pub enum ToolbarAction {
     CustomizeToolbar,
 }
 
-const SHARE_WIDTH: f32 = 84.0;
+const SHARE_WIDTH: f32 = 105.0;
 const COPY_ALL_WIDTH: f32 = 76.0;
-const RIGHT_MARGIN: f32 = 6.0;
+/// The reference app's Share button ends 5 px from the window edge; the toolbar's frame
+/// already keeps 8.
+const RIGHT_MARGIN: f32 = -3.0;
+/// Top of Copy All and Share, below the toolbar's content top (its frame
+/// margin is 4 px): Share is 24 px tall and centred 45 px down.
+const RIGHT_BUTTONS_TOP: f32 = 29.0;
 /// Room kept free at the right edge for Copy All and Share, with a gap
 /// between them and the tool strip.
-const RIGHT_BUTTONS_WIDTH: f32 = RIGHT_MARGIN + SHARE_WIDTH + COPY_ALL_WIDTH + 16.0;
+const RIGHT_BUTTONS_WIDTH: f32 = RIGHT_MARGIN + SHARE_WIDTH + COPY_ALL_WIDTH + 15.0 + 12.0;
 
 /// A flat "icon + label" button for the status bar.
 pub fn bar_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> Response {
@@ -51,7 +56,7 @@ pub fn bar_button_ex(
     show_label: bool,
 ) -> Response {
     let pal = Palette::get(ui.ctx());
-    let font = FontId::proportional(13.0);
+    let font = FontId::proportional(14.0);
     let text_w = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font.clone(), pal.text)
@@ -95,7 +100,7 @@ pub fn bar_button_ex(
 /// One half of a two-way switch (Effects | Properties): white when chosen.
 pub fn segment_button(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
     let pal = Palette::get(ui.ctx());
-    let font = FontId::proportional(13.0);
+    let font = FontId::proportional(14.0);
     let text_w = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font.clone(), pal.text)
@@ -104,7 +109,7 @@ pub fn segment_button(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> R
     let size = vec2(10.0 + 16.0 + 6.0 + text_w + 12.0, 28.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     // The reference app's way: the selected one is a raised white button (border and a
-    // soft shadow), the other one flat until hovered.
+    // soft shadow), the other one a flat grey box.
     if selected {
         let shadow = egui::epaint::Shadow {
             offset: [0, 1],
@@ -120,8 +125,9 @@ pub fn segment_button(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> R
             Stroke::new(1.0, pal.border),
             egui::StrokeKind::Inside,
         );
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, 3, pal.hover);
+    } else {
+        let fill = if resp.hovered() { pal.hover } else { pal.tray };
+        ui.painter().rect_filled(rect, 3, fill);
     }
     let icon_rect =
         egui::Rect::from_center_size(rect.left_center() + vec2(18.0, 0.0), vec2(16.0, 16.0));
@@ -233,8 +239,6 @@ const BUTTON_HEIGHT: f32 = 56.0;
 /// Tool buttons hang lower than the main ones, like the reference app's: their hover
 /// and selection tile starts this far below the top.
 const TOOL_TILE_TOP: f32 = 8.0;
-/// Room between the tools and More, as in the reference app.
-const MORE_GAP: f32 = 14.0;
 
 /// Width of a toolbar button: its label (or icon) plus padding. Tools are
 /// at least `TOOL_MIN_WIDTH` wide, so short labels sit 44 px apart as in
@@ -366,7 +370,6 @@ pub fn show(
     settings: &mut Settings,
     view: &mut MainView,
 ) -> Option<ToolbarAction> {
-    let pal = Palette::get(ui.ctx());
     let mut action = None;
     let labels = settings.show_tool_labels;
     ui.horizontal_centered(|ui| {
@@ -430,19 +433,26 @@ pub fn show(
         });
         // The strip (Favorites, tools, More, Undo, Redo) sits between the
         // left buttons and Copy All / Share, centered where there is room.
-        // Tools that do not fit move into More.
+        // Tools that do not fit move into More. The last tool used from
+        // outside the toolbar follows its tools, as in the reference app.
+        if editing && !settings.toolbar.contains(&ed.tool) && ed.tool.implemented() {
+            settings.recent_tool = Some(ed.tool);
+        }
+        let recent = settings
+            .recent_tool
+            .filter(|t| !settings.toolbar.contains(t));
+        let strip: Vec<Tool> = settings.toolbar.iter().copied().chain(recent).collect();
         let width = |l: &str| button_width(ui, Kind::Tool, l, labels);
-        let widths: Vec<f32> = settings.toolbar.iter().map(|t| width(t.name())).collect();
+        let widths: Vec<f32> = strip.iter().map(|t| width(t.name())).collect();
         let fixed = ["Favorites", "More", "Undo", "Redo"]
             .map(width)
             .iter()
             .sum::<f32>()
-            + MORE_GAP
             + 12.0;
         let cur = ui.cursor().min.x + 12.0;
         let limit = ui.max_rect().right() - RIGHT_BUTTONS_WIDTH;
         let visible = visible_tools(limit - cur, &widths, fixed);
-        let shown: Vec<Tool> = settings.toolbar.iter().copied().take(visible).collect();
+        let shown: Vec<Tool> = strip.iter().copied().take(visible).collect();
         let strip_w = widths[..visible].iter().sum::<f32>() + fixed;
         let start = (ui.max_rect().center().x - strip_w / 2.0)
             .min(limit - strip_w)
@@ -479,14 +489,13 @@ pub fn show(
                 select_tool(ed, t);
             }
         }
-        ui.add_space(MORE_GAP);
         // More ▾: the other tools, each with its icon.
         let more_selected = editing && !shown.contains(&ed.tool);
         let more = more_button(ui, more_selected, editing).on_hover_text("More tools");
         egui::Popup::menu(&more).show(|ui| {
             ui.set_min_width(190.0);
-            let hidden = settings.toolbar.iter().skip(shown.len());
-            let rest = Tool::ALL.iter().filter(|t| !settings.toolbar.contains(t));
+            let hidden = strip.iter().skip(shown.len());
+            let rest = Tool::ALL.iter().filter(|t| !strip.contains(t));
             for t in hidden.chain(rest) {
                 if more_item(ui, *t, ed.tool == *t).clicked() {
                     select_tool(ed, *t);
@@ -526,48 +535,41 @@ pub fn show(
             action = Some(ToolbarAction::Redo);
         }
 
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add_space(RIGHT_MARGIN);
-            let share = egui::Button::new(
-                egui::RichText::new("Share    ")
-                    .color(pal.on_accent)
-                    .strong(),
-            )
-            .fill(pal.accent)
-            .corner_radius(2)
-            .min_size(vec2(SHARE_WIDTH, 28.0));
-            let sr = ui.add_enabled(ed.active.is_some(), share);
-            // The menu arrow, drawn (the UI font has no "▾").
-            let c = sr.rect.right_center() - vec2(14.0, 0.0);
-            ui.painter().add(egui::Shape::convex_polygon(
-                vec![
-                    c + vec2(-4.0, -2.0),
-                    c + vec2(4.0, -2.0),
-                    c + vec2(0.0, 3.0),
-                ],
-                pal.on_accent,
-                egui::Stroke::NONE,
-            ));
-            egui::Popup::menu(&sr).show(|ui| {
-                ui.set_min_width(190.0);
-                if ui.button("Save to File…").clicked() {
-                    action = Some(ToolbarAction::ShareFile);
+        // Copy All and Share sit low in the toolbar, as in the reference app: Share's
+        // centre is 45 px below the toolbar's top.
+        let row = egui::Rect::from_x_y_ranges(
+            ui.max_rect().x_range(),
+            ui.max_rect().top() + RIGHT_BUTTONS_TOP
+                ..=ui.max_rect().top() + RIGHT_BUTTONS_TOP + 24.0,
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(row)
+                .layout(Layout::right_to_left(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 15.0;
+                ui.add_space(RIGHT_MARGIN);
+                let sr = share_button(ui, ed.active.is_some());
+                egui::Popup::menu(&sr).show(|ui| {
+                    ui.set_min_width(190.0);
+                    if ui.button("Save to File…").clicked() {
+                        action = Some(ToolbarAction::ShareFile);
+                    }
+                    if ui.button("Copy to Clipboard").clicked() {
+                        action = Some(ToolbarAction::ShareClipboard);
+                    }
+                    if ui.button("Show in Library Folder").clicked() {
+                        action = Some(ToolbarAction::ShareLibraryFolder);
+                    }
+                });
+                if copy_all_button(ui, ed.active.is_some())
+                    .on_hover_text("Copy the image with all annotations (Ctrl+Shift+C)")
+                    .clicked()
+                {
+                    action = Some(ToolbarAction::CopyAll);
                 }
-                if ui.button("Copy to Clipboard").clicked() {
-                    action = Some(ToolbarAction::ShareClipboard);
-                }
-                if ui.button("Show in Library Folder").clicked() {
-                    action = Some(ToolbarAction::ShareLibraryFolder);
-                }
-            });
-            if copy_all_button(ui, ed.active.is_some())
-                .on_hover_text("Copy the image with all annotations (Ctrl+Shift+C)")
-                .clicked()
-            {
-                action = Some(ToolbarAction::CopyAll);
-            }
-        });
+            },
+        );
     });
     action
 }
@@ -614,6 +616,49 @@ fn more_item(ui: &mut Ui, t: Tool, selected: bool) -> Response {
     }
 }
 
+/// The reference app's Share button: accent fill, a bold label centred on the button
+/// and a ▾ near its right edge.
+fn share_button(ui: &mut Ui, enabled: bool) -> Response {
+    let pal = Palette::get(ui.ctx());
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(SHARE_WIDTH, 24.0), sense);
+    // Named apart from the Share menu.
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "Share ▾"));
+    let p = ui.painter();
+    let fill = if !enabled {
+        pal.accent.gamma_multiply(0.5)
+    } else if resp.hovered() {
+        pal.accent.gamma_multiply(0.85)
+    } else {
+        pal.accent
+    };
+    p.rect_filled(rect, 2, fill);
+    super::props::bold_text(
+        p,
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "Share",
+        14.0,
+        pal.on_accent,
+    );
+    // The menu arrow, drawn (the UI font has no "▾").
+    let c = rect.right_center() - vec2(11.0, 0.0);
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            c + vec2(-4.0, -2.0),
+            c + vec2(4.0, -2.0),
+            c + vec2(0.0, 3.0),
+        ],
+        pal.on_accent,
+        egui::Stroke::NONE,
+    ));
+    resp
+}
+
 /// "Copy All": a flat icon + label button.
 fn copy_all_button(ui: &mut Ui, enabled: bool) -> Response {
     let pal = Palette::get(ui.ctx());
@@ -624,7 +669,7 @@ fn copy_all_button(ui: &mut Ui, enabled: bool) -> Response {
         .size()
         .x;
     let (rect, resp) = ui.allocate_exact_size(
-        vec2(COPY_ALL_WIDTH.max(tw + 34.0), 28.0),
+        vec2(COPY_ALL_WIDTH.max(tw + 34.0), 24.0),
         if enabled {
             Sense::click()
         } else {

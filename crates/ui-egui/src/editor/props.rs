@@ -152,7 +152,7 @@ fn header_band(ui: &mut Ui, title: &str) -> Rect {
         rect.center(),
         Align2::CENTER_CENTER,
         title,
-        14.0,
+        16.0,
         pal.text,
     );
     rect

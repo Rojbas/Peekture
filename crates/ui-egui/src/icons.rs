@@ -33,6 +33,8 @@ pub enum Icon {
     Panoramic,
     Menu,
     Timer,
+    /// Stacked cards (Select All).
+    Stack,
     /// A clock with an arrow running back round it (Hide Recent).
     History,
     Cursor,
@@ -157,14 +159,23 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
             ]);
         }
         Icon::CopyAll | Icon::Clipboard => {
-            pen.rect(0.3, 0.12, 0.85, 0.7, 2);
+            // The copy in front at the bottom right, the original behind.
+            pen.rect(0.32, 0.3, 0.88, 0.88, 2);
             pen.line(&[
-                (0.18, 0.3),
-                (0.15, 0.3),
-                (0.15, 0.88),
-                (0.7, 0.88),
-                (0.7, 0.82),
+                (0.7, 0.24),
+                (0.7, 0.12),
+                (0.12, 0.12),
+                (0.12, 0.7),
+                (0.24, 0.7),
             ]);
+        }
+        Icon::Stack => {
+            // Three cards fanned out, the front one solid.
+            let bg = pen_bg(color);
+            for (x, y) in [(0.42, 0.08), (0.26, 0.2), (0.1, 0.32)] {
+                pen.rect_fill(x - 0.03, y - 0.03, x + 0.51, y + 0.63, 2, bg);
+                pen.rect_fill(x, y, x + 0.48, y + 0.6, 2, color);
+            }
         }
         Icon::More => {
             for x in [0.25, 0.5, 0.75] {
@@ -461,8 +472,8 @@ fn tool_icon(pen: &Pen, t: Tool) {
         Tool::Selection => dashed_rect(pen, 0.12, 0.2, 0.88, 0.8),
         Tool::Arrow => {
             // Pointing up-left, like the reference app's.
-            pen.thick(&[(0.85, 0.85), (0.3, 0.3)], 1.3);
-            pen.fill(&[(0.12, 0.12), (0.58, 0.2), (0.2, 0.58)], c);
+            pen.thick(&[(0.8, 0.8), (0.34, 0.34)], 1.3);
+            pen.fill(&[(0.2, 0.2), (0.58, 0.26), (0.26, 0.58)], c);
         }
         Tool::Text => pen.text(0.5, 0.42, "a", 1.15),
         Tool::Callout => {
@@ -527,10 +538,22 @@ fn tool_icon(pen: &Pen, t: Tool) {
             pen.line(&[(0.08, 0.28), (0.72, 0.28), (0.72, 0.92)]);
         }
         Tool::CutOut => {
-            pen.circle(0.25, 0.75, 0.12);
-            pen.circle(0.25, 0.3, 0.12);
-            pen.line(&[(0.35, 0.68), (0.9, 0.22)]);
-            pen.line(&[(0.35, 0.37), (0.9, 0.78)]);
+            // A solid band with a wavy cut across it.
+            pen.rect_fill(0.06, 0.18, 0.94, 0.82, 2, c);
+            let wave: Vec<(f32, f32)> = (0..=16)
+                .map(|i| {
+                    let x = 0.02 + 0.96 * i as f32 / 16.0;
+                    (
+                        x,
+                        0.52 + 0.08 * (x * 4.0 * std::f32::consts::TAU / 2.0).sin(),
+                    )
+                })
+                .collect();
+            Pen {
+                color: pen_bg(c),
+                ..*pen
+            }
+            .thick(&wave, 1.4);
         }
         Tool::Pen => {
             pen.closed(&[
