@@ -567,3 +567,58 @@ fn objects_copied_from_another_image_paste_in_the_middle_of_the_view() {
         "pasted at {c:?}, view centre {v:?}"
     );
 }
+
+#[test]
+fn the_splitter_keeps_the_panel_width_and_meets_both_ends() {
+    let mut rig = Rig::new("splitter-ends", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Shape;
+    rig.frames("shape tool");
+    let rect = |rig: &Rig, label: &str| {
+        let ppp = rig.harness.ctx.pixels_per_point() as f64;
+        rig.harness
+            .query_all_by_label(label)
+            .find_map(|n| n.accesskit_node().bounding_box())
+            .map(|b| [b.x0 / ppp, b.y0 / ppp, b.x1 / ppp, b.y1 / ppp])
+    };
+    let header = |rig: &Rig| rect(rig, "Tool Properties").unwrap();
+    let [x0, y0, x1, y1] = header(&rig);
+    let from = egui::pos2(((x0 + x1) / 2.0) as f32, ((y0 + y1) / 2.0) as f32);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    rig.harness.hover_at(from);
+    rig.harness.step();
+    rig.harness.event(button(from, true));
+    rig.harness.step();
+    let qs = rect(&rig, "Quick Styles").unwrap();
+    let mut top = f64::MAX;
+    let mut bottom = f64::MIN;
+    for dy in (-500..600).step_by(7) {
+        rig.harness.hover_at(from + egui::vec2(0.0, dy as f32));
+        rig.harness.step();
+        rig.harness.step();
+        let h = header(&rig);
+        // The panel never changes width while the header moves.
+        assert_eq!((h[0], h[2]), (x0, x1), "at {dy}");
+        top = top.min(h[1]);
+        bottom = bottom.max(h[3]);
+    }
+    rig.harness
+        .event(button(from + egui::vec2(0.0, 600.0), false));
+    rig.frames("released");
+    // All the way up, it touches the Quick Styles header.
+    assert!(
+        (top - qs[3]).abs() < 0.5,
+        "top {top} vs Quick Styles {qs:?}"
+    );
+    // All the way down, it reaches the status bar, over the Select All band.
+    let status = span(&rig, "Hide Recent").unwrap();
+    assert!(
+        bottom <= status.2 && bottom > status.2 - 10.0,
+        "bottom {bottom} vs {status:?}"
+    );
+    assert!(span(&rig, "Select All (Shape)").is_none());
+}

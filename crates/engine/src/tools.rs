@@ -85,6 +85,33 @@ impl Tool {
         Tool::SmartMove,
     ];
 
+    /// The order of the More menu, as in the reference app; it stays the same whichever
+    /// tool was used last.
+    pub const MORE_ORDER: [Tool; 22] = [
+        Tool::Selection,
+        Tool::Blur,
+        Tool::Simplify,
+        Tool::MagicWand,
+        Tool::Crop,
+        Tool::CutOut,
+        Tool::Pen,
+        Tool::Line,
+        Tool::Highlight,
+        Tool::Step,
+        Tool::Eraser,
+        Tool::Magnify,
+        Tool::Spotlight,
+        Tool::GrabText,
+        Tool::SmartMove,
+        Tool::Move,
+        Tool::Arrow,
+        Tool::Text,
+        Tool::Callout,
+        Tool::Shape,
+        Tool::Stamp,
+        Tool::Fill,
+    ];
+
     /// Tools shown in the toolbar by default (the rest live under "More").
     pub const DEFAULT_TOOLBAR: [Tool; 7] = [
         Tool::Arrow,
@@ -663,6 +690,13 @@ pub fn tool_for_kind(k: &ObjectKind) -> Option<Tool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_more_menu_lists_every_tool_once() {
+        let mut more = Tool::MORE_ORDER.to_vec();
+        more.sort_by_key(|t| Tool::ALL.iter().position(|a| a == t));
+        assert_eq!(more, Tool::ALL);
+    }
 
     #[test]
     fn shortcuts_are_unique() {

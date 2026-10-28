@@ -83,6 +83,21 @@ row below was measured away from the pasted edges.
 | P5 | Blue band with × above Quick Styles: both crops only show its panel part, so it may be a window-wide notification banner rather than a panel control (row 6 unconfirmed) | — | check |
 | R1 | Tray thumbnail fills its cell (cropped at the bottom), no side bars | fitted, with bars beside it | done |
 
+### Splitter and panel bugs (2026-10-28)
+
+| # | The reference app | Status |
+|---|---|---|
+| B1 | Select All is a 90 px band at the panel bottom: line on top, a 220 × 34 button in the middle | done |
+| B2 | Tool Properties header goes all the way up: it touches the Quick Styles header | done |
+| B3 | The panel keeps its width wherever the header is (the grid and its scroll bar fit the panel exactly) | done |
+| B4 | Further down the header meets the Select All line, then covers the band | done |
+| B5 | Shadow tile shows its empty 3 × 3 grid lines | done |
+| B6 | No "?" on the Tool Properties header (its tooltip stays, hidden while dragging) | done |
+| B7 | Property tiles: soft shadow all around, off-white fill | done |
+| B8 | Zoom and size centred on the window | done |
+| B9 | More menu in a fixed order (Selection, Blur, Simplify, Magic Wand, Crop, Cut Out, …), the last used tool highlighted; 210 px wide, under More | done |
+| B10 | A dragged header shows part of a row; whole rows only until it is first dragged | done |
+
 Measured and matching: panel width 260, header band (239,240,241), selected
 tool tile (226,228,229), tray (244,245,246), property rows 28 px apart,
 Color/Shadow tile positions, Copy All text size, status bar height 37.

@@ -1443,7 +1443,6 @@ impl SnapCraftApp {
         let pal = Palette::get(ui.ctx());
         let full = ui.max_rect();
         let panel_left = full.right() - panels::PANEL_WIDTH + 8.0;
-        let canvas_mid = (full.left() + panel_left) / 2.0;
         let region = |x0: f32, x1: f32| egui::Rect::from_x_y_ranges(x0..=x1, full.y_range());
         let mut resize: Option<(u32, u32)> = None;
 
@@ -1475,9 +1474,15 @@ impl SnapCraftApp {
             })
             .inner;
 
-        // Center: zoom and image size, never over the buttons on the left.
-        let center_left = (canvas_mid - 150.0).max(buttons_right + 12.0);
-        let center = region(center_left, center_left + 300.0);
+        // Centre: zoom and image size, centred on the window as in the reference app
+        // (their width is measured in the previous frame), never over the
+        // buttons on the left.
+        let width_id = egui::Id::new("status-zoom-width");
+        let group_w = ui.data(|d| d.get_temp::<f32>(width_id)).unwrap_or(200.0);
+        let center_left = (full.center().x - group_w / 2.0)
+            .round()
+            .max(buttons_right + 12.0);
+        let center = region(center_left, center_left + group_w + 60.0);
 
         // Transient messages between the two.
         let messages = region(buttons_right + 8.0, center_left - 8.0);
@@ -1551,6 +1556,8 @@ impl SnapCraftApp {
                         }
                         ui.data_mut(|d| d.insert_temp(id, s));
                     });
+                let w = ui.min_rect().width();
+                ui.data_mut(|d| d.insert_temp(width_id, w));
             });
         });
         if let Some((nw, nh)) = resize {

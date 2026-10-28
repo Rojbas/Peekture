@@ -51,11 +51,11 @@ pub fn header(ui: &mut Ui, title: &str, help: Option<&str>) {
 }
 
 /// A [`header`] with a "+" button at its right end; true when clicked.
+/// Nothing is added below it (the panel's splitter starts right there).
 pub fn header_with_add(ui: &mut Ui, title: &str, enabled: bool, tip: &str) -> bool {
     let rect = header_band(ui, title);
     if !enabled {
         // Shown only while there is something to add.
-        ui.add_space(6.0);
         return false;
     }
     let pal = Palette::get(ui.ctx());
@@ -84,22 +84,16 @@ pub fn header_with_add(ui: &mut Ui, title: &str, enabled: bool, tip: &str) -> bo
     } else {
         "This style is already in Quick Styles"
     });
-    ui.add_space(6.0);
     clicked
 }
 
-/// A left-aligned header with a "?" help button that can be dragged up and
-/// down (a splitter), like the reference app's Tool Properties header.
+/// A header that can be dragged up and down (a splitter), like the reference app's
+/// Tool Properties header; `help` is its tooltip. Nothing is added below it.
 pub fn header_drag(ui: &mut Ui, title: &str, help: &str) -> egui::Response {
     let rect = header_band(ui, title);
     let pal = Palette::get(ui.ctx());
-    let q = Rect::from_center_size(
-        rect.right_center() - vec2(PANEL_MARGIN + 6.0, 0.0),
-        vec2(22.0, 22.0),
-    );
-    let handle = Rect::from_min_max(rect.min, pos2(q.left() - 2.0, rect.max.y));
     let r = ui
-        .interact(handle, ui.id().with(("header-drag", title)), Sense::drag())
+        .interact(rect, ui.id().with(("header-drag", title)), Sense::drag())
         .on_hover_cursor(egui::CursorIcon::ResizeVertical);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, title));
     if r.hovered() || r.dragged() {
@@ -108,11 +102,12 @@ pub fn header_drag(ui: &mut Ui, title: &str, help: &str) -> egui::Response {
             Stroke::new(2.0, pal.accent),
         );
     }
-    help_mark(ui, q);
-    ui.interact(q, ui.id().with(("help", title)), Sense::hover())
-        .on_hover_text(help);
-    ui.add_space(6.0);
-    r
+    // No tooltip over the header while it is being dragged.
+    if r.dragged() {
+        r
+    } else {
+        r.on_hover_text(help)
+    }
 }
 
 /// The reference app's "?" button: a white disc with a thin border.
@@ -138,8 +133,9 @@ fn help_mark(ui: &Ui, q: Rect) {
 /// edge to edge).
 fn header_band(ui: &mut Ui, title: &str) -> Rect {
     let pal = Palette::get(ui.ctx());
-    let (row, _) =
+    let (row, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
     let rect = row.expand2(vec2(PANEL_MARGIN, 0.0));
     let p = ui.painter();
     p.rect_filled(rect, 0, pal.header);
@@ -675,6 +671,21 @@ pub fn shadow_tile(ui: &mut Ui, on: &mut bool, dir: &mut [i8; 2]) {
     ui.painter()
         .rect_stroke(grid, 4, Stroke::new(1.0, pal.border), StrokeKind::Inside);
     let (cw, ch) = (grid.width() / 3.0, grid.height() / 3.0);
+    // The reference app's empty 3 × 3 grid: thin light lines between the cells.
+    let line = Stroke::new(
+        1.0,
+        if ui.visuals().dark_mode {
+            pal.border
+        } else {
+            Color32::from_gray(224)
+        },
+    );
+    for k in 1..3 {
+        let x = (grid.left() + k as f32 * cw).round() + 0.5;
+        let y = (grid.top() + k as f32 * ch).round() + 0.5;
+        ui.painter().vline(x, grid.y_range().shrink(1.0), line);
+        ui.painter().hline(grid.x_range().shrink(1.0), y, line);
+    }
     for gy in 0..3i8 {
         for gx in 0..3i8 {
             let cell = Rect::from_min_size(
@@ -684,14 +695,11 @@ pub fn shadow_tile(ui: &mut Ui, on: &mut bool, dir: &mut [i8; 2]) {
             .shrink(1.5);
             let resp = ui.interact(cell, ui.id().with(("shadow-cell", gx, gy)), Sense::click());
             let checked = *on && dir[0] == gx - 1 && dir[1] == gy - 1;
-            let fill = if checked {
-                pal.accent
+            if checked {
+                ui.painter().rect_filled(cell, 2, pal.accent);
             } else if resp.hovered() {
-                pal.hover
-            } else {
-                pal.panel
-            };
-            ui.painter().rect_filled(cell, 2, fill);
+                ui.painter().rect_filled(cell, 2, pal.hover);
+            }
             if checked {
                 let c = cell.center();
                 ui.painter().add(Shape::line(
@@ -1150,17 +1158,24 @@ fn tile_bg_dark(dark: bool) -> Color32 {
     if dark {
         Color32::from_gray(58)
     } else {
-        Color32::WHITE
+        // The reference app's tiles and buttons are a touch off white.
+        Color32::from_rgb(248, 249, 250)
     }
 }
 
+/// Background of the reference app's tiles and big buttons.
+pub fn field_bg(ui: &Ui) -> Color32 {
+    tile_bg(ui)
+}
+
 /// The soft drop shadow under the reference app's property tiles.
+/// The reference app's is all around the tile, a little stronger below it.
 fn tile_shadow(ui: &Ui, r: Rect) {
-    let alpha = if ui.visuals().dark_mode { 90 } else { 38 };
+    let alpha = if ui.visuals().dark_mode { 90 } else { 40 };
     ui.painter().add(
         egui::epaint::Shadow {
-            offset: [1, 2],
-            blur: 5,
+            offset: [0, 1],
+            blur: 10,
             spread: 0,
             color: Color32::from_black_alpha(alpha),
         }

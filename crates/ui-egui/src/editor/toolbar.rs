@@ -494,8 +494,12 @@ pub fn show(
         let more = more_button(ui, more_selected, editing).on_hover_text("More tools");
         egui::Popup::menu(&more).show(|ui| {
             ui.set_min_width(190.0);
-            let hidden = strip.iter().skip(shown.len());
-            let rest = Tool::ALL.iter().filter(|t| !strip.contains(t));
+            // Toolbar tools that did not fit, then the others in a fixed
+            // order (the last one used included, highlighted).
+            let hidden = settings.toolbar.iter().filter(|t| !shown.contains(t));
+            let rest = Tool::MORE_ORDER
+                .iter()
+                .filter(|t| !settings.toolbar.contains(t));
             for t in hidden.chain(rest) {
                 if more_item(ui, *t, ed.tool == *t).clicked() {
                     select_tool(ed, *t);
@@ -574,6 +578,8 @@ pub fn show(
     action
 }
 
+const MORE_ITEM_WIDTH: f32 = 210.0;
+
 /// One row of the More menu: the tool's icon and name.
 fn more_item(ui: &mut Ui, t: Tool, selected: bool) -> Response {
     let pal = Palette::get(ui.ctx());
@@ -581,7 +587,8 @@ fn more_item(ui: &mut Ui, t: Tool, selected: bool) -> Response {
     let label = planned.map_or_else(|| t.name().to_owned(), |p| p.label(t.name()));
     let enabled = t.implemented();
     let (rect, resp) = ui.allocate_exact_size(
-        vec2(ui.available_width().max(180.0), 34.0),
+        // A fixed width: the menu would otherwise grow every frame.
+        vec2(MORE_ITEM_WIDTH, 34.0),
         if enabled {
             Sense::click()
         } else {

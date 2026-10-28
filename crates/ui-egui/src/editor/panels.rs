@@ -4,7 +4,7 @@ use super::canvas::{ERASER_WIDTH, apply_crop};
 use super::{Editor, props, to_texture};
 use crate::settings::{QUICK_STYLES_HEIGHT, Settings};
 use crate::theme::Palette;
-use egui::{Color32, ComboBox, RichText, Slider, TextureOptions, Ui, vec2};
+use egui::{Color32, ComboBox, RichText, Slider, TextureOptions, Ui, pos2, vec2};
 use snapcraft_doc::{
     ArrowCap, BlurMode, CalloutShape, Color, Effect, Object, ObjectKind, Pt, Rect, ShapeKind,
     StampKind, Style,
@@ -122,6 +122,11 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             .custom_quick_styles
             .get(&tool)
             .is_some_and(|l| l.contains(&style));
+    // The headers, the splitter room and the bands below it stack without
+    // gaps (the headers touch all the way up); the content inside keeps the
+    // normal spacing.
+    let spacing = ui.spacing().item_spacing;
+    ui.spacing_mut().item_spacing.y = 0.0;
     if props::header_with_add(
         ui,
         "Quick Styles",
@@ -135,24 +140,31 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             .push(style.clone());
     }
     // The Tool Properties header is the splitter, remembered in the
-    // settings: all the way up it sits right under the Quick Styles header,
-    // all the way down at the bottom of the panel, with no properties.
+    // settings: all the way up it touches the Quick Styles header, all the
+    // way down it sits at the bottom of the panel, over the properties and
+    // then the Select All band. What it covers is cut off, not moved.
+    let width = ui.max_rect().width();
     let avail = (ui.available_height() - props::HEADER_HEIGHT).max(0.0);
     let room = splitter_room(settings.quick_styles_height, avail);
+    let dragged = settings.quick_styles_height != QUICK_STYLES_HEIGHT;
     let top = ui.cursor().top();
-    if room >= THEME_ROW_HEIGHT {
-        theme_row(ui);
-        let grid = room - (ui.cursor().top() - top);
-        quick_styles(ui, ed, settings, tool, &mut style, grid);
+    if room >= 1.0 {
+        let area = egui::Rect::from_min_size(ui.cursor().min, vec2(width, room));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(area));
+            ui.spacing_mut().item_spacing = spacing;
+            ui.add_space(6.0);
+            theme_row(ui);
+            let grid = room - (ui.cursor().top() - top);
+            // Whole rows until the splitter is dragged; then it shows as
+            // much as it uncovers, part of a row included.
+            quick_styles(ui, ed, settings, tool, &mut style, grid, !dragged);
+        });
     }
     // Until it is dragged, the header follows the styles of the tool; once
     // dragged, it stays where it was left (blank below a short grid).
-    let used = ui.cursor().top() - top;
-    let shown = if settings.quick_styles_height == QUICK_STYLES_HEIGHT {
-        used.min(room)
-    } else {
-        room
-    };
+    let used = (ui.cursor().top() - top).min(room);
+    let shown = if dragged { room } else { used };
     if shown > used {
         ui.add_space(shown - used);
     }
@@ -165,29 +177,45 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         settings.quick_styles_height = (shown + drag.drag_delta().y).clamp(0.0, avail);
     }
     let before_props = style.clone();
-    // "Select All (Tool)" sits at the bottom of the panel; the properties
-    // take the room above it and scroll when they need more. The scroll bar
-    // floats over the content, so it cannot shift the centered rows.
-    let room = ui.available_height() >= PROPERTIES_MIN_HEIGHT / 2.0;
-    if room {
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-            ui.add_space(10.0);
-            select_all_of_kind(ui, ed, tool);
-            ui.add_space(4.0);
-            props::group_separator(ui);
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
-                egui::ScrollArea::vertical()
-                    .id_salt("tool-properties")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        tool_properties(ui, ed, tool, &mut style);
-                        if tool == Tool::Blur && ed.selected.is_none() {
-                            props::header(ui, "Actions", None);
-                            crate::ocr_ui::smart_redact_panel(ui, ed, &style);
-                        }
-                    });
-            });
+    // "Select All (Tool)" is a band at the bottom of the panel, as in
+    // The reference app; the properties take the room between it and the header and
+    // scroll when they need more (the scroll bar floats over the content,
+    // so it cannot shift the centred rows).
+    let below = egui::Rect::from_min_max(
+        ui.cursor().min,
+        pos2(ui.cursor().min.x + width, ui.max_rect().bottom()),
+    );
+    let band = egui::Rect::from_min_max(
+        pos2(
+            below.left(),
+            (below.bottom() - SELECT_ALL_BAND).max(below.top() - SELECT_ALL_BAND),
+        ),
+        below.max,
+    );
+    let props_area =
+        egui::Rect::from_min_max(below.min + vec2(0.0, 6.0), pos2(below.right(), band.top()));
+    if props_area.height() >= 1.0 {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(props_area), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(props_area));
+            ui.spacing_mut().item_spacing = spacing;
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+            egui::ScrollArea::vertical()
+                .id_salt("tool-properties")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    tool_properties(ui, ed, tool, &mut style);
+                    if tool == Tool::Blur && ed.selected.is_none() {
+                        props::header(ui, "Actions", None);
+                        crate::ocr_ui::smart_redact_panel(ui, ed, &style);
+                    }
+                });
+        });
+    }
+    if below.height() >= 1.0 {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(band), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(below));
+            ui.spacing_mut().item_spacing = spacing;
+            select_all_band(ui, ed, tool, band);
         });
     }
     if style != before_props {
@@ -220,6 +248,23 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     }
 }
 
+/// Height of the Select All band at the panel's bottom: a line along its
+/// top and the button in its middle (the reference app's band is 90 px).
+const SELECT_ALL_BAND: f32 = 90.0;
+
+/// The Select All band: its top line runs panel edge to edge.
+fn select_all_band(ui: &mut Ui, ed: &mut Editor, tool: Tool, band: egui::Rect) {
+    let pal = Palette::get(ui.ctx());
+    let edge = band.expand2(vec2(props::PANEL_MARGIN, 0.0));
+    ui.painter().hline(
+        edge.x_range(),
+        band.top() + 0.5,
+        egui::Stroke::new(1.0, pal.border),
+    );
+    ui.add_space(((band.height() - SELECT_ALL_HEIGHT) / 2.0).floor());
+    ui.vertical_centered(|ui| select_all_of_kind(ui, ed, tool));
+}
+
 /// "Select all arrows" — select every object made with this tool so its
 /// properties can be changed at once.
 fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
@@ -245,6 +290,9 @@ fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
     }
 }
 
+/// The reference app's Select All button is 220 × 34.
+const SELECT_ALL_HEIGHT: f32 = 34.0;
+
 /// The reference app's Select All button: white, bordered and lifted by a soft shadow,
 /// with stacked cards before its bold label.
 fn select_all_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
@@ -254,20 +302,20 @@ fn select_all_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response 
     } else {
         egui::Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(vec2(220.0, 32.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(vec2(220.0, SELECT_ALL_HEIGHT), sense);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     let p = ui.painter();
     let shadow = egui::epaint::Shadow {
-        offset: [0, 1],
-        blur: 3,
+        offset: [0, 2],
+        blur: 8,
         spread: 0,
-        color: egui::Color32::from_black_alpha(if enabled { 40 } else { 15 }),
+        color: egui::Color32::from_black_alpha(if enabled { 45 } else { 20 }),
     };
     p.add(shadow.as_shape(rect, 3));
     let fill = if enabled && resp.hovered() {
         pal.hover
     } else {
-        ui.visuals().extreme_bg_color
+        props::field_bg(ui)
     };
     p.rect(
         rect,
@@ -504,8 +552,6 @@ fn theme_row(ui: &mut Ui) {
 /// with the splitter dragged down). It is also the room the properties keep
 /// in a short window until the splitter is dragged.
 const PROPERTIES_MIN_HEIGHT: f32 = 150.0;
-/// The Theme row shows once there is this much room under its header.
-const THEME_ROW_HEIGHT: f32 = 30.0;
 
 /// Room between the Quick Styles and Tool Properties headers, out of
 /// `avail`: as dragged (`stored`), from none (the headers touch) to all of
@@ -526,6 +572,7 @@ fn quick_styles(
     tool: Tool,
     style: &mut Style,
     room: f32,
+    whole_rows: bool,
 ) {
     let builtin = tool.quick_styles();
     let custom = settings
@@ -597,25 +644,27 @@ fn quick_styles(
     let rows = all.len().div_ceil(4).max(1) as f32;
     let full = rows * h + (rows - 1.0) * gap + 1.0;
     let pitch = h + gap;
-    // Whole rows only, as in the reference app: a sliver of a row looks broken.
-    let room = ((room + gap) / pitch).floor() * pitch - gap + 1.0;
+    // Whole rows unless asked otherwise: a sliver of a row looks broken.
+    let room = if whole_rows {
+        ((room + gap) / pitch).floor() * pitch - gap + 1.0
+    } else {
+        room
+    };
     let max_h = room.min(full);
     if max_h < 1.0 {
         return;
     }
-    // Centered when the panel is wider than one row.
-    let grid_w = 4.0 * w + 3.0 * gap;
-    let side = ((ui.available_width() - grid_w) / 2.0).max(0.0).floor();
+    // The grid starts at the panel's left margin; when there are more styles
+    // than fit, a thin grey scroll bar is always shown right of it, like
+    // The reference app's. Grid and bar fill the panel's width exactly, whatever the
+    // splitter does (wider would widen the panel).
+    let width = ui.available_width();
     ui.horizontal(|ui| {
-        ui.add_space(side);
         ui.vertical(|ui| {
-            // More styles than fit: a thin grey scroll bar right of the grid
-            // (in the panel margin), always shown, like the reference app's.
-            let bar = 3.0;
-            let overflow = full > max_h + 0.5;
+            let bar = (width - (4.0 * w + 3.0 * gap + 1.0)).max(2.0);
             ui.spacing_mut().scroll = egui::style::ScrollStyle {
                 bar_width: bar,
-                bar_inner_margin: 4.0,
+                bar_inner_margin: 0.0,
                 bar_outer_margin: 0.0,
                 dormant_background_opacity: 0.0,
                 active_background_opacity: 0.0,
@@ -625,7 +674,7 @@ fn quick_styles(
                 interact_handle_opacity: 1.0,
                 ..egui::style::ScrollStyle::solid()
             };
-            ui.set_width(grid_w + 1.0 + if overflow { bar + 4.0 } else { 0.0 });
+            ui.set_width(width);
             egui::ScrollArea::vertical()
                 .id_salt(("quick-styles", tool))
                 .min_scrolled_height(max_h)
