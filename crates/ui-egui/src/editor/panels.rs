@@ -141,40 +141,51 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     }
     // The Tool Properties header is the splitter, remembered in the
     // settings: all the way up it touches the Quick Styles header, all the
-    // way down it sits at the bottom of the panel, over the properties and
-    // then the Select All band. What it covers is cut off, not moved.
+    // way down it sits at the bottom of the panel: it covers the properties
+    // (cut off, not moved) and pushes the Select All band down.
     let width = ui.max_rect().width();
     let avail = (ui.available_height() - props::HEADER_HEIGHT).max(0.0);
     let room = splitter_room(settings.quick_styles_height, avail);
     let dragged = settings.quick_styles_height != QUICK_STYLES_HEIGHT;
     let top = ui.cursor().top();
+    // A child that does not grow the panel: what does not fit is cut off,
+    // so the header sits exactly `shown` below the Quick Styles header.
+    let mut used = 0.0;
     if room >= 1.0 {
         let area = egui::Rect::from_min_size(ui.cursor().min, vec2(width, room));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-            ui.set_clip_rect(ui.clip_rect().intersect(area));
-            ui.spacing_mut().item_spacing = spacing;
-            ui.add_space(6.0);
-            theme_row(ui);
-            let grid = room - (ui.cursor().top() - top);
-            // Whole rows until the splitter is dragged; then it shows as
-            // much as it uncovers, part of a row included.
-            quick_styles(ui, ed, settings, tool, &mut style, grid, !dragged);
-        });
+        let mut qs = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        qs.set_clip_rect(qs.clip_rect().intersect(area));
+        qs.spacing_mut().item_spacing = spacing;
+        qs.add_space(6.0);
+        theme_row(&mut qs);
+        let grid = room - (qs.cursor().top() - top);
+        // Whole rows until the splitter is dragged; then it shows as
+        // much as it uncovers, part of a row included.
+        quick_styles(&mut qs, ed, settings, tool, &mut style, grid, !dragged);
+        used = (qs.min_rect().bottom() - top).clamp(0.0, room);
     }
     // Until it is dragged, the header follows the styles of the tool; once
     // dragged, it stays where it was left (blank below a short grid).
-    let used = (ui.cursor().top() - top).min(room);
     let shown = if dragged { room } else { used };
-    if shown > used {
-        ui.add_space(shown - used);
-    }
+    ui.add_space(shown);
     let drag = props::header_drag(
         ui,
         "Tool Properties",
         "Settings of the current tool, or of the selected objects. Drag this header up or down to show fewer or more Quick Styles.",
     );
+    // The header follows the pointer exactly: it keeps the point where it
+    // was grabbed under the pointer, without drifting at either end.
+    let grab_id = ui.id().with("splitter-grab");
+    if drag.drag_started() {
+        if let Some(p) = drag.interact_pointer_pos() {
+            ui.data_mut(|d| d.insert_temp(grab_id, p.y - drag.rect.top()));
+        }
+    }
     if drag.dragged() {
-        settings.quick_styles_height = (shown + drag.drag_delta().y).clamp(0.0, avail);
+        let grab = ui.data(|d| d.get_temp::<f32>(grab_id));
+        if let (Some(grab), Some(p)) = (grab, drag.interact_pointer_pos()) {
+            settings.quick_styles_height = (p.y - grab - top).clamp(0.0, avail);
+        }
     }
     let before_props = style.clone();
     // "Select All (Tool)" is a band at the bottom of the panel, as in
@@ -185,38 +196,43 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         ui.cursor().min,
         pos2(ui.cursor().min.x + width, ui.max_rect().bottom()),
     );
-    let band = egui::Rect::from_min_max(
+    // The header pushes the band down once it meets the band's line; the
+    // panel bottom cuts it off.
+    let band = egui::Rect::from_min_size(
         pos2(
             below.left(),
-            (below.bottom() - SELECT_ALL_BAND).max(below.top() - SELECT_ALL_BAND),
+            (below.bottom() - SELECT_ALL_BAND).max(below.top()),
         ),
-        below.max,
+        vec2(width, SELECT_ALL_BAND),
     );
     let props_area =
         egui::Rect::from_min_max(below.min + vec2(0.0, 6.0), pos2(below.right(), band.top()));
+    // Children that never widen the panel (an open "Advanced" group once
+    // did): anything too wide is cut off.
     if props_area.height() >= 1.0 {
-        ui.scope_builder(egui::UiBuilder::new().max_rect(props_area), |ui| {
-            ui.set_clip_rect(ui.clip_rect().intersect(props_area));
-            ui.spacing_mut().item_spacing = spacing;
-            ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
-            egui::ScrollArea::vertical()
-                .id_salt("tool-properties")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    tool_properties(ui, ed, tool, &mut style);
-                    if tool == Tool::Blur && ed.selected.is_none() {
-                        props::header(ui, "Actions", None);
-                        crate::ocr_ui::smart_redact_panel(ui, ed, &style);
-                    }
-                });
-        });
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(props_area));
+        ui.set_clip_rect(ui.clip_rect().intersect(props_area));
+        ui.spacing_mut().item_spacing = spacing;
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+        egui::ScrollArea::vertical()
+            .id_salt("tool-properties")
+            .auto_shrink([false, false])
+            .show(&mut ui, |ui| {
+                ui.set_max_width(props_area.width());
+                tool_properties(ui, ed, tool, &mut style);
+                if tool == Tool::Blur && ed.selected.is_none() {
+                    props::header(ui, "Actions", None);
+                    crate::ocr_ui::smart_redact_panel(ui, ed, &style);
+                }
+            });
     }
     if below.height() >= 1.0 {
-        ui.scope_builder(egui::UiBuilder::new().max_rect(band), |ui| {
-            ui.set_clip_rect(ui.clip_rect().intersect(below));
-            ui.spacing_mut().item_spacing = spacing;
-            select_all_band(ui, ed, tool, band);
-        });
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(band));
+        // The band's line runs from panel edge to panel edge.
+        let clip = below.expand2(vec2(props::PANEL_MARGIN, 0.0));
+        ui.set_clip_rect(ui.clip_rect().intersect(clip));
+        ui.spacing_mut().item_spacing = spacing;
+        select_all_band(&mut ui, ed, tool, band);
     }
     if style != before_props {
         ed.edited_style_tool = Some(tool);
@@ -958,6 +974,9 @@ fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
 /// opacity, padding, line style. Its open state is remembered per tool.
 fn advanced(ui: &mut Ui, id: &str, s: &mut Style) {
     let planned = crate::roadmap::TEMPLATES;
+    // Its rows line up with the rows above it, not indented.
+    ui.spacing_mut().indent = 0.0;
+    ui.visuals_mut().indent_has_left_vline = false;
     egui::CollapsingHeader::new("Advanced")
         .id_salt(("advanced", id))
         .default_open(false)

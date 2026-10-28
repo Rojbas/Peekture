@@ -622,3 +622,68 @@ fn the_splitter_keeps_the_panel_width_and_meets_both_ends() {
     );
     assert!(span(&rig, "Select All (Shape)").is_none());
 }
+
+#[test]
+fn the_splitter_follows_the_pointer_and_pushes_select_all() {
+    let mut rig = Rig::new("splitter-follow", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Callout;
+    rig.frames("callout");
+    let rect = |rig: &Rig, label: &str| {
+        rig.harness
+            .query_all_by_label(label)
+            .find_map(|n| n.accesskit_node().bounding_box())
+            .map(|b| [b.x0, b.y0, b.x1, b.y1])
+    };
+    let [x0, y0, x1, y1] = rect(&rig, "Tool Properties").unwrap();
+    let from = egui::pos2(((x0 + x1) / 2.0) as f32, ((y0 + y1) / 2.0) as f32);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    rig.harness.hover_at(from);
+    rig.harness.step();
+    rig.harness.event(button(from, true));
+    rig.harness.step();
+    let qs = rect(&rig, "Quick Styles").unwrap();
+    let status = span(&rig, "Hide Recent").unwrap();
+    let top = qs[3];
+    let mut dys: Vec<i32> = (0..300).step_by(5).collect();
+    dys.extend((-400..300).rev().step_by(5));
+    dys.extend((-400..0).step_by(5));
+    for dy in dys {
+        let y = from.y as f64 + dy as f64;
+        rig.harness.hover_at(egui::pos2(from.x, y as f32));
+        rig.harness.step();
+        rig.harness.step();
+        let h = rect(&rig, "Tool Properties").unwrap();
+        // The grabbed point stays under the pointer, up to either end.
+        // At the bottom it stops on the status bar.
+        let want = (y - (from.y as f64 - y0)).max(top);
+        let at_bottom = h[1] < want && h[3] <= status.2 && h[3] > status.2 - 10.0;
+        assert!(
+            (h[1] - want).abs() < 1.5 || at_bottom,
+            "at {dy}: header {} want {want}",
+            h[1]
+        );
+        // Select All is never covered: the header pushes it down.
+        if let Some(sa) = rect(&rig, "Select All (Callout)") {
+            assert!(
+                sa[1] >= h[3],
+                "at {dy}: Select All {sa:?} under header {h:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn opening_advanced_keeps_the_panel_width() {
+    let mut rig = Rig::new("advanced-width", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Callout;
+    rig.frames("callout");
+    let before = span(&rig, "Tool Properties").unwrap();
+    rig.harness.get_by_label("Advanced").click();
+    rig.frames("advanced");
+    assert_eq!(span(&rig, "Tool Properties").unwrap(), before);
+}
