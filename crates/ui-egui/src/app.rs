@@ -3,7 +3,10 @@
 
 mod commands;
 mod control;
+mod new_image;
+mod status_popups;
 
+use self::status_popups::Which;
 use crate::capture::{CaptureController, Captured, TITLE_PREFIX};
 use crate::editor::panels::{self, RightTab};
 use crate::editor::toolbar::{self, MainView, ToolbarAction};
@@ -79,7 +82,10 @@ impl Dialog {
         Dialog::NewImage {
             w: w.clamp(1, 20000),
             h: h.clamp(1, 20000),
-            color: egui::Color32::WHITE,
+            color: {
+                let [r, g, b, a] = settings.new_image_color;
+                egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+            },
         }
     }
 }
@@ -120,6 +126,9 @@ pub struct SnapCraftApp {
     /// Captures a crashed session left behind, not yet recovered or discarded.
     recovered: Vec<Recovered>,
 }
+
+/// What a dialog's OK button does, run once the dialog has closed.
+type DialogAction = Box<dyn FnOnce(&mut SnapCraftApp)>;
 
 impl SnapCraftApp {
     pub fn new(
@@ -270,7 +279,9 @@ impl SnapCraftApp {
         if let Some(lib) = &mut self.library {
             match lib.update(&path, &doc) {
                 Ok(()) => {
-                    self.editor.tabs[i].dirty = false;
+                    if let Some(t) = self.editor.tabs.get_mut(i) {
+                        t.dirty = false;
+                    }
                     self.library_view.invalidate(&path);
                 }
                 Err(e) => log::warn!("autosave failed: {e}"),
@@ -280,7 +291,9 @@ impl SnapCraftApp {
 
     fn save(&mut self) {
         let Some(i) = self.editor.active else { return };
-        let path = self.editor.tabs[i].path.clone();
+        let Some(path) = self.editor.tabs.get(i).map(|t| t.path.clone()) else {
+            return;
+        };
         match path {
             Some(p) if self.is_library_path(&p) => {
                 self.autosave(i);
@@ -316,13 +329,12 @@ impl SnapCraftApp {
             return;
         }
         let Some(i) = self.editor.active else { return };
+        let Some(title) = self.editor.tabs.get(i).map(|t| t.title()) else {
+            return;
+        };
         let mut dlg = rfd::FileDialog::new()
             .set_title("Save As")
-            .set_file_name(format!(
-                "{}.{}",
-                self.editor.tabs[i].title(),
-                snapcraft_io::EXTENSION
-            ))
+            .set_file_name(format!("{}.{}", title, snapcraft_io::EXTENSION))
             .add_filter("SnapCraft (editable)", &[snapcraft_io::EXTENSION]);
         if let Some(dir) = &self.settings.last_export_dir {
             dlg = dlg.set_directory(dir);
@@ -344,10 +356,12 @@ impl SnapCraftApp {
         if !self.native_dialog_allowed() {
             return;
         }
-        let Some(i) = self.editor.active else { return };
+        let Some(title) = self.editor.tab().map(|t| t.title()) else {
+            return;
+        };
         let mut dlg = rfd::FileDialog::new()
             .set_title("Export")
-            .set_file_name(format!("{}.png", self.editor.tabs[i].title()));
+            .set_file_name(format!("{title}.png"));
         for (name, exts) in snapcraft_io::EXPORT_FORMATS {
             dlg = dlg.add_filter(*name, exts);
         }
@@ -389,8 +403,9 @@ impl SnapCraftApp {
     /// or just its name when it has none yet.
     fn rename_to(&mut self, name: &str) -> Result<(), String> {
         let i = self.editor.active.ok_or("No image is open.")?;
-        let Some(old) = self.editor.tabs[i].path.clone() else {
-            self.editor.tabs[i].name = Some(name.to_owned());
+        let tab = self.editor.tabs.get_mut(i).ok_or("No image is open.")?;
+        let Some(old) = tab.path.clone() else {
+            tab.name = Some(name.to_owned());
             return Ok(());
         };
         self.guard_path(&old)?;
@@ -420,7 +435,9 @@ impl SnapCraftApp {
             self.settings.push_recent(new.clone());
         }
         self.library_view.invalidate(&old);
-        self.editor.tabs[i].path = Some(new);
+        if let Some(t) = self.editor.tabs.get_mut(i) {
+            t.path = Some(new);
+        }
         self.editor.set_status(format!("Renamed to {name}"));
         Ok(())
     }
@@ -484,19 +501,17 @@ impl SnapCraftApp {
     /// Move the active document's file to the recycle bin and close it.
     fn move_to_recycle_bin(&mut self) -> Result<(), String> {
         let i = self.editor.active.ok_or("No image is open.")?;
-        let path = self.editor.tabs[i]
-            .path
-            .clone()
-            .ok_or("The capture has no file.")?;
+        let tab = self.editor.tabs.get(i).ok_or("No image is open.")?;
+        let path = tab.path.clone().ok_or("The capture has no file.")?;
+        let title = tab.title();
         self.guard_path(&path)?;
-        let title = self.editor.tabs[i].title();
         trash::delete(&path)
             .map_err(|e| format!("Could not move “{title}” to the Recycle Bin:\n{e}"))?;
         if self.is_library_path(&path) {
-            if let Some(lib) = &mut self.library {
-                if let Err(e) = lib.forget(&path) {
-                    log::warn!("library index: {e}");
-                }
+            if let Some(lib) = &mut self.library
+                && let Err(e) = lib.forget(&path)
+            {
+                log::warn!("library index: {e}");
             }
             self.library_view.invalidate(&path);
         }
@@ -980,14 +995,13 @@ impl SnapCraftApp {
             // Native menu-bar behaviour: while one menu is open, hovering
             // another title switches to it without clicking.
             let ids: Vec<egui::Id> = bar.iter().map(egui::Popup::default_response_id).collect();
-            if ids.iter().any(|id| egui::Popup::is_id_open(ctx, *id)) {
-                if let Some((_, id)) = bar
+            if ids.iter().any(|id| egui::Popup::is_id_open(ctx, *id))
+                && let Some((_, id)) = bar
                     .iter()
                     .zip(&ids)
                     .find(|(r, id)| r.hovered() && !egui::Popup::is_id_open(ctx, **id))
-                {
-                    egui::Popup::open_id(ctx, *id);
-                }
+            {
+                egui::Popup::open_id(ctx, *id);
             }
         });
     }
@@ -1021,9 +1035,16 @@ impl SnapCraftApp {
             return;
         };
         let mut close = false;
-        let mut apply: Option<Box<dyn FnOnce(&mut SnapCraftApp)>> = None;
-        let modal = egui::Modal::new(egui::Id::new("snapcraft-dialog")).show(ctx, |ui| {
-            ui.set_min_width(340.0);
+        let mut apply: Option<DialogAction> = None;
+        let mut modal = egui::Modal::new(egui::Id::new("snapcraft-dialog"));
+        let reference_frame = matches!(dialog, Dialog::NewImage { .. });
+        if reference_frame {
+            modal = modal.frame(new_image::frame(ctx));
+        }
+        let modal = modal.show(ctx, |ui| {
+            if !reference_frame {
+                ui.set_min_width(340.0);
+            }
             match dialog {
                 Dialog::Resize { w, h, keep, ratio } => {
                     ui.heading("Resize Image");
@@ -1234,58 +1255,19 @@ impl SnapCraftApp {
                         close = true;
                     }
                 }
-                Dialog::NewImage { w, h, color } => {
-                    ui.heading("New Image");
-                    ui.add_space(6.0);
-                    egui::Grid::new("new-image")
-                        .num_columns(2)
-                        .spacing([16.0, 8.0])
-                        .show(ui, |ui| {
-                            ui.label("Width");
-                            ui.add(egui::DragValue::new(w).range(1..=20000).suffix(" px"));
-                            ui.end_row();
-                            ui.label("Height");
-                            ui.add(egui::DragValue::new(h).range(1..=20000).suffix(" px"));
-                            ui.end_row();
-                            ui.label("Background");
-                            ui.horizontal(|ui| {
-                                egui::color_picker::color_edit_button_srgba(
-                                    ui,
-                                    color,
-                                    egui::color_picker::Alpha::OnlyBlend,
-                                );
-                                if ui.small_button("White").clicked() {
-                                    *color = egui::Color32::WHITE;
-                                }
-                                if ui.small_button("Transparent").clicked() {
-                                    *color = egui::Color32::TRANSPARENT;
-                                }
-                            });
-                            ui.end_row();
-                        });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Presets:");
-                        for (pw, ph) in [(800, 600), (1280, 720), (1920, 1080), (1080, 1080)] {
-                            if ui.small_button(format!("{pw}×{ph}")).clicked() {
-                                (*w, *h) = (pw, ph);
-                            }
-                        }
-                    });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Create").clicked() {
-                            let (w, h, c) = (*w, *h, *color);
-                            apply = Some(Box::new(move |app| {
-                                app.settings.new_image_size = [w, h];
-                                app.new_blank(w, h, c)
-                            }));
-                            close = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            close = true;
-                        }
-                    });
-                }
+                Dialog::NewImage { w, h, color } => match new_image::show(ui, w, h, color) {
+                    Some(new_image::Outcome::Create) => {
+                        let (w, h, c) = (*w, *h, *color);
+                        apply = Some(Box::new(move |app| {
+                            app.settings.new_image_size = [w, h];
+                            app.settings.new_image_color = c.to_srgba_unmultiplied();
+                            app.new_blank(w, h, c)
+                        }));
+                        close = true;
+                    }
+                    Some(new_image::Outcome::Cancel) => close = true,
+                    None => {}
+                },
                 Dialog::Rename { name, focus } => {
                     ui.heading("Rename");
                     ui.add_space(6.0);
@@ -1498,64 +1480,48 @@ impl SnapCraftApp {
                 });
             });
         }
+        self.editor.shrink_to_fit = self.settings.shrink_to_fit;
+        let shrink = &mut self.settings.shrink_to_fit;
         ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
             ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 let Some(t) = self.editor.tab_mut() else {
                     return;
                 };
-                let (zr, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
-                crate::icons::paint_weight(ui.painter(), zr.shrink(1.0), Icon::Zoom, pal.icon, 1.8);
-                ui.add_space(4.0);
-                // Zoom: Fit / Actual Size and a slider, in a popup.
+                // Zoom and image size: the reference app's 110 px segments, each with a
+                // popover above it.
+                let ctx = ui.ctx().clone();
                 let pct = (t.view.zoom * 100.0).round();
-                let zb = drop_button(ui, &format!("{pct}%"), 6.0);
-                egui::Popup::menu(&zb)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                        ui.horizontal(|ui| {
-                            if ui.button("Zoom to Fit").clicked() {
-                                t.view.fit_pending = true;
-                            }
-                            if ui.button("Actual Size").clicked() {
-                                t.view.zoom = 1.0;
-                            }
-                        });
-                        let mut z = t.view.zoom * 100.0;
-                        ui.horizontal(|ui| {
-                            ui.label("Zoom");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut z, 5.0..=1600.0)
-                                        .logarithmic(true)
-                                        .suffix("%"),
-                                )
-                                .changed()
-                            {
-                                t.view.zoom = z / 100.0;
-                            }
-                        });
-                    });
-                ui.add_space(14.0);
-                // Image size: width and height (pixels or percent) with a
-                // lock for the aspect ratio, applied with Resize.
-                let (w, h) = (t.doc.width(), t.doc.height());
-                let sb = drop_button(ui, &format!("{w} x {h}px"), 17.0);
-                let id = egui::Id::new("image-size-popup");
-                if sb.clicked() {
-                    ui.data_mut(|d| d.insert_temp(id, SizeEdit::new(w, h)));
+                let zoom_open = status_popups::is_open(&ctx, Which::Zoom);
+                let zb = status_popups::segment(
+                    ui,
+                    Some(Icon::Zoom),
+                    &format!("{pct}%"),
+                    6.0,
+                    zoom_open,
+                );
+                if zb.clicked() {
+                    status_popups::toggle(&ctx, Which::Zoom);
                 }
-                egui::Popup::menu(&sb)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                        let mut s = ui
-                            .data(|d| d.get_temp::<SizeEdit>(id))
-                            .unwrap_or_else(|| SizeEdit::new(w, h));
-                        if let Some(size) = s.ui(ui, w, h) {
-                            resize = Some(size);
-                            ui.close();
-                        }
-                        ui.data_mut(|d| d.insert_temp(id, s));
-                    });
+                if status_popups::is_open(&ctx, Which::Zoom) {
+                    let change = status_popups::zoom(ui, zb.rect, t.view.zoom, shrink);
+                    if change.fit {
+                        t.view.fit_pending = true;
+                    }
+                    if let Some(z) = change.zoom {
+                        t.view.zoom = z.clamp(0.05, 16.0);
+                    }
+                }
+                let (w, h) = (t.doc.width(), t.doc.height());
+                let size_open = status_popups::is_open(&ctx, Which::Size);
+                let sb = status_popups::segment(ui, None, &format!("{w} x {h}px"), 17.0, size_open);
+                if sb.clicked() {
+                    status_popups::reset_size(&ctx, w, h);
+                    status_popups::toggle(&ctx, Which::Size);
+                }
+                if status_popups::is_open(&ctx, Which::Size) {
+                    resize = status_popups::size(ui, sb.rect, w, h);
+                }
                 let w = ui.min_rect().width();
                 ui.data_mut(|d| d.insert_temp(width_id, w));
             });
@@ -1686,10 +1652,12 @@ impl eframe::App for SnapCraftApp {
                 // The accent line along the toolbar's bottom edge, in the
                 // pixel row the panel separator would take.
                 let r = ui.max_rect().expand2(vec2(8.0, 4.0));
+                // The selected tool's marker is drawn over it (toolbar.rs).
+                ui.data_mut(|d| d.insert_temp(egui::Id::new(toolbar::TOOLBAR_LINE), r.bottom()));
                 ui.ctx()
                     .layer_painter(egui::LayerId::new(
                         egui::Order::Middle,
-                        egui::Id::new("toolbar-line"),
+                        egui::Id::new(toolbar::TOOLBAR_LINE),
                     ))
                     .line_segment(
                         [
@@ -1879,7 +1847,9 @@ impl eframe::App for SnapCraftApp {
                                     .iter()
                                     .position(|t| t.path.as_ref() == Some(&p))
                                 {
-                                    self.editor.tabs[i].dirty = false;
+                                    if let Some(t) = self.editor.tabs.get_mut(i) {
+                                        t.dirty = false;
+                                    }
                                     self.editor.close(i);
                                 }
                                 if let Some(lib) = &mut self.library {
@@ -2006,143 +1976,6 @@ fn open_in_file_manager(path: &Path) {
     }
 }
 
-/// A flat status-bar button with a small ▾ after its text.
-/// A flat "text ▾" dropdown of the status bar, the reference app's way: the ▾ centred
-/// on the text height, `gap` after it.
-fn drop_button(ui: &mut egui::Ui, text: &str, gap: f32) -> egui::Response {
-    let pal = Palette::get(ui.ctx());
-    let galley =
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.0), pal.text);
-    let size = vec2(4.0 + galley.size().x + gap + 7.0 + 4.0, 24.0);
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, text));
-    let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(rect, 3, pal.hover);
-    }
-    let text_rect = egui::Align2::LEFT_CENTER
-        .align_size_within_rect(galley.size(), rect.shrink2(vec2(4.0, 0.0)));
-    let c = egui::pos2(text_rect.right() + gap + 3.5, text_rect.center().y);
-    p.galley(text_rect.min, galley, pal.text);
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            c + vec2(-3.5, -2.0),
-            c + vec2(3.5, -2.0),
-            c + vec2(0.0, 2.0),
-        ],
-        pal.icon,
-        egui::Stroke::NONE,
-    ));
-    resp
-}
-
-/// The image-size popup's state: width and height in pixels or percent,
-/// with a lock that keeps the aspect ratio.
-#[derive(Clone, Copy)]
-struct SizeEdit {
-    percent: bool,
-    w: f32,
-    h: f32,
-    lock: bool,
-}
-
-impl SizeEdit {
-    fn new(w: u32, h: u32) -> Self {
-        Self {
-            percent: false,
-            w: w as f32,
-            h: h as f32,
-            lock: true,
-        }
-    }
-
-    /// Draw the popup; the new size in pixels when Apply is pressed.
-    fn ui(&mut self, ui: &mut egui::Ui, w0: u32, h0: u32) -> Option<(u32, u32)> {
-        let (w0, h0) = (w0.max(1) as f32, h0.max(1) as f32);
-        let mut out = None;
-        ui.horizontal(|ui| {
-            ui.label("Units:");
-            let before = self.percent;
-            egui::ComboBox::from_id_salt("size-units")
-                .selected_text(if self.percent { "Percent" } else { "Pixels" })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.percent, false, "Pixels");
-                    ui.selectable_value(&mut self.percent, true, "Percent");
-                });
-            if self.percent != before {
-                // Same size, other unit.
-                let (fx, fy) = if self.percent {
-                    (100.0 / w0, 100.0 / h0)
-                } else {
-                    (w0 / 100.0, h0 / 100.0)
-                };
-                self.w = (self.w * fx).round();
-                self.h = (self.h * fy).round();
-            }
-        });
-        let unit = if self.percent { " %" } else { " px" };
-        let max = if self.percent { 1000.0 } else { 20000.0 };
-        egui::Grid::new("size-grid").num_columns(2).show(ui, |ui| {
-            ui.label("Width:");
-            if ui
-                .add(
-                    egui::DragValue::new(&mut self.w)
-                        .range(1.0..=max)
-                        .suffix(unit),
-                )
-                .changed()
-                && self.lock
-            {
-                self.h = if self.percent {
-                    self.w
-                } else {
-                    (self.w * h0 / w0).round()
-                };
-            }
-            ui.end_row();
-            ui.label("Height:");
-            if ui
-                .add(
-                    egui::DragValue::new(&mut self.h)
-                        .range(1.0..=max)
-                        .suffix(unit),
-                )
-                .changed()
-                && self.lock
-            {
-                self.w = if self.percent {
-                    self.h
-                } else {
-                    (self.h * w0 / h0).round()
-                };
-            }
-            ui.end_row();
-        });
-        crate::theme::checkbox(ui, &mut self.lock, "Keep aspect ratio");
-        let planned = roadmap::PRINTING;
-        ui.add_enabled(
-            false,
-            egui::Label::new(planned.label("Resolution, Resampling")),
-        )
-        .on_disabled_hover_text(planned.hover());
-        ui.horizontal(|ui| {
-            if ui.button("Apply").clicked() {
-                let (w, h) = if self.percent {
-                    (w0 * self.w / 100.0, h0 * self.h / 100.0)
-                } else {
-                    (self.w, self.h)
-                };
-                out = Some((w.round().max(1.0) as u32, h.round().max(1.0) as u32));
-            }
-            if ui.button("Cancel").clicked() {
-                ui.close();
-            }
-        });
-        out
-    }
-}
-
 /// Why `name` cannot be used as a document name, if it cannot.
 fn rename_problem(name: &str) -> Option<&'static str> {
     let n = name.trim();
@@ -2193,6 +2026,42 @@ mod tests {
                 .is_some_and(|m| m.contains("Toolbar failed (boom)")),
             "{status:?}"
         );
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn new_image_remembers_the_last_canvas_colour() {
+        let data = std::env::temp_dir().join(format!("snapcraft-newimg-{}", std::process::id()));
+        let paths = Paths {
+            root: data.clone(),
+            portable: true,
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| SnapCraftApp::with_paths(cc, None, Vec::new(), paths));
+        let app = harness.state_mut();
+        app.disable_native_ui();
+        app.settings.auto_save_to_library = false;
+        app.dialog = Some(Dialog::new_image(&app.settings));
+        let Some(Dialog::NewImage { w, h, color }) = &mut app.dialog else {
+            panic!("no New Image dialog");
+        };
+        assert_eq!(*color, egui::Color32::WHITE);
+        (*w, *h) = (30, 20);
+        *color = egui::Color32::from_rgb(10, 200, 30);
+        harness.run();
+        // Enter is Create (the toolbar has a "Create" button too).
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        let app = harness.state_mut();
+        assert!(app.dialog.is_none());
+        let doc = app.editor.doc().unwrap();
+        assert_eq!((doc.width(), doc.height()), (30, 20));
+        assert_eq!(app.settings.new_image_color, [10, 200, 30, 255]);
+        let Dialog::NewImage { color, .. } = Dialog::new_image(&app.settings) else {
+            panic!("no New Image dialog");
+        };
+        assert_eq!(color, egui::Color32::from_rgb(10, 200, 30));
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

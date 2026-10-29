@@ -224,10 +224,12 @@ fn main() -> Result<()> {
                 None => serde_json::Value::Null,
             };
             let reply = control_request(&info, method, params)?;
-            if reply["ok"] == true {
-                println!("{}", serde_json::to_string_pretty(&reply["result"])?);
+            if reply.get("ok") == Some(&serde_json::Value::Bool(true)) {
+                let result = reply.get("result").unwrap_or(&serde_json::Value::Null);
+                println!("{}", serde_json::to_string_pretty(result)?);
             } else {
-                bail!("{}", reply["error"].as_str().unwrap_or("request failed"));
+                let error = reply.get("error").and_then(serde_json::Value::as_str);
+                bail!("{}", error.unwrap_or("request failed"));
             }
         }
         "info" => {
@@ -340,7 +342,7 @@ fn main() -> Result<()> {
                     T::Arrow.default_style(),
                 );
             }
-            let moving = doc.objects[0].id;
+            let moving = doc.objects.first().context("bench document is empty")?.id;
             let opts = snapcraft_render::RenderOptions::default();
             let frames = 20;
             let t = std::time::Instant::now();
@@ -432,9 +434,13 @@ fn control_request(
         )
     })?;
     let info: serde_json::Value = serde_json::from_str(&text)?;
-    let port = info["port"].as_u64().context("control.json has no port")?;
-    let token = info["token"]
-        .as_str()
+    let port = info
+        .get("port")
+        .and_then(serde_json::Value::as_u64)
+        .context("control.json has no port")?;
+    let token = info
+        .get("token")
+        .and_then(serde_json::Value::as_str)
         .context("control.json has no token")?;
     let port = u16::try_from(port)?;
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
@@ -451,7 +457,7 @@ fn control_request(
     let auth = exchange(serde_json::json!({
         "id": 0, "method": "auth", "params": { "token": token }
     }))?;
-    if auth["ok"] != true {
+    if auth.get("ok") != Some(&serde_json::Value::Bool(true)) {
         bail!("authentication failed: control.json is stale?");
     }
     exchange(serde_json::json!({ "id": 1, "method": method, "params": params }))

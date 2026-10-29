@@ -625,11 +625,16 @@ fn cut_out(s: &mut Session, p: &Value) -> Result<Value> {
         Some(name) => ops::Seam::ALL
             .into_iter()
             .find(|s| s.name().eq_ignore_ascii_case(name))
-            .ok_or_else(|| bad("“seam” must be straight, wave or saw"))?,
+            .ok_or_else(|| bad("“seam” must be straight, fade, tear, sharktooth, wave or saw"))?,
+    };
+    // A tear is random; a seed repeats one.
+    let seed = match int_in(p, "seed", 0..=i64::from(u32::MAX))? {
+        Some(v) => v as u32,
+        None => ops::random_seed(),
     };
     s.selection.clear();
     s.edit("Cut Out", |d| {
-        if ops::cut_out(d, vertical, from, to, seam) {
+        if ops::cut_out(d, vertical, from, to, seam, seed) {
             Ok(())
         } else {
             Err(bad("the band to cut out is empty or outside the image"))
@@ -941,7 +946,7 @@ const SPECS: &[CommandSpec] = &[
         label: "Cut Out",
         menu: "",
         keys: &[],
-        params: r#"{"vertical":bool=false,"from":px,"to":px,"seam":"straight|wave|saw"=straight}"#,
+        params: r#"{"vertical":bool=false,"from":px,"to":px,"seam":"straight|fade|tear|sharktooth|wave|saw"=straight,"seed":int?}"#,
         enabled: always,
         run: cut_out,
     },
@@ -1122,6 +1127,7 @@ mod tests {
                 json!({ "from": 3, "to": 9, "seam": "zigzag" }),
             ),
             ("image.cutOut", json!({ "from": 3, "to": 9, "seam": 2 })),
+            ("image.cutOut", json!({ "from": 3, "to": 9, "seed": -1 })),
             ("object.add", json!({ "kind": "Arrow" })),
             ("object.add", json!({ "kind": { "Pen": { "points": [] } } })),
             (
@@ -1199,6 +1205,7 @@ mod tests {
             "keepAspect",
             "vertical",
             "seam",
+            "seed",
             "start",
             "end",
         ];

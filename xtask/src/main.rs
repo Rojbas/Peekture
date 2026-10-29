@@ -9,9 +9,12 @@
 //! * `layers` — check the crate layering (see `layers.rs`).
 //! * `parity` — regenerate `docs/commands.md` from the command catalogue.
 //! * `assets` — check that `ATTRIBUTION.md` lists every asset file (see `assets.rs`).
-//! * `ci` — the full local gate: fmt, clippy, layers, assets, tests. Run it before
-//!   committing; `.githooks/pre-commit` runs it automatically once enabled with
-//!   `git config core.hooksPath .githooks`.
+//! * `deny` — `cargo deny check` (advisories, licences, bans, sources; see `deny.toml`).
+//! * `machete` — `cargo machete`: dependencies a crate lists but does not use.
+//! * `coverage` — test coverage with cargo-llvm-cov (`target/llvm-cov/html/`).
+//! * `ci` — the full local gate: fmt, clippy (warnings are errors), layers, assets,
+//!   deny, machete, tests. Run it before committing; `.githooks/pre-commit` runs it
+//!   automatically once enabled with `git config core.hooksPath .githooks`.
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -28,9 +31,14 @@ fn main() -> Result<()> {
         "layers" => layers::check(cargo_in_root()),
         "parity" => parity(),
         "assets" => assets::check(&root()),
+        "deny" => deny(),
+        "machete" => machete(),
+        "coverage" => coverage(),
         "ci" => ci(),
         _ => {
-            eprintln!("usage: cargo xtask <dist|icon|layers|parity|assets|ci>");
+            eprintln!(
+                "usage: cargo xtask <dist|icon|layers|parity|assets|deny|machete|coverage|ci>"
+            );
             std::process::exit(2)
         }
     }
@@ -53,12 +61,61 @@ fn cargo_in_root() -> Command {
 
 fn ci() -> Result<()> {
     run(cargo_in_root().args(["fmt", "--all", "--check"]))?;
-    run(cargo_in_root().args(["clippy", "--workspace", "--all-targets", "--locked"]))?;
+    run(cargo_in_root().args([
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--",
+        "-D",
+        "warnings",
+    ]))?;
     layers::check(cargo_in_root())?;
     assets::check(&root())?;
+    deny()?;
+    machete()?;
     run(cargo_in_root().args(["test", "--workspace", "--locked"]))?;
     eprintln!("ci: all checks passed");
     Ok(())
+}
+
+/// Whether cargo-`tool` is installed; prints how to install it when not, so a
+/// fresh clone still passes `ci`.
+fn installed(tool: &str) -> bool {
+    let ok = Command::new(format!("cargo-{tool}"))
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !ok {
+        eprintln!(
+            "{tool}: skipped, cargo-{tool} is not installed (`cargo install --locked cargo-{tool}`)"
+        );
+    }
+    ok
+}
+
+fn deny() -> Result<()> {
+    if !installed("deny") {
+        return Ok(());
+    }
+    run(cargo_in_root().args(["deny", "--locked", "check"]))
+}
+
+/// Dependencies listed in a `Cargo.toml` but never used in that crate's code.
+fn machete() -> Result<()> {
+    if !installed("machete") {
+        return Ok(());
+    }
+    // Run directly: under `cargo run` it takes `cargo machete`'s arguments for paths.
+    run(Command::new("cargo-machete").current_dir(root()))
+}
+
+/// Test coverage report: `target/llvm-cov/html/index.html`. Needs cargo-llvm-cov
+/// and `rustup component add llvm-tools-preview`. Not part of `ci` (it rebuilds
+/// everything instrumented).
+fn coverage() -> Result<()> {
+    run(cargo_in_root().args(["llvm-cov", "--workspace", "--locked", "--html"]))?;
+    run(cargo_in_root().args(["llvm-cov", "report", "--summary-only"]))
 }
 
 fn parity() -> Result<()> {
@@ -211,10 +268,15 @@ fn font_licenses(out: &Path) -> Result<()> {
         .output()
         .context("failed to run cargo metadata")?;
     let meta: serde_json::Value = serde_json::from_slice(&meta.stdout)?;
-    let manifest = meta["packages"]
-        .as_array()
-        .and_then(|p| p.iter().find(|p| p["name"] == "epaint_default_fonts"))
-        .and_then(|p| p["manifest_path"].as_str())
+    let manifest = meta
+        .get("packages")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|p| {
+            p.iter().find(|p| {
+                p.get("name").and_then(serde_json::Value::as_str) == Some("epaint_default_fonts")
+            })
+        })
+        .and_then(|p| p.get("manifest_path")?.as_str())
         .context("epaint_default_fonts not in cargo metadata")?;
     let fonts = Path::new(manifest)
         .parent()

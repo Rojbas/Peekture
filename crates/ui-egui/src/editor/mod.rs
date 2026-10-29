@@ -23,6 +23,8 @@ pub struct ViewState {
     pub pan: Vec2,
     /// Re-fit to the window on next frame.
     pub fit_pending: bool,
+    /// Not shown yet: its first frame applies Always shrink to fit.
+    pub opened: bool,
     /// The part of the document the canvas showed last frame (document
     /// coordinates; may reach past the image).
     pub visible: Option<Rect>,
@@ -34,6 +36,7 @@ impl Default for ViewState {
             zoom: 1.0,
             pan: Vec2::ZERO,
             fit_pending: true,
+            opened: true,
             visible: None,
         }
     }
@@ -200,7 +203,7 @@ pub struct Editor {
     pub text_edit: Option<TextEditState>,
     pub crop: Option<Rect>,
     pub cut_vertical: bool,
-    /// How Cut Out joins the parts (Tool Properties).
+    /// How Cut Out joins the parts (its Quick Styles; the reference app starts on Sharktooth).
     pub cut_seam: snapcraft_engine::ops::Seam,
     /// Objects copied with Ctrl+C (the whole selection, in stacking order).
     pub clipboard_objects: Vec<Object>,
@@ -219,6 +222,10 @@ pub struct Editor {
     pub edited_style_tool: Option<Tool>,
     /// Grab Text / Smart Redact (OCR) state.
     pub ocr: crate::ocr_ui::OcrUi,
+    /// Zoom ▸ Always shrink to fit (from the settings).
+    pub shrink_to_fit: bool,
+    /// The canvas size last frame (points).
+    pub canvas_size: Option<Vec2>,
 }
 
 impl Default for Editor {
@@ -233,7 +240,7 @@ impl Default for Editor {
             text_edit: None,
             crop: None,
             cut_vertical: false,
-            cut_seam: Default::default(),
+            cut_seam: snapcraft_engine::ops::Seam::Sharktooth,
             clipboard_objects: Vec::new(),
             clipboard_from: None,
             cache: CanvasCache {
@@ -255,6 +262,8 @@ impl Default for Editor {
             ppp: 1.0,
             edited_style_tool: None,
             ocr: Default::default(),
+            shrink_to_fit: true,
+            canvas_size: None,
         }
     }
 }
@@ -598,12 +607,12 @@ impl Editor {
         let kind_tool = self
             .selected_object()
             .map(|o| tool_for_kind(&o.kind).unwrap_or(Tool::Move));
-        if let Some(t) = kind_tool {
-            if self.tool != t {
-                self.tool = t;
-                self.crop = None;
-                self.edited_style_tool = None;
-            }
+        if let Some(t) = kind_tool
+            && self.tool != t
+        {
+            self.tool = t;
+            self.crop = None;
+            self.edited_style_tool = None;
         }
     }
 

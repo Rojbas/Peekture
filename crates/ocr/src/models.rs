@@ -137,7 +137,8 @@ fn download(agent: &ureq::Agent, url: &str, dest: &Path) -> std::result::Result<
             if n == 0 {
                 break true;
             }
-            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            let chunk = buf.get(..n).ok_or("reader overran its buffer")?;
+            out.write_all(chunk).map_err(|e| e.to_string())?;
             done += n as u64;
             window_bytes += n as u64;
             let elapsed = window_start.elapsed();
@@ -185,8 +186,9 @@ fn extract(archive: &Path, dir: &Path, wanted: &[&ModelFile]) -> std::result::Re
             if n == 0 {
                 break;
             }
-            hasher.update(&buf[..n]);
-            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            let chunk = buf.get(..n).ok_or("reader overran its buffer")?;
+            hasher.update(chunk);
+            out.write_all(chunk).map_err(|e| e.to_string())?;
         }
         out.flush().map_err(|e| e.to_string())?;
         drop(out);

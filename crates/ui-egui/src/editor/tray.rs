@@ -30,7 +30,9 @@ const THUMB_H: f32 = 88.0;
 const GAP: f32 = 6.0;
 
 fn ensure_thumb(ctx: &egui::Context, ed: &mut Editor, i: usize) {
-    let tab = &mut ed.tabs[i];
+    let Some(tab) = ed.tabs.get_mut(i) else {
+        return;
+    };
     if tab.thumb.as_ref().is_some_and(|(v, _)| *v == tab.version) {
         return;
     }
@@ -139,12 +141,13 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                 // Newest first: captures are appended, so walk them backwards.
                 for i in (0..ed.tabs.len()).rev() {
                     ensure_thumb(&ctx, ed, i);
+                    let Some(t) = ed.tabs.get(i) else {
+                        continue;
+                    };
+                    let has_file = t.path.is_some();
                     let active = ed.active == Some(i);
                     let (rect, resp) = ui.allocate_exact_size(cell, Sense::click_and_drag());
-                    let name = {
-                        let t = &ed.tabs[i];
-                        format!("{} ({} × {})", t.title(), t.doc.width(), t.doc.height())
-                    };
+                    let name = format!("{} ({} × {})", t.title(), t.doc.width(), t.doc.height());
                     resp.widget_info(|| {
                         egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, &name)
                     });
@@ -152,7 +155,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                     if resp.hovered() && !active {
                         p.rect_filled(rect, 4, pal.hover);
                     }
-                    if let Some((_, tex)) = &ed.tabs[i].thumb {
+                    if let Some((_, tex)) = &t.thumb {
                         // The image fills the cell, like the reference app's: centred across,
                         // from its top down, whatever does not fit is cut off.
                         let r = rect.shrink(3.0);
@@ -169,7 +172,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                     if active {
                         p.rect_stroke(rect, 4, Stroke::new(3.0, pal.accent), StrokeKind::Inside);
                     }
-                    if let Some(badge) = type_badge(ed.tabs[i].path.as_deref()) {
+                    if let Some(badge) = type_badge(t.path.as_deref()) {
                         // The reference app's badge: an image icon and the type in bold.
                         let galley = p.layout_no_wrap(
                             badge.clone(),
@@ -199,7 +202,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                             Color32::WHITE,
                         );
                     }
-                    if ed.tabs[i].dirty {
+                    if t.dirty {
                         // Unsaved changes: the reference app's orange disc with a white ✱.
                         let c = rect.left_top() + vec2(7.0, 7.0);
                         p.circle_filled(c, 7.0, Color32::from_rgb(232, 150, 40));
@@ -232,7 +235,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                             action = Some(TrayAction::Close(i));
                         }
                     }
-                    let resp = resp.on_hover_text(details(&ed.tabs[i]));
+                    let resp = resp.on_hover_text(details(t));
                     if resp.clicked() && action.is_none() {
                         ed.activate(i);
                     }
@@ -245,21 +248,19 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                             action = Some(TrayAction::Combine(i));
                         }
                     }
-                    if resp.dragged() && !active {
-                        if let Some(pp) = ctx.pointer_latest_pos() {
-                            ctx.set_cursor_icon(egui::CursorIcon::Copy);
-                            let layer = egui::LayerId::new(
-                                egui::Order::Tooltip,
-                                egui::Id::new("tray-drag"),
-                            );
-                            ctx.layer_painter(layer).rect_filled(
-                                Rect::from_center_size(pp, vec2(40.0, 30.0)),
-                                4,
-                                pal.accent.gamma_multiply(0.5),
-                            );
-                        }
+                    if resp.dragged()
+                        && !active
+                        && let Some(pp) = ctx.pointer_latest_pos()
+                    {
+                        ctx.set_cursor_icon(egui::CursorIcon::Copy);
+                        let layer =
+                            egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("tray-drag"));
+                        ctx.layer_painter(layer).rect_filled(
+                            Rect::from_center_size(pp, vec2(40.0, 30.0)),
+                            4,
+                            pal.accent.gamma_multiply(0.5),
+                        );
                     }
-                    let has_file = ed.tabs[i].path.is_some();
                     let count = ed.tabs.len();
                     resp.context_menu(|ui| {
                         ui.set_min_width(240.0);

@@ -147,12 +147,16 @@ pub struct Settings {
     pub show_capture_window_on_start: bool,
     /// Width and height last used in File > New.
     pub new_image_size: [u32; 2],
+    /// Canvas colour last chosen in File > New (straight RGBA).
+    pub new_image_color: [u8; 4],
     /// Height of the Quick Styles grid (dragged with the side-panel splitter).
     pub quick_styles_height: f32,
     /// Size of the Recent Captures thumbnails.
     pub tray_size: TraySize,
     /// The side panel (Quick Styles, Tool Properties, Effects) is shown.
     pub show_side_panel: bool,
+    /// Zoom ▸ Always shrink to fit: images open fitted and shrink with the window.
+    pub shrink_to_fit: bool,
     /// Built-in presets added so far (see `PRESETS_VERSION`); 0 in settings
     /// files written before this field existed.
     #[serde(default)]
@@ -183,6 +187,7 @@ impl Default for Settings {
             recent_tool: Some(Tool::Selection),
             show_tool_labels: true,
             show_tray: true,
+            shrink_to_fit: true,
             tool_styles: HashMap::new(),
             custom_quick_styles: HashMap::new(),
             capture: CaptureOptions::default(),
@@ -206,6 +211,7 @@ impl Default for Settings {
             last_export_dir: None,
             show_capture_window_on_start: false,
             new_image_size: [1280, 720],
+            new_image_color: [255, 255, 255, 255],
             quick_styles_height: QUICK_STYLES_HEIGHT,
             tray_size: TraySize::Large,
             show_side_panel: true,
@@ -276,14 +282,17 @@ mod tests {
         let mut s = Settings::default();
         assert_eq!(s.new_image_size, [1280, 720]);
         s.new_image_size = [640, 480];
+        s.new_image_color = [0, 0, 0, 0];
         s.theme = ThemeChoice::System;
         let json = serde_json::to_string(&s).expect("settings serialize");
         let back: Settings = serde_json::from_str(&json).expect("settings parse");
         assert_eq!(back.new_image_size, [640, 480]);
+        assert_eq!(back.new_image_color, [0, 0, 0, 0]);
         assert_eq!(back.theme, ThemeChoice::System);
         // Settings written before the field existed get the default.
         let old: Settings = serde_json::from_str("{}").expect("empty settings parse");
         assert_eq!(old.new_image_size, [1280, 720]);
+        assert_eq!(old.new_image_color, [255, 255, 255, 255]);
     }
 }
 

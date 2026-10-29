@@ -74,16 +74,20 @@ pub(crate) fn mip_level(zoom: f32) -> u32 {
 /// last row / column averages what exists).
 pub(crate) fn halve(data: &[u8], w: usize, h: usize) -> (Vec<u8>, usize, usize) {
     let (w2, h2) = (w.div_ceil(2), h.div_ceil(2));
-    let mut out = vec![0u8; w2 * h2 * 4];
+    let src = data.as_chunks::<4>().0;
+    let px = |xx: usize, yy: usize| src.get(yy * w + xx).copied().unwrap_or_default();
+    let mut out = Vec::with_capacity(w2 * h2 * 4);
     for y in 0..h2 {
         let (y0, y1) = (y * 2, (y * 2 + 1).min(h - 1));
         for x in 0..w2 {
             let (x0, x1) = (x * 2, (x * 2 + 1).min(w - 1));
-            for c in 0..4 {
-                let px = |xx: usize, yy: usize| data[(yy * w + xx) * 4 + c] as u32;
-                let sum = px(x0, y0) + px(x1, y0) + px(x0, y1) + px(x1, y1);
-                out[(y * w2 + x) * 4 + c] = ((sum + 2) / 4) as u8;
+            let mut sum = [2u32; 4];
+            for p in [px(x0, y0), px(x1, y0), px(x0, y1), px(x1, y1)] {
+                for (s, v) in sum.iter_mut().zip(p) {
+                    *s += v as u32;
+                }
             }
+            out.extend(sum.map(|s| (s / 4) as u8));
         }
     }
     (out, w2, h2)
@@ -121,10 +125,12 @@ fn ensure_tiles(ctx: &egui::Context, ed: &mut Editor, zoom: f32) {
     for (y0, y1) in spans(lh, max_side) {
         for (x0, x1) in spans(lw, max_side) {
             let tw = x1 - x0;
-            let mut px = Vec::with_capacity(tw * (y1 - y0) * 4);
-            for y in y0..y1 {
-                px.extend_from_slice(&data[(y * lw + x0) * 4..(y * lw + x1) * 4]);
-            }
+            let rows: Option<Vec<&[u8]>> = (y0..y1)
+                .map(|y| data.get((y * lw + x0) * 4..(y * lw + x1) * 4))
+                .collect();
+            let Some(px) = rows.map(|r| r.concat()) else {
+                continue;
+            };
             let ci = egui::ColorImage::from_rgba_premultiplied([tw, y1 - y0], &px);
             let name = format!("canvas-{}-{}", x0, y0);
             tiles.push(CanvasTile {
@@ -151,7 +157,9 @@ fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
         return;
     }
     ed.cache.overlay = None;
-    let tab = &ed.tabs[i];
+    let Some(tab) = ed.tabs.get(i) else {
+        return;
+    };
     let key = (i, tab.version, editing);
     if ed.cache.key == Some(key) && ed.cache.live.is_none() && !ed.cache.pixels.is_empty() {
         return;
@@ -178,7 +186,9 @@ fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
 /// release. False when they cannot be drawn on their own (blur and the
 /// like are drawn from the pixels below them).
 fn render_live(ctx: &egui::Context, ed: &mut Editor, i: usize, live: Vec<u64>) -> bool {
-    let tab = &ed.tabs[i];
+    let Some(tab) = ed.tabs.get(i) else {
+        return false;
+    };
     let objs: Vec<_> = tab
         .doc
         .objects
@@ -221,7 +231,7 @@ fn store_render(ed: &mut Editor, out: snapcraft_render::DisplayImage) {
     let size = [out.width as usize, out.height as usize];
     let mut pixels = out.data;
     if !out.premultiplied {
-        for p in pixels.chunks_exact_mut(4) {
+        for p in pixels.as_chunks_mut::<4>().0 {
             let a = p[3] as u32;
             for c in &mut p[..3] {
                 *c = ((*c as u32 * a + 127) / 255) as u8;
@@ -275,12 +285,35 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
 
     // ---- zoom & pan
     {
+        let shrink = ed.shrink_to_fit;
+        let before = ed.canvas_size.replace(rect.size());
         let Some(tab) = ed.tab_mut() else { return };
+        // The zoom that shows the whole image in a canvas of `size` (never above 100 %).
+        let fit_in = |size: Vec2| {
+            let avail = (size - vec2(48.0, 48.0)).max(vec2(32.0, 32.0));
+            (avail.x * ppp / w).min(avail.y * ppp / h).min(1.0)
+        };
+        if tab.view.opened {
+            tab.view.opened = false;
+            // Always shrink to fit off: new images open at 100 %.
+            if !shrink {
+                tab.view.fit_pending = false;
+            }
+        }
         if tab.view.fit_pending {
-            let avail = (rect.size() - vec2(48.0, 48.0)).max(vec2(32.0, 32.0));
-            tab.view.zoom = (avail.x * ppp / w).min(avail.y * ppp / h).min(1.0);
+            tab.view.zoom = fit_in(rect.size());
             tab.view.pan = Vec2::ZERO;
             tab.view.fit_pending = false;
+        } else if shrink
+            && let Some(prev) = before
+            && prev != rect.size()
+        {
+            // The canvas got smaller: an image that fitted is shrunk to fit again.
+            let fit = fit_in(rect.size());
+            if tab.view.zoom <= fit_in(prev) + 1e-4 && tab.view.zoom > fit + 1e-4 {
+                tab.view.zoom = fit;
+                tab.view.pan = Vec2::ZERO;
+            }
         }
         if resp.hovered() {
             let (scroll, zoom_delta, mods, hover) = ctx.input(|i| {
@@ -459,10 +492,9 @@ fn handle_keys(ui: &Ui, ed: &mut Editor) {
                 if let Some(t) = Tool::ALL.iter().find(|t| {
                     t.shortcut()
                         .is_some_and(|c| key.name().eq_ignore_ascii_case(&c.to_string()))
-                }) {
-                    if t.implemented() {
-                        select_tool(ed, *t);
-                    }
+                }) && t.implemented()
+                {
+                    select_tool(ed, *t);
                 }
             }
             _ => {}
@@ -568,19 +600,18 @@ fn handle_pointer(
         ctx.set_cursor_icon(hover_cursor(ed, p, pos, xf));
     }
 
-    if double && over_canvas {
-        if let Some(id) = ed.doc().and_then(|d| d.hit_test(p, 4.0 / xf.scale)) {
-            if ed
-                .doc()
-                .and_then(|d| d.get(id))
-                .and_then(|o| o.text())
-                .is_some()
-            {
-                cancel_drag(ed);
-                ed.begin_text_edit(id);
-                return;
-            }
-        }
+    if double
+        && over_canvas
+        && let Some(id) = ed.doc().and_then(|d| d.hit_test(p, 4.0 / xf.scale))
+        && ed
+            .doc()
+            .and_then(|d| d.get(id))
+            .and_then(|o| o.text())
+            .is_some()
+    {
+        cancel_drag(ed);
+        ed.begin_text_edit(id);
+        return;
     }
 
     if pressed && over_canvas {
@@ -876,8 +907,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             });
         }
         Tool::Eraser => {
-            if let Some(i) = ed.active {
-                let t = &mut ed.tabs[i];
+            if let Some(t) = ed.active.and_then(|i| ed.tabs.get_mut(i)) {
                 // The first dab copies the pixels (undo keeps the old ones),
                 // so the display picks it up as a new image by itself.
                 ops::erase_segment(&mut t.doc, p, p, style.width * 0.5);
@@ -1072,7 +1102,9 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
     }
     let Some(i) = ed.active else { return };
     let group = ed.selection();
-    let tab = &mut ed.tabs[i];
+    let Some(tab) = ed.tabs.get_mut(i) else {
+        return;
+    };
     let area = image_area(&tab.doc);
     match &mut ed.drag {
         Drag::Create { id, start, .. } => {
@@ -1152,10 +1184,10 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
             // A single shape sticks to the image border while it is close.
             // `last` follows the snapped position, so the pointer pulls it
             // free again once it has moved further than the snap distance.
-            if let [only] = ids[..] {
-                if let Some(r) = tab.doc.get(only).and_then(snap_rect) {
-                    d = d + snap_rect_offset(r.translate(d), area, snap);
-                }
+            if let [only] = ids[..]
+                && let Some(r) = tab.doc.get(only).and_then(snap_rect)
+            {
+                d = d + snap_rect_offset(r.translate(d), area, snap);
             }
             if d != Pt::ZERO {
                 for oid in ids {
@@ -1193,17 +1225,16 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
             }
         }
         Drag::Stroke { id, .. } => {
-            if let Some(o) = tab.doc.get_mut(*id) {
-                if let ObjectKind::Pen { points } | ObjectKind::Highlight { points } = &mut o.kind {
-                    if points.last().is_none_or(|l| l.distance(p) > 1.5) {
-                        if mods.shift && !points.is_empty() {
-                            // Shift draws a straight segment from the start.
-                            points.truncate(1);
-                        }
-                        points.push(p);
-                        tab.version += 1;
-                    }
+            if let Some(o) = tab.doc.get_mut(*id)
+                && let ObjectKind::Pen { points } | ObjectKind::Highlight { points } = &mut o.kind
+                && points.last().is_none_or(|l| l.distance(p) > 1.5)
+            {
+                if mods.shift && !points.is_empty() {
+                    // Shift draws a straight segment from the start.
+                    points.truncate(1);
                 }
+                points.push(p);
+                tab.version += 1;
             }
         }
         Drag::Erase { last, .. } => {
@@ -1324,7 +1355,7 @@ fn on_release(ed: &mut Editor) {
             };
             ed.clear_selection();
             ed.edit("Cut Out", |d| {
-                ops::cut_out(d, vertical, a, b, seam);
+                ops::cut_out(d, vertical, a, b, seam, ops::random_seed());
             });
         }
         Drag::Marquee { start, cur } if ed.tool == Tool::GrabText => {
@@ -1477,58 +1508,58 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
     }
 
     // Selection outline + handles.
-    if let Some(o) = ed.selected_object() {
-        if ed.text_edit.is_none() || !matches!(o.kind, ObjectKind::Text { .. }) {
-            // Lines and callouts show only their handles, no selection border.
-            let is_line = matches!(
-                o.kind,
-                ObjectKind::Arrow { .. } | ObjectKind::Line { .. } | ObjectKind::Callout { .. }
-            );
-            if !is_line {
-                let b = xf.rect_to_screen(o.bounds()).expand(2.0);
-                dashed_rect(painter, b, accent, Color32::WHITE);
-            }
-            for (h, hp) in o.handles() {
-                let sp = handle_screen_pos(o, h, hp, xf);
-                if matches!(h, HandleId::Tail | HandleId::TailN(_)) {
-                    painter.circle(
-                        sp,
-                        HANDLE_RADIUS,
-                        Color32::from_rgb(255, 200, 0),
-                        Stroke::new(1.0, Color32::BLACK),
-                    );
-                } else if h == HandleId::AddTail {
-                    painter.circle(
-                        sp,
-                        HANDLE_RADIUS + 1.0,
-                        accent,
-                        Stroke::new(1.0, Color32::WHITE),
-                    );
-                    let ir = ERect::from_center_size(sp, vec2(9.0, 9.0));
-                    crate::icons::paint(painter, ir, crate::icons::Icon::Plus, Color32::WHITE);
-                } else if h == HandleId::MoveBox {
-                    painter.circle(
-                        sp,
-                        HANDLE_RADIUS + 5.0,
-                        Color32::WHITE,
-                        Stroke::new(1.5, accent),
-                    );
-                    let ir = ERect::from_center_size(sp, vec2(14.0, 14.0));
-                    crate::icons::paint(painter, ir, crate::icons::Icon::Tool(Tool::Move), accent);
-                } else {
-                    handle_square(painter, sp, accent);
-                }
+    if let Some(o) = ed.selected_object()
+        && (ed.text_edit.is_none() || !matches!(o.kind, ObjectKind::Text { .. }))
+    {
+        // Lines and callouts show only their handles, no selection border.
+        let is_line = matches!(
+            o.kind,
+            ObjectKind::Arrow { .. } | ObjectKind::Line { .. } | ObjectKind::Callout { .. }
+        );
+        if !is_line {
+            let b = xf.rect_to_screen(o.bounds()).expand(2.0);
+            dashed_rect(painter, b, accent, Color32::WHITE);
+        }
+        for (h, hp) in o.handles() {
+            let sp = handle_screen_pos(o, h, hp, xf);
+            if matches!(h, HandleId::Tail | HandleId::TailN(_)) {
+                painter.circle(
+                    sp,
+                    HANDLE_RADIUS,
+                    Color32::from_rgb(255, 200, 0),
+                    Stroke::new(1.0, Color32::BLACK),
+                );
+            } else if h == HandleId::AddTail {
+                painter.circle(
+                    sp,
+                    HANDLE_RADIUS + 1.0,
+                    accent,
+                    Stroke::new(1.0, Color32::WHITE),
+                );
+                let ir = ERect::from_center_size(sp, vec2(9.0, 9.0));
+                crate::icons::paint(painter, ir, crate::icons::Icon::Plus, Color32::WHITE);
+            } else if h == HandleId::MoveBox {
+                painter.circle(
+                    sp,
+                    HANDLE_RADIUS + 5.0,
+                    Color32::WHITE,
+                    Stroke::new(1.5, accent),
+                );
+                let ir = ERect::from_center_size(sp, vec2(14.0, 14.0));
+                crate::icons::paint(painter, ir, crate::icons::Icon::Tool(Tool::Move), accent);
+            } else {
+                handle_square(painter, sp, accent);
             }
         }
     }
 
     // Eraser brush preview.
-    if ed.tool == Tool::Eraser {
-        if let Some(hp) = ui.ctx().pointer_hover_pos() {
-            let r = ERASER_WIDTH.with(|c| c.get()) * 0.5 * xf.scale;
-            painter.circle_stroke(hp, r, Stroke::new(1.0, Color32::BLACK));
-            painter.circle_stroke(hp, r + 1.0, Stroke::new(1.0, Color32::WHITE));
-        }
+    if ed.tool == Tool::Eraser
+        && let Some(hp) = ui.ctx().pointer_hover_pos()
+    {
+        let r = ERASER_WIDTH.with(|c| c.get()) * 0.5 * xf.scale;
+        painter.circle_stroke(hp, r, Stroke::new(1.0, Color32::BLACK));
+        painter.circle_stroke(hp, r + 1.0, Stroke::new(1.0, Color32::WHITE));
     }
 }
 
@@ -1644,13 +1675,8 @@ fn dashed_rect(painter: &egui::Painter, r: ERect, a: Color32, b: Color32) {
         r.left_top(),
     ];
     painter.add(Shape::line(pts.to_vec(), Stroke::new(1.0, b)));
-    for w in pts.windows(2) {
-        painter.extend(Shape::dashed_line(
-            &[w[0], w[1]],
-            Stroke::new(1.0, a),
-            5.0,
-            4.0,
-        ));
+    for (p, q) in pts.iter().zip(pts.iter().skip(1)) {
+        painter.extend(Shape::dashed_line(&[*p, *q], Stroke::new(1.0, a), 5.0, 4.0));
     }
 }
 
@@ -1776,25 +1802,25 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, img_rect: ERect, scale: f32) {
     if resp.drag_started() {
         ed.style_edit_before = ed.doc().cloned();
     }
-    if resp.dragged() {
-        if let (Some(p), Some(i)) = (resp.interact_pointer_pos(), ed.active) {
-            let r = ((img_rect.right() - p.x) / scale).clamp(0.0, max).round();
-            let t = &mut ed.tabs[i];
-            if t.doc.corner_radius != r {
-                t.doc.corner_radius = r;
-                t.version += 1;
-                t.dirty = true;
-            }
+    if resp.dragged()
+        && let (Some(p), Some(i)) = (resp.interact_pointer_pos(), ed.active)
+    {
+        let r = ((img_rect.right() - p.x) / scale).clamp(0.0, max).round();
+        if let Some(t) = ed.tabs.get_mut(i)
+            && t.doc.corner_radius != r
+        {
+            t.doc.corner_radius = r;
+            t.version += 1;
+            t.dirty = true;
         }
     }
-    if resp.drag_stopped() {
-        if let Some(before) = ed.style_edit_before.take()
-            && ed
-                .doc()
-                .is_some_and(|d| d.corner_radius != before.corner_radius)
-        {
-            ed.commit("Round Corners", before);
-        }
+    if resp.drag_stopped()
+        && let Some(before) = ed.style_edit_before.take()
+        && ed
+            .doc()
+            .is_some_and(|d| d.corner_radius != before.corner_radius)
+    {
+        ed.commit("Round Corners", before);
     }
     if resp.hovered() || resp.dragged() {
         let r = ed.doc().map_or(0.0, |d| d.corner_radius);
@@ -1820,15 +1846,15 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, img_rect: ERect, scale: f32) {
 fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
     // Right-click selects what is under the cursor (unless it is already part
     // of the selection, so a multi-selection survives).
-    if resp.secondary_clicked() {
-        if let Some(pos) = resp.interact_pointer_pos() {
-            ed.commit_text_edit();
-            let p = xf.to_doc(pos);
-            match ed.doc().and_then(|d| d.hit_test(p, 4.0 / xf.scale)) {
-                Some(id) if !ed.is_selected(id) => ed.select_only(id),
-                Some(_) => {}
-                None => ed.clear_selection(),
-            }
+    if resp.secondary_clicked()
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        ed.commit_text_edit();
+        let p = xf.to_doc(pos);
+        match ed.doc().and_then(|d| d.hit_test(p, 4.0 / xf.scale)) {
+            Some(id) if !ed.is_selected(id) => ed.select_only(id),
+            Some(_) => {}
+            None => ed.clear_selection(),
         }
     }
     resp.context_menu(|ui| {
@@ -1840,15 +1866,15 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
             ui.add_enabled(enabled, crate::theme::menu_item(text))
                 .clicked()
         };
-        if n == 1
+        if let [id] = sel[..]
             && ed
                 .doc()
-                .and_then(|d| d.get(sel[0]))
+                .and_then(|d| d.get(id))
                 .and_then(|o| o.text())
                 .is_some()
             && ui.button("Edit Text").clicked()
         {
-            ed.begin_text_edit(sel[0]);
+            ed.begin_text_edit(id);
         }
         if n > 0 {
             if item(ui, "Cut\tCtrl+X", true) && ed.copy_selected() {

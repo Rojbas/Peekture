@@ -37,7 +37,7 @@ pub const HEADER_HEIGHT: f32 = 34.0;
 /// A header band across the whole panel with a centered title (like
 /// The reference app's panel headers) and an optional help text behind a "?" button.
 pub fn header(ui: &mut Ui, title: &str, help: Option<&str>) {
-    let rect = header_band(ui, title);
+    let rect = header_band(ui, title, false);
     if let Some(help) = help {
         let q = Rect::from_center_size(
             rect.right_center() - vec2(PANEL_MARGIN + 6.0, 0.0),
@@ -53,7 +53,7 @@ pub fn header(ui: &mut Ui, title: &str, help: Option<&str>) {
 /// A [`header`] with a "+" button at its right end; true when clicked.
 /// Nothing is added below it (the panel's splitter starts right there).
 pub fn header_with_add(ui: &mut Ui, title: &str, enabled: bool, tip: &str) -> bool {
-    let rect = header_band(ui, title);
+    let rect = header_band(ui, title, false);
     if !enabled {
         // Shown only while there is something to add.
         return false;
@@ -90,7 +90,7 @@ pub fn header_with_add(ui: &mut Ui, title: &str, enabled: bool, tip: &str) -> bo
 /// A header that can be dragged up and down (a splitter), like the reference app's
 /// Tool Properties header; `help` is its tooltip. Nothing is added below it.
 pub fn header_drag(ui: &mut Ui, title: &str, help: &str) -> egui::Response {
-    let rect = header_band(ui, title);
+    let rect = header_band(ui, title, true);
     let pal = Palette::get(ui.ctx());
     let r = ui
         .interact(rect, ui.id().with(("header-drag", title)), Sense::drag())
@@ -129,9 +129,16 @@ fn help_mark(ui: &Ui, q: Rect) {
     );
 }
 
+/// A header under other panel content (Tool Properties under Cut Out's Quick
+/// Styles), with the line along its top. Nothing is added below it.
+pub fn header_below(ui: &mut Ui, title: &str) {
+    header_band(ui, title, true);
+}
+
 /// Paint the band and its bold, centred title; returns the band rect (panel
-/// edge to edge).
-fn header_band(ui: &mut Ui, title: &str) -> Rect {
+/// edge to edge). `top_line`: a line along its top too, as the reference app draws it
+/// where the band follows other content (the Quick Styles).
+fn header_band(ui: &mut Ui, title: &str, top_line: bool) -> Rect {
     let pal = Palette::get(ui.ctx());
     let (row, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::hover());
@@ -143,6 +150,13 @@ fn header_band(ui: &mut Ui, title: &str) -> Rect {
         [rect.left_bottom(), rect.right_bottom()],
         Stroke::new(1.0, pal.border),
     );
+    if top_line {
+        p.hline(
+            rect.x_range(),
+            rect.top() + 0.5,
+            Stroke::new(1.0, pal.border),
+        );
+    }
     bold_text(
         p,
         rect.center(),
@@ -361,11 +375,10 @@ fn color_popup(ui: &mut Ui, c: &mut Color, allow_none: bool) -> bool {
                 if ui
                     .add(egui::TextEdit::singleline(&mut hex).desired_width(90.0))
                     .changed()
+                    && let Some(h) = Color::from_hex(&hex)
                 {
-                    if let Some(h) = Color::from_hex(&hex) {
-                        *c = h;
-                        changed = true;
-                    }
+                    *c = h;
+                    changed = true;
                 }
             });
         });
@@ -440,8 +453,28 @@ pub fn color_tile(ui: &mut Ui, caption: &str, c: &mut Color, kind: ColorTile, al
 /// A small "[color ▾]" button opening the color popup (the reference app's compact
 /// color pickers next to the font or the pointer).
 pub fn color_button(ui: &mut Ui, id: &str, c: &mut Color, allow_none: bool) {
+    color_button_sized(ui, id, c, allow_none, vec2(46.0, 22.0), false);
+}
+
+/// The larger, raised colour button of the reference app's dialogs (New Image's
+/// "Canvas"): 60 × 28 with a soft shadow, the same popup as the tools'.
+pub fn color_button_large(ui: &mut Ui, id: &str, c: &mut Color, allow_none: bool) {
+    color_button_sized(ui, id, c, allow_none, vec2(60.0, 28.0), true);
+}
+
+fn color_button_sized(
+    ui: &mut Ui,
+    id: &str,
+    c: &mut Color,
+    allow_none: bool,
+    size: egui::Vec2,
+    raised: bool,
+) {
     let pal = Palette::get(ui.ctx());
-    let (r, resp) = ui.allocate_exact_size(vec2(46.0, 22.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    if raised {
+        tile_shadow(ui, r);
+    }
     let resp = ui
         .interact(r, ui.id().with(("color-button", id)), Sense::click())
         .union(resp);
@@ -456,7 +489,10 @@ pub fn color_button(ui: &mut Ui, id: &str, c: &mut Color, allow_none: bool) {
         },
     );
     p.rect_stroke(r, 3, Stroke::new(1.0, pal.border), StrokeKind::Inside);
-    let sw = Rect::from_min_size(r.min + vec2(4.0, 5.0), vec2(26.0, 12.0));
+    let sw = Rect::from_min_size(
+        r.min + vec2(4.0, ((r.height() - 12.0) / 2.0).floor()),
+        vec2(r.width() - 20.0, 12.0),
+    );
     checker(p, sw);
     p.rect_filled(sw, 0, to32(*c));
     p.rect_stroke(
@@ -757,8 +793,8 @@ pub fn slider_row(
     });
 }
 
-/// The slider of a `slider_row`.
-fn rail_slider(
+/// The slider of a `slider_row` (also the status bar's zoom slider).
+pub fn rail_slider(
     ui: &mut Ui,
     label: &str,
     v: &mut f32,

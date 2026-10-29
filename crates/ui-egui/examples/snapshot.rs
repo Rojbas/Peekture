@@ -376,12 +376,12 @@ fn run(args: &Args) -> Result<()> {
     if let Some(contains) = &args.rects {
         print_rects(&harness, contains, args.scale);
     }
-    if args.objects {
-        if let Some(doc) = harness.state_mut().editor_mut().doc() {
-            println!("document {}x{}", doc.width(), doc.height());
-            for o in &doc.objects {
-                println!("{:?}", o.kind);
-            }
+    if args.objects
+        && let Some(doc) = harness.state_mut().editor_mut().doc()
+    {
+        println!("document {}x{}", doc.width(), doc.height());
+        for o in &doc.objects {
+            println!("{:?}", o.kind);
         }
     }
     drop(harness);

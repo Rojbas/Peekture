@@ -8,6 +8,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
+# Nothing is published to crates.io (cargo-deny relies on this too).
+publish = false
 authors = ["SnapCraft contributors"]
 repository = "https://github.com/snapcraft-app/snapcraft"
 
@@ -70,6 +72,9 @@ expect_used = "deny"
 panic = "deny"
 unreachable = "deny"
 unimplemented = "deny"
+# `v[i]` and `&s[a..b]` panic when out of range: use `get`, iterators or chunks.
+# A hot loop with proven bounds may `#[allow(clippy::indexing_slicing, reason = "...")]`.
+indexing_slicing = "deny"
 todo = "deny"
 # Our own widgets instead of egui's (list in clippy.toml).
 disallowed_methods = "deny"

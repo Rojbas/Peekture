@@ -1,5 +1,10 @@
 // Test code: unwrap and panic are how a test fails.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 //! Random command sequences: whatever a script throws at the editor, the
 //! document survives a save and reload unchanged, renders, stays within the
@@ -120,7 +125,7 @@ fn params(r: &mut Rng, id: &str, doc: &Document) -> Value {
         "image.rotate" => json!({ "direction": r.pick(&["right", "left", "180", "up"]) }),
         "image.cutOut" => json!({
             "vertical": r.below(2) == 0, "from": r.num(-20, 200), "to": r.num(-20, 200),
-            "seam": r.pick(&["straight", "wave", "saw", "zigzag"]),
+            "seam": r.pick(&["straight", "fade", "tear", "sharktooth", "wave", "saw", "zigzag"]), "seed": r.num(-5, 99),
         }),
         "object.add" => json!({ "kind": kind(r) }),
         "object.setStyle" => json!({

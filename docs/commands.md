@@ -32,7 +32,7 @@ Run them with `snapcraft-cli run` (document commands) or over the control channe
 | File | Export… (dialog) | `file.export` |  | `{"path":"file.png\|jpg\|bmp\|…"}` |
 | File | Exit SnapCraft | `file.exit` | Alt+F4 | `{"discard":bool=false}` |
 | File/Import | Import to Library… (dialog) | `file.importToLibrary` |  | `{"paths":["file"]}` |
-| File/New | New Image… (dialog) | `file.newImage` | Ctrl+N | `{"width":px=last,"height":px=last,"color":"#RRGGBBAA"="#FFFFFF"}` |
+| File/New | New Image… (dialog) | `file.newImage` | Ctrl+N | `{"width":px=last,"height":px=last,"color":"#RRGGBBAA"=last}` |
 | File/New | New Capture | `file.newCapture` |  | `{"mode":"AllInOne\|Region\|Window\|Fullscreen\|Scrolling\|Panoramic"=settings}` |
 | File/New | New from Clipboard | `file.newFromClipboard` | Ctrl+Shift+N | `{}` |
 | Help | Keyboard Shortcuts… | `help.shortcuts` |  | `{}` |
@@ -66,7 +66,7 @@ Run them with `snapcraft-cli run` (document commands) or over the control channe
 | (scripts only) | Customize Toolbar… | `toolbar.customize` |  | `{}` |
 | (scripts only) | List Commands | `app.commands` |  | `{}` |
 | (scripts only) | Select | `edit.select` |  | `{"ids":[id]}` |
-| (scripts only) | Cut Out | `image.cutOut` |  | `{"vertical":bool=false,"from":px,"to":px,"seam":"straight\|wave\|saw"=straight}` |
+| (scripts only) | Cut Out | `image.cutOut` |  | `{"vertical":bool=false,"from":px,"to":px,"seam":"straight\|fade\|tear\|sharktooth\|wave\|saw"=straight,"seed":int?}` |
 | (scripts only) | Add Object | `object.add` |  | `{"kind":{"Arrow":{"a":{"x":0,"y":0},"b":{"x":9,"y":9}}}\|…,"style":{…}=tool default}` |
 | (scripts only) | Change Style | `object.setStyle` |  | `{"ids":[id]=selection,"style":{"stroke":{"r":255,"g":0,"b":0,"a":255},…}}` |
 | (scripts only) | Move | `object.move` |  | `{"ids":[id]=selection,"dx":px=0,"dy":px=0}` |

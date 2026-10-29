@@ -37,7 +37,7 @@ Found by comparing the editor with the reference app screenshot by screenshot. S
 | 4b | Assets ↗ mark (the reference app opens a web page; ours is M3) | look | M3 |
 | 5 | Slot after Move holds the last tool picked from More | feature | done |
 | 6 | Blue strip with × above Quick Styles hides the panel | feature | open |
-| 7 | Cut Out: Quick Styles tiles (horizontal/vertical × straight/wave/saw/zigzag) instead of buttons, empty Tool Properties | feature | open |
+| 7 | Cut Out: Quick Styles tiles (horizontal/vertical × straight, fade, tear, sharktooth, wave, saw; seams measured on the reference app output, random tear), empty Tool Properties | feature | done |
 | 8a | Quick Styles show whole rows only, never a sliver of the next row; scrollbar | fix | done |
 | 8b | Default arrow styles thick (≈10) with drop shadow, pointing down-left; ★ badge on the default | feature | open |
 | 9 | Theme combo white and enabled, line under the Theme row | look | done |
@@ -78,7 +78,7 @@ row below was measured away from the pasted edges.
 | T8 | Tool icons ~18 px (arrow 18.5) | arrow ~22 px | done |
 | P1 | Header titles ~15 px ("Quick Styles" 87 px wide) | 13 px (74 px) | done |
 | P2 | Select All: bold label, a stacked-cards icon; the line above it runs panel edge to edge | regular label, tool icon, line inset by the margin | done |
-| P3 | Cut Out: Quick Styles grid without a Theme row; Tool Properties empty (= row 7) | own "Cut Out" section | open |
+| P3 | Cut Out: Quick Styles grid without a Theme row; Tool Properties empty (= row 7) | own "Cut Out" section | done |
 | P4 | Quick Styles grid has a thin grey scrollbar when more styles exist | scrollbar only on hover | done |
 | P5 | Blue band with × above Quick Styles: both crops only show its panel part, so it may be a window-wide notification banner rather than a panel control (row 6 unconfirmed) | — | check |
 | R1 | Tray thumbnail fills its cell (cropped at the bottom), no side bars | fitted, with bars beside it | done |
@@ -101,6 +101,12 @@ row below was measured away from the pasted edges.
 | B12 | The Select All line runs panel edge to edge | done |
 | B13 | Dragged down, the header pushes the Select All band down until it meets the status bar | done |
 | B14 | The header stays under the pointer the whole way, up and down: no sticking above the grid, no jump, no drift at the ends | done |
+| B15 | Selected tool: its grey tile reaches the toolbar line, a 2 px bar (117,214,255) under it replaces the line | done |
+| B16 | Line (209,212,213) along the top of the Tool Properties header | done |
+| B17 | File ▸ New Image… dialog: grey title bar with ×, right-aligned labels, 60 px Width/Height fields with “px” inside, raised Canvas colour button (the tools’ colour popup; the reference app’s fuller picker is later), Create/Cancel under a line; the canvas colour defaults to the last one chosen | done |
+| B18 | Zoom and size are 110 px segments the status bar's height (the magnifier inside Zoom); the open one is lighter with ▲. Their popovers sit above them, centred, a grey card with a tail pointing at the button | done |
+| B19 | Zoom popover (244 × 90): Zoom to Fit and Actual Size buttons, a Zoom slider with a % box, “Always shrink to fit” (images open fitted and shrink with the window) | done |
+| B20 | Image Size popover (190 × 150): Units dropdown, Width/Height boxes with a blue lock and bracket lines, Advanced ▾ (Resolution, Resampling: M2), blue Apply, Cancel | done |
 
 Measured and matching: panel width 260, header band (239,240,241), selected
 tool tile (226,228,229), tray (244,245,246), property rows 28 px apart,

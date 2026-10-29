@@ -138,7 +138,9 @@ pub(crate) fn draw_text_color(
             for yy in by.max(0).max(cy0)..(by + h as i32).min(ph).min(cy1) {
                 for xx in bx.max(0).max(cx0)..(bx + w as i32).min(pw).min(cx1) {
                     let i = (yy * pw + xx) as usize * 4;
-                    blend_premul(&mut data[i..i + 4], rgba, cov);
+                    if let Some(px) = data.get_mut(i..i + 4).and_then(|p| p.first_chunk_mut()) {
+                        blend_premul(px, rgba, cov);
+                    }
                 }
             }
         },

@@ -73,8 +73,9 @@ fn merge_row(mut items: Vec<TextLine>) -> TextLine {
     items.sort_by(|a, b| a.rect.min.x.total_cmp(&b.rect.min.x));
     let rect = items
         .iter()
-        .skip(1)
-        .fold(items[0].rect, |r, l| r.union(&l.rect));
+        .map(|l| l.rect)
+        .reduce(|a, b| a.union(&b))
+        .unwrap_or_default();
     TextLine {
         text: items
             .iter()
@@ -89,7 +90,7 @@ fn merge_row(mut items: Vec<TextLine>) -> TextLine {
 fn median_height(items: &[TextLine]) -> f32 {
     let mut h: Vec<f32> = items.iter().map(|l| l.rect.height()).collect();
     h.sort_by(f32::total_cmp);
-    h[h.len() / 2].max(1.0)
+    h.get(h.len() / 2).map_or(1.0, |m| m.max(1.0))
 }
 
 /// Widest empty interval between the boxes' projections on one axis:
@@ -99,7 +100,7 @@ fn widest_gap(items: &[TextLine], span: impl Fn(&Rect) -> (f32, f32)) -> Option<
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut best: Option<(f32, f32)> = None;
     let mut reach = spans.first()?.1;
-    for &(start, end) in &spans[1..] {
+    for &(start, end) in spans.iter().skip(1) {
         if start > reach {
             let gap = start - reach;
             if best.is_none_or(|b| gap > b.1) {

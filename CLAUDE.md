@@ -46,8 +46,17 @@ Windows, GNU toolchain, no admin. Put the portable mingw-w64 first on PATH:
 `export PATH="$HOME/tools/mingw64/bin:$HOME/.cargo/bin:$PATH"` (Git Bash).
 
 ## Checks
-`cargo xtask ci` (fmt, clippy, layers, tests). There is no CI server; enable the
-local gate once per clone with `git config core.hooksPath .githooks`.
+`cargo xtask ci` (fmt, clippy with warnings as errors, layers, assets, deny, machete, tests).
+There is no CI server; enable the local gate once per clone with `git config core.hooksPath .githooks`.
+Indexing (`v[i]`, `&s[a..b]`) is denied outside tests like `unwrap`: use `get`/`get_mut`, iterators,
+`zip`, slice patterns, or `as_chunks::<4>()` for pixels (constant indices into arrays are fine).
+`cargo machete` (skipped when not installed) flags dependencies a crate does not use.
+`cargo xtask coverage` writes a test-coverage report to `target/llvm-cov/html/` (needs cargo-llvm-cov
+and `rustup component add llvm-tools-preview`; slow, not part of `ci`).
+`cargo deny check` (config `deny.toml`; install with `cargo install --locked cargo-deny`,
+skipped with a warning when missing) fails on RustSec advisories, yanked crates, licences
+outside the allow-list and non-crates.io sources. Fix an advisory with `cargo update -p <crate>`;
+a new licence goes in `exceptions` for that one crate, with the reason.
 Docs: `ROADMAP.md`, `docs/gaps.md` (update when a gap closes or appears), `docs/ui-parity.md`;
 `docs/commands.md` is generated (`cargo xtask parity`, checked by a test).
 Widgets: use `theme::checkbox`/`radio`/`radio_value`/`toggle_switch`, not egui's (clippy denies them).

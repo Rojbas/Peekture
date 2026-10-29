@@ -687,3 +687,126 @@ fn opening_advanced_keeps_the_panel_width() {
     rig.frames("advanced");
     assert_eq!(span(&rig, "Tool Properties").unwrap(), before);
 }
+
+#[test]
+fn the_zoom_and_size_popovers_open_above_their_buttons() {
+    let mut rig = Rig::new("popovers", false, 1.0);
+    rig.frames("open");
+    let zoom = |rig: &mut Rig| {
+        rig.harness
+            .state_mut()
+            .editor_mut()
+            .tab()
+            .unwrap()
+            .view
+            .zoom
+    };
+    assert_eq!(zoom(&mut rig), 1.0);
+
+    // Zoom: its card sits above the button, centred on it.
+    rig.harness.get_by_label("100%").click();
+    rig.frames("zoom popover");
+    let seg = span(&rig, "100%").unwrap();
+    let fit = span(&rig, "Zoom to Fit").unwrap();
+    let actual = span(&rig, "Actual Size").unwrap();
+    assert!(actual.3 < seg.2, "card {actual:?} not above {seg:?}");
+    let centre = |s: (f64, f64, f64, f64)| (s.0 + s.1) / 2.0;
+    assert!(
+        ((fit.0 + actual.1) / 2.0 - centre(seg)).abs() <= 2.0,
+        "card {fit:?}..{actual:?} not centred on {seg:?}"
+    );
+    rig.harness
+        .state_mut()
+        .editor_mut()
+        .tab_mut()
+        .unwrap()
+        .view
+        .zoom = 2.0;
+    rig.frames("zoomed in");
+    rig.harness.get_by_label("Actual Size").click();
+    rig.frames("actual size");
+    assert_eq!(zoom(&mut rig), 1.0);
+    rig.escape();
+    rig.frames("closed");
+    assert!(
+        span(&rig, "Actual Size").is_none(),
+        "Escape keeps the popover"
+    );
+
+    // Image size: type a width, the lock keeps the ratio, Apply resizes.
+    rig.harness.get_by_label("400 x 300px").click();
+    rig.frames("size popover");
+    let units = span(&rig, "Pixels").unwrap();
+    let seg = span(&rig, "400 x 300px").unwrap();
+    assert!(units.3 < seg.2, "card {units:?} not above {seg:?}");
+    let width = egui::pos2(units.1 as f32 - 40.0, units.2 as f32 + 38.0);
+    rig.harness.hover_at(width);
+    for pressed in [true, false] {
+        rig.harness.event(egui::Event::PointerButton {
+            pos: width,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        rig.harness.step();
+    }
+    rig.harness
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    rig.harness.event(egui::Event::Text("200".into()));
+    rig.frames("typed");
+    rig.harness.get_by_label("Apply").click();
+    rig.frames("applied");
+    let doc = rig.harness.state_mut().editor_mut().doc().unwrap().clone();
+    assert_eq!((doc.width(), doc.height()), (200, 150));
+    assert!(span(&rig, "Apply").is_none(), "Apply keeps the popover");
+}
+
+#[test]
+fn always_shrink_to_fit_decides_how_big_images_open() {
+    let mut rig = Rig::new("shrink", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    for shrink in [true, false] {
+        rig.harness.state_mut().settings_mut().shrink_to_fit = shrink;
+        rig.harness
+            .state_mut()
+            .run(
+                &ctx,
+                "file.newImage",
+                &json!({ "width": 4000, "height": 3000 }),
+            )
+            .unwrap();
+        rig.frames("big image");
+        let zoom = rig
+            .harness
+            .state_mut()
+            .editor_mut()
+            .tab()
+            .unwrap()
+            .view
+            .zoom;
+        assert_eq!(zoom < 1.0, shrink, "shrink {shrink}: zoom {zoom}");
+    }
+    // On: a fitted image shrinks with the window.
+    rig.harness.state_mut().settings_mut().shrink_to_fit = true;
+    rig.harness.state_mut().invoke(&ctx, "view.zoomToFit");
+    rig.frames("fitted");
+    let before = rig
+        .harness
+        .state_mut()
+        .editor_mut()
+        .tab()
+        .unwrap()
+        .view
+        .zoom;
+    rig.harness.set_size(egui::vec2(1000.0, 700.0));
+    rig.frames("smaller window");
+    let after = rig
+        .harness
+        .state_mut()
+        .editor_mut()
+        .tab()
+        .unwrap()
+        .view
+        .zoom;
+    assert!(after < before, "{before} -> {after}");
+}

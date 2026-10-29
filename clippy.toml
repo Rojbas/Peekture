@@ -2,6 +2,7 @@ too-many-arguments-threshold = 10
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
 
 # Our own widgets (crates/ui-egui/src/theme.rs) instead of egui's, so the
 # look stays consistent.

@@ -60,7 +60,7 @@ pub(crate) fn rasterize_layer(local: &Object) -> Option<Pixmap> {
     let mut out = Pixmap::new(w, h)?;
     if local.style.shadow {
         let mut shadow = layer.clone();
-        for p in shadow.data_mut().chunks_exact_mut(4) {
+        for p in shadow.data_mut().as_chunks_mut::<4>().0 {
             p[0] = 0;
             p[1] = 0;
             p[2] = 0;
@@ -225,16 +225,16 @@ fn pixel_aligned(r: Rect) -> Rect {
 /// of a pixel, so the outline path moves inwards by the odd half pixel.
 fn draw_shape(pm: &mut Pixmap, rect: Rect, s: &Style) {
     let r = pixel_aligned(rect);
-    if s.fill.a > 0 {
-        if let Some(path) = shape_path(r, s.shape) {
-            pm.fill_path(
-                &path,
-                &paint(s.fill),
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-        }
+    if s.fill.a > 0
+        && let Some(path) = shape_path(r, s.shape)
+    {
+        pm.fill_path(
+            &path,
+            &paint(s.fill),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
     if s.stroke.a > 0 && s.width > 0.0 {
         let stroke = stroke_for(s);
@@ -249,10 +249,11 @@ fn draw_shape(pm: &mut Pixmap, rect: Rect, s: &Style) {
             if let Some(o) = sk_rect(outer) {
                 pb.push_rect(o);
             }
-            if inner.width() > 0.0 && inner.height() > 0.0 {
-                if let Some(i) = sk_rect(inner) {
-                    pb.push_rect(i);
-                }
+            if inner.width() > 0.0
+                && inner.height() > 0.0
+                && let Some(i) = sk_rect(inner)
+            {
+                pb.push_rect(i);
             }
             if let Some(ring) = pb.finish() {
                 pm.fill_path(
@@ -360,13 +361,12 @@ fn smooth_polyline(points: &[Pt]) -> Option<Path> {
             pb.move_to(a.x, a.y);
             pb.line_to(b.x, b.y);
         }
-        _ => {
-            pb.move_to(points[0].x, points[0].y);
-            for w in points.windows(2).skip(1) {
-                let mid = w[0].lerp(w[1], 0.5);
-                pb.quad_to(w[0].x, w[0].y, mid.x, mid.y);
+        [first, .., last] => {
+            pb.move_to(first.x, first.y);
+            for (a, b) in points.iter().skip(1).zip(points.iter().skip(2)) {
+                let mid = a.lerp(*b, 0.5);
+                pb.quad_to(a.x, a.y, mid.x, mid.y);
             }
-            let last = points[points.len() - 1];
             pb.line_to(last.x, last.y);
         }
     }

@@ -1,0 +1,61 @@
+# cargo-deny: dependency gate (advisories, licences, bans, sources).
+# Run with `cargo deny check`; `cargo xtask ci` runs it when cargo-deny is installed
+# (`cargo install --locked cargo-deny`).
+
+[graph]
+# SnapCraft ships for Windows first; keep the others so a port doesn't surprise us.
+targets = [
+    "x86_64-pc-windows-gnu",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+]
+all-features = false
+
+[advisories]
+# Known vulnerabilities, unmaintained and yanked crates (RustSec database).
+yanked = "deny"
+unmaintained = "workspace"
+ignore = []
+
+[licenses]
+# Permissive licences only: the app is MIT OR Apache-2.0 and ships as one binary.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+# Anything else is allowed for one named crate only, with the reason.
+exceptions = [
+    # egui's built-in fonts, compiled in; licence texts ship in `licenses/fonts`
+    # (`cargo xtask dist`) and are listed in ATTRIBUTION.md.
+    { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+    # File-level copyleft, used unmodified (via `directories`).
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+    # Mozilla's root certificate data (via `ureq`/rustls).
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+]
+
+[licenses.private]
+# Workspace crates are not published.
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

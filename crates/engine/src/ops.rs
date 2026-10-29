@@ -183,7 +183,9 @@ pub fn flip(doc: &mut Document, horizontal: bool) {
 }
 
 fn close(a: Rgba<u8>, b: Rgba<u8>, tol: i32) -> bool {
-    (0..4).all(|i| (a.0[i] as i32 - b.0[i] as i32).abs() <= tol)
+    a.0.iter()
+        .zip(b.0)
+        .all(|(x, y)| (*x as i32 - y as i32).abs() <= tol)
 }
 
 /// Bounding box of pixels that differ from the top-left corner color.
@@ -211,50 +213,188 @@ pub fn trim(doc: &mut Document) -> bool {
     }
 }
 
-/// How Cut Out joins the two parts: edge to edge, or with a narrow see-through
-/// gap shaped like a wave or saw teeth, so the cut stays visible.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// How Cut Out joins the two parts: edge to edge, or with a see-through gap
+/// between edges shaped like the reference app's (sizes measured on its output), so the
+/// cut stays visible. Every shape but Fade casts a soft shadow into the gap.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Seam {
     #[default]
     Straight,
+    /// Both parts fade out into a narrow gap.
+    Fade,
+    /// Ragged, torn-paper edges.
+    Tear,
+    /// Triangular teeth, the two edges mirrored.
+    Sharktooth,
+    /// A long, gentle wave.
     Wave,
+    /// Slanted teeth with a rounded tip.
     Saw,
 }
 
 impl Seam {
-    pub const ALL: [Seam; 3] = [Seam::Straight, Seam::Wave, Seam::Saw];
-    /// How far the seam swings to either side of the cut line, in pixels.
-    pub const AMPLITUDE: f32 = 5.0;
-    /// Length of one wave or tooth along the cut, in pixels.
-    pub const PERIOD: f32 = 28.0;
-    /// Width of the see-through gap, in pixels.
-    pub const GAP: f32 = 6.0;
+    pub const ALL: [Seam; 6] = [
+        Seam::Straight,
+        Seam::Fade,
+        Seam::Tear,
+        Seam::Sharktooth,
+        Seam::Wave,
+        Seam::Saw,
+    ];
+    /// Shadow under the first part: offset (right, down), blur and opacity.
+    const SHADOW_OFFSET: (i64, i64) = (3, 4);
+    const SHADOW_SIGMA: f32 = 2.5;
+    const SHADOW_OPACITY: f32 = 0.63;
+    /// Fade: the see-through middle and the ramp either side of it.
+    const FADE_CORE: f32 = 17.0;
+    const FADE_RAMP: f32 = 18.5;
 
     pub fn name(self) -> &'static str {
         match self {
             Seam::Straight => "Straight",
+            Seam::Fade => "Fade",
+            Seam::Tear => "Tear",
+            Seam::Sharktooth => "Sharktooth",
             Seam::Wave => "Wave",
             Seam::Saw => "Saw",
         }
     }
 
-    /// Offset of the seam from the cut line at `along` pixels along it.
-    pub fn offset(self, along: f32) -> f32 {
-        let t = along / Self::PERIOD;
-        let f = match self {
+    /// Distance between the middle lines of the two edges, in pixels.
+    pub fn gap(self) -> f32 {
+        match self {
             Seam::Straight => 0.0,
-            Seam::Wave => (t * std::f32::consts::TAU).sin(),
-            // Triangle wave: up and down in straight lines.
-            Seam::Saw => 1.0 - 4.0 * ((t + 0.25).rem_euclid(1.0) - 0.5).abs(),
+            Seam::Fade => Self::FADE_CORE + 2.0 * Self::FADE_RAMP,
+            Seam::Tear => 51.0,
+            Seam::Sharktooth => 59.0,
+            Seam::Wave | Seam::Saw => 69.0,
+        }
+    }
+
+    /// How far an edge swings to either side of its middle line.
+    pub fn amplitude(self) -> f32 {
+        match self {
+            Seam::Straight | Seam::Fade => 0.0,
+            Seam::Tear => 9.0,
+            Seam::Sharktooth => 7.0,
+            Seam::Wave => 13.0,
+            Seam::Saw => 4.5,
+        }
+    }
+
+    /// Length of one tooth or wave along the cut, in pixels (0: no pattern).
+    pub fn period(self) -> f32 {
+        match self {
+            Seam::Sharktooth => 31.0,
+            Seam::Wave => 280.0,
+            Seam::Saw => 41.0,
+            Seam::Straight | Seam::Fade | Seam::Tear => 0.0,
+        }
+    }
+
+    /// Where the first and the second part end, `along` pixels along the cut:
+    /// offsets from the cut line towards the second part. `seed` picks the
+    /// random pattern of a tear (see [`random_seed`]); other shapes ignore it.
+    pub fn edges(self, along: f32, seed: u32) -> (f32, f32) {
+        let half = self.gap() / 2.0;
+        let a = self.amplitude();
+        let t = if self.period() > 0.0 {
+            (along / self.period()).rem_euclid(1.0)
+        } else {
+            0.0
         };
-        f * Self::AMPLITUDE
+        let (first, second) = match self {
+            Seam::Straight | Seam::Fade => (0.0, 0.0),
+            Seam::Tear => (torn(along, seed), torn(along, seed ^ 0x7f4a_9e37)),
+            Seam::Sharktooth => {
+                // Triangle wave; the teeth of the two edges face each other.
+                let f = 1.0 - 4.0 * (t - 0.5).abs();
+                (f, -f)
+            }
+            Seam::Wave => {
+                let f = (t * std::f32::consts::TAU).sin();
+                (f, f)
+            }
+            Seam::Saw => {
+                // A slow ramp, then a quick rounded drop back.
+                let f = if t < 0.8 {
+                    -1.0 + 2.0 * t / 0.8
+                } else {
+                    ((t - 0.8) / 0.2 * std::f32::consts::PI).cos()
+                };
+                (f, f)
+            }
+        };
+        (first * a - half, second * a + half)
+    }
+
+    /// How far from the cut line the seam changes pixels, shadow included.
+    fn reach(self) -> f32 {
+        let shadow = if self.casts_shadow() {
+            Self::SHADOW_OFFSET.1.max(Self::SHADOW_OFFSET.0) as f32 + 3.0 * Self::SHADOW_SIGMA
+        } else {
+            0.0
+        };
+        (self.gap() / 2.0 + self.amplitude() + shadow + 1.0).ceil()
+    }
+
+    fn casts_shadow(self) -> bool {
+        !matches!(self, Seam::Straight | Seam::Fade)
     }
 }
 
+/// A fresh seed for [`Seam::edges`]: every tear gets its own random pattern.
+pub fn random_seed() -> u32 {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos() ^ d.as_secs() as u32);
+    let mut h = nanos ^ COUNTER.fetch_add(0x9e37_79b9, Ordering::Relaxed);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb_352d);
+    h ^ (h >> 15)
+}
+
+/// A torn-paper edge, like the reference app's: long flat stretches that step up or
+/// down over a few pixels, with a fine jagged edge on top. `seed` picks the
+/// edge; the result is within ±1.
+fn torn(along: f32, seed: u32) -> f32 {
+    let lattice = |i: i64| {
+        let mut h = (i as u32).wrapping_mul(0x2c1b_3c6d) ^ seed.wrapping_mul(0x297a_2d39);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x8525_7f3b);
+        h ^= h >> 13;
+        (h & 0xffff) as f32 / 32767.5 - 1.0
+    };
+    // `sharp` near 1 holds each lattice value and changes only at the end
+    // of its cell (a step); 0 joins them with straight lines.
+    let noise = |x: f32, sharp: f32| {
+        let i = x.floor();
+        let f = ((x - i - sharp) / (1.0 - sharp)).clamp(0.0, 1.0);
+        let i = i as i64;
+        lattice(i) * (1.0 - f) + lattice(i + 1) * f
+    };
+    0.6 * noise(along / 41.0, 0.85)
+        + 0.25 * noise(along / 9.0 + 31.0, 0.5)
+        + 0.15 * noise(along / 2.0 + 77.0, 0.0)
+}
+
 /// Cut Out: remove the horizontal (`vertical == false`) or vertical band
-/// `[from, to)` and join the remaining parts along `seam`.
-pub fn cut_out(doc: &mut Document, vertical: bool, from: f32, to: f32, seam: Seam) -> bool {
+/// `[from, to)` and join the remaining parts along `seam`. A shaped seam
+/// does not change the size: its gap takes the pixels either side of the
+/// cut line.
+pub fn cut_out(
+    doc: &mut Document,
+    vertical: bool,
+    from: f32,
+    to: f32,
+    seam: Seam,
+    seed: u32,
+) -> bool {
     doc.original = None;
     let (w, h) = (doc.width(), doc.height());
     let limit = if vertical { w } else { h };
@@ -267,11 +407,18 @@ pub fn cut_out(doc: &mut Document, vertical: bool, from: f32, to: f32, seam: Sea
     if band == 0 || limit <= 1 {
         return false;
     }
-    // Objects overlapping the band are cut too: flatten them first.
-    let band_rect = if vertical {
-        Rect::from_xywh(a as f32, 0.0, band as f32, h as f32)
+    // Objects overlapping the band, or the seam beside it, are cut too:
+    // flatten them first.
+    let reach = if seam == Seam::Straight {
+        0.0
     } else {
-        Rect::from_xywh(0.0, a as f32, w as f32, band as f32)
+        seam.reach()
+    };
+    let (lo, hi) = (a as f32 - reach, b as f32 + reach);
+    let band_rect = if vertical {
+        Rect::from_xywh(lo, 0.0, hi - lo, h as f32)
+    } else {
+        Rect::from_xywh(0.0, lo, w as f32, hi - lo)
     };
     let hit = objects_overlapping(doc, band_rect);
     flatten_objects(doc, &hit);
@@ -308,7 +455,7 @@ pub fn cut_out(doc: &mut Document, vertical: bool, from: f32, to: f32, seam: Sea
         out
     };
     if seam != Seam::Straight {
-        cut_seam_gap(&mut img, vertical, a as f32, seam);
+        cut_seam_gap(&mut img, vertical, a as f32, seam, seed);
     }
     doc.base = Arc::new(img);
     let shift = if vertical {
@@ -326,30 +473,101 @@ pub fn cut_out(doc: &mut Document, vertical: bool, from: f32, to: f32, seam: Sea
     true
 }
 
-/// Make the pixels along a Cut Out seam at `at` see-through: a band [`Seam::GAP`]
-/// wide that follows `seam`, with soft (anti-aliased) edges.
-fn cut_seam_gap(img: &mut RgbaImage, vertical: bool, at: f32, seam: Seam) {
+/// Open the gap of a Cut Out seam at `at`: pixels between the two shaped
+/// edges become see-through (anti-aliased), Fade ramps both parts out
+/// towards white, and the shaped seams get a soft shadow below and right of
+/// the first part.
+fn cut_seam_gap(img: &mut RgbaImage, vertical: bool, at: f32, seam: Seam, seed: u32) {
     let (w, h) = img.dimensions();
     let (along_len, across_len) = if vertical { (h, w) } else { (w, h) };
-    let half = Seam::GAP / 2.0;
-    let reach = (Seam::AMPLITUDE + half + 1.0).ceil();
+    let reach = seam.reach();
     let lo = (at - reach).max(0.0) as u32;
     let hi = ((at + reach).ceil() as u32).min(across_len);
     for along in 0..along_len {
-        let centre = at + seam.offset(along as f32 + 0.5);
+        let (first, second) = seam.edges(along as f32 + 0.5, seed);
         for across in lo..hi {
-            let d = (across as f32 + 0.5 - centre).abs() - half;
-            if d >= 1.0 {
+            let c = across as f32 - at;
+            // How much of the pixel stays (Fade: and how far it fades to white).
+            let keep = if seam == Seam::Fade {
+                let d = (c + 0.5).abs() - Seam::FADE_CORE / 2.0;
+                (d / Seam::FADE_RAMP).clamp(0.0, 1.0)
+            } else {
+                let in_first = (first - c).clamp(0.0, 1.0);
+                let in_second = (c + 1.0 - second).clamp(0.0, 1.0);
+                in_first.max(in_second)
+            };
+            if keep >= 1.0 {
                 continue;
             }
-            let keep = d.max(0.0);
             let (x, y) = if vertical {
                 (across, along)
             } else {
                 (along, across)
             };
-            let p = img.get_pixel_mut(x, y);
-            p.0[3] = (p.0[3] as f32 * keep).round() as u8;
+            let Some(p) = img.get_pixel_mut_checked(x, y) else {
+                continue;
+            };
+            let [r, g, b, alpha] = p.0;
+            let alpha = (alpha as f32 * keep).round() as u8;
+            p.0 = if seam == Seam::Fade {
+                let white = |v: u8| (v as f32 * keep + 255.0 * (1.0 - keep)).round() as u8;
+                [white(r), white(g), white(b), alpha]
+            } else {
+                [r, g, b, alpha]
+            };
+        }
+    }
+    if seam.casts_shadow() {
+        seam_shadow(img, vertical, lo, hi);
+    }
+}
+
+/// A soft drop shadow of the strip `[lo, hi)` across the cut, falling only
+/// where the image is (partly) see-through: into the seam's gap.
+fn seam_shadow(img: &mut RgbaImage, vertical: bool, lo: u32, hi: u32) {
+    let (w, h) = img.dimensions();
+    let (dx, dy) = Seam::SHADOW_OFFSET;
+    // The strip, plus room for the offset and the blur before it.
+    let pad = (dx.max(dy) as f32 + 3.0 * Seam::SHADOW_SIGMA).ceil() as u32;
+    let start = lo.saturating_sub(pad);
+    let (sx, sy, sw, sh) = if vertical {
+        (start, 0, hi.saturating_sub(start), h)
+    } else {
+        (0, start, w, hi.saturating_sub(start))
+    };
+    if sw == 0 || sh == 0 {
+        return;
+    }
+    let alpha = image::GrayImage::from_fn(sw, sh, |x, y| {
+        image::Luma([img.get_pixel_checked(sx + x, sy + y).map_or(0, |p| p.0[3])])
+    });
+    let soft = imageops::blur(&alpha, Seam::SHADOW_SIGMA);
+    let from = lo - start;
+    for y in 0..sh {
+        for x in 0..sw {
+            let across = if vertical { x } else { y };
+            if across < from {
+                continue;
+            }
+            let (cx, cy) = (x as i64 - dx, y as i64 - dy);
+            let cast = if cx < 0 || cy < 0 {
+                0.0
+            } else {
+                soft.get_pixel_checked(cx as u32, cy as u32)
+                    .map_or(0.0, |p| p.0[0] as f32 / 255.0)
+            } * Seam::SHADOW_OPACITY;
+            let Some(p) = img.get_pixel_mut_checked(sx + x, sy + y) else {
+                continue;
+            };
+            let [r, g, b, a] = p.0;
+            let a = a as f32 / 255.0;
+            if a >= 1.0 || cast <= 0.0 {
+                continue;
+            }
+            // The pixel over a black shadow.
+            let out = a + cast * (1.0 - a);
+            let ch = |v: u8| (v as f32 * a / out).round() as u8;
+            p.0 = [ch(r), ch(g), ch(b), (out * 255.0).round() as u8];
         }
     }
 }
@@ -369,7 +587,9 @@ pub fn flood_fill(doc: &mut Document, p: Pt, color: Color, tolerance: i32) -> bo
     let img = doc.base_mut();
     let mut seen = vec![false; (w * h) as usize];
     let mut q = VecDeque::from([(sx, sy)]);
-    seen[(sy * w + sx) as usize] = true;
+    if let Some(s) = seen.get_mut((sy * w + sx) as usize) {
+        *s = true;
+    }
     while let Some((x, y)) = q.pop_front() {
         img.put_pixel(x, y, fill);
         let neighbors = [
@@ -380,9 +600,11 @@ pub fn flood_fill(doc: &mut Document, p: Pt, color: Color, tolerance: i32) -> bo
         ];
         for (nx, ny) in neighbors {
             if nx < w && ny < h {
-                let i = (ny * w + nx) as usize;
-                if !seen[i] && close(*img.get_pixel(nx, ny), target, tolerance) {
-                    seen[i] = true;
+                let Some(s) = seen.get_mut((ny * w + nx) as usize) else {
+                    continue;
+                };
+                if !*s && close(*img.get_pixel(nx, ny), target, tolerance) {
+                    *s = true;
                     q.push_back((nx, ny));
                 }
             }
@@ -565,43 +787,105 @@ mod tests {
     #[test]
     fn cutting_from_side_to_side_leaves_one_row() {
         let mut d = doc(100, 60);
-        assert!(cut_out(&mut d, false, 0.0, 60.0, Seam::Straight));
+        assert!(cut_out(&mut d, false, 0.0, 60.0, Seam::Straight, 0));
         assert_eq!((d.width(), d.height()), (100, 1));
         // Nothing is left to cut after that.
-        assert!(!cut_out(&mut d, false, 0.0, 1.0, Seam::Straight));
+        assert!(!cut_out(&mut d, false, 0.0, 1.0, Seam::Straight, 0));
         let mut d = doc(100, 60);
-        assert!(cut_out(&mut d, true, 100.0, 0.0, Seam::Straight));
+        assert!(cut_out(&mut d, true, 100.0, 0.0, Seam::Straight, 0));
         assert_eq!((d.width(), d.height()), (1, 60));
     }
 
     #[test]
     fn cut_out_removes_band() {
         let mut d = doc(100, 80);
-        assert!(cut_out(&mut d, false, 10.0, 30.0, Seam::Straight));
+        assert!(cut_out(&mut d, false, 10.0, 30.0, Seam::Straight, 0));
         assert_eq!((d.width(), d.height()), (100, 60));
-        assert!(cut_out(&mut d, true, 0.0, 50.0, Seam::Straight));
+        assert!(cut_out(&mut d, true, 0.0, 50.0, Seam::Straight, 0));
         assert_eq!((d.width(), d.height()), (50, 60));
     }
 
     #[test]
     fn cut_out_seams_leave_a_shaped_gap() {
-        for seam in [Seam::Wave, Seam::Saw] {
-            let mut d = doc(112, 80);
-            assert!(cut_out(&mut d, false, 30.0, 40.0, seam));
-            assert_eq!((d.width(), d.height()), (112, 70));
-            let alpha = |x: u32, y: u32| d.base.get_pixel(x, y).0[3];
-            // See-through on the seam, untouched away from it.
-            assert_eq!(alpha(0, 30), 0, "{seam:?}");
-            assert_eq!(alpha(0, 10), 255, "{seam:?}");
-            assert_eq!(alpha(0, 60), 255, "{seam:?}");
-            // The gap moves with the wave: a quarter period on, it sits
-            // AMPLITUDE pixels off the cut line.
-            let q = (Seam::PERIOD / 4.0) as u32;
-            assert_eq!(alpha(q, 35), 0, "{seam:?}");
-            assert_eq!(alpha(q, 26), 255, "{seam:?}");
+        for seam in Seam::ALL.into_iter().filter(|s| *s != Seam::Straight) {
+            for vertical in [false, true] {
+                // A click: one row (column) goes, the gap opens around it.
+                let mut d = doc(300, 300);
+                assert!(cut_out(&mut d, vertical, 150.0, 151.0, seam, 0));
+                let (w, h) = (d.width(), d.height());
+                assert_eq!((w.min(h), w.max(h)), (299, 300), "{seam:?}");
+                let px = |along: u32, across: u32| {
+                    let (x, y) = if vertical {
+                        (across, along)
+                    } else {
+                        (along, across)
+                    };
+                    d.base.get_pixel(x, y).0
+                };
+                // See-through on the cut line, untouched away from it.
+                for along in [0, 37, 150, 299] {
+                    assert_eq!(px(along, 150)[3], 0, "{seam:?} {vertical}");
+                    assert_eq!(px(along, 40), [255; 4], "{seam:?} {vertical}");
+                    assert_eq!(px(along, 260), [255; 4], "{seam:?} {vertical}");
+                }
+                // The shaped seams cast a dark shadow into the gap below
+                // (right of) the first part; Fade fades to white instead.
+                let (first, _) = seam.edges(100.5, 0);
+                let below = (150.0 + first).ceil() as u32;
+                let darkest = (below..below + 8)
+                    .map(|across| px(100, across))
+                    .max_by_key(|p| p[3])
+                    .unwrap();
+                if seam == Seam::Fade {
+                    assert_eq!(&darkest[..3], &[255; 3], "{vertical}");
+                } else {
+                    assert!(
+                        darkest[3] > 30 && darkest[0] < 30,
+                        "{seam:?} {vertical}: {darkest:?}"
+                    );
+                }
+            }
         }
-        assert_eq!(Seam::Saw.offset(Seam::PERIOD / 4.0), Seam::AMPLITUDE);
-        assert_eq!(Seam::Straight.offset(3.0), 0.0);
+    }
+
+    #[test]
+    fn seam_edges_follow_their_shape() {
+        // Sharktooth teeth face each other, waves run parallel.
+        let shark = Seam::Sharktooth;
+        let (a, b) = shark.edges(0.0, 0);
+        assert_eq!(b - a, shark.gap() + 2.0 * shark.amplitude());
+        let (a, b) = shark.edges(shark.period() / 2.0, 0);
+        assert_eq!(b - a, shark.gap() - 2.0 * shark.amplitude());
+        for along in [0.0, 70.0, 140.0, 333.0] {
+            let (a, b) = Seam::Wave.edges(along, 0);
+            assert!((b - a - Seam::Wave.gap()).abs() < 1e-3);
+        }
+        // Tears are ragged but stay within their amplitude.
+        let (lo, hi) = (0..2000)
+            .map(|i| Seam::Tear.edges(i as f32, 0).0 + Seam::Tear.gap() / 2.0)
+            .fold((0.0f32, 0.0f32), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        assert!(lo >= -Seam::Tear.amplitude() && hi <= Seam::Tear.amplitude());
+        assert!(hi - lo > Seam::Tear.amplitude());
+        assert_eq!(Seam::Straight.edges(3.0, 0), (0.0, 0.0));
+        // Each seed tears differently; the same seed tears the same way.
+        let tear = |seed| -> Vec<f32> {
+            (0..200)
+                .map(|i| Seam::Tear.edges(i as f32, seed).0)
+                .collect()
+        };
+        assert_ne!(tear(1), tear(2));
+        assert_eq!(tear(7), tear(7));
+        assert_ne!(random_seed(), random_seed());
+    }
+
+    #[test]
+    fn a_seam_on_a_tiny_image_does_not_panic() {
+        for seam in Seam::ALL {
+            for vertical in [false, true] {
+                let mut d = doc(3, 3);
+                assert!(cut_out(&mut d, vertical, 1.0, 2.0, seam, 0));
+            }
+        }
     }
 
     #[test]
@@ -652,7 +936,7 @@ mod tests {
             },
             plain,
         );
-        assert!(cut_out(&mut d, false, 30.0, 40.0, Seam::Straight));
+        assert!(cut_out(&mut d, false, 30.0, 40.0, Seam::Straight, 0));
         assert!(d.get(crossing).is_none(), "crossing object was flattened");
         assert_eq!(d.base.get_pixel(15, 15).0, Color::RED.to_array());
         let b = d

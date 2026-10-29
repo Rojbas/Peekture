@@ -44,10 +44,11 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tab: RightTab
         }
     }
     // Close a coalesced style edit once the mouse is released.
-    if ed.style_edit_before.is_some() && !ui.input(|i| i.pointer.any_down()) {
-        if let Some(before) = ed.style_edit_before.take() {
-            ed.commit("Change Style", before);
-        }
+    if ed.style_edit_before.is_some()
+        && !ui.input(|i| i.pointer.any_down())
+        && let Some(before) = ed.style_edit_before.take()
+    {
+        ed.commit("Change Style", before);
     }
 }
 
@@ -56,7 +57,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tab: RightTab
 fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     let tool = ed.target_tool();
     let has_style = tool.has_style() || ed.selected.is_some();
-    if tool.milestone().is_some() || !has_style {
+    if tool.milestone().is_some() || (!has_style && tool != Tool::CutOut) {
         // No Quick Styles: the tool's name heads its controls instead.
         props::header(ui, tool.name(), None);
     }
@@ -71,21 +72,7 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             return;
         }
         Tool::CutOut => {
-            ui.label("Drag across the image to remove a band and join the rest.");
-            ui.add_space(6.0);
-            ui.label(RichText::new("Direction").strong());
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut ed.cut_vertical, false, "Horizontal band");
-                ui.selectable_value(&mut ed.cut_vertical, true, "Vertical band");
-            });
-            ui.add_space(6.0);
-            ui.label(RichText::new("Style").strong())
-                .on_hover_text("How the two parts meet: edge to edge, or with a gap shaped like a wave or saw teeth so the cut stays visible.");
-            ui.horizontal(|ui| {
-                for seam in snapcraft_engine::ops::Seam::ALL {
-                    ui.selectable_value(&mut ed.cut_seam, seam, seam.name());
-                }
-            });
+            cut_out_styles(ui, ed);
             return;
         }
         Tool::GrabText => {
@@ -176,10 +163,10 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     // The header follows the pointer exactly: it keeps the point where it
     // was grabbed under the pointer, without drifting at either end.
     let grab_id = ui.id().with("splitter-grab");
-    if drag.drag_started() {
-        if let Some(p) = drag.interact_pointer_pos() {
-            ui.data_mut(|d| d.insert_temp(grab_id, p.y - drag.rect.top()));
-        }
+    if drag.drag_started()
+        && let Some(p) = drag.interact_pointer_pos()
+    {
+        ui.data_mut(|d| d.insert_temp(grab_id, p.y - drag.rect.top()));
     }
     if drag.dragged() {
         let grab = ui.data(|d| d.get_temp::<f32>(grab_id));
@@ -240,9 +227,10 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
 
     if style != orig {
         settings.tool_styles.insert(tool, style.clone());
-        if let (Some(id), Some(i)) = (ed.selected, ed.active) {
+        if let (Some(id), Some(i)) = (ed.selected, ed.active)
+            && let Some(t) = ed.tabs.get_mut(i)
+        {
             {
-                let t = &mut ed.tabs[i];
                 if ed.style_edit_before.is_none() {
                     ed.style_edit_before = Some(t.doc.clone());
                 }
@@ -251,10 +239,10 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
                     .chain(ed.extra.iter().copied())
                     .collect();
                 for oid in ids {
-                    if let Some(o) = t.doc.get_mut(oid) {
-                        if oid == id || super::tool_for_kind(&o.kind) == Some(tool) {
-                            o.style = style.clone();
-                        }
+                    if let Some(o) = t.doc.get_mut(oid)
+                        && (oid == id || super::tool_for_kind(&o.kind) == Some(tool))
+                    {
+                        o.style = style.clone();
                     }
                 }
                 t.version += 1;
@@ -302,7 +290,7 @@ fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
     {
         ed.clear_selection();
         ed.selected = ids.first().copied();
-        ed.extra = ids[1..].to_vec();
+        ed.extra = ids.get(1..).unwrap_or_default().to_vec();
     }
 }
 
@@ -770,9 +758,9 @@ fn quick_styles(
                                     rect.left_bottom(),
                                     rect.left_top(),
                                 ];
-                                for seg in pts.windows(2) {
+                                for (a, b) in pts.iter().zip(pts.iter().skip(1)) {
                                     p.extend(egui::Shape::dashed_line(
-                                        &[seg[0], seg[1]],
+                                        &[*a, *b],
                                         egui::Stroke::new(1.0, pal.accent),
                                         4.0,
                                         3.0,
@@ -858,6 +846,167 @@ fn quick_styles(
             list.insert(0, s);
         }
         _ => {}
+    }
+}
+
+// ----------------------------------------------------------- cut out
+
+/// Cut Out's Quick Styles, as in the reference app: every seam across the image, then
+/// every seam down it, twelve tiles; its Tool Properties stay empty.
+fn cut_out_styles(ui: &mut Ui, ed: &mut Editor) {
+    use snapcraft_engine::ops::Seam;
+    let spacing = ui.spacing().item_spacing;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    props::header(ui, "Quick Styles", None);
+    let pal = Palette::get(ui.ctx());
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(QS_GAP, QS_GAP);
+        // Exactly four tiles per row.
+        ui.set_max_width(QUICK_STYLE_ROW_WIDTH + 1.0);
+        for vertical in [false, true] {
+            for seam in Seam::ALL {
+                let name = cut_style_name(vertical, seam);
+                let selected = ed.cut_vertical == vertical && ed.cut_seam == seam;
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(QS_TILE, QS_TILE), egui::Sense::click());
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, &name)
+                });
+                let p = ui.painter();
+                if resp.hovered() && !selected {
+                    p.rect_filled(rect, 6, pal.hover);
+                }
+                paint_cut_tile(p, rect.center(), vertical, seam, &pal);
+                if selected {
+                    p.rect_stroke(
+                        rect,
+                        6,
+                        egui::Stroke::new(2.0, pal.accent),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if resp.on_hover_text(&name).clicked() {
+                    ed.cut_vertical = vertical;
+                    ed.cut_seam = seam;
+                }
+            }
+        }
+    });
+    // The reference app leaves 13 px under the last row.
+    ui.add_space(13.0);
+    props::header_below(ui, "Tool Properties");
+    ui.spacing_mut().item_spacing = spacing;
+}
+
+/// "Horizontal Sharktooth", or plain "Vertical" for a straight cut.
+fn cut_style_name(vertical: bool, seam: snapcraft_engine::ops::Seam) -> String {
+    let dir = if vertical { "Vertical" } else { "Horizontal" };
+    match seam {
+        snapcraft_engine::ops::Seam::Straight => dir.to_owned(),
+        s => format!("{dir} {}", s.name()),
+    }
+}
+
+/// A Cut Out tile: the two parts of a small image (grey, framed by dark
+/// lines) and the seam between them, drawn with the seam's own shape.
+fn paint_cut_tile(
+    p: &egui::Painter,
+    center: egui::Pos2,
+    vertical: bool,
+    seam: snapcraft_engine::ops::Seam,
+    pal: &Palette,
+) {
+    use snapcraft_engine::ops::Seam;
+    // The reference app's tiles: a 32 × 26 picture, cut in the middle.
+    let (len, depth) = if vertical { (26.0, 32.0) } else { (32.0, 26.0) };
+    let (half_gap, swing) = match seam {
+        Seam::Straight => (2.5, 0.0),
+        Seam::Fade => (3.0, 0.0),
+        Seam::Tear => (3.5, 2.5),
+        _ => (3.5, 2.0),
+    };
+    // Enough of the pattern to read at this size.
+    let span = match seam {
+        Seam::Sharktooth => 4.0 * seam.period(),
+        Seam::Saw => 3.0 * seam.period(),
+        Seam::Wave => 2.0 * seam.period(),
+        _ => 25.0,
+    };
+    // Normalised edge offsets (−1…1) at `u` (0…1) along the cut.
+    let edge = |u: f32| {
+        let a = seam.amplitude();
+        if a <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let half = seam.gap() / 2.0;
+        let (e1, e2) = seam.edges(u * span, 3);
+        ((e1 + half) / a, (e2 - half) / a)
+    };
+    let at = |along: f32, across: f32| {
+        let (x, y) = if vertical {
+            (across - depth / 2.0, along - len / 2.0)
+        } else {
+            (along - len / 2.0, across - depth / 2.0)
+        };
+        center + vec2(x, y)
+    };
+    let mid = depth / 2.0;
+    let steps = (len * 2.0) as usize;
+    let edges: Vec<(f32, f32, f32)> = (0..=steps)
+        .map(|k| {
+            let along = len * k as f32 / steps as f32;
+            let (f1, f2) = edge(along / len);
+            (
+                along,
+                mid - half_gap + swing * f1,
+                mid + half_gap + swing * f2,
+            )
+        })
+        .collect();
+    // The two parts: one mesh each, a strip from the picture's border to the
+    // seam (thin rectangles would leave hairline gaps between them).
+    let fill = pal.selected;
+    let mut mesh = egui::Mesh::default();
+    for (outer, first) in [(0.0, true), (depth, false)] {
+        let base = mesh.vertices.len() as u32;
+        for e in &edges {
+            let seam_at = if first { e.1 } else { e.2 };
+            mesh.colored_vertex(at(e.0, outer), fill);
+            mesh.colored_vertex(at(e.0, seam_at), fill);
+        }
+        for k in 0..edges.len().saturating_sub(1) as u32 {
+            let i = base + 2 * k;
+            mesh.add_triangle(i, i + 1, i + 2);
+            mesh.add_triangle(i + 1, i + 3, i + 2);
+        }
+    }
+    p.add(mesh);
+    let ink = pal.icon;
+    let stroke = egui::Stroke::new(1.3, ink);
+    // Fade: the parts fade out towards the cut, so their lines do too.
+    let (seam_ink, stop) = if seam == Seam::Fade {
+        (pal.border, 3.0)
+    } else {
+        (ink, 0.0)
+    };
+    // The seam lines stand out a little past the sides, as in the reference app.
+    let overhang = 1.5;
+    for first in [true, false] {
+        let across = |e: &(f32, f32, f32)| if first { e.1 } else { e.2 };
+        let mut line: Vec<egui::Pos2> = edges.iter().map(|e| at(e.0, across(e))).collect();
+        if let (Some(a), Some(b)) = (edges.first(), edges.last()) {
+            line.insert(0, at(-overhang, across(a)));
+            line.push(at(len + overhang, across(b)));
+        }
+        p.add(egui::Shape::line(line, egui::Stroke::new(1.3, seam_ink)));
+    }
+    // The picture's own borders, up to the seam.
+    for along in [0.0, len] {
+        let (f1, f2) = edge(along / len);
+        let first = mid - half_gap + swing * f1 - stop;
+        let second = mid + half_gap + swing * f2 + stop;
+        p.line_segment([at(along, 0.0), at(along, first)], stroke);
+        p.line_segment([at(along, second), at(along, depth)], stroke);
     }
 }
 
@@ -1408,10 +1557,10 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                             set(&mut fx, name, on);
                         }
                     });
-                    let Some(i) = fx.iter().position(|e| e.name() == name) else {
+                    let Some(e) = fx.iter_mut().find(|e| e.name() == name) else {
                         return;
                     };
-                    match &mut fx[i] {
+                    match e {
                         Effect::Border { width, color } => {
                             slider(ui, "Width", width, 1.0..=60.0, " px");
                             color_row(ui, "Color", color);
@@ -1465,18 +1614,17 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
         }
     }
 
-    if fx != fx0 || radius != r0 || canvas != c0 {
-        if let Some(i) = ed.active {
-            let t = &mut ed.tabs[i];
-            if ed.style_edit_before.is_none() {
-                ed.style_edit_before = Some(t.doc.clone());
-            }
-            t.doc.effects = fx;
-            t.doc.corner_radius = radius;
-            t.doc.canvas_color = canvas;
-            t.version += 1;
-            t.dirty = true;
+    if (fx != fx0 || radius != r0 || canvas != c0)
+        && let Some(t) = ed.active.and_then(|i| ed.tabs.get_mut(i))
+    {
+        if ed.style_edit_before.is_none() {
+            ed.style_edit_before = Some(t.doc.clone());
         }
+        t.doc.effects = fx;
+        t.doc.corner_radius = radius;
+        t.doc.canvas_color = canvas;
+        t.version += 1;
+        t.dirty = true;
     }
 }
 

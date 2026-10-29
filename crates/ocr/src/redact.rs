@@ -107,7 +107,10 @@ fn is_card(s: &str) -> bool {
     // OCR can misread a digit and break the checksum; numbers printed in
     // groups of four are still treated as cards.
     let groups: Vec<&str> = s.split([' ', '-']).filter(|g| !g.is_empty()).collect();
-    let grouped = groups.len() >= 3 && groups[..groups.len() - 1].iter().all(|g| g.len() == 4);
+    let grouped = groups.len() >= 3
+        && groups
+            .split_last()
+            .is_some_and(|(_, init)| init.iter().all(|g| g.len() == 4));
     luhn_valid(s) || grouped
 }
 

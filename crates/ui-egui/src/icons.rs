@@ -361,9 +361,9 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
 
 fn dashed_rect(pen: &Pen, x0: f32, y0: f32, x1: f32, y1: f32) {
     let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
-    for w in corners.windows(2) {
-        let a = pen.p(w[0].0, w[0].1);
-        let b = pen.p(w[1].0, w[1].1);
+    for (&(ax, ay), &(bx, by)) in corners.iter().zip(corners.iter().skip(1)) {
+        let a = pen.p(ax, ay);
+        let b = pen.p(bx, by);
         pen.painter.extend(Shape::dashed_line(
             &[a, b],
             pen.s(),

@@ -4,9 +4,9 @@ description = "egui user interface for SnapCraft"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [dependencies]
-snapcraft-geom.workspace = true
 snapcraft-doc.workspace = true
 snapcraft-engine.workspace = true
 snapcraft-render.workspace = true

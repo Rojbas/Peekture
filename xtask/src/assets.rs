@@ -121,11 +121,14 @@ fn rows(attribution: &str) -> Vec<(String, String, String)> {
         }
         let cells: Vec<&str> = line.trim().split('|').map(str::trim).collect();
         // "| `a` | b |" splits into ["", "`a`", "b", ""].
-        if cells.len() < 4 || !cells[0].is_empty() {
+        let [first, path, what, _, ..] = cells.as_slice() else {
+            continue;
+        };
+        if !first.is_empty() {
             continue;
         }
-        if let Some(path) = ticked(cells[1]) {
-            out.push((section.clone(), path, cells[2].to_owned()));
+        if let Some(path) = ticked(path) {
+            out.push((section.clone(), path, (*what).to_owned()));
         }
     }
     out

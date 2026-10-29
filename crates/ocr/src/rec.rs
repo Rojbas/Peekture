@@ -46,14 +46,19 @@ pub fn recognize(
         ((crop.width() as f32 * HEIGHT as f32 / crop.height() as f32).ceil() as u32).max(16);
     let resized =
         image::imageops::resize(&crop, width, HEIGHT, image::imageops::FilterType::Triangle);
-    let mut input = NdTensor::<f32, 4>::zeros([1, 3, HEIGHT as usize, width as usize]);
-    for (x, y, px) in resized.enumerate_pixels() {
-        for c in 0..3 {
-            // BGR, scaled to [-1, 1].
-            input[[0, c, y as usize, x as usize]] = (px.0[2 - c] as f32 / 255.0 - 0.5) / 0.5;
-        }
-    }
     let err = |e: &dyn std::fmt::Display| OcrError::Recognize(format!("text recognition: {e}"));
+    // Planar BGR, scaled to [-1, 1].
+    let plane = |ch: fn(&image::Rgb<u8>) -> u8| {
+        resized
+            .pixels()
+            .map(move |px| (ch(px) as f32 / 255.0 - 0.5) / 0.5)
+    };
+    let data: Vec<f32> = plane(|p| p.0[2])
+        .chain(plane(|p| p.0[1]))
+        .chain(plane(|p| p.0[0]))
+        .collect();
+    let input = NdTensor::<f32, 4>::try_from_data([1, 3, HEIGHT as usize, width as usize], data)
+        .map_err(|e| err(&e))?;
     let out = model
         .run_one(input.view().into(), None)
         .map_err(|e| err(&e))?;
@@ -63,10 +68,10 @@ pub fn recognize(
         s => return Err(err(&format!("unexpected output shape {s:?}"))),
     };
     let probs = out.to_vec();
-    if probs.len() < steps * classes {
+    let Some(probs) = probs.get(..steps * classes) else {
         return Err(err(&"output smaller than its shape"));
-    }
-    let decoded = ctc_greedy(&probs[..steps * classes], classes, alphabet);
+    };
+    let decoded = ctc_greedy(probs, classes, alphabet);
     let step_w = (x1 - x0) as f32 / steps as f32;
     let line_rect = Rect::from_xywh(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32);
     let score = if decoded.is_empty() {

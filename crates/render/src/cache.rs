@@ -88,12 +88,15 @@ impl RenderCache {
             else {
                 continue;
             };
-            for (s, d) in s.chunks_exact(4).zip(d.chunks_exact_mut(4)) {
-                let a = s[3] as u32;
-                for c in 0..3 {
-                    d[c] = ((s[c] as u32 * a + 127) / 255) as u8;
-                }
-                d[3] = s[3];
+            for (s, d) in s
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(d.as_chunks_mut::<4>().0.iter_mut())
+            {
+                let [r, g, b, a] = *s;
+                let mul = |c: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
+                *d = [mul(r), mul(g), mul(b), a];
             }
         }
     }

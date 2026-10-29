@@ -4,6 +4,7 @@ description = "Geometry primitives for SnapCraft"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [dependencies]
 serde.workspace = true

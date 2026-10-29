@@ -46,6 +46,8 @@ pub struct Palette {
     pub header: Color32,
     /// Background of the selected toolbar button.
     pub selected: Color32,
+    /// The bar under the selected tool, over the toolbar's accent line.
+    pub tool_marker: Color32,
 }
 
 impl Palette {
@@ -75,6 +77,7 @@ impl Palette {
         icon: Color32::from_rgb(58, 63, 68),
         header: Color32::from_rgb(239, 240, 241),
         selected: Color32::from_rgb(226, 228, 229),
+        tool_marker: Color32::from_rgb(117, 214, 255),
     };
 
     pub const DARK: Palette = Palette {
@@ -94,6 +97,7 @@ impl Palette {
         icon: Color32::from_rgb(220, 222, 226),
         header: Color32::from_rgb(52, 54, 60),
         selected: Color32::from_rgb(64, 66, 72),
+        tool_marker: Color32::from_rgb(117, 214, 255),
     };
 }
 

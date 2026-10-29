@@ -220,7 +220,7 @@ pub fn windows(exclude_prefix: Option<&str>) -> Vec<WindowInfo> {
             Some((w.z().unwrap_or(0), info))
         })
         .collect();
-    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.sort_by_key(|w| std::cmp::Reverse(w.0));
     v.into_iter().map(|(_, w)| w).collect()
 }
 

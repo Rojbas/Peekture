@@ -229,10 +229,11 @@ fn install_crash_log() {
 fn wgpu_config() -> eframe::egui_wgpu::WgpuConfiguration {
     use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, wgpu};
     let mut cfg = WgpuConfiguration::default();
-    if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
-        if let WgpuSetup::CreateNew(c) = &mut cfg.wgpu_setup {
-            c.instance_descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::GL;
-        }
+    if cfg!(windows)
+        && std::env::var_os("WGPU_BACKEND").is_none()
+        && let WgpuSetup::CreateNew(c) = &mut cfg.wgpu_setup
+    {
+        c.instance_descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::GL;
     }
     cfg
 }

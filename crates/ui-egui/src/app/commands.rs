@@ -437,7 +437,10 @@ fn has_selection(app: &SnapCraftApp) -> std::result::Result<(), &'static str> {
 fn new_image(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
     let side = |k: &str| -> Result<u32> {
         match p.get(k).filter(|v| !v.is_null()) {
-            None => Ok(app.settings.new_image_size[usize::from(k == "height")]),
+            None => {
+                let [w, h] = app.settings.new_image_size;
+                Ok(if k == "height" { h } else { w })
+            }
             Some(v) => v
                 .as_u64()
                 .filter(|n| (1..=u64::from(doc_commands::MAX_SIDE)).contains(n))
@@ -447,7 +450,10 @@ fn new_image(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
     };
     let (w, h) = (side("width")?, side("height")?);
     let color = match str_param(p, "color")? {
-        None => egui::Color32::WHITE,
+        None => {
+            let [r, g, b, a] = app.settings.new_image_color;
+            egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+        }
         Some(s) => snapcraft_doc::Color::from_hex(s)
             .map(|c| {
                 let [r, g, b, a] = c.to_array();
@@ -785,7 +791,7 @@ const APP: &[AppCommand] = &[
         label: "New Image…",
         menu: "File/New",
         keys: &["Ctrl+N"],
-        params: r##"{"width":px=last,"height":px=last,"color":"#RRGGBBAA"="#FFFFFF"}"##,
+        params: r##"{"width":px=last,"height":px=last,"color":"#RRGGBBAA"=last}"##,
         enabled: always,
         run: new_image,
         dialog: Some(|app, _| app.dialog = Some(Dialog::new_image(&app.settings))),

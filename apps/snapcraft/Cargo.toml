@@ -4,6 +4,7 @@ description = "SnapCraft — screen capture and image annotation"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [[bin]]
 name = "snapcraft"
@@ -13,7 +14,6 @@ path = "src/main.rs"
 snapcraft-ui.workspace = true
 eframe.workspace = true
 egui.workspace = true
-image.workspace = true
 global-hotkey.workspace = true
 tray-icon.workspace = true
 log.workspace = true

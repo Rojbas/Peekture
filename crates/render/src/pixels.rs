@@ -4,16 +4,20 @@ use image::RgbaImage;
 use rayon::prelude::*;
 use tiny_skia::{IntSize, Pixmap};
 
+/// An RGBA byte buffer as pixels (a trailing partial pixel is ignored).
+pub(crate) fn as_pixels(data: &mut [u8]) -> &mut [[u8; 4]] {
+    data.as_chunks_mut::<4>().0
+}
+
 /// Straight RGBA image → premultiplied tiny-skia pixmap.
 pub fn image_to_pixmap(img: &RgbaImage) -> Pixmap {
     let (w, h) = img.dimensions();
     let mut data = img.as_raw().clone();
-    data.par_chunks_exact_mut(4).for_each(|p| {
-        let a = p[3] as u32;
+    as_pixels(&mut data).par_iter_mut().for_each(|p| {
+        let [r, g, b, a] = *p;
         if a != 255 {
-            p[0] = ((p[0] as u32 * a + 127) / 255) as u8;
-            p[1] = ((p[1] as u32 * a + 127) / 255) as u8;
-            p[2] = ((p[2] as u32 * a + 127) / 255) as u8;
+            let mul = |c: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
+            *p = [mul(r), mul(g), mul(b), a];
         }
     });
     let Some(size) = IntSize::from_wh(w, h) else {
@@ -34,45 +38,54 @@ pub(crate) fn new_pixmap(w: u32, h: u32) -> Pixmap {
 /// Premultiplied pixmap → straight RGBA image.
 pub fn pixmap_to_image(pm: &Pixmap) -> RgbaImage {
     let mut data = pm.data().to_vec();
-    data.par_chunks_exact_mut(4).for_each(|p| {
-        let a = p[3] as u32;
-        if a != 0 && a != 255 {
-            p[0] = ((p[0] as u32 * 255 + a / 2) / a).min(255) as u8;
-            p[1] = ((p[1] as u32 * 255 + a / 2) / a).min(255) as u8;
-            p[2] = ((p[2] as u32 * 255 + a / 2) / a).min(255) as u8;
+    as_pixels(&mut data).par_iter_mut().for_each(|p| {
+        let [r, g, b, alpha] = *p;
+        if alpha != 0 && alpha != 255 {
+            let a = alpha as u32;
+            let div = |c: u8| ((c as u32 * 255 + a / 2) / a).min(255) as u8;
+            *p = [div(r), div(g), div(b), alpha];
         }
     });
     RgbaImage::from_raw(pm.width(), pm.height(), data).unwrap_or_default()
 }
 
-/// Three-pass box blur (≈ gaussian) of a sub-rectangle of an RGBA buffer
-/// (premultiplied or straight — the math is the same per channel).
-pub fn box_blur_rgba(
-    data: &mut [u8],
-    stride_w: u32,
+/// Pixel index ranges of the rows of region `(x0, y0, w, h)` in a buffer
+/// `stride` pixels wide.
+fn region_rows(
+    stride: u32,
     (x0, y0, w, h): (u32, u32, u32, u32),
-    radius: u32,
-) {
-    if radius == 0 || w == 0 || h == 0 {
+) -> impl Iterator<Item = std::ops::Range<usize>> {
+    let (stride, x0, w) = (stride as usize, x0 as usize, w as usize);
+    (y0 as usize..y0 as usize + h as usize).map(move |y| {
+        let start = y * stride + x0;
+        start..start + w
+    })
+}
+
+/// Three-pass box blur (≈ gaussian) of a sub-rectangle of an RGBA buffer
+/// (premultiplied or straight — the math is the same per channel). A region
+/// that does not fit the buffer is left alone.
+pub fn box_blur_rgba(data: &mut [u8], stride_w: u32, region: (u32, u32, u32, u32), radius: u32) {
+    let (x0, _, w, h) = region;
+    if radius == 0 || w == 0 || h == 0 || x0.saturating_add(w) > stride_w {
         return;
     }
-    let (w, h) = (w as usize, h as usize);
-    let mut buf = vec![[0u8; 4]; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let i = ((y0 as usize + y) * stride_w as usize + x0 as usize + x) * 4;
-            buf[y * w + x] = [data[i], data[i + 1], data[i + 2], data[i + 3]];
-        }
+    let pixels = as_pixels(data);
+    let mut buf = Vec::with_capacity(w as usize * h as usize);
+    for row in region_rows(stride_w, region) {
+        let Some(row) = pixels.get(row) else {
+            return;
+        };
+        buf.extend_from_slice(row);
     }
-    let r = radius as usize;
+    let (w, h, r) = (w as usize, h as usize, radius as usize);
     for _ in 0..3 {
         blur_pass(&mut buf, w, h, r, true);
         blur_pass(&mut buf, w, h, r, false);
     }
-    for y in 0..h {
-        for x in 0..w {
-            let i = ((y0 as usize + y) * stride_w as usize + x0 as usize + x) * 4;
-            data[i..i + 4].copy_from_slice(&buf[y * w + x]);
+    for (row, src) in region_rows(stride_w, region).zip(buf.chunks_exact(w)) {
+        if let Some(dst) = pixels.get_mut(row) {
+            dst.copy_from_slice(src);
         }
     }
 }
@@ -87,63 +100,65 @@ fn blur_pass(buf: &mut [[u8; 4]], w: usize, h: usize, r: usize, horizontal: bool
         }
     };
     let src = buf.to_vec();
+    let at = |line: usize, i: usize| src.get(idx(line, i)).copied().unwrap_or_default();
     let window = (2 * r + 1) as u32;
     for line in 0..lines {
         let mut sum = [0u32; 4];
         // Prime the window with clamped edge samples.
         for k in 0..=2 * r {
             let i = (k as isize - r as isize).clamp(0, len as isize - 1) as usize;
-            let p = src[idx(line, i)];
-            for c in 0..4 {
-                sum[c] += p[c] as u32;
+            for (s, v) in sum.iter_mut().zip(at(line, i)) {
+                *s += v as u32;
             }
         }
         for i in 0..len {
-            let out = &mut buf[idx(line, i)];
-            for c in 0..4 {
-                out[c] = (sum[c] / window) as u8;
+            if let Some(out) = buf.get_mut(idx(line, i)) {
+                *out = sum.map(|s| (s / window) as u8);
             }
             let add = (i + r + 1).min(len - 1);
             let sub = (i as isize - r as isize).max(0) as usize;
-            let pa = src[idx(line, add)];
-            let ps = src[idx(line, sub)];
-            for c in 0..4 {
-                sum[c] = sum[c] + pa[c] as u32 - ps[c] as u32;
+            for ((s, a), b) in sum.iter_mut().zip(at(line, add)).zip(at(line, sub)) {
+                *s = *s + a as u32 - b as u32;
             }
         }
     }
 }
 
 /// Replace each `block`×`block` cell of the region with its average color.
+/// Rows of the region outside the buffer are skipped.
 pub fn pixelate_rgba(
     data: &mut [u8],
     stride_w: u32,
     (x0, y0, w, h): (u32, u32, u32, u32),
     block: u32,
 ) {
+    if x0.saturating_add(w) > stride_w {
+        return;
+    }
+    let pixels = as_pixels(data);
     let block = block.max(2);
-    let stride = stride_w as usize;
     let mut by = 0;
     while by < h {
         let bh = block.min(h - by);
         let mut bx = 0;
         while bx < w {
             let bw = block.min(w - bx);
-            let mut sum = [0u64; 4];
-            for y in 0..bh {
-                for x in 0..bw {
-                    let i = ((y0 + by + y) as usize * stride + (x0 + bx + x) as usize) * 4;
-                    for c in 0..4 {
-                        sum[c] += data[i + c] as u64;
+            let cell = (x0 + bx, y0 + by, bw, bh);
+            let (mut sum, mut n) = ([0u64; 4], 0u64);
+            for row in region_rows(stride_w, cell) {
+                for p in pixels.get(row).unwrap_or_default() {
+                    for (s, v) in sum.iter_mut().zip(p) {
+                        *s += *v as u64;
                     }
+                    n += 1;
                 }
             }
-            let n = (bw * bh) as u64;
-            let avg = sum.map(|s| (s / n) as u8);
-            for y in 0..bh {
-                for x in 0..bw {
-                    let i = ((y0 + by + y) as usize * stride + (x0 + bx + x) as usize) * 4;
-                    data[i..i + 4].copy_from_slice(&avg);
+            if n > 0 {
+                let avg = sum.map(|s| (s / n) as u8);
+                for row in region_rows(stride_w, cell) {
+                    if let Some(row) = pixels.get_mut(row) {
+                        row.fill(avg);
+                    }
                 }
             }
             bx += block;
@@ -155,16 +170,19 @@ pub fn pixelate_rgba(
 /// Source-over blend of a straight color with coverage `cov` (0..=255)
 /// into a premultiplied pixel.
 #[inline]
-pub(crate) fn blend_premul(dst: &mut [u8], color: [u8; 4], cov: u8) {
+pub(crate) fn blend_premul(dst: &mut [u8; 4], color: [u8; 4], cov: u8) {
     let a = color[3] as u32 * cov as u32 / 255;
     if a == 0 {
         return;
     }
     let inv = 255 - a;
-    for c in 0..3 {
-        dst[c] = ((color[c] as u32 * a + dst[c] as u32 * inv) / 255) as u8;
-    }
-    dst[3] = (a + dst[3] as u32 * inv / 255).min(255) as u8;
+    let mix = |c: u8, d: u8| ((c as u32 * a + d as u32 * inv) / 255) as u8;
+    *dst = [
+        mix(color[0], dst[0]),
+        mix(color[1], dst[1]),
+        mix(color[2], dst[2]),
+        (a + dst[3] as u32 * inv / 255).min(255) as u8,
+    ];
 }
 
 #[cfg(test)]

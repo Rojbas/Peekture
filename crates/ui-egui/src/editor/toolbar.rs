@@ -261,6 +261,42 @@ fn button_width(ui: &Ui, kind: Kind, label: &str, show_label: bool) -> f32 {
 /// Narrowest tool button (the reference app's tools are 44 px apart).
 const TOOL_MIN_WIDTH: f32 = 44.0;
 
+/// Layer (and temporary data key holding its y) of the accent line along
+/// the toolbar's bottom edge, drawn in app.rs.
+pub const TOOLBAR_LINE: &str = "toolbar-line";
+
+/// The reference app's selected (or hovered) tool tile reaches down to the toolbar's
+/// accent line, and under the selected tool a 2 px light-blue bar takes the
+/// place of the line.
+fn tile_to_line(ui: &Ui, tile: egui::Rect, selected: bool) {
+    let id = egui::Id::new(TOOLBAR_LINE);
+    let Some(line) = ui.data(|d| d.get_temp::<f32>(id)) else {
+        return;
+    };
+    if line <= tile.bottom() {
+        return;
+    }
+    let pal = Palette::get(ui.ctx());
+    // On the line's layer, so the bar covers the line.
+    let p = ui
+        .ctx()
+        .layer_painter(egui::LayerId::new(egui::Order::Middle, id));
+    let fill = if selected { pal.selected } else { pal.hover };
+    let (l, r) = (tile.left(), tile.right());
+    p.rect_filled(
+        egui::Rect::from_x_y_ranges(l..=r, tile.bottom()..=line),
+        0,
+        fill,
+    );
+    if selected {
+        p.rect_filled(
+            egui::Rect::from_x_y_ranges(l..=r, line - 1.0..=line + 1.0),
+            0,
+            pal.tool_marker,
+        );
+    }
+}
+
 /// A toolbar button as wide as its label: icon above, label below. The
 /// selected tool is a grey tile with its icon in the accent colour.
 fn toolbar_button(
@@ -292,6 +328,9 @@ fn toolbar_button(
         p.rect_filled(tile, 0, pal.selected);
     } else if resp.hovered() && enabled {
         p.rect_filled(tile, 0, pal.hover);
+    }
+    if kind == Kind::Tool && show_label && (selected || (resp.hovered() && enabled)) {
+        tile_to_line(ui, tile, selected);
     }
     let color = if !enabled {
         pal.text_dim.gamma_multiply(0.6)
@@ -342,6 +381,9 @@ fn more_button(ui: &mut Ui, selected: bool, enabled: bool) -> Response {
         p.rect_filled(tile, 0, pal.selected);
     } else if resp.hovered() && enabled {
         p.rect_filled(tile, 0, pal.hover);
+    }
+    if selected || (resp.hovered() && enabled) {
+        tile_to_line(ui, tile, selected);
     }
     let color = if enabled { pal.text } else { pal.text_dim };
     p.text(
@@ -453,7 +495,7 @@ pub fn show(
         let limit = ui.max_rect().right() - RIGHT_BUTTONS_WIDTH;
         let visible = visible_tools(limit - cur, &widths, fixed);
         let shown: Vec<Tool> = strip.iter().copied().take(visible).collect();
-        let strip_w = widths[..visible].iter().sum::<f32>() + fixed;
+        let strip_w = widths.iter().take(visible).sum::<f32>() + fixed;
         let start = (ui.max_rect().center().x - strip_w / 2.0)
             .min(limit - strip_w)
             .max(cur);

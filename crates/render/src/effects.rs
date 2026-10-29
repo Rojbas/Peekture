@@ -2,7 +2,7 @@
 //! capture info, watermark, border and drop shadow.
 
 use crate::objects::{paint, rounded_rect_path};
-use crate::pixels::{box_blur_rgba, image_to_pixmap, pixmap_to_image};
+use crate::pixels::{as_pixels, box_blur_rgba, image_to_pixmap, pixmap_to_image};
 use crate::text::{TextAlign, draw_text_color};
 use image::RgbaImage;
 use rayon::prelude::*;
@@ -92,11 +92,10 @@ fn color_filter(img: &mut RgbaImage, e: &Effect) {
         }),
         _ => return,
     };
-    img.as_mut().par_chunks_exact_mut(4).for_each(|p| {
-        let o = f([p[0] as f32, p[1] as f32, p[2] as f32]);
-        for c in 0..3 {
-            p[c] = o[c].clamp(0.0, 255.0) as u8;
-        }
+    as_pixels(img.as_mut()).par_iter_mut().for_each(|p| {
+        let [r, g, b, a] = *p;
+        let [r, g, b] = f([r as f32, g as f32, b as f32]).map(|v| v.clamp(0.0, 255.0) as u8);
+        *p = [r, g, b, a];
     });
 }
 
@@ -150,7 +149,10 @@ fn jagged(len: u32, size: f32, seed: u64) -> Vec<f32> {
             let t = i as f32 / step;
             let k = t.floor() as usize;
             let f = t - k as f32;
-            teeth[k] * (1.0 - f) + teeth[k + 1] * f
+            match (teeth.get(k), teeth.get(k + 1)) {
+                (Some(a), Some(b)) => a * (1.0 - f) + b * f,
+                _ => 0.0,
+            }
         })
         .collect()
 }
@@ -168,14 +170,14 @@ fn torn_edge(img: &mut RgbaImage, size: f32, sides: [bool; 4]) {
     if top || bottom {
         let jt = jagged(w, size, 11);
         let jb = jagged(w, size, 23);
-        for x in 0..w {
+        for (x, (&dt, &db)) in (0..w).zip(jt.iter().zip(&jb)) {
             for y in 0..h {
-                if top && (y as f32) < jt[x as usize] + 1.0 {
-                    cut(img, x, y, jt[x as usize], y as f32);
+                if top && (y as f32) < dt + 1.0 {
+                    cut(img, x, y, dt, y as f32);
                 }
                 let from_bottom = (h - 1 - y) as f32;
-                if bottom && from_bottom < jb[x as usize] + 1.0 {
-                    cut(img, x, y, jb[x as usize], from_bottom);
+                if bottom && from_bottom < db + 1.0 {
+                    cut(img, x, y, db, from_bottom);
                 }
             }
         }
@@ -183,14 +185,14 @@ fn torn_edge(img: &mut RgbaImage, size: f32, sides: [bool; 4]) {
     if left || right {
         let jl = jagged(h, size, 37);
         let jr = jagged(h, size, 41);
-        for y in 0..h {
+        for (y, (&dl, &dr)) in (0..h).zip(jl.iter().zip(&jr)) {
             for x in 0..w {
-                if left && (x as f32) < jl[y as usize] + 1.0 {
-                    cut(img, x, y, jl[y as usize], x as f32);
+                if left && (x as f32) < dl + 1.0 {
+                    cut(img, x, y, dl, x as f32);
                 }
                 let from_right = (w - 1 - x) as f32;
-                if right && from_right < jr[y as usize] + 1.0 {
-                    cut(img, x, y, jr[y as usize], from_right);
+                if right && from_right < dr + 1.0 {
+                    cut(img, x, y, dr, from_right);
                 }
             }
         }
@@ -242,13 +244,14 @@ fn shadow(img: RgbaImage, offset: f32, blur: f32, color: Color) -> (RgbaImage, P
     };
     // Shadow silhouette from the image alpha.
     let mut sh = vec![0u8; (ow * oh * 4) as usize];
+    let sh_px = as_pixels(&mut sh);
     for (x, y, p) in img.enumerate_pixels() {
         let a = p.0[3] as u32 * color.a as u32 / 255;
-        let i = (((y + pad + off) * ow + x + pad + off) * 4) as usize;
-        sh[i] = (color.r as u32 * a / 255) as u8;
-        sh[i + 1] = (color.g as u32 * a / 255) as u8;
-        sh[i + 2] = (color.b as u32 * a / 255) as u8;
-        sh[i + 3] = a as u8;
+        let i = ((y + pad + off) * ow + x + pad + off) as usize;
+        if let Some(px) = sh_px.get_mut(i) {
+            let mul = |c: u8| (c as u32 * a / 255) as u8;
+            *px = [mul(color.r), mul(color.g), mul(color.b), a as u8];
+        }
     }
     box_blur_rgba(&mut sh, ow, (0, 0, ow, oh), (blur * 0.5).round() as u32);
     out.data_mut().copy_from_slice(&sh);

@@ -230,8 +230,9 @@ pub fn distance_to_polyline(p: Pt, pts: &[Pt]) -> f32 {
         [] => f32::INFINITY,
         [a] => p.distance(*a),
         _ => pts
-            .windows(2)
-            .map(|w| distance_to_segment(p, w[0], w[1]))
+            .iter()
+            .zip(pts.iter().skip(1))
+            .map(|(a, b)| distance_to_segment(p, *a, *b))
             .fold(f32::INFINITY, f32::min),
     }
 }

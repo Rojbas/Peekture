@@ -104,21 +104,18 @@ impl Profiles {
         let (c0, c1) = (cols.0.min(w), cols.1.min(w).max(cols.0.min(w)));
         let usable = (c1 - c0) as usize;
         let buckets = usable.clamp(1, BUCKETS);
-        let mut data = vec![0u8; h * buckets];
-        for y in 0..h {
-            let row = &raw[y * w as usize * 4..(y + 1) * w as usize * 4];
+        let mut data = Vec::with_capacity(h * buckets);
+        for row in raw.chunks_exact(w as usize * 4).take(h) {
+            let row = row.as_chunks::<4>().0;
             for b in 0..buckets {
                 let x0 = c0 as usize + b * usable / buckets;
                 let x1 = (c0 as usize + (b + 1) * usable / buckets)
                     .max(x0 + 1)
                     .min(w as usize);
                 let x0 = x0.min(x1.saturating_sub(1));
-                let mut sum = 0u32;
-                for x in x0..x1 {
-                    let p = &row[x * 4..x * 4 + 3];
-                    sum += (p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 8;
-                }
-                data[y * buckets + b] = (sum / (x1 - x0).max(1) as u32) as u8;
+                let px = row.get(x0..x1).unwrap_or_default();
+                let sum: u32 = px.iter().map(|p| luma(p) as u32).sum();
+                data.push((sum / (x1 - x0).max(1) as u32) as u8);
             }
         }
         Self { buckets, data }
@@ -126,11 +123,30 @@ impl Profiles {
 
     fn row(&self, y: u32) -> &[u8] {
         let b = self.buckets;
-        &self.data[y as usize * b..(y as usize + 1) * b]
+        self.data
+            .get(y as usize * b..(y as usize + 1) * b)
+            .unwrap_or_default()
     }
 
     fn height(&self) -> u32 {
         (self.data.len() / self.buckets) as u32
+    }
+}
+
+/// Rows `rows` of a buffer of `len`-byte rows (empty when out of range).
+fn rows_of(data: &[u8], rows: std::ops::Range<usize>, len: usize) -> &[u8] {
+    data.get(rows.start * len..rows.end * len)
+        .unwrap_or_default()
+}
+
+/// Copy row `s` of `src` over row `d` of `dst` (rows `len` bytes long);
+/// nothing happens when either row is out of range.
+fn copy_row(dst: &mut [u8], d: usize, src: &[u8], s: usize, len: usize) {
+    if let (Some(to), Some(from)) = (
+        dst.get_mut(d * len..(d + 1) * len),
+        src.get(s * len..(s + 1) * len),
+    ) {
+        to.copy_from_slice(from);
     }
 }
 
@@ -195,8 +211,12 @@ fn matched_columns(c0: u32, c1: u32, ignore_trailing: u32) -> (u32, u32) {
     }
 }
 
+/// Luma of the RGB(A) pixel at the start of `p` (0 for a short slice).
 fn luma(p: &[u8]) -> i32 {
-    (p[0] as i32 * 77 + p[1] as i32 * 150 + p[2] as i32 * 29) >> 8
+    match p {
+        [r, g, b, ..] => (*r as i32 * 77 + *g as i32 * 150 + *b as i32 * 29) >> 8,
+        _ => 0,
+    }
 }
 
 /// Horizontal bands a frame is split into for [`vote_columns`]: a sidebar
@@ -237,21 +257,25 @@ fn vote_columns(
     }
     let mut count = [0i32; VOTE_BANDS];
     for &(_, b) in &rows {
-        count[b] += 1;
+        if let Some(c) = count.get_mut(b) {
+            *c += 1;
+        }
     }
     for (x, vote) in votes.iter_mut().enumerate().take(w) {
         let mut sums = [(0i32, 0i32); VOTE_BANDS];
         for &(r, b) in &rows {
             let ro = (r as i64 + d) as usize;
-            let px = |raw: &[u8], y: usize| luma(&raw[(y * w + x) * 4..]);
+            let px = |raw: &[u8], y: usize| luma(raw.get((y * w + x) * 4..).unwrap_or_default());
             let v = px(n, r);
-            sums[b].0 += (v - px(o, r)).abs();
-            sums[b].1 += (v - px(o, ro)).abs();
+            if let Some(s) = sums.get_mut(b) {
+                s.0 += (v - px(o, r)).abs();
+                s.1 += (v - px(o, ro)).abs();
+            }
         }
-        for b in 0..VOTE_BANDS {
-            if count[b] > 0 {
-                vote[b].0 += sums[b].0 as f32 / count[b] as f32;
-                vote[b].1 += sums[b].1 as f32 / count[b] as f32;
+        for ((v, s), c) in vote.iter_mut().zip(sums).zip(count) {
+            if c > 0 {
+                v.0 += s.0 as f32 / c as f32;
+                v.1 += s.1 as f32 / c as f32;
             }
         }
     }
@@ -275,11 +299,15 @@ fn scrolling_columns(votes: &[ColumnVotes]) -> Option<(u32, u32)> {
         |v: &ColumnVotes| !is_moving(v) && v.iter().filter(|b| stayed(b)).count() >= SIDEBAR_BANDS;
     let first = votes.iter().position(is_moving)?;
     let last = votes.iter().rposition(is_moving)?;
-    let left = votes[..first]
+    let left = votes
+        .get(..first)
+        .unwrap_or_default()
         .iter()
         .rposition(is_static)
         .map_or(0, |x| x + 1) as u32;
-    let right = votes[last + 1..]
+    let right = votes
+        .get(last + 1..)
+        .unwrap_or_default()
         .iter()
         .position(is_static)
         .map_or(votes.len(), |x| last + 1 + x) as u32;
@@ -301,7 +329,12 @@ fn scrolling_columns(votes: &[ColumnVotes]) -> Option<(u32, u32)> {
 fn moving_buckets(a: &Profiles, b: &Profiles, top: u32, bottom: u32) -> Vec<usize> {
     let n = a.buckets.min(b.buckets);
     let moving: Vec<usize> = (0..n)
-        .filter(|&i| (top..bottom).any(|r| a.row(r)[i].abs_diff(b.row(r)[i]) > 2))
+        .filter(|&i| {
+            (top..bottom).any(|r| match (a.row(r).get(i), b.row(r).get(i)) {
+                (Some(x), Some(y)) => x.abs_diff(*y) > 2,
+                _ => false,
+            })
+        })
         .collect();
     if moving.len() >= 4.min(n) {
         moving
@@ -311,9 +344,10 @@ fn moving_buckets(a: &Profiles, b: &Profiles, top: u32, bottom: u32) -> Vec<usiz
 }
 
 fn informative_in(row: &[u8], active: &[usize]) -> bool {
-    let (lo, hi) = active.iter().fold((u8::MAX, 0u8), |(lo, hi), &i| {
-        (lo.min(row[i]), hi.max(row[i]))
-    });
+    let (lo, hi) = active
+        .iter()
+        .filter_map(|&i| row.get(i))
+        .fold((u8::MAX, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
     hi.saturating_sub(lo) >= INFORMATIVE_SPAN
 }
 
@@ -620,8 +654,9 @@ impl Stitcher {
         let len = self.length();
         if footer != self.footer && footer <= len {
             let b = self.buckets;
-            let tail = &self.canvas_profiles[(len - footer) as usize * b..];
-            let ours = &profiles.data[bottom as usize * b..];
+            let tail = self.canvas_profiles.get((len - footer) as usize * b..);
+            let ours = profiles.data.get(bottom as usize * b..);
+            let (tail, ours) = (tail.unwrap_or_default(), ours.unwrap_or_default());
             if tail
                 .chunks(b)
                 .zip(ours.chunks(b))
@@ -674,9 +709,11 @@ impl Stitcher {
         for r in r0..r1 {
             let c = (p + r as i64) as usize;
             let q = row_quality(r, top, bottom, pr);
-            if q > self.quality[c] {
+            if self.quality.get(c).is_some_and(|&old| q > old) {
                 self.copy_rows_from_prev(p, c as u32..c as u32 + 1);
-                self.quality[c] = q;
+                if let Some(old) = self.quality.get_mut(c) {
+                    *old = q;
+                }
             }
         }
         if p < 0 {
@@ -728,10 +765,14 @@ impl Stitcher {
         for c in rows {
             let r = (c as i64 - p) as usize;
             let ci = c as usize;
-            self.canvas[ci * stride..(ci + 1) * stride]
-                .copy_from_slice(&self.prev.as_raw()[r * stride..(r + 1) * stride]);
-            self.canvas_profiles[ci * b..(ci + 1) * b]
-                .copy_from_slice(&self.prev_profiles.data[r * b..(r + 1) * b]);
+            copy_row(&mut self.canvas, ci, self.prev.as_raw(), r, stride);
+            copy_row(
+                &mut self.canvas_profiles,
+                ci,
+                &self.prev_profiles.data,
+                r,
+                b,
+            );
         }
     }
 
@@ -763,19 +804,20 @@ impl Stitcher {
         let to = from + add as usize;
         let raw = self.prev.as_raw();
         self.canvas.truncate(content_end as usize * stride);
+        let h = self.prev.height() as usize;
         self.canvas
-            .extend_from_slice(&raw[from * stride..to * stride]);
+            .extend_from_slice(rows_of(raw, from..to, stride));
         // When the length cap cut the new rows short, the canvas no longer
         // ends with this frame; keep the footer anyway so the result looks
         // complete.
         self.canvas
-            .extend_from_slice(&raw[bottom as usize * stride..]);
+            .extend_from_slice(rows_of(raw, bottom as usize..h, stride));
         let pd = &self.prev_profiles.data;
         self.canvas_profiles.truncate(content_end as usize * b);
         self.canvas_profiles
-            .extend_from_slice(&pd[from * b..to * b]);
+            .extend_from_slice(rows_of(pd, from..to, b));
         self.canvas_profiles
-            .extend_from_slice(&pd[bottom as usize * b..]);
+            .extend_from_slice(rows_of(pd, bottom as usize..h, b));
         let pr = self.pointer_row();
         let h = self.prev.height();
         self.quality.truncate(content_end as usize);
@@ -796,9 +838,9 @@ impl Stitcher {
         let stride = self.width as usize * 4;
         let b = self.buckets;
         let at = top as usize;
-        let rows = self.prev.as_raw()[from * stride..to * stride].to_vec();
+        let rows = rows_of(self.prev.as_raw(), from..to, stride).to_vec();
         self.canvas.splice(at * stride..at * stride, rows);
-        let profs = self.prev_profiles.data[from * b..to * b].to_vec();
+        let profs = rows_of(&self.prev_profiles.data, from..to, b).to_vec();
         self.canvas_profiles.splice(at * b..at * b, profs);
         let pr = self.pointer_row();
         let q: Vec<u16> = (from as u32..to as u32)
@@ -833,10 +875,16 @@ impl Stitcher {
                 n += 1;
             }
         }
+        // Content rows of the frame in `r0..r1`.
+        let informative = |r0: u32, r1: u32| match (
+            informative_before.get(r1 as usize),
+            informative_before.get(r0 as usize),
+        ) {
+            (Some(a), Some(b)) => a - b,
+            _ => 0,
+        };
         let enough = |r0: u32, r1: u32| {
-            r1 >= r0 + min_overlap
-                && informative_before[r1 as usize] - informative_before[r0 as usize]
-                    >= MIN_INFORMATIVE_ROWS
+            r1 >= r0 + min_overlap && informative(r0, r1) >= MIN_INFORMATIVE_ROWS
         };
         let max_cost = self.opts.max_cost;
         let budget = std::cell::Cell::new(SEARCH_BUDGET);
@@ -867,17 +915,19 @@ impl Stitcher {
             // Normalise by the rows that carry content: on a mostly blank
             // screen, averaging over every row would dilute a mismatch of
             // the text rows until unrelated content "matched".
-            let weight = informative_before[r1 as usize] - informative_before[r0 as usize];
-            let weight = weight.max(1) as f32 * active.len() as f32;
+            let weight = informative(r0, r1).max(1) as f32 * active.len() as f32;
             let lim = (limit * weight) as u64;
             let mut sum = 0u64;
             for r in r0..r1 {
                 budget.set(budget.get() - 1);
                 let c = (p + r as i64) as usize;
-                let (cr, fr) = (&self.canvas_profiles[c * b..(c + 1) * b], prof.row(r));
+                let (cr, fr) = (rows_of(&self.canvas_profiles, c..c + 1, b), prof.row(r));
                 sum += active
                     .iter()
-                    .map(|&i| cr[i].abs_diff(fr[i]) as u64)
+                    .map(|&i| match (cr.get(i), fr.get(i)) {
+                        (Some(x), Some(y)) => x.abs_diff(*y) as u64,
+                        _ => 0,
+                    })
                     .sum::<u64>();
                 if sum > lim {
                     return None;
@@ -949,13 +999,12 @@ impl Stitcher {
                 continue;
             }
             let (ci, ri) = (c as usize, r as usize);
-            let old = &self.canvas_profiles[ci * b..(ci + 1) * b];
+            let old = rows_of(&self.canvas_profiles, ci..ci + 1, b);
             if row_diff(old, prof.row(r)) <= REPAIR_DIFF * b as u32 {
                 continue;
             }
-            self.canvas[ci * stride..(ci + 1) * stride]
-                .copy_from_slice(&frame.as_raw()[ri * stride..(ri + 1) * stride]);
-            self.canvas_profiles[ci * b..(ci + 1) * b].copy_from_slice(prof.row(r));
+            copy_row(&mut self.canvas, ci, frame.as_raw(), ri, stride);
+            copy_row(&mut self.canvas_profiles, ci, &prof.data, ri, b);
         }
     }
 
@@ -1261,7 +1310,13 @@ fn nearly_same(a: &RgbaImage, b: &RgbaImage) -> bool {
     }
     let allowed = ((a.width() * a.height()) as usize / 2000).max(16);
     let mut differing = 0;
-    for (p, q) in a.as_raw().chunks_exact(4).zip(b.as_raw().chunks_exact(4)) {
+    for (p, q) in a
+        .as_raw()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_raw().as_chunks::<4>().0)
+    {
         if p != q {
             differing += 1;
             if differing > allowed {
@@ -1332,7 +1387,11 @@ mod tests {
             let mut v = (line.wrapping_mul(2654435761) ^ seed.wrapping_mul(0x9E37_79B9)) >> 7;
             v ^= (x / 5).wrapping_mul(40503) ^ line.wrapping_mul(97);
             v = v.wrapping_mul(2246822519) >> 13;
-            let ink = if y % 7 < 5 && v % 3 == 0 { 30 } else { 240 };
+            let ink = if y % 7 < 5 && v.is_multiple_of(3) {
+                30
+            } else {
+                240
+            };
             Rgba([
                 ink,
                 (ink as u32 + (y % 13)) as u8,
@@ -1999,7 +2058,7 @@ mod tests {
                 self.offset = (self.offset as i64 + step) as u32;
             }
             let mut f = crop(&self.doc, 0, self.offset, self.doc.width(), self.vh);
-            if self.blink && self.grabs % 2 == 0 {
+            if self.blink && self.grabs.is_multiple_of(2) {
                 for y in 10..26 {
                     f.put_pixel(5, y, Rgba([0, 0, 0, 255]));
                     f.put_pixel(6, y, Rgba([0, 0, 0, 255]));
