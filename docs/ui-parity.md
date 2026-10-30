@@ -114,6 +114,21 @@ Color/Shadow tile positions, Copy All text size, status bar height 37.
 | 19 | Tray thumbnail: bold badge with image icon + extension, orange ✱ for unsaved changes, 3 px rounded blue border without fill | look | done |
 | 20 | Tray: no "+" cell; Library button with the 3×3 icon, white with shadow | look | done |
 
+### Own icons (2026-10-30)
+
+SnapCraft no longer copies the reference app's icon shapes. Rows 1, 4, 17b, T7 and P2
+above describe the reference app; ours are drawn in one style of their own
+(`icons.rs`): rounded outlines with a soft tint of the same colour inside.
+The layout, sizes and colours measured above still apply.
+
+| Where | SnapCraft |
+|---|---|
+| Tools | Arrow up-right, "T" on a card (Text), bubble with three dots (Callout), triangle + circle + square (Shape), peeling sticker with a star (Stamp), drop (Fill), four-way arrows (Move), dashed frame with handles (Selection), scissors (Cut Out), pencil, marker, numbered list (Step), magnifier with +, sparkle wand |
+| Left group | Library 2 × 2 tiles, Assets cube, Capture viewfinder corners round a red dot, Create tinted square with + |
+| Centre | Favorites heart, Undo/Redo as turning arrows with open heads |
+| Panel and status bar | Select All dashed frame round objects, Effects sparkles, Properties sliders, Tag outline |
+| Cut Out Quick Styles | the two parts tinted with the accent, the cut edges in the accent, no frame; Fade fades the parts out towards the cut |
+
 ## Menus
 
 | The reference app | Status |

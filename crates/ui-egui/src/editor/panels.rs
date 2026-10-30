@@ -851,7 +851,7 @@ fn quick_styles(
 
 // ----------------------------------------------------------- cut out
 
-/// Cut Out's Quick Styles, as in the reference app: every seam across the image, then
+/// Cut Out's Quick Styles: every seam across the image, then
 /// every seam down it, twelve tiles; its Tool Properties stay empty.
 fn cut_out_styles(ui: &mut Ui, ed: &mut Editor) {
     use snapcraft_engine::ops::Seam;
@@ -907,8 +907,8 @@ fn cut_style_name(vertical: bool, seam: snapcraft_engine::ops::Seam) -> String {
     }
 }
 
-/// A Cut Out tile: the two parts of a small image (grey, framed by dark
-/// lines) and the seam between them, drawn with the seam's own shape.
+/// A Cut Out tile: the two parts of a small picture, tinted with the accent,
+/// and the cut between them, drawn with the seam's own shape.
 fn paint_cut_tile(
     p: &egui::Painter,
     center: egui::Pos2,
@@ -917,7 +917,7 @@ fn paint_cut_tile(
     pal: &Palette,
 ) {
     use snapcraft_engine::ops::Seam;
-    // The reference app's tiles: a 32 × 26 picture, cut in the middle.
+    // A 32 × 26 picture, cut in the middle.
     let (len, depth) = if vertical { (26.0, 32.0) } else { (32.0, 26.0) };
     let (half_gap, swing) = match seam {
         Seam::Straight => (2.5, 0.0),
@@ -964,15 +964,21 @@ fn paint_cut_tile(
         })
         .collect();
     // The two parts: one mesh each, a strip from the picture's border to the
-    // seam (thin rectangles would leave hairline gaps between them).
-    let fill = pal.selected;
+    // seam (thin rectangles would leave hairline gaps between them), tinted
+    // with the accent. Fade: each part fades out towards the cut.
+    let fill = pal.accent.gamma_multiply(0.28);
+    let faded = if seam == Seam::Fade {
+        Color32::TRANSPARENT
+    } else {
+        fill
+    };
     let mut mesh = egui::Mesh::default();
     for (outer, first) in [(0.0, true), (depth, false)] {
         let base = mesh.vertices.len() as u32;
         for e in &edges {
             let seam_at = if first { e.1 } else { e.2 };
             mesh.colored_vertex(at(e.0, outer), fill);
-            mesh.colored_vertex(at(e.0, seam_at), fill);
+            mesh.colored_vertex(at(e.0, seam_at), faded);
         }
         for k in 0..edges.len().saturating_sub(1) as u32 {
             let i = base + 2 * k;
@@ -981,32 +987,15 @@ fn paint_cut_tile(
         }
     }
     p.add(mesh);
-    let ink = pal.icon;
-    let stroke = egui::Stroke::new(1.3, ink);
-    // Fade: the parts fade out towards the cut, so their lines do too.
-    let (seam_ink, stop) = if seam == Seam::Fade {
-        (pal.border, 3.0)
-    } else {
-        (ink, 0.0)
-    };
-    // The seam lines stand out a little past the sides, as in the reference app.
-    let overhang = 1.5;
-    for first in [true, false] {
-        let across = |e: &(f32, f32, f32)| if first { e.1 } else { e.2 };
-        let mut line: Vec<egui::Pos2> = edges.iter().map(|e| at(e.0, across(e))).collect();
-        if let (Some(a), Some(b)) = (edges.first(), edges.last()) {
-            line.insert(0, at(-overhang, across(a)));
-            line.push(at(len + overhang, across(b)));
+    // The cut edges in the accent; no frame round the picture.
+    if seam != Seam::Fade {
+        for first in [true, false] {
+            let line: Vec<egui::Pos2> = edges
+                .iter()
+                .map(|e| at(e.0, if first { e.1 } else { e.2 }))
+                .collect();
+            p.add(egui::Shape::line(line, egui::Stroke::new(1.5, pal.accent)));
         }
-        p.add(egui::Shape::line(line, egui::Stroke::new(1.3, seam_ink)));
-    }
-    // The picture's own borders, up to the seam.
-    for along in [0.0, len] {
-        let (f1, f2) = edge(along / len);
-        let first = mid - half_gap + swing * f1 - stop;
-        let second = mid + half_gap + swing * f2 + stop;
-        p.line_segment([at(along, 0.0), at(along, first)], stroke);
-        p.line_segment([at(along, second), at(along, depth)], stroke);
     }
 }
 
