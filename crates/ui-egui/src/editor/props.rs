@@ -1018,10 +1018,29 @@ fn paint_cap(p: &egui::Painter, r: Rect, cap: ArrowCap, at_end: bool, color: Col
     let shape_r = lw * 1.06;
     match cap {
         // A headless end is stroked with a round cap: a semicircle.
+        // A headless end: a short, thick stub of the line, rounded only at
+        // the end itself (the reference app's picture of a plain end).
         ArrowCap::None => {
-            let end = tip - d * (lw / 2.0);
-            line(end);
-            p.circle_filled(end, lw / 2.0, color);
+            let (len, h) = (lw * 2.3, lw * 1.4);
+            // Next to the line picker, as the reference app places it.
+            let stub = Rect::from_two_pos(tail - n * (h / 2.0), tail + d * len + n * (h / 2.0));
+            let (round, square) = (4, 0);
+            let corners = if at_end {
+                egui::CornerRadius {
+                    nw: square,
+                    sw: square,
+                    ne: round,
+                    se: round,
+                }
+            } else {
+                egui::CornerRadius {
+                    nw: round,
+                    sw: round,
+                    ne: square,
+                    se: square,
+                }
+            };
+            p.rect_filled(stub, corners, color);
         }
         ArrowCap::Arrow => {
             let (len, half) = (lw * 2.14, lw * 1.2);
