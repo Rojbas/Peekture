@@ -1086,7 +1086,7 @@ pub fn line_style_picker(ui: &mut Ui, dashed: &mut bool, dotted: &mut bool, widt
 fn paint_cap(p: &egui::Painter, r: Rect, cap: ArrowCap, at_end: bool, color: Color32, bold: bool) {
     // Drawn as the canvas draws an arrow (`draw_arrow` in the renderer) at
     // a head size of 2: a thick line, a notched head, round ends.
-    let lw = if bold { 5.0 } else { 3.4 };
+    let lw = if bold { 7.0 } else { 5.0 };
     let (a, b) = (
         r.left_center() + vec2(4.0, 0.0),
         r.right_center() - vec2(4.0, 0.0),
@@ -1109,9 +1109,13 @@ fn paint_cap(p: &egui::Painter, r: Rect, cap: ArrowCap, at_end: bool, color: Col
             let base = tip - d * len;
             let notch = tip - d * (len * 0.8);
             line(notch + d);
-            for tri in [[tip, base + n * half, notch], [tip, notch, base - n * half]] {
-                p.add(Shape::convex_polygon(tri.to_vec(), color, Stroke::NONE));
-            }
+            // One polygon: egui fans it out from its first point, the tip,
+            // which covers the notched head exactly (two triangles left a seam).
+            p.add(Shape::convex_polygon(
+                vec![tip, base + n * half, notch, base - n * half],
+                color,
+                Stroke::NONE,
+            ));
         }
         ArrowCap::Circle => {
             let c = tip - d * shape_r;
