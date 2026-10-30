@@ -585,15 +585,15 @@ fn tool_icon(pen: &Pen, t: Tool, r: u8) {
     let c = pen.color;
     match t {
         Tool::Move => {
-            // Four arrows out of a tinted centre.
-            pen.circle_duo(0.5, 0.5, 0.13);
+            // An object with a move cross at its bottom-right corner.
+            pen.rect_duo(0.04, 0.04, 0.58, 0.58, r);
+            let (cx, cy) = (0.72, 0.72);
             for (dx, dy) in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
-                let at = |d: f32, side: f32| (0.5 + dx * d - dy * side, 0.5 + dy * d + dx * side);
-                pen.line(&[at(0.13, 0.0), at(0.36, 0.0)]);
-                pen.fill(&[at(0.44, 0.0), at(0.3, 0.11), at(0.3, -0.11)], c);
+                let at = |d: f32, side: f32| (cx + dx * d - dy * side, cy + dy * d + dx * side);
+                pen.line(&[(cx, cy), at(0.16, 0.0)]);
+                pen.fill(&[at(0.27, 0.0), at(0.14, 0.1), at(0.14, -0.1)], c);
             }
         }
-
         Tool::Selection => {
             dashed_rect(pen, 0.14, 0.14, 0.86, 0.86);
             for (x, y) in [(0.14, 0.14), (0.86, 0.14), (0.86, 0.86), (0.14, 0.86)] {
@@ -621,10 +621,9 @@ fn tool_icon(pen: &Pen, t: Tool, r: u8) {
             }
         }
         Tool::Shape => {
-            // A triangle, a circle and a square.
-            pen.duo((0.5, 0.32), &[(0.5, 0.08), (0.72, 0.44), (0.28, 0.44)]);
-            pen.circle_duo(0.28, 0.72, 0.17);
-            pen.rect_duo(0.56, 0.56, 0.9, 0.9, r.saturating_sub(1));
+            // A square and a circle overlapping it.
+            pen.rect_duo(0.06, 0.06, 0.6, 0.6, r);
+            pen.circle_duo(0.64, 0.64, 0.3);
         }
         Tool::Stamp => {
             // A sticker with a star, its corner peeling.

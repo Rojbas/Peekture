@@ -907,6 +907,19 @@ fn cut_style_name(vertical: bool, seam: snapcraft_engine::ops::Seam) -> String {
     }
 }
 
+/// A torn paper edge for the Tear tiles, the same on both parts so they
+/// read as one sheet ripped apart: sharp teeth of uneven height (−1…1)
+/// at `u` (0…1) along the cut. The real tear is random and too fine to
+/// read at tile size.
+fn ripped(u: f32) -> f32 {
+    const TEETH: [f32; 9] = [0.0, 1.0, 0.2, 0.5, -1.0, -0.2, 0.8, -0.6, 0.0];
+    let x = u.clamp(0.0, 1.0) * (TEETH.len() - 1) as f32;
+    let i = x.floor() as usize;
+    let a = TEETH.get(i).copied().unwrap_or(0.0);
+    let b = TEETH.get(i + 1).copied().unwrap_or(a);
+    a + (b - a) * (x - i as f32)
+}
+
 /// A Cut Out tile: the two parts of a small picture, tinted with the accent,
 /// and the cut between them, drawn with the seam's own shape.
 fn paint_cut_tile(
@@ -922,7 +935,7 @@ fn paint_cut_tile(
     let (half_gap, swing) = match seam {
         Seam::Straight => (2.5, 0.0),
         Seam::Fade => (3.0, 0.0),
-        Seam::Tear => (3.5, 2.5),
+        Seam::Tear => (4.5, 3.0),
         _ => (3.5, 2.0),
     };
     // Enough of the pattern to read at this size.
@@ -934,6 +947,10 @@ fn paint_cut_tile(
     };
     // Normalised edge offsets (−1…1) at `u` (0…1) along the cut.
     let edge = |u: f32| {
+        if seam == Seam::Tear {
+            let f = ripped(u);
+            return (f, f);
+        }
         let a = seam.amplitude();
         if a <= 0.0 {
             return (0.0, 0.0);
@@ -956,11 +973,13 @@ fn paint_cut_tile(
         .map(|k| {
             let along = len * k as f32 / steps as f32;
             let (f1, f2) = edge(along / len);
-            (
-                along,
-                mid - half_gap + swing * f1,
-                mid + half_gap + swing * f2,
-            )
+            // A tear opens like a sheet being ripped: wider at one end.
+            let open = if seam == Seam::Tear {
+                half_gap * (0.4 + 1.2 * along / len)
+            } else {
+                half_gap
+            };
+            (along, mid - open + swing * f1, mid + open + swing * f2)
         })
         .collect();
     // The two parts: one mesh each, a strip from the picture's border to the
