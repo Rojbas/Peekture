@@ -161,7 +161,7 @@ pub struct Settings {
     /// files written before this field existed.
     #[serde(default)]
     pub presets_version: u32,
-    /// The colour popup's My Colors, newest first.
+    /// The colour popup's My Colors, in the order they were added.
     pub my_colors: Vec<Color>,
 }
 

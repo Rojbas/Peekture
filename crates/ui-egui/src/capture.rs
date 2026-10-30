@@ -44,6 +44,9 @@ enum State {
         rx: Option<Receiver<Result<DesktopShot, String>>>,
     },
     Selecting(Box<Overlay>),
+    /// The colour popup's eyedropper: the frozen desktop in a window of its
+    /// own over everything; the main window stays as it is.
+    Picking(Box<Overlay>),
     /// Automatic scrolling capture; the root window is hidden.
     Scrolling {
         job: Job,
@@ -169,9 +172,11 @@ impl CaptureController {
     }
 
     /// The colour popup's eyedropper over the whole desktop: the screen is
-    /// grabbed as it is (our windows included) and shown full-screen, frozen;
-    /// a click hands the pixel's colour to the waiting colour control
-    /// ([`crate::editor::color_picker::finish_eyedropper`]).
+    /// grabbed as it is (our windows included) and shown frozen in a
+    /// borderless window over all monitors ([`Self::color_pick_ui`]); a click
+    /// hands the pixel's colour to the waiting colour control
+    /// ([`crate::editor::color_picker::finish_eyedropper`]). The main window
+    /// is left alone, so nothing in it moves or redraws.
     pub fn start_color_pick(&mut self, ctx: &Context) {
         if self.is_busy() {
             crate::editor::color_picker::cancel_eyedropper(ctx);
@@ -179,14 +184,6 @@ impl CaptureController {
         }
         self.picking = true;
         self.reopen_window = self.window_open;
-        self.saved = Some(ctx.input(|i| {
-            let v = i.viewport();
-            SavedWindow {
-                outer: v.outer_rect,
-                inner: v.inner_rect,
-                maximized: v.maximized.unwrap_or(false),
-            }
-        }));
         let now = Instant::now();
         self.state = State::Waiting {
             until: now,
@@ -398,10 +395,10 @@ impl CaptureController {
         match next {
             Some(Ok(shot)) => {
                 if self.picking {
-                    self.become_overlay(ctx, &shot);
                     let mut ov = Overlay::new(ctx, shot, false, false);
                     ov.pick_color = true;
-                    self.state = State::Selecting(Box::new(ov));
+                    self.state = State::Picking(Box::new(ov));
+                    ctx.request_repaint();
                     return None;
                 }
                 if self.options.mode == CaptureMode::Fullscreen {
@@ -504,6 +501,44 @@ impl CaptureController {
             }
             _ => None,
         }
+    }
+
+    /// The eyedropper's window over the desktop while a colour is picked;
+    /// call every frame (it does nothing otherwise).
+    pub fn color_pick_ui(&mut self, ctx: &Context) {
+        let State::Picking(ov) = &mut self.state else {
+            return;
+        };
+        let b = ov.shot.bounds;
+        let scale = ov.shot.primary_monitor().map_or(1.0, |m| m.scale).max(0.5);
+        let builder = ViewportBuilder::default()
+            .with_title(format!("{TITLE_PREFIX} Eyedropper"))
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_always_on_top()
+            .with_active(true)
+            .with_position(pos2(b.x as f32 / scale, b.y as f32 / scale))
+            .with_inner_size(vec2(b.width as f32 / scale, b.height as f32 / scale));
+        let mut outcome = None;
+        ctx.show_viewport_immediate(
+            ViewportId::from_hash_of("snapcraft-eyedropper"),
+            builder,
+            |ui, _| {
+                egui::CentralPanel::no_frame().show(ui, |ui| outcome = ov.ui(ui));
+            },
+        );
+        let Some(outcome) = outcome else {
+            ctx.request_repaint();
+            return;
+        };
+        self.state = State::Idle;
+        self.picking = false;
+        match outcome {
+            OverlayOutcome::Picked(c) => crate::editor::color_picker::finish_eyedropper(ctx, c),
+            _ => crate::editor::color_picker::cancel_eyedropper(ctx),
+        }
+        ctx.request_repaint();
     }
 
     /// A region / window was picked in the overlay.

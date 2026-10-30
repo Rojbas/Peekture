@@ -364,8 +364,12 @@ pub fn color_button(ui: &mut Ui, id: &str, c: &mut Color, allow_none: bool) {
 /// The larger, raised colour button of the reference app's dialogs (New Image's
 /// "Canvas"): 60 × 28 with a soft shadow, the same popup as the tools'
 /// but without the eyedropper (it picks on the editor's canvas).
-pub fn color_button_large(ui: &mut Ui, id: &str, c: &mut Color, allow_none: bool) {
-    color_button_sized(ui, id, c, allow_none, vec2(60.0, 28.0), true, false);
+/// Returns where the open popup ends (its bottom), so a small dialog
+/// window can grow to show all of it.
+pub fn color_button_large(ui: &mut Ui, id: &str, c: &mut Color, allow_none: bool) -> Option<f32> {
+    let r = color_button_sized(ui, id, c, allow_none, vec2(60.0, 28.0), true, false);
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
+    open.then(|| r.rect.bottom() + 8.0 + color_picker::popup_height(ui.ctx()))
 }
 
 fn color_button_sized(
@@ -376,7 +380,7 @@ fn color_button_sized(
     size: egui::Vec2,
     raised: bool,
     dropper: bool,
-) {
+) -> Response {
     let pal = Palette::get(ui.ctx());
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     if raised {
@@ -423,6 +427,7 @@ fn color_button_sized(
     ));
     dropper_highlight(ui, &resp);
     color_picker::show_popup(&resp, egui::RectAlign::BOTTOM_END, c, allow_none, dropper);
+    resp
 }
 
 /// An accent frame round the colour control the eyedropper is picking for.
@@ -1204,21 +1209,23 @@ pub fn number_field(
         field.min + vec2(3.0, 0.0),
         pos2(field.right() - 5.0 - unit_w, field.bottom()),
     );
-    let edit = ui
-        .add_enabled_ui(enabled, |ui| {
-            ui.put(
-                area,
-                egui::TextEdit::singleline(&mut buf)
-                    .id(id.with("edit"))
-                    .frame(egui::Frame::NONE)
-                    .horizontal_align(egui::Align::RIGHT)
-                    .vertical_align(egui::Align::Center)
-                    .font(font)
-                    .text_color(ink)
-                    .char_limit(5),
-            )
-        })
-        .inner;
+    // A child over the field only: `add_enabled_ui` would also take room
+    // at the cursor, growing whatever holds the field (the colour popup).
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+    if !enabled {
+        child.disable();
+    }
+    let edit = child.put(
+        area,
+        egui::TextEdit::singleline(&mut buf)
+            .id(id.with("edit"))
+            .frame(egui::Frame::NONE)
+            .horizontal_align(egui::Align::RIGHT)
+            .vertical_align(egui::Align::Center)
+            .font(font)
+            .text_color(ink)
+            .char_limit(5),
+    );
     if edit.changed() {
         buf.retain(|c| c.is_ascii_digit());
         if let Ok(v) = buf.parse::<u32>()

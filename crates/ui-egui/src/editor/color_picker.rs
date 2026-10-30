@@ -83,7 +83,7 @@ fn my_colors_id() -> Id {
 }
 
 /// My Colors as the app last handed them over (see [`set_my_colors`]),
-/// newest first.
+/// in the order they were added.
 pub fn my_colors(ctx: &egui::Context) -> Vec<Color> {
     ctx.data(|d| d.get_temp::<Vec<Color>>(my_colors_id()))
         .unwrap_or_default()
@@ -95,11 +95,16 @@ pub fn set_my_colors(ctx: &egui::Context, colors: &[Color]) {
     ctx.data_mut(|d| d.insert_temp(my_colors_id(), colors.to_vec()));
 }
 
-/// `c` put first in `list` (once), the oldest dropped past the limit.
+/// `c` added at the end of `list`, where the "+" was (once: a colour
+/// already there stays put); past the limit the oldest goes.
 pub fn add_my_color(list: &mut Vec<Color>, c: Color) {
-    list.retain(|x| *x != c);
-    list.insert(0, c);
-    list.truncate(MAX_MY_COLORS);
+    if list.contains(&c) {
+        return;
+    }
+    list.push(c);
+    if list.len() > MAX_MY_COLORS {
+        list.remove(0);
+    }
 }
 
 fn dropper_id() -> Id {
@@ -201,39 +206,84 @@ pub fn from_hsv([h, s, v]: [f32; 3]) -> Color {
     Color::rgb(u(r), u(g), u(b))
 }
 
-/// The nearest of a few plain colour names, for the eyedropper's label.
-pub fn color_name(c: Color) -> &'static str {
-    const NAMES: [(&str, [u8; 3]); 20] = [
-        ("Black", [0, 0, 0]),
-        ("Dark Grey", [64, 64, 64]),
-        ("Grey", [128, 128, 128]),
-        ("Light Grey", [200, 200, 200]),
-        ("White", [255, 255, 255]),
-        ("Red", [230, 30, 30]),
-        ("Dark Red", [128, 0, 0]),
-        ("Pink", [255, 150, 190]),
-        ("Orange", [255, 140, 0]),
-        ("Brown", [140, 80, 30]),
-        ("Yellow", [255, 230, 0]),
-        ("Olive", [128, 128, 0]),
-        ("Green", [40, 180, 60]),
-        ("Dark Green", [0, 100, 0]),
-        ("Teal", [0, 128, 128]),
-        ("Cyan", [0, 220, 240]),
-        ("Light Blue", [60, 160, 240]),
-        ("Blue", [20, 90, 230]),
-        ("Navy", [0, 0, 128]),
-        ("Purple", [140, 50, 200]),
-    ];
-    let d = |[r, g, b]: [u8; 3]| {
+/// Named colours for the eyedropper's label (common web colour names).
+const NAMES: [(&str, u32); 57] = [
+    ("Black", 0x000000),
+    ("Charcoal", 0x36454F),
+    ("Dark Grey", 0x404040),
+    ("Grey", 0x808080),
+    ("Silver", 0xC0C0C0),
+    ("Light Grey", 0xD3D3D3),
+    ("White", 0xFFFFFF),
+    ("Ivory", 0xFFFFF0),
+    ("Red", 0xFF0000),
+    ("Crimson", 0xDC143C),
+    ("Dark Red", 0x8B0000),
+    ("Maroon", 0x800000),
+    ("Tomato", 0xFF6347),
+    ("Coral", 0xFF7F50),
+    ("Salmon", 0xFA8072),
+    ("Orange", 0xFFA500),
+    ("Dark Orange", 0xFF8C00),
+    ("Amber", 0xFFBF00),
+    ("Gold", 0xFFD700),
+    ("Yellow", 0xFFFF00),
+    ("Light Yellow", 0xFFFFE0),
+    ("Cream", 0xFFFDD0),
+    ("Beige", 0xF5F5DC),
+    ("Tan", 0xD2B48C),
+    ("Chocolate", 0xD2691E),
+    ("Brown", 0x8B4513),
+    ("Olive", 0x808000),
+    ("Olive Green", 0x6B8E23),
+    ("Lime", 0x00FF00),
+    ("Light Green", 0x90EE90),
+    ("Mint", 0x98FF98),
+    ("Green", 0x008000),
+    ("Forest Green", 0x228B22),
+    ("Dark Green", 0x006400),
+    ("Teal", 0x008080),
+    ("Turquoise", 0x40E0D0),
+    ("Cyan", 0x00FFFF),
+    ("Light Cyan", 0xE0FFFF),
+    ("Pale Blue", 0xCFE8F0),
+    ("Sky Blue", 0x87CEEB),
+    ("Light Blue", 0xADD8E6),
+    ("Azure", 0x007FFF),
+    ("Dodger Blue", 0x1E90FF),
+    ("Steel Blue", 0x4682B4),
+    ("Royal Blue", 0x4169E1),
+    ("Blue", 0x0000FF),
+    ("Navy", 0x000080),
+    ("Midnight Blue", 0x191970),
+    ("Indigo", 0x4B0082),
+    ("Violet", 0x8F00FF),
+    ("Purple", 0x800080),
+    ("Lavender", 0xE6E6FA),
+    ("Plum", 0xDDA0DD),
+    ("Magenta", 0xFF00FF),
+    ("Hot Pink", 0xFF69B4),
+    ("Pink", 0xFFC0CB),
+    ("Rose", 0xFF007F),
+];
+
+/// The colour's name for the eyedropper's label: the named colour it is
+/// ("White"), or the nearest one ("Close to Crimson").
+pub fn color_name(c: Color) -> String {
+    let d = |rgb: u32| {
+        let [_, r, g, b] = rgb.to_be_bytes();
         let sq = |a: u8, b: u8| (i32::from(a) - i32::from(b)).pow(2);
-        // Green counts most and blue least, roughly as the eye weighs them.
-        2 * sq(c.r, r) + 4 * sq(c.g, g) + 3 * sq(c.b, b)
+        // "Redmean": red counts more in reddish colours, blue in bluish
+        // ones, roughly as the eye weighs them (scaled by 256).
+        let mean = (i32::from(c.r) + i32::from(r)) / 2;
+        (512 + mean) * sq(c.r, r) + 1024 * sq(c.g, g) + (767 - mean) * sq(c.b, b)
     };
-    NAMES
-        .iter()
-        .min_by_key(|(_, rgb)| d(*rgb))
-        .map_or("", |(n, _)| n)
+    match NAMES.iter().min_by_key(|(_, rgb)| d(*rgb)) {
+        // Within a few steps per channel: that colour.
+        Some((name, rgb)) if d(*rgb) <= 9 * 256 * 6 * 6 => (*name).to_owned(),
+        Some((name, _)) => format!("Close to {name}"),
+        None => String::new(),
+    }
 }
 
 /// The eyedropper's label beside the pointer at `at`: the colour, its hex
@@ -247,7 +297,7 @@ pub fn paint_pick_chip(p: &egui::Painter, area: Rect, at: egui::Pos2, c: Color) 
         .size()
         .x
         .max(
-            p.layout_no_wrap(name.into(), font.clone(), Color32::WHITE)
+            p.layout_no_wrap(name.clone(), font.clone(), Color32::WHITE)
                 .size()
                 .x,
         );
@@ -291,6 +341,12 @@ pub fn paint_pick_chip(p: &egui::Painter, area: Rect, at: egui::Pos2, c: Color) 
 
 fn to32(c: Color) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+}
+
+/// The popup's height with `ctx`'s My Colors (one more row per eight).
+pub fn popup_height(ctx: &egui::Context) -> f32 {
+    let rows = (my_colors(ctx).len() + 1).div_ceil(PER_ROW).max(1) as f32;
+    MY_TOP + rows * PITCH - (PITCH - SWATCH) + MARGIN
 }
 
 /// Opens the colour popup under `resp` (a colour control) and returns true
@@ -350,10 +406,10 @@ pub fn show_popup(
 pub fn popup(ui: &mut Ui, c: &mut Color, allow_none: bool, dropper: Option<Id>) -> bool {
     let pal = Palette::get(ui.ctx());
     let mut mine = my_colors(ui.ctx());
-    let rows = (mine.len() + 1).div_ceil(PER_ROW).max(1) as f32;
-    let height = MY_TOP + rows * PITCH - (PITCH - SWATCH) + MARGIN;
+    let height = popup_height(ui.ctx());
     let (area, _) = ui.allocate_exact_size(vec2(WIDTH, height), Sense::hover());
-    let o = area.min.to_vec2();
+    // On whole pixels, so the swatches and their rings stay crisp and true.
+    let o = area.min.to_vec2().round();
     let at = |r: Rect| r.translate(o);
     let id = ui.id().with("color-picker");
     let before = *c;
@@ -631,10 +687,10 @@ fn ring(ui: &Ui, r: Rect, selected: bool, hovered: bool) {
     );
     if selected {
         p.rect_stroke(
-            r.expand(1.5),
+            r.expand(1.0),
             3,
             Stroke::new(2.0, pal.accent),
-            StrokeKind::Middle,
+            StrokeKind::Outside,
         );
     }
 }
@@ -771,8 +827,9 @@ fn number_row(
     let pal = Palette::get(ui.ctx());
     let mut changed = false;
     for (k, ((label, v), max)) in labels.into_iter().zip(v.iter_mut()).zip(max).enumerate() {
-        let left = 87.0 + k as f32 * 42.0;
-        let field = rect(left, HEX.top(), left + 32.0, HEX.bottom()).translate(o);
+        // "R: [232]" three times, flush right: label, then a 28 px box.
+        let left = 77.0 + k as f32 * 49.0;
+        let field = rect(left, HEX.top(), left + 28.0, HEX.bottom()).translate(o);
         ui.painter().text(
             pos2(field.left() - 3.0, field.center().y),
             Align2::RIGHT_CENTER,
@@ -808,23 +865,28 @@ mod tests {
     fn colours_get_plain_names() {
         assert_eq!(color_name(Color::WHITE), "White");
         assert_eq!(color_name(Color::BLACK), "Black");
-        assert_eq!(color_name(Color::RED), "Red");
-        assert_eq!(color_name(Color::rgb(25, 156, 244)), "Light Blue");
-        assert_eq!(color_name(Color::rgb(96, 196, 71)), "Green");
+        assert_eq!(color_name(Color::rgb(2, 3, 1)), "Black");
+        assert_eq!(color_name(Color::rgb(30, 30, 30)), "Close to Black");
+        assert_eq!(color_name(Color::RED), "Close to Crimson");
+        assert_eq!(color_name(Color::rgb(30, 144, 255)), "Dodger Blue");
+        assert_eq!(color_name(Color::rgb(207, 233, 239)), "Pale Blue");
     }
 
     #[test]
-    fn my_colors_keep_the_newest_first_without_repeats() {
+    fn my_colors_grow_at_the_end_without_repeats() {
         let mut list = Vec::new();
         for i in 0..30u8 {
             add_my_color(&mut list, Color::rgb(i, 0, 0));
         }
         assert_eq!(list.len(), MAX_MY_COLORS);
-        assert_eq!(list.first(), Some(&Color::rgb(29, 0, 0)));
+        assert_eq!(list.last(), Some(&Color::rgb(29, 0, 0)));
+        assert_eq!(
+            list.first(),
+            Some(&Color::rgb(30 - MAX_MY_COLORS as u8, 0, 0))
+        );
+        let before = list.clone();
         add_my_color(&mut list, Color::rgb(20, 0, 0));
-        assert_eq!(list.first(), Some(&Color::rgb(20, 0, 0)));
-        assert_eq!(list.len(), MAX_MY_COLORS);
-        assert_eq!(list.iter().filter(|c| c.r == 20).count(), 1);
+        assert_eq!(list, before, "a colour already there stays put");
     }
 
     #[test]

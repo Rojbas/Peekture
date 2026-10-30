@@ -1630,6 +1630,7 @@ impl eframe::App for SnapCraftApp {
         {
             self.capture.start_color_pick(ctx);
         }
+        self.capture.color_pick_ui(ctx);
         // During a capture the root window is the selection overlay.
         if self.capture.overlay_active() {
             if let Some(c) = self.capture.overlay_ui(root) {

@@ -129,9 +129,22 @@ fn show(ui: &mut Ui, w: &mut u32, h: &mut u32, color: &mut Color32) -> Option<Ou
         snapcraft_doc::Color::rgba(r, g, b, a)
     };
     let button = Rect::from_min_size(pos2(left + FIELD_LEFT, row.top()), vec2(60.0, 28.0));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
-        props::color_button_large(ui, "new-image-canvas", &mut doc_color, true);
-    });
+    let popup_bottom = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
+            props::color_button_large(ui, "new-image-canvas", &mut doc_color, true)
+        })
+        .inner;
+    // The colour popup cannot leave this small window: the window grows to
+    // show all of it while it is open.
+    let height = popup_bottom.map_or(HEIGHT, |b| (b - ui.max_rect().top() + 10.0).max(HEIGHT));
+    let size = vec2(WIDTH, height.ceil());
+    let now = ui
+        .ctx()
+        .input(|i| i.viewport().inner_rect.map(|r| r.size()));
+    if now.is_some_and(|s| (s - size).length() > 0.5) && !ui.ctx().embed_viewports() {
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+    }
     let [r, g, b, a] = doc_color.to_array();
     *color = Color32::from_rgba_unmultiplied(r, g, b, a);
     ui.add_space(18.0);
