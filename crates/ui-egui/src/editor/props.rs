@@ -364,12 +364,9 @@ pub fn color_button(ui: &mut Ui, id: &str, c: &mut Color, allow_none: bool) {
 /// The larger, raised colour button of the reference app's dialogs (New Image's
 /// "Canvas"): 60 × 28 with a soft shadow, the same popup as the tools'
 /// but without the eyedropper (it picks on the editor's canvas).
-/// Returns where the open popup ends (its bottom), so a small dialog
-/// window can grow to show all of it.
-pub fn color_button_large(ui: &mut Ui, id: &str, c: &mut Color, allow_none: bool) -> Option<f32> {
-    let r = color_button_sized(ui, id, c, allow_none, vec2(60.0, 28.0), true, false);
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
-    open.then(|| r.rect.bottom() + 8.0 + color_picker::popup_height(ui.ctx()))
+/// Its popup is a window of its own, so it can reach past the small dialog.
+pub fn color_button_large(ui: &mut Ui, id: &str, c: &mut Color, allow_none: bool) {
+    color_button_sized(ui, id, c, allow_none, vec2(60.0, 28.0), true, false);
 }
 
 fn color_button_sized(
@@ -380,7 +377,7 @@ fn color_button_sized(
     size: egui::Vec2,
     raised: bool,
     dropper: bool,
-) -> Response {
+) {
     let pal = Palette::get(ui.ctx());
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     if raised {
@@ -426,8 +423,12 @@ fn color_button_sized(
         Stroke::NONE,
     ));
     dropper_highlight(ui, &resp);
-    color_picker::show_popup(&resp, egui::RectAlign::BOTTOM_END, c, allow_none, dropper);
-    resp
+    if dropper {
+        color_picker::show_popup(&resp, egui::RectAlign::BOTTOM_END, c, allow_none, true);
+    } else {
+        // In a dialog (no eyedropper there): a window that may leave it.
+        color_picker::show_popup_window(&resp, c, allow_none);
+    }
 }
 
 /// An accent frame round the colour control the eyedropper is picking for.

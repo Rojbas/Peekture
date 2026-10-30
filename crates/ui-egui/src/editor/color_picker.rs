@@ -401,6 +401,81 @@ pub fn show_popup(
     changed
 }
 
+/// The colour popup as a borderless window of its own under `resp`, for
+/// controls in a small dialog window: an egui popup cannot leave its window,
+/// and the dialog keeps its size. A click on the control opens and closes it;
+/// Esc or a click elsewhere (the window losing focus) closes it. True when `c`
+/// changed.
+pub fn show_popup_window(resp: &Response, c: &mut Color, allow_none: bool) -> bool {
+    let ctx = &resp.ctx;
+    let open_id = resp.id.with("popup-window");
+    // (open, focused once, skip a click): it closes on losing focus only
+    // after having had it; a press on the control itself closes it that way,
+    // and the click that follows must not open it again.
+    let (mut open, mut focused, mut skip) = ctx
+        .data(|d| d.get_temp::<(bool, bool, bool)>(open_id))
+        .unwrap_or_default();
+    if resp.clicked() {
+        if std::mem::take(&mut skip) {
+            open = false;
+        } else {
+            open = !open;
+        }
+        focused = false;
+    }
+    let mut changed = false;
+    if open {
+        let pal = Palette::get(ctx);
+        let size = vec2(WIDTH, popup_height(ctx));
+        // Centred under the control, in screen points.
+        let origin = ctx
+            .input(|i| i.viewport().inner_rect)
+            .map_or(egui::Pos2::ZERO, |r| r.min);
+        let at = origin + vec2(resp.rect.center().x - WIDTH / 2.0, resp.rect.bottom() + 4.0);
+        let builder = egui::ViewportBuilder::default()
+            .with_title("SnapCraft Colours")
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_always_on_top()
+            .with_active(true)
+            .with_position(at)
+            .with_inner_size(size);
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(open_id), builder, |ui, _| {
+            let (esc, has_focus, close) = ui.ctx().input(|i| {
+                (
+                    i.key_pressed(egui::Key::Escape),
+                    i.viewport().focused,
+                    i.viewport().close_requested(),
+                )
+            });
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(pal.header)
+                        .stroke(Stroke::new(1.0, pal.selected)),
+                )
+                .show(ui, |ui| {
+                    changed = popup(ui, c, allow_none, None);
+                });
+            match has_focus {
+                Some(true) => focused = true,
+                Some(false) if focused => {
+                    open = false;
+                    skip = resp.contains_pointer();
+                }
+                _ => {}
+            }
+            if esc || close {
+                open = false;
+            }
+        });
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(open_id, (open, focused, skip)));
+    changed
+}
+
 /// The popup's body; true when `c` changed. `dropper`: the control the
 /// eyedropper picks for (None: no eyedropper here).
 pub fn popup(ui: &mut Ui, c: &mut Color, allow_none: bool, dropper: Option<Id>) -> bool {
