@@ -186,6 +186,7 @@ impl CaptureController {
         if std::mem::take(&mut self.reshaped) {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
             ctx.send_viewport_cmd(ViewportCommand::Decorations(true));
+            ctx.send_viewport_cmd(ViewportCommand::Resizable(true));
             if let Some(s) = self.saved {
                 if let Some(o) = s.outer {
                     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(o.min));
@@ -209,6 +210,12 @@ impl CaptureController {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
         ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
+        // A borderless window that stays resizable keeps an invisible resize
+        // border (winit's hit test on Windows): over the full-desktop overlay
+        // that border sits on the screen edges, so the pointer there turned
+        // into a resize arrow, the overlay lost the hover and a press started
+        // a native resize instead of a selection.
+        ctx.send_viewport_cmd(ViewportCommand::Resizable(false));
         ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(
             pos.0 as f32 / scale,
             pos.1 as f32 / scale,
@@ -1322,10 +1329,16 @@ impl Overlay {
         let b = self.shot.bounds;
         let sx = full.width() / b.width as f32;
         let sy = full.height() / b.height as f32;
+        // Clamped onto the desktop: a selection may end one past the last
+        // pixel (it then includes the last row / column).
         let to_px = |p: Pos2| {
-            (
-                (b.x as f32 + (p.x - full.min.x) / sx).round() as i32,
-                (b.y as f32 + (p.y - full.min.y) / sy).round() as i32,
+            clamp_to_bounds(
+                b,
+                (
+                    (b.x as f32 + (p.x - full.min.x) / sx).round() as i32,
+                    (b.y as f32 + (p.y - full.min.y) / sy).round() as i32,
+                ),
+                true,
             )
         };
         let to_pt = |x: i32, y: i32| {
@@ -1353,6 +1366,10 @@ impl Overlay {
         }
         let hover = ctx.pointer_hover_pos();
         let hover_px = hover.map(to_px);
+        // The pixel under the pointer, for window / monitor lookups and the
+        // loupe: at the right / bottom screen edge `hover_px` is one past the
+        // desktop, where no window or monitor would be found.
+        let hover_pixel = hover_px.map(|p| clamp_to_bounds(b, p, false));
 
         let current: Option<(PxRect, Option<String>)> =
             if let (Some(start), Some(h)) = (self.drag_start, hover_px) {
@@ -1367,7 +1384,7 @@ impl Overlay {
                     },
                     None,
                 ))
-            } else if let Some((x, y)) = hover_px.filter(|_| self.pick_windows) {
+            } else if let Some((x, y)) = hover_pixel.filter(|_| self.pick_windows) {
                 match self.shot.window_at(x, y) {
                     Some(w) => w.rect.intersect(&b).map(|r| (r, Some(w.title.clone()))),
                     None => self
@@ -1416,7 +1433,7 @@ impl Overlay {
         }
 
         // Crosshair + magnifier while choosing.
-        if let (Some(h), Some((px, py))) = (hover, hover_px) {
+        if let (Some(h), Some((px, py))) = (hover, hover_pixel) {
             let cross = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 160, 0, 200));
             painter.line_segment([pos2(full.min.x, h.y), pos2(full.max.x, h.y)], cross);
             painter.line_segment([pos2(h.x, full.min.y), pos2(h.x, full.max.y)], cross);
@@ -1445,7 +1462,7 @@ impl Overlay {
         // whole screen when pointing at the taskbar / desktop.
         if resp.secondary_clicked() && ctx.input(|i| i.modifiers.shift) {
             self.drag_start = None;
-            if let Some((x, y)) = hover_px {
+            if let Some((x, y)) = hover_pixel {
                 return self
                     .window_or_screen(x, y)
                     .map(|(rect, source)| OverlayOutcome::Done { rect, source });
@@ -1522,9 +1539,49 @@ impl Overlay {
     }
 }
 
+/// Clamp a virtual-desktop point onto `b`. With `past_end` the far edge may
+/// be one past the last pixel (the exclusive end of a selection); without it
+/// the point lands on a pixel of `b`, so lookups still find what is under the
+/// pointer at the right / bottom screen edge.
+fn clamp_to_bounds(b: PxRect, (x, y): (i32, i32), past_end: bool) -> (i32, i32) {
+    let back = i32::from(!past_end);
+    let max_x = b.x.saturating_add(b.width as i32 - back).max(b.x);
+    let max_y = b.y.saturating_add(b.height as i32 - back).max(b.y);
+    (x.max(b.x).min(max_x), y.max(b.y).min(max_y))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::key_name;
+    use super::{PxRect, clamp_to_bounds, key_name};
+
+    #[test]
+    fn edge_points_stay_on_the_desktop() {
+        // Two monitors side by side, the left one at negative coordinates.
+        let b = PxRect {
+            x: -1920,
+            y: 0,
+            width: 3840,
+            height: 1080,
+        };
+        // Inside: unchanged.
+        assert_eq!(clamp_to_bounds(b, (10, 20), false), (10, 20));
+        // Right / bottom edge: a selection may end past the last pixel, a
+        // lookup lands on it.
+        assert_eq!(clamp_to_bounds(b, (1920, 1080), true), (1920, 1080));
+        assert_eq!(clamp_to_bounds(b, (1920, 1080), false), (1919, 1079));
+        assert!(b.contains(1919, 1079));
+        // Beyond the desktop (pointer pushed into a corner, rounding).
+        assert_eq!(clamp_to_bounds(b, (5000, 5000), true), (1920, 1080));
+        assert_eq!(clamp_to_bounds(b, (-5000, -3), false), (-1920, 0));
+        // A degenerate snapshot does not panic.
+        let empty = PxRect {
+            x: 5,
+            y: 5,
+            width: 0,
+            height: 0,
+        };
+        assert_eq!(clamp_to_bounds(empty, (0, 9), false), (5, 5));
+    }
 
     #[test]
     fn key_names_get_spaces() {

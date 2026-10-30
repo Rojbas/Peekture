@@ -916,7 +916,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             ed.drag = Drag::Erase { before, last: p };
         }
         Tool::CutOut => {
-            let s = snap_cut(p, &before, snap_tolerance(xf, mods));
+            let s = snap_cut(p, &before);
             ed.drag = Drag::CutOut { start: s, cur: s };
         }
         Tool::GrabText => {
@@ -973,20 +973,10 @@ fn snap_corner(p: Pt, area: Rect, tol: f32, outset: f32) -> Pt {
     )
 }
 
-/// Where a cut starts or ends: inside the canvas, on the border of the
-/// capture or of the canvas when close to one of them.
-fn snap_cut(p: Pt, d: &snapcraft_doc::Document, tol: f32) -> Pt {
-    let p = clamp_to(p, d);
-    let (free, image, canvas) = (
-        snap_to_border(p, d.bounds(), 0.0),
-        snap_to_border(p, image_area(d), tol),
-        snap_to_border(p, d.bounds(), tol),
-    );
-    let pick = |free: f32, image: f32, canvas: f32| if image != free { image } else { canvas };
-    Pt::new(
-        pick(free.x, image.x, canvas.x),
-        pick(free.y, image.y, canvas.y),
-    )
+/// Where a cut starts or ends: on whole pixels, no snapping; past the
+/// canvas it stays on the canvas edge.
+fn snap_cut(p: Pt, d: &snapcraft_doc::Document) -> Pt {
+    snap_to_border(clamp_to(p, d), d.bounds(), 0.0)
 }
 
 /// How far to move `r` so that an edge close to the border of `area` lies on it.
@@ -1255,7 +1245,7 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
             }
         }
         // The cut snaps to the image border when the cursor goes past it.
-        Drag::CutOut { cur, .. } => *cur = snap_cut(p, &tab.doc, snap),
+        Drag::CutOut { cur, .. } => *cur = snap_cut(p, &tab.doc),
         Drag::Marquee { cur, .. } | Drag::SelectBox { cur, .. } => *cur = p,
         Drag::Pan | Drag::None | Drag::Pending { .. } => {}
     }
@@ -1461,9 +1451,8 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
             if let (Some(dr), Some(hp)) = (doc_rect, ui.ctx().pointer_hover_pos()) {
                 // Beyond the image the cut starts at the border, as it will on press.
                 let over_canvas = painter.clip_rect().contains(hp);
-                let mods = ui.input(|i| i.modifiers);
                 let hp = match ed.doc() {
-                    Some(d) => xf.to_screen(snap_cut(xf.to_doc(hp), d, snap_tolerance(xf, mods))),
+                    Some(d) => xf.to_screen(snap_cut(xf.to_doc(hp), d)),
                     None => hp,
                 };
                 if over_canvas {
@@ -2036,20 +2025,14 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_snaps_to_the_capture_and_to_the_canvas() {
+    fn a_cut_does_not_snap_but_stays_on_the_canvas() {
         let mut d = snapcraft_doc::Document::new(image::RgbaImage::new(804, 604));
         d.original = Some(AREA);
-        // Beyond the canvas: clamped to it.
-        assert_eq!(
-            snap_cut(Pt::new(-50.0, 900.0), &d, 0.5),
-            Pt::new(0.0, 604.0)
-        );
-        // Near the capture's edge: onto it rather than the canvas edge.
-        assert_eq!(snap_cut(Pt::new(2.3, 601.8), &d, 0.5), Pt::new(2.0, 602.0));
+        // Beyond the canvas: held on its edge.
+        assert_eq!(snap_cut(Pt::new(-50.0, 900.0), &d), Pt::new(0.0, 604.0));
+        // Close to the capture's edge: not pulled onto it.
+        assert_eq!(snap_cut(Pt::new(4.3, 598.8), &d), Pt::new(4.0, 599.0));
         // In the middle: whole pixels.
-        assert_eq!(
-            snap_cut(Pt::new(400.4, 300.6), &d, 5.0),
-            Pt::new(400.0, 301.0)
-        );
+        assert_eq!(snap_cut(Pt::new(400.4, 300.6), &d), Pt::new(400.0, 301.0));
     }
 }

@@ -213,6 +213,8 @@ pub struct Editor {
     /// Snapshot taken when a continuous style edit (slider drag) began.
     pub style_edit_before: Option<Document>,
     pub status: Option<(String, Instant)>,
+    /// When Copy All last put the image on the clipboard: its button shows a tick.
+    pub copied_at: Option<Instant>,
     pub swatches: std::collections::HashMap<Tool, (u64, Vec<TextureHandle>)>,
     pub font_families: Vec<String>,
     /// Screen pixels per point, updated by the canvas each frame.
@@ -257,6 +259,7 @@ impl Default for Editor {
             },
             style_edit_before: None,
             status: None,
+            copied_at: None,
             swatches: Default::default(),
             font_families: Vec::new(),
             ppp: 1.0,

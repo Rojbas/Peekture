@@ -638,7 +638,8 @@ impl SnapCraftApp {
 
     // --------------------------------------------------------- clipboard
 
-    fn copy_image(&mut self, img: &RgbaImage) {
+    /// Puts `img` on the clipboard; true when it worked.
+    fn copy_image(&mut self, img: &RgbaImage) -> bool {
         let res = arboard::Clipboard::new().and_then(|mut c| {
             c.set_image(arboard::ImageData {
                 width: img.width() as usize,
@@ -647,15 +648,23 @@ impl SnapCraftApp {
             })
         });
         match res {
-            Ok(()) => self.editor.set_status("Copied to clipboard"),
-            Err(e) => self.editor.set_status(format!("Clipboard error: {e}")),
+            Ok(()) => {
+                self.editor.set_status("Copied to clipboard");
+                true
+            }
+            Err(e) => {
+                self.editor.set_status(format!("Clipboard error: {e}"));
+                false
+            }
         }
     }
 
     fn copy_all(&mut self) {
         if let Some(doc) = self.editor.doc() {
             let img = snapcraft_render::render(doc, &Default::default()).image;
-            self.copy_image(&img);
+            if self.copy_image(&img) {
+                self.editor.copied_at = Some(std::time::Instant::now());
+            }
         }
     }
 
@@ -1036,15 +1045,25 @@ impl SnapCraftApp {
         };
         let mut close = false;
         let mut apply: Option<DialogAction> = None;
-        let mut modal = egui::Modal::new(egui::Id::new("snapcraft-dialog"));
-        let reference_frame = matches!(dialog, Dialog::NewImage { .. });
-        if reference_frame {
-            modal = modal.frame(new_image::frame(ctx));
-        }
-        let modal = modal.show(ctx, |ui| {
-            if !reference_frame {
-                ui.set_min_width(340.0);
+        // New Image is a window of its own; the others are drawn over the app.
+        if let Dialog::NewImage { w, h, color } = dialog {
+            match new_image::window(ctx, w, h, color) {
+                Some(new_image::Outcome::Create) => {
+                    let (w, h, c) = (*w, *h, *color);
+                    apply = Some(Box::new(move |app| {
+                        app.settings.new_image_size = [w, h];
+                        app.settings.new_image_color = c.to_srgba_unmultiplied();
+                        app.new_blank(w, h, c)
+                    }));
+                    close = true;
+                }
+                Some(new_image::Outcome::Cancel) => close = true,
+                None => {}
             }
+        }
+        let modal = egui::Modal::new(egui::Id::new("snapcraft-dialog"));
+        let modal = (!matches!(dialog, Dialog::NewImage { .. })).then(|| modal.show(ctx, |ui| {
+            ui.set_min_width(340.0);
             match dialog {
                 Dialog::Resize { w, h, keep, ratio } => {
                     ui.heading("Resize Image");
@@ -1255,19 +1274,7 @@ impl SnapCraftApp {
                         close = true;
                     }
                 }
-                Dialog::NewImage { w, h, color } => match new_image::show(ui, w, h, color) {
-                    Some(new_image::Outcome::Create) => {
-                        let (w, h, c) = (*w, *h, *color);
-                        apply = Some(Box::new(move |app| {
-                            app.settings.new_image_size = [w, h];
-                            app.settings.new_image_color = c.to_srgba_unmultiplied();
-                            app.new_blank(w, h, c)
-                        }));
-                        close = true;
-                    }
-                    Some(new_image::Outcome::Cancel) => close = true,
-                    None => {}
-                },
+                Dialog::NewImage { .. } => {}
                 Dialog::Rename { name, focus } => {
                     ui.heading("Rename");
                     ui.add_space(6.0);
@@ -1377,8 +1384,8 @@ impl SnapCraftApp {
                     }
                 }
             }
-        });
-        if modal.should_close() {
+        }));
+        if modal.is_some_and(|m| m.should_close()) {
             close = true;
         }
         if close {

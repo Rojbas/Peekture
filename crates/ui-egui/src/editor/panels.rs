@@ -171,7 +171,15 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     if drag.dragged() {
         let grab = ui.data(|d| d.get_temp::<f32>(grab_id));
         if let (Some(grab), Some(p)) = (grab, drag.interact_pointer_pos()) {
-            settings.quick_styles_height = (p.y - grab - top).clamp(0.0, avail);
+            let h = (p.y - grab - top).clamp(0.0, avail);
+            // The default height means "never dragged" (whole rows, the
+            // header following the styles): a drag that lands on it exactly
+            // must not switch back to that, or the header jumps.
+            settings.quick_styles_height = if h == QUICK_STYLES_HEIGHT {
+                h - 0.01
+            } else {
+                h
+            };
         }
     }
     let before_props = style.clone();
@@ -912,7 +920,7 @@ fn cut_style_name(vertical: bool, seam: snapcraft_engine::ops::Seam) -> String {
 /// at `u` (0…1) along the cut. The real tear is random and too fine to
 /// read at tile size.
 fn ripped(u: f32) -> f32 {
-    const TEETH: [f32; 9] = [0.0, 1.0, 0.2, 0.5, -1.0, -0.2, 0.8, -0.6, 0.0];
+    const TEETH: [f32; 8] = [0.0, 1.0, -0.3, 0.4, -1.0, 0.7, -0.5, 0.2];
     let x = u.clamp(0.0, 1.0) * (TEETH.len() - 1) as f32;
     let i = x.floor() as usize;
     let a = TEETH.get(i).copied().unwrap_or(0.0);
@@ -935,7 +943,7 @@ fn paint_cut_tile(
     let (half_gap, swing) = match seam {
         Seam::Straight => (2.5, 0.0),
         Seam::Fade => (3.0, 0.0),
-        Seam::Tear => (4.5, 3.0),
+        Seam::Tear => (5.0, 4.0),
         _ => (3.5, 2.0),
     };
     // Enough of the pattern to read at this size.
@@ -973,13 +981,11 @@ fn paint_cut_tile(
         .map(|k| {
             let along = len * k as f32 / steps as f32;
             let (f1, f2) = edge(along / len);
-            // A tear opens like a sheet being ripped: wider at one end.
-            let open = if seam == Seam::Tear {
-                half_gap * (0.4 + 1.2 * along / len)
-            } else {
-                half_gap
-            };
-            (along, mid - open + swing * f1, mid + open + swing * f2)
+            (
+                along,
+                mid - half_gap + swing * f1,
+                mid + half_gap + swing * f2,
+            )
         })
         .collect();
     // The two parts: one mesh each, a strip from the picture's border to the
@@ -1013,7 +1019,9 @@ fn paint_cut_tile(
                 .iter()
                 .map(|e| at(e.0, if first { e.1 } else { e.2 }))
                 .collect();
-            p.add(egui::Shape::line(line, egui::Stroke::new(1.5, pal.accent)));
+            // A tear a little heavier, so its uneven teeth read at this size.
+            let w = if seam == Seam::Tear { 1.8 } else { 1.5 };
+            p.add(egui::Shape::line(line, egui::Stroke::new(w, pal.accent)));
         }
     }
 }

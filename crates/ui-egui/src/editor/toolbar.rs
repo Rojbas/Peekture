@@ -608,7 +608,7 @@ pub fn show(
                         action = Some(ToolbarAction::ShareLibraryFolder);
                     }
                 });
-                if copy_all_button(ui, ed.active.is_some())
+                if copy_all_button(ui, ed.active.is_some(), ed.copied_at)
                     .on_hover_text("Copy the image with all annotations (Ctrl+Shift+C)")
                     .clicked()
                 {
@@ -708,8 +708,12 @@ fn share_button(ui: &mut Ui, enabled: bool) -> Response {
     resp
 }
 
-/// "Copy All": a flat icon + label button.
-fn copy_all_button(ui: &mut Ui, enabled: bool) -> Response {
+/// How long the Copy All button shows its tick after a copy.
+const COPIED_TICK_SECS: f32 = 1.4;
+
+/// "Copy All": a flat icon + label button. For a moment after a copy
+/// (`copied_at`) its icon is a green circle in which a tick draws itself.
+fn copy_all_button(ui: &mut Ui, enabled: bool, copied_at: Option<std::time::Instant>) -> Response {
     let pal = Palette::get(ui.ctx());
     let font = FontId::proportional(13.0);
     let tw = ui
@@ -731,7 +735,14 @@ fn copy_all_button(ui: &mut Ui, enabled: bool) -> Response {
     }
     let color = if enabled { pal.text } else { pal.text_dim };
     let icon = egui::Rect::from_center_size(rect.left_center() + vec2(12.0, 0.0), vec2(16.0, 16.0));
-    icons::paint(ui.painter(), icon, Icon::CopyAll, color);
+    let since = copied_at.map(|t| t.elapsed().as_secs_f32());
+    match since {
+        Some(s) if s < COPIED_TICK_SECS => {
+            paint_copied_tick(ui.painter(), icon, s);
+            ui.ctx().request_repaint();
+        }
+        _ => icons::paint(ui.painter(), icon, Icon::CopyAll, color),
+    }
     ui.painter().text(
         rect.left_center() + vec2(26.0, 0.0),
         Align2::LEFT_CENTER,
@@ -742,6 +753,37 @@ fn copy_all_button(ui: &mut Ui, enabled: bool) -> Response {
     resp
 }
 
+/// The Copy All confirmation `s` seconds after the copy: the circle pops in,
+/// the tick draws itself, and both fade out at the end.
+fn paint_copied_tick(p: &egui::Painter, icon: egui::Rect, s: f32) {
+    let green = egui::Color32::from_rgb(34, 160, 84);
+    let ease = |t: f32| 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3);
+    let fade = 1.0 - ((s - (COPIED_TICK_SECS - 0.3)) / 0.3).clamp(0.0, 1.0);
+    let radius = icon.width() / 2.0 * (0.6 + 0.4 * ease(s / 0.15));
+    let c = icon.center();
+    p.circle_filled(c, radius, green.gamma_multiply(fade));
+    // The tick: two strokes, drawn one after the other.
+    let k = icon.width() / 16.0;
+    let pts = [
+        c + vec2(-3.6, 0.2) * k,
+        c + vec2(-1.0, 2.8) * k,
+        c + vec2(3.8, -2.4) * k,
+    ];
+    let t = ease((s - 0.1) / 0.35) * 2.0;
+    let mut line = vec![pts[0]];
+    for (i, (a, b)) in pts.iter().zip(pts.iter().skip(1)).enumerate() {
+        let f = (t - i as f32).clamp(0.0, 1.0);
+        if f > 0.0 {
+            line.push(*a + (*b - *a) * f);
+        }
+    }
+    if line.len() > 1 {
+        p.add(egui::Shape::line(
+            line,
+            egui::Stroke::new(1.8 * k, egui::Color32::WHITE.gamma_multiply(fade)),
+        ));
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

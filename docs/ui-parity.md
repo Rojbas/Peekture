@@ -103,7 +103,7 @@ row below was measured away from the pasted edges.
 | B14 | The header stays under the pointer the whole way, up and down: no sticking above the grid, no jump, no drift at the ends | done |
 | B15 | Selected tool: its grey tile reaches the toolbar line, a 2 px bar (117,214,255) under it replaces the line | done |
 | B16 | Line (209,212,213) along the top of the Tool Properties header | done |
-| B17 | File ▸ New Image… dialog: grey title bar with ×, right-aligned labels, 60 px Width/Height fields with “px” inside, raised Canvas colour button (the tools’ colour popup; the reference app’s fuller picker is later), Create/Cancel under a line; the canvas colour defaults to the last one chosen | done |
+| B17 | File ▸ New Image… is a window of its own (system title bar and ×), modal: the main window is dimmed and blocked until it closes; right-aligned labels, 60 px Width/Height fields with “px” inside, raised Canvas colour button (the tools’ colour popup; the reference app’s fuller picker is later), Create/Cancel under a line; the canvas colour defaults to the last one chosen | done |
 | B18 | Zoom and size are 110 px segments the status bar's height (the magnifier inside Zoom); the open one is lighter with ▲. Their popovers sit above them, centred, a grey card with a tail pointing at the button | done |
 | B19 | Zoom popover (244 × 90): Zoom to Fit and Actual Size buttons, a Zoom slider with a % box, “Always shrink to fit” (images open fitted and shrink with the window) | done |
 | B20 | Image Size popover (190 × 150): Units dropdown, Width/Height boxes with a blue lock and bracket lines, Advanced ▾ (Resolution, Resampling: M2), blue Apply, Cancel | done |

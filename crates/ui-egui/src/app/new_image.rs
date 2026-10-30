@@ -1,7 +1,8 @@
-//! File ▸ New Image…, laid out like the reference app's dialog (measured at 100 %): a
-//! grey title bar with the title centred and a close ×, right-aligned
-//! labels before 60 px fields, a Canvas colour button, and Create / Cancel
-//! under a line.
+//! File ▸ New Image…: a small window of its own (the system's title bar and
+//! close button), modal: the main window is dimmed and takes no input until
+//! it is closed or the image is created. Laid out like the reference app's dialog
+//! (measured at 100 %): right-aligned labels before 60 px fields, a Canvas
+//! colour button, and Create / Cancel under a line.
 
 use crate::editor::props;
 use crate::theme::Palette;
@@ -9,7 +10,6 @@ use egui::{Align, Align2, Color32, FontId, Frame, Rect, Sense, Stroke, Ui, pos2,
 
 /// The reference app's dialog is 278 px wide.
 const WIDTH: f32 = 278.0;
-const TITLE_HEIGHT: f32 = 34.0;
 /// Labels end here; the fields start 6 px after them.
 const LABEL_RIGHT: f32 = 137.0;
 const FIELD_LEFT: f32 = 143.0;
@@ -24,65 +24,60 @@ pub enum Outcome {
     Cancel,
 }
 
-/// The frame of the dialog: no margins (the bands reach the edges), the
-/// body's light grey, a thin border.
-pub fn frame(ctx: &egui::Context) -> Frame {
-    let pal = Palette::get(ctx);
-    Frame::new()
-        .fill(pal.header)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(8)
-        .inner_margin(0)
+/// The window's body height: the rows, then the footer.
+const HEIGHT: f32 = 19.0 + 20.0 + 8.0 + 20.0 + 3.0 + 28.0 + 18.0 + FOOTER_HEIGHT;
+
+/// Shows the New Image window; the main window stays blocked behind a dim
+/// backdrop meanwhile, and a click on it brings the window back to the front.
+pub fn window(
+    ctx: &egui::Context,
+    w: &mut u32,
+    h: &mut u32,
+    color: &mut Color32,
+) -> Option<Outcome> {
+    let id = egui::ViewportId::from_hash_of("snapcraft-new-image");
+    // Drawn inside the main window (tests, offscreen snapshots) the window
+    // would sit under the backdrop, so there is none then.
+    if !ctx.embed_viewports() {
+        egui::Modal::new(egui::Id::new("snapcraft-new-image-blocker"))
+            .frame(Frame::NONE)
+            .show(ctx, |_| {});
+    }
+    if ctx.input(|i| i.pointer.any_pressed()) {
+        ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+    }
+    let builder = egui::ViewportBuilder::default()
+        .with_title("New Image")
+        .with_inner_size([WIDTH, HEIGHT])
+        .with_resizable(false)
+        .with_minimize_button(false)
+        .with_maximize_button(false);
+    let mut outcome = None;
+    ctx.show_viewport_immediate(id, builder, |ui, _| {
+        if ui
+            .ctx()
+            .input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape))
+        {
+            outcome = Some(Outcome::Cancel);
+        }
+        let pal = Palette::get(ui.ctx());
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(pal.header))
+            .show(ui, |ui| {
+                if let Some(o) = show(ui, w, h, color) {
+                    outcome = Some(o);
+                }
+            });
+    });
+    outcome
 }
 
-pub fn show(ui: &mut Ui, w: &mut u32, h: &mut u32, color: &mut Color32) -> Option<Outcome> {
+fn show(ui: &mut Ui, w: &mut u32, h: &mut u32, color: &mut Color32) -> Option<Outcome> {
     let pal = Palette::get(ui.ctx());
     let mut outcome = None;
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     ui.set_width(WIDTH);
     let left = ui.max_rect().left();
-
-    // Title bar.
-    let (bar, _) = ui.allocate_exact_size(vec2(WIDTH, TITLE_HEIGHT), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(
-        bar,
-        egui::CornerRadius {
-            nw: 8,
-            ne: 8,
-            sw: 0,
-            se: 0,
-        },
-        pal.selected,
-    );
-    p.hline(
-        bar.x_range(),
-        bar.bottom() - 0.5,
-        Stroke::new(1.0, pal.hover),
-    );
-    p.text(
-        bar.center(),
-        Align2::CENTER_CENTER,
-        "New Image",
-        FontId::proportional(14.0),
-        pal.text,
-    );
-    let x = Rect::from_center_size(pos2(bar.right() - 21.0, bar.center().y), vec2(24.0, 24.0));
-    let xr = ui.interact(x, ui.id().with("new-image-close"), Sense::click());
-    xr.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close"));
-    if xr.hovered() {
-        ui.painter().rect_filled(x, 4, pal.hover);
-    }
-    let s = 5.5;
-    let c = x.center();
-    let stroke = Stroke::new(1.4, pal.icon);
-    ui.painter()
-        .line_segment([c + vec2(-s, -s), c + vec2(s, s)], stroke);
-    ui.painter()
-        .line_segment([c + vec2(-s, s), c + vec2(s, -s)], stroke);
-    if xr.on_hover_text("Close").clicked() {
-        outcome = Some(Outcome::Cancel);
-    }
 
     // Width and Height, then Canvas: rows centred 29, 57 and 83 px under the bar.
     ui.add_space(19.0);

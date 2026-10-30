@@ -585,13 +585,13 @@ fn tool_icon(pen: &Pen, t: Tool, r: u8) {
     let c = pen.color;
     match t {
         Tool::Move => {
-            // An object with a move cross at its bottom-right corner.
-            pen.rect_duo(0.04, 0.04, 0.58, 0.58, r);
-            let (cx, cy) = (0.72, 0.72);
+            // A move cross with a small object at its bottom-right corner.
+            pen.rect_duo(0.62, 0.62, 0.96, 0.96, r.saturating_sub(1));
+            let (cx, cy) = (0.4, 0.4);
             for (dx, dy) in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
                 let at = |d: f32, side: f32| (cx + dx * d - dy * side, cy + dy * d + dx * side);
-                pen.line(&[(cx, cy), at(0.16, 0.0)]);
-                pen.fill(&[at(0.27, 0.0), at(0.14, 0.1), at(0.14, -0.1)], c);
+                pen.line(&[(cx, cy), at(0.22, 0.0)]);
+                pen.fill(&[at(0.36, 0.0), at(0.2, 0.12), at(0.2, -0.12)], c);
             }
         }
         Tool::Selection => {

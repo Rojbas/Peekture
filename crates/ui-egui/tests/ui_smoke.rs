@@ -144,7 +144,7 @@ fn span(rig: &Rig, text: &str) -> Option<(f64, f64, f64, f64)> {
 
 #[test]
 fn small_windows_keep_tool_properties_and_a_tidy_status_bar() {
-    for scale in [1.0, 1.5] {
+    for scale in [1.0, 1.25, 1.5, 1.75] {
         let mut rig = Rig::new(&format!("small-{scale}"), false, scale);
         // Short: Quick Styles shrink, Tool Properties stays.
         rig.harness.set_size(egui::vec2(1200.0, 640.0));
@@ -809,4 +809,79 @@ fn always_shrink_to_fit_decides_how_big_images_open() {
         .view
         .zoom;
     assert!(after < before, "{before} -> {after}");
+}
+
+#[test]
+fn the_splitter_never_twitches_near_the_last_row() {
+    for scale in [1.0, 1.25, 1.5, 1.75] {
+        let mut rig = Rig::new("splitter-twitch", false, scale);
+        rig.harness.state_mut().editor_mut().tool = Tool::Arrow;
+        rig.frames("arrow");
+        let rect = |rig: &Rig, label: &str| {
+            rig.harness
+                .query_all_by_label(label)
+                .find_map(|n| n.accesskit_node().bounding_box())
+                .map(|b| [b.x0, b.y0, b.x1, b.y1].map(|v| v / scale as f64))
+        };
+        let [x0, y0, x1, y1] = rect(&rig, "Tool Properties").unwrap();
+        let from = egui::pos2(((x0 + x1) / 2.0) as f32, ((y0 + y1) / 2.0) as f32);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        rig.harness.hover_at(from);
+        rig.harness.step();
+        rig.harness.event(button(from, true));
+        rig.harness.step();
+        // Past the drag threshold first.
+        rig.harness.hover_at(egui::pos2(from.x, from.y - 20.0));
+        rig.harness.step();
+        rig.harness.step();
+        let mut dys: Vec<f32> = (-60..360).map(|d| d as f32 / 3.0).collect();
+        dys.extend((-60..360).rev().map(|d| d as f32 / 3.0));
+        for dy in dys {
+            let y = from.y + dy;
+            rig.harness.hover_at(egui::pos2(from.x, y));
+            rig.harness.step();
+            let h = rect(&rig, "Tool Properties").unwrap();
+            let want = y0 + dy as f64;
+            assert!(
+                (h[1] - want).abs() < 1.0,
+                "scale {scale} at {dy}: header {} want {want}",
+                h[1]
+            );
+        }
+        rig.harness.event(button(egui::pos2(from.x, from.y), false));
+        rig.harness.step();
+    }
+}
+
+#[test]
+fn the_splitter_stays_put_under_a_hovering_pointer() {
+    for scale in [1.0, 1.25, 1.5, 1.75] {
+        let mut rig = Rig::new("splitter-hover", false, scale);
+        rig.harness.state_mut().editor_mut().tool = Tool::Arrow;
+        rig.frames("arrow");
+        let rect = |rig: &Rig| {
+            rig.harness
+                .query_all_by_label("Tool Properties")
+                .find_map(|n| n.accesskit_node().bounding_box())
+                .map(|b| [b.x0, b.y0, b.x1, b.y1].map(|v| v / scale as f64))
+        };
+        let [x0, y0, x1, _] = rect(&rig).unwrap();
+        let x = ((x0 + x1) / 2.0) as f32;
+        for d in -180..180 {
+            let y = y0 as f32 + d as f32 / 3.0;
+            rig.harness.hover_at(egui::pos2(x, y));
+            rig.harness.step();
+            let h = rect(&rig).unwrap();
+            assert!(
+                (h[1] - y0).abs() < 0.5,
+                "scale {scale}, pointer at {y}: header {} was {y0}",
+                h[1]
+            );
+        }
+    }
 }

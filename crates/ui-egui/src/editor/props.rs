@@ -1091,12 +1091,14 @@ fn paint_cap(p: &egui::Painter, r: Rect, cap: ArrowCap, at_end: bool, color: Col
     );
     let (tip, tail) = if at_end { (b, a) } else { (a, b) };
     let d = if at_end { 1.0 } else { -1.0 };
-    p.line_segment(
-        [tail, tip - vec2(4.0 * d, 0.0)],
-        Stroke::new(2.0 * k, color),
-    );
+    let end = tip - vec2(4.0 * d, 0.0);
+    p.line_segment([tail, end], Stroke::new(2.0 * k, color));
     match cap {
-        ArrowCap::None => {}
+        // The renderer strokes a headless end with a round cap: a semicircle
+        // of the line's half width past the end point.
+        ArrowCap::None => {
+            p.circle_filled(end, k, color);
+        }
         ArrowCap::Arrow => {
             p.add(Shape::convex_polygon(
                 vec![
