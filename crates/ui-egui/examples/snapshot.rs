@@ -30,6 +30,7 @@
 //!   positions and sizes to compare against a reference.
 //!
 //! * `--objects`           after the last frame, print the document size and its objects
+//! * `--edit-text`         open the first text or callout for typing (after the steps)
 //!
 //! Settings and the capture library live in a temporary folder, so the picture does not
 //! depend on (or change) the user's own data.
@@ -73,6 +74,7 @@ struct Args {
     steps: Vec<Step>,
     rects: Option<String>,
     objects: bool,
+    edit_text: bool,
 }
 
 fn parse_pair(s: &str, sep: char) -> Result<(f32, f32)> {
@@ -107,6 +109,7 @@ fn parse_args() -> Result<Args> {
         steps: Vec::new(),
         rects: None,
         objects: false,
+        edit_text: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -124,6 +127,10 @@ fn parse_args() -> Result<Args> {
         }
         if flag == "--close" {
             a.steps.push(Step::Close);
+            continue;
+        }
+        if flag == "--edit-text" {
+            a.edit_text = true;
             continue;
         }
         if flag == "--objects" {
@@ -360,6 +367,16 @@ fn run(args: &Args) -> Result<()> {
     harness.run_steps(SETTLE_FRAMES);
     for step in &args.steps {
         run_step(&mut harness, step)?;
+    }
+    if args.edit_text {
+        let editor = harness.state_mut().editor_mut();
+        let id = editor
+            .doc()
+            .and_then(|d| d.objects.iter().find(|o| o.text().is_some()).map(|o| o.id));
+        if let Some(id) = id {
+            editor.begin_text_edit(id);
+        }
+        harness.run_steps(SETTLE_FRAMES);
     }
 
     let image = harness.render()?;

@@ -25,6 +25,8 @@ chrono.workspace = true
 directories.workspace = true
 log.workspace = true
 trash.workspace = true
+# The main window's handle, for the New Image dialog's owner (eframe's own version).
+raw-window-handle = "0.6"
 
 [dev-dependencies]
 egui_kittest.workspace = true

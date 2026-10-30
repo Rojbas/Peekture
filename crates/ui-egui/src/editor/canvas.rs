@@ -1688,7 +1688,16 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
         return;
     };
     let (r, centered) = match &obj.kind {
-        ObjectKind::Text { rect, .. } => (rect.normalized().expand(-4.0), false),
+        // The renderer's padding, so the text sits where it will be drawn.
+        ObjectKind::Text { rect, .. } => {
+            let pad = 4.0
+                + if obj.style.stroke.a > 0 {
+                    obj.style.width * 0.5
+                } else {
+                    0.0
+                };
+            (rect.normalized().expand(-pad), false)
+        }
         ObjectKind::Callout { rect, .. } => (
             rect.normalized().expand(-(8.0 + obj.style.width * 0.5)),
             true,
@@ -1696,24 +1705,64 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
         _ => return,
     };
     let sr = xf.rect_to_screen(r);
-    let font = FontId::proportional((obj.style.font_size * xf.scale).max(6.0));
+    let size = (obj.style.font_size * xf.scale).max(6.0);
+    let font = FontId::new(size, document_font(ui.ctx(), &obj.style));
+    // The renderer centres the font's own height in each line (half the
+    // difference above, half below); egui starts the glyphs at the top of
+    // the line: the box moves by that half.
+    let natural = ui.ctx().fonts_mut(|f| f.row_height(&font));
+    let line_height = obj.style.font_size.max(4.0) * snapcraft_render::LINE_HEIGHT * xf.scale;
     let c = obj.style.text_color;
     let color = Color32::from_rgb(c.r, c.g, c.b);
+    // Laid out as the renderer lays it out: its font and line height,
+    // centred in a callout.
+    let layout = move |text: &str, wrap: f32| {
+        let mut job = egui::text::LayoutJob::single_section(
+            text.to_owned(),
+            egui::TextFormat {
+                font_id: font.clone(),
+                color,
+                line_height: Some(line_height),
+                ..Default::default()
+            },
+        );
+        job.wrap.max_width = wrap;
+        if centered {
+            job.halign = egui::Align::Center;
+        }
+        job
+    };
     let Some(te) = ed.text_edit.as_mut() else {
         return;
     };
     let mut changed = false;
     let ctx = ui.ctx().clone();
+    // A callout centres its text vertically (from the top once it overflows).
+    let text_h = ctx
+        .fonts_mut(|f| f.layout_job(layout(&te.buffer, sr.width())))
+        .size()
+        .y;
+    let drop = if centered {
+        ((sr.height() - text_h) / 2.0).max(0.0)
+    } else {
+        0.0
+    };
+    let lead = (line_height - natural) / 2.0;
+    let sr_text = ERect::from_min_max(sr.min + vec2(0.0, drop + lead), sr.max);
     egui::Area::new(Id::new(("snapcraft-text-edit", id)))
         .order(Order::Foreground)
-        .fixed_pos(sr.min)
+        .fixed_pos(sr_text.min)
         .show(&ctx, |ui| {
-            ui.set_min_size(sr.size());
+            ui.set_min_size(sr_text.size());
+            let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                ui.ctx()
+                    .fonts_mut(|f| f.layout_job(layout(buf.as_str(), wrap)))
+            };
             let mut edit = egui::TextEdit::multiline(&mut te.buffer)
-                .font(font)
-                .text_color(color)
+                .layouter(&mut layouter)
                 .desired_width(sr.width())
                 .desired_rows(1)
+                .margin(egui::Margin::ZERO)
                 .frame(egui::Frame::NONE);
             if centered {
                 edit = edit.horizontal_align(egui::Align::Center);
@@ -1721,9 +1770,9 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
             // Callouts keep their size: the editor scrolls inside the box instead
             // of growing over the resize handles.
             let out = if centered {
-                ui.set_max_size(sr.size());
+                ui.set_max_size(sr_text.size());
                 egui::ScrollArea::vertical()
-                    .max_height(sr.height())
+                    .max_height(sr_text.height())
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| ui.add(edit))
@@ -1754,6 +1803,37 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
         }
         ed.touch();
     }
+}
+
+/// The egui font family for the document font of `style`: the face the
+/// renderer uses, loaded once. Until it is ready (fonts change between
+/// frames) or when none matches, the UI font stands in.
+fn document_font(ctx: &egui::Context, style: &snapcraft_doc::Style) -> egui::FontFamily {
+    let key = format!(
+        "doc:{}:{}:{}",
+        style.font_family, style.bold as u8, style.italic as u8
+    );
+    let family = egui::FontFamily::Name(key.as_str().into());
+    if ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
+        return family;
+    }
+    let tried = Id::new(("snapcraft-doc-font", &key));
+    if !ctx.data(|d| d.get_temp::<bool>(tried).unwrap_or(false)) {
+        ctx.data_mut(|d| d.insert_temp(tried, true));
+        if let Some((data, index)) = snapcraft_render::font_data(style) {
+            let mut data = egui::FontData::from_owned(data);
+            data.index = index;
+            ctx.add_font(egui::epaint::text::FontInsert::new(
+                &key,
+                data,
+                vec![egui::epaint::text::InsertFontFamily {
+                    family: family.clone(),
+                    priority: egui::epaint::text::FontPriority::Highest,
+                }],
+            ));
+        }
+    }
+    egui::FontFamily::Proportional
 }
 
 // ------------------------------------------------------------- context menu

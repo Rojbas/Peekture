@@ -27,31 +27,54 @@ pub enum Outcome {
 /// The window's body height: the rows, then the footer.
 const HEIGHT: f32 = 19.0 + 20.0 + 8.0 + 20.0 + 3.0 + 28.0 + 18.0 + FOOTER_HEIGHT;
 
-/// Shows the New Image window; the main window stays blocked behind a dim
-/// backdrop meanwhile, and a click on it brings the window back to the front.
+/// Whether the New Image window is a modal dialog of the main window yet.
+fn attached_id() -> egui::Id {
+    egui::Id::new("snapcraft-new-image-attached")
+}
+
+/// Shows the New Image window, centred on the main window and modal, as a
+/// Windows dialog is: the main window (`owner`, its raw handle) takes no
+/// input, and a click on it makes Windows flash the dialog. Elsewhere, and
+/// until the dialog is attached, a dim backdrop blocks the main window and
+/// a click on it brings the window back to the front.
 pub fn window(
     ctx: &egui::Context,
+    owner: Option<isize>,
     w: &mut u32,
     h: &mut u32,
     color: &mut Color32,
 ) -> Option<Outcome> {
     let id = egui::ViewportId::from_hash_of("snapcraft-new-image");
+    let embedded = ctx.embed_viewports();
+    let mut attached = ctx.data(|d| d.get_temp::<bool>(attached_id()).unwrap_or(false));
+    if !embedded
+        && !attached
+        && let Some(owner) = owner
+        && snapcraft_capture::make_modal(owner, "New Image")
+    {
+        attached = true;
+        ctx.data_mut(|d| d.insert_temp(attached_id(), true));
+    }
     // Drawn inside the main window (tests, offscreen snapshots) the window
     // would sit under the backdrop, so there is none then.
-    if !ctx.embed_viewports() {
+    if !embedded && !attached {
         egui::Modal::new(egui::Id::new("snapcraft-new-image-blocker"))
             .frame(Frame::NONE)
             .show(ctx, |_| {});
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+        }
     }
-    if ctx.input(|i| i.pointer.any_pressed()) {
-        ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
-    }
-    let builder = egui::ViewportBuilder::default()
+    let mut builder = egui::ViewportBuilder::default()
         .with_title("New Image")
         .with_inner_size([WIDTH, HEIGHT])
         .with_resizable(false)
         .with_minimize_button(false)
         .with_maximize_button(false);
+    // Centred on the main window (attaching centres it exactly, frame included).
+    if let Some(main) = ctx.input(|i| i.viewport().outer_rect) {
+        builder = builder.with_position(main.center() - vec2(WIDTH, HEIGHT) / 2.0);
+    }
     let mut outcome = None;
     ctx.show_viewport_immediate(id, builder, |ui, _| {
         if ui
@@ -69,7 +92,21 @@ pub fn window(
                 }
             });
     });
+    if outcome.is_some() {
+        release(ctx, owner);
+    }
     outcome
+}
+
+/// Gives the main window its input back once New Image is closed (also
+/// when the dialog is replaced or dropped without an outcome).
+pub fn release(ctx: &egui::Context, owner: Option<isize>) {
+    if ctx.data(|d| d.get_temp::<bool>(attached_id()).unwrap_or(false)) {
+        ctx.data_mut(|d| d.remove::<bool>(attached_id()));
+        if let Some(owner) = owner {
+            snapcraft_capture::end_modal(owner);
+        }
+    }
 }
 
 fn show(ui: &mut Ui, w: &mut u32, h: &mut u32, color: &mut Color32) -> Option<Outcome> {

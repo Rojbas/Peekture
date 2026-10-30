@@ -16,7 +16,7 @@ pub use effects::apply_effects;
 pub use icon::{app_icon, app_icon_ico};
 pub use objects::SHADOW_REACH;
 pub use pixels::{box_blur_rgba, image_to_pixmap, pixmap_to_image};
-pub use text::{TextEngine, measure_text};
+pub use text::{LINE_HEIGHT, TextEngine, font_data, measure_text};
 
 use snapcraft_doc::{Document, Pt, RgbaImage};
 use tiny_skia::Pixmap;

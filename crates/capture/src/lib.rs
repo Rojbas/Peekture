@@ -358,6 +358,29 @@ pub fn exclude_own_windows_from_capture(exclude: bool) {
     let _ = exclude;
 }
 
+/// Makes this process's window titled `dialog_title` a modal dialog of the
+/// window `owner` (a raw `HWND`), the way Windows dialogs behave: centred
+/// on it, kept above it, and the owner disabled, so a click on the owner
+/// makes Windows flash the dialog. False when the dialog window does not
+/// exist yet (try again next frame) or off Windows.
+pub fn make_modal(owner: isize, dialog_title: &str) -> bool {
+    #[cfg(windows)]
+    return os::make_modal(owner, dialog_title);
+    #[cfg(not(windows))]
+    {
+        let _ = (owner, dialog_title);
+        false
+    }
+}
+
+/// Undoes [`make_modal`]: the owner takes input again.
+pub fn end_modal(owner: isize) {
+    #[cfg(windows)]
+    os::end_modal(owner);
+    #[cfg(not(windows))]
+    let _ = owner;
+}
+
 #[cfg(windows)]
 mod os {
     use windows::Win32::Foundation::{HWND, LPARAM, POINT};
@@ -430,6 +453,94 @@ mod os {
         // SAFETY: the callback only uses the handles EnumWindows passes in and
         // has the required `extern "system"` signature.
         let _ = unsafe { EnumWindows(Some(set_affinity), LPARAM(exclude as isize)) };
+    }
+
+    struct Find {
+        title: Vec<u16>,
+        found: Option<HWND>,
+    }
+
+    unsafe extern "system" fn find_titled(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        use windows::Win32::UI::WindowsAndMessaging::InternalGetWindowText;
+        // SAFETY: `lparam` is the `&mut Find` that `find_own_window` passes
+        // and that outlives the EnumWindows call.
+        let find = unsafe { &mut *(lparam.0 as *mut Find) };
+        let mut pid = 0u32;
+        // SAFETY: `hwnd` comes from EnumWindows and `pid` is a valid out pointer.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        // SAFETY: plain Win32 call without pointers.
+        if pid != unsafe { GetCurrentProcessId() } {
+            return BOOL(1);
+        }
+        let mut buf = [0u16; 256];
+        // Reads the title without sending WM_GETTEXT: a window of another
+        // thread waiting on this one would deadlock GetWindowTextW.
+        // SAFETY: `buf` is a valid, writable buffer of the given length.
+        let n = unsafe { InternalGetWindowText(hwnd, &mut buf) };
+        if buf.get(..n.max(0) as usize) == Some(find.title.as_slice()) {
+            find.found = Some(hwnd);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    fn find_own_window(title: &str) -> Option<HWND> {
+        let mut find = Find {
+            title: title.encode_utf16().collect(),
+            found: None,
+        };
+        // SAFETY: the callback has the required signature and only uses
+        // `find` through the pointer, which lives until EnumWindows returns.
+        let _ = unsafe { EnumWindows(Some(find_titled), LPARAM(&mut find as *mut Find as isize)) };
+        find.found
+    }
+
+    pub fn make_modal(owner: isize, dialog_title: &str) -> bool {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GWLP_HWNDPARENT, GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+            SetWindowLongPtrW, SetWindowPos,
+        };
+        let Some(dialog) = find_own_window(dialog_title) else {
+            return false;
+        };
+        let owner = HWND(owner as *mut std::ffi::c_void);
+        // SAFETY: both handles are live top-level windows of this process;
+        // GWLP_HWNDPARENT on a top-level window sets its owner.
+        unsafe { SetWindowLongPtrW(dialog, GWLP_HWNDPARENT, owner.0 as isize) };
+        let (mut o, mut d) = (RECT::default(), RECT::default());
+        // SAFETY: the RECTs are valid, writable out pointers.
+        let rects = unsafe {
+            GetWindowRect(owner, &mut o).is_ok() && GetWindowRect(dialog, &mut d).is_ok()
+        };
+        if rects {
+            let x = o.left + ((o.right - o.left) - (d.right - d.left)) / 2;
+            let y = o.top + ((o.bottom - o.top) - (d.bottom - d.top)) / 2;
+            // SAFETY: `dialog` is a live window; only its position changes.
+            let _ = unsafe {
+                SetWindowPos(
+                    dialog,
+                    None,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+        }
+        // SAFETY: `owner` is a live window of this process.
+        let _ = unsafe { EnableWindow(owner, false) };
+        true
+    }
+
+    pub fn end_modal(owner: isize) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+        let owner = HWND(owner as *mut std::ffi::c_void);
+        // SAFETY: `owner` is a window handle of this process; enabling a
+        // destroyed handle fails harmlessly.
+        let _ = unsafe { EnableWindow(owner, true) };
     }
     use windows::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,

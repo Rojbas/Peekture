@@ -118,6 +118,8 @@ pub struct SnapCraftApp {
     caller: Caller,
     /// Native file dialogs and file-manager windows may open (off in tests).
     native_ui: bool,
+    /// The main window's raw handle (Windows), owner of modal windows.
+    main_window: Option<isize>,
     /// Folders the control channel may read and write (canonical).
     control_roots: Vec<PathBuf>,
     control: Option<control::ControlState>,
@@ -181,6 +183,7 @@ impl SnapCraftApp {
             settings_checked: std::time::Instant::now(),
             caller: Caller::User,
             native_ui: true,
+            main_window: None,
             control_roots: Vec::new(),
             control: None,
             recovery: None,
@@ -1040,6 +1043,9 @@ impl SnapCraftApp {
                 .collect(),
             _ => Vec::new(),
         };
+        if !matches!(self.dialog, Some(Dialog::NewImage { .. })) {
+            new_image::release(ctx, self.main_window);
+        }
         let Some(dialog) = &mut self.dialog else {
             return;
         };
@@ -1047,7 +1053,7 @@ impl SnapCraftApp {
         let mut apply: Option<DialogAction> = None;
         // New Image is a window of its own; the others are drawn over the app.
         if let Dialog::NewImage { w, h, color } = dialog {
-            match new_image::window(ctx, w, h, color) {
+            match new_image::window(ctx, self.main_window, w, h, color) {
                 Some(new_image::Outcome::Create) => {
                     let (w, h, c) = (*w, *h, *color);
                     apply = Some(Box::new(move |app| {
@@ -1590,8 +1596,16 @@ impl eframe::App for SnapCraftApp {
         }
     }
 
-    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
+        if self.main_window.is_none() {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(h) = frame.window_handle()
+                && let RawWindowHandle::Win32(w) = h.as_raw()
+            {
+                self.main_window = Some(w.hwnd.get());
+            }
+        }
         // Checked every frame so "System" follows the OS setting while running.
         let dark = self.settings.theme.is_dark(ctx);
         if self.applied_dark != Some(dark) {

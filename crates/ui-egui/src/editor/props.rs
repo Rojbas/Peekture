@@ -1084,38 +1084,45 @@ pub fn line_style_picker(ui: &mut Ui, dashed: &mut bool, dotted: &mut bool, widt
 
 /// `bold`: the thick glyph of the closed dropdown, as in the reference app.
 fn paint_cap(p: &egui::Painter, r: Rect, cap: ArrowCap, at_end: bool, color: Color32, bold: bool) {
-    let k = if bold { 1.5 } else { 1.0 };
+    // Drawn as the canvas draws an arrow (`draw_arrow` in the renderer) at
+    // a head size of 2: a thick line, a notched head, round ends.
+    let lw = if bold { 5.0 } else { 3.4 };
     let (a, b) = (
         r.left_center() + vec2(4.0, 0.0),
         r.right_center() - vec2(4.0, 0.0),
     );
     let (tip, tail) = if at_end { (b, a) } else { (a, b) };
-    let d = if at_end { 1.0 } else { -1.0 };
-    let end = tip - vec2(4.0 * d, 0.0);
-    p.line_segment([tail, end], Stroke::new(2.0 * k, color));
+    let d = vec2(if at_end { 1.0 } else { -1.0 }, 0.0);
+    let n = vec2(0.0, 1.0);
+    let line = |to: Pos2| p.line_segment([tail, to], Stroke::new(lw, color));
+    // Circles and squares are centred on the line's end, as on the canvas.
+    let shape_r = lw * 1.06;
     match cap {
-        // The renderer strokes a headless end with a round cap: a semicircle
-        // of the line's half width past the end point.
+        // A headless end is stroked with a round cap: a semicircle.
         ArrowCap::None => {
-            p.circle_filled(end, k, color);
+            let end = tip - d * (lw / 2.0);
+            line(end);
+            p.circle_filled(end, lw / 2.0, color);
         }
         ArrowCap::Arrow => {
-            p.add(Shape::convex_polygon(
-                vec![
-                    tip,
-                    tip + vec2(-9.0 * k * d, -5.0 * k),
-                    tip + vec2(-9.0 * k * d, 5.0 * k),
-                ],
-                color,
-                Stroke::NONE,
-            ));
+            let (len, half) = (lw * 2.14, lw * 1.2);
+            let base = tip - d * len;
+            let notch = tip - d * (len * 0.8);
+            line(notch + d);
+            for tri in [[tip, base + n * half, notch], [tip, notch, base - n * half]] {
+                p.add(Shape::convex_polygon(tri.to_vec(), color, Stroke::NONE));
+            }
         }
         ArrowCap::Circle => {
-            p.circle_filled(tip - vec2(3.0 * k * d, 0.0), 4.0 * k, color);
+            let c = tip - d * shape_r;
+            line(c);
+            p.circle_filled(c, shape_r, color);
         }
         ArrowCap::Square => {
+            let c = tip - d * shape_r;
+            line(c);
             p.rect_filled(
-                Rect::from_center_size(tip - vec2(3.0 * k * d, 0.0), vec2(8.0, 8.0) * k),
+                Rect::from_center_size(c, vec2(2.0, 2.0) * shape_r),
                 0,
                 color,
             );

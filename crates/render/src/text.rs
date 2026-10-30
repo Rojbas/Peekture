@@ -39,7 +39,7 @@ impl TextEngine {
 
     fn layout(&mut self, text: &str, style: &Style, width: Option<f32>, align: Align) -> Buffer {
         let size = style.font_size.max(4.0);
-        let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, size * 1.25));
+        let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, size * LINE_HEIGHT));
         buffer.set_size(width, None);
         let mut attrs = Attrs::new().family(Family::Name(&style.font_family));
         if style.bold {
@@ -53,6 +53,38 @@ impl TextEngine {
         buffer
     }
 }
+
+/// The font file the renderer uses for `style` (family, bold, italic), and
+/// the face's index in it: the text editor loads the same face, so text
+/// looks the same while it is typed. `None` when no installed font matches.
+pub fn font_data(style: &Style) -> Option<(Vec<u8>, u32)> {
+    use cosmic_text::fontdb::{
+        Family as DbFamily, Query, Stretch, Style as DbStyle, Weight as DbWeight,
+    };
+    let eng = TextEngine::global()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let db = eng.fonts.db();
+    let query = Query {
+        families: &[DbFamily::Name(&style.font_family), DbFamily::SansSerif],
+        weight: if style.bold {
+            DbWeight::BOLD
+        } else {
+            DbWeight::NORMAL
+        },
+        stretch: Stretch::Normal,
+        style: if style.italic {
+            DbStyle::Italic
+        } else {
+            DbStyle::Normal
+        },
+    };
+    let id = db.query(&query)?;
+    db.with_face_data(id, |data, index| (data.to_vec(), index))
+}
+
+/// Line height the renderer uses, as a multiple of the font size.
+pub const LINE_HEIGHT: f32 = 1.25;
 
 fn buffer_size(buffer: &Buffer) -> (f32, f32) {
     let mut w: f32 = 0.0;
