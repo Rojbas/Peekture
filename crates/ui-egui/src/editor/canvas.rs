@@ -273,6 +273,8 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     painter.rect_filled(rect, 0, pal.canvas_bg);
 
     if ed.active.is_none() {
+        // Nothing to pick a colour from.
+        super::color_picker::cancel_eyedropper(ui.ctx());
         empty_state(&painter, rect, &pal);
         return;
     }
@@ -393,17 +395,83 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     corner_handle(ui, ed, img_rect, scale);
 
     // ---- input
-    handle_keys(ui, ed);
-    // The crop buttons sit over the canvas, which also senses drags: a press
-    // on them must not start a new crop box.
-    let buttons = crop_button_rects(ed, xf, rect);
-    handle_pointer(ui, &resp, ed, settings, xf, &buttons);
-    context_menu(&resp, ed, xf);
+    // While a colour control waits for the eyedropper, a click picks a
+    // colour instead of using the tool.
+    if !eyedropper(ui, &resp, ed, xf, rect) {
+        handle_keys(ui, ed);
+        // The crop buttons sit over the canvas, which also senses drags: a
+        // press on them must not start a new crop box.
+        let buttons = crop_button_rects(ed, xf, rect);
+        handle_pointer(ui, &resp, ed, settings, xf, &buttons);
+        context_menu(&resp, ed, xf);
+    }
 
     // ---- overlays
     draw_overlays(&painter, ed, xf, &pal, ui);
     crop_buttons(ui, ed, xf, rect, &pal);
     text_edit_area(ui, ed, xf);
+}
+
+/// The eyedropper on the image (where the whole desktop cannot be used:
+/// tests, the control channel), while a colour control waits for it: a
+/// crosshair and the colour's label; a click picks the pixel's colour, Esc, a
+/// right-click or a click outside the canvas cancels. False when no
+/// control is waiting.
+fn eyedropper(ui: &Ui, resp: &egui::Response, ed: &Editor, xf: Xf, canvas: ERect) -> bool {
+    use super::color_picker;
+    let ctx = ui.ctx();
+    if color_picker::eyedropper_target(ctx).is_none() {
+        return false;
+    }
+    let (pressed, secondary, pos) = ctx.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.secondary_pressed(),
+            i.pointer.hover_pos(),
+        )
+    });
+    let escape = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let over = pos.filter(|p| resp.hovered() && canvas.contains(*p));
+    if escape || secondary || (pressed && over.is_none()) {
+        color_picker::cancel_eyedropper(ctx);
+        return true;
+    }
+    let Some(pos) = over else { return true };
+    ctx.set_cursor_icon(CursorIcon::Crosshair);
+    let picked = sample(ed, xf, pos).filter(|c| c.a() > 0).map(|c| {
+        let [r, g, b, _] = c.to_srgba_unmultiplied();
+        snapcraft_doc::Color::rgb(r, g, b)
+    });
+    if pressed {
+        if let Some(c) = picked {
+            color_picker::finish_eyedropper(ctx, c);
+        }
+        return true;
+    }
+
+    if let Some(c) = picked {
+        let p = ctx
+            .layer_painter(egui::LayerId::new(Order::Foreground, Id::new("eyedropper")))
+            .with_clip_rect(canvas);
+        color_picker::paint_pick_chip(&p, canvas, pos, c);
+    }
+    true
+}
+
+/// The rendered image's pixel under `pos` (premultiplied, as the canvas
+/// shows it), if it is inside the image.
+fn sample(ed: &Editor, xf: Xf, pos: Pos2) -> Option<Color32> {
+    let [w, h] = ed.cache.size;
+    let x = ((pos.x - xf.img_min.x) / xf.scale).floor() as i64;
+    let y = ((pos.y - xf.img_min.y) / xf.scale).floor() as i64;
+    if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
+        return None;
+    }
+    let i = (y as usize * w + x as usize) * 4;
+    match ed.cache.pixels.get(i..i + 4)? {
+        &[r, g, b, a] => Some(Color32::from_rgba_premultiplied(r, g, b, a)),
+        _ => None,
+    }
 }
 
 fn empty_state(painter: &egui::Painter, rect: ERect, pal: &Palette) {

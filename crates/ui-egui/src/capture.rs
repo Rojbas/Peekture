@@ -92,6 +92,8 @@ pub struct CaptureController {
     reshaped: bool,
     /// Our windows are currently excluded from screen capture.
     excluded: bool,
+    /// The flow is the colour popup's eyedropper, not a capture.
+    picking: bool,
     pub error: Option<String>,
 }
 
@@ -109,6 +111,7 @@ impl Default for CaptureController {
             saved: None,
             reshaped: false,
             excluded: false,
+            picking: false,
             error: None,
         }
     }
@@ -165,6 +168,34 @@ impl CaptureController {
         ctx.request_repaint_after(Duration::from_millis(50));
     }
 
+    /// The colour popup's eyedropper over the whole desktop: the screen is
+    /// grabbed as it is (our windows included) and shown full-screen, frozen;
+    /// a click hands the pixel's colour to the waiting colour control
+    /// ([`crate::editor::color_picker::finish_eyedropper`]).
+    pub fn start_color_pick(&mut self, ctx: &Context) {
+        if self.is_busy() {
+            crate::editor::color_picker::cancel_eyedropper(ctx);
+            return;
+        }
+        self.picking = true;
+        self.reopen_window = self.window_open;
+        self.saved = Some(ctx.input(|i| {
+            let v = i.viewport();
+            SavedWindow {
+                outer: v.outer_rect,
+                inner: v.inner_rect,
+                maximized: v.maximized.unwrap_or(false),
+            }
+        }));
+        let now = Instant::now();
+        self.state = State::Waiting {
+            until: now,
+            started: now,
+            rx: None,
+        };
+        ctx.request_repaint();
+    }
+
     fn hide_and_wait(&mut self, ctx: &Context) {
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         let now = Instant::now();
@@ -178,7 +209,11 @@ impl CaptureController {
     /// Put the root window back the way it was before the capture.
     fn finish(&mut self, ctx: &Context) {
         self.state = State::Idle;
-        self.window_open = self.reopen_window && !self.options.preview_in_editor;
+        if std::mem::take(&mut self.picking) {
+            self.window_open = self.reopen_window;
+        } else {
+            self.window_open = self.reopen_window && !self.options.preview_in_editor;
+        }
         if self.excluded {
             snapcraft_capture::exclude_own_windows_from_capture(false);
             self.excluded = false;
@@ -362,6 +397,13 @@ impl CaptureController {
         }
         match next {
             Some(Ok(shot)) => {
+                if self.picking {
+                    self.become_overlay(ctx, &shot);
+                    let mut ov = Overlay::new(ctx, shot, false, false);
+                    ov.pick_color = true;
+                    self.state = State::Selecting(Box::new(ov));
+                    return None;
+                }
                 if self.options.mode == CaptureMode::Fullscreen {
                     let img = shot.active_monitor().and_then(|m| shot.crop(m.rect));
                     let source = shot.active_monitor().map(|m| m.name.clone());
@@ -383,6 +425,9 @@ impl CaptureController {
                 self.state = State::Selecting(Box::new(ov));
             }
             Some(Err(e)) => {
+                if self.picking {
+                    crate::editor::color_picker::cancel_eyedropper(ctx);
+                }
                 self.error = Some(e);
                 self.finish(ctx);
             }
@@ -408,7 +453,15 @@ impl CaptureController {
                 egui::CentralPanel::no_frame().show(ui, |ui| outcome = ov.ui(ui));
                 match outcome? {
                     OverlayOutcome::Done { rect, source } => self.selected(&ctx, rect, source),
+                    OverlayOutcome::Picked(c) => {
+                        self.finish(&ctx);
+                        crate::editor::color_picker::finish_eyedropper(&ctx, c);
+                        None
+                    }
                     OverlayOutcome::Cancel => {
+                        if self.picking {
+                            crate::editor::color_picker::cancel_eyedropper(&ctx);
+                        }
                         self.finish(&ctx);
                         None
                     }
@@ -1289,6 +1342,8 @@ enum OverlayOutcome {
         rect: PxRect,
         source: Option<String>,
     },
+    /// The eyedropper's pick.
+    Picked(snapcraft_doc::Color),
     Cancel,
 }
 
@@ -1299,6 +1354,8 @@ struct Overlay {
     /// Highlight the window under the cursor and take it on a click.
     pick_windows: bool,
     drag_start: Option<(i32, i32)>,
+    /// The eyedropper: no selection, a click picks the pixel's colour.
+    pick_color: bool,
 }
 
 impl Overlay {
@@ -1314,6 +1371,7 @@ impl Overlay {
             magnifier,
             pick_windows,
             drag_start: None,
+            pick_color: false,
         }
     }
 
@@ -1370,6 +1428,9 @@ impl Overlay {
         // loupe: at the right / bottom screen edge `hover_px` is one past the
         // desktop, where no window or monitor would be found.
         let hover_pixel = hover_px.map(|p| clamp_to_bounds(b, p, false));
+        if self.pick_color {
+            return self.pick_ui(&ctx, painter, &resp, full, hover.zip(hover_pixel));
+        }
 
         let current: Option<(PxRect, Option<String>)> =
             if let (Some(start), Some(h)) = (self.drag_start, hover_px) {
@@ -1468,6 +1529,34 @@ impl Overlay {
                     .map(|(rect, source)| OverlayOutcome::Done { rect, source });
             }
         }
+        None
+    }
+
+    /// The eyedropper over the frozen desktop: a crosshair and, beside it,
+    /// the colour under the pointer with its hex value and name.
+    fn pick_ui(
+        &self,
+        ctx: &Context,
+        painter: &egui::Painter,
+        resp: &egui::Response,
+        full: Rect,
+        hover: Option<(Pos2, (i32, i32))>,
+    ) -> Option<OverlayOutcome> {
+        if resp.secondary_clicked() {
+            return Some(OverlayOutcome::Cancel);
+        }
+        let (at, (px, py)) = hover?;
+        let b = self.shot.bounds;
+        let c = self
+            .shot
+            .image
+            .get_pixel_checked((px - b.x) as u32, (py - b.y) as u32)
+            .map(|p| snapcraft_doc::Color::rgb(p[0], p[1], p[2]))?;
+        ctx.set_cursor_icon(CursorIcon::Crosshair);
+        if resp.clicked() {
+            return Some(OverlayOutcome::Picked(c));
+        }
+        crate::editor::color_picker::paint_pick_chip(painter, full, at, c);
         None
     }
 

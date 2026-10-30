@@ -154,7 +154,7 @@ The layout, sizes and colours measured above still apply.
 | Crop look: blue handles, thirds grid, Crop/Cancel under the image | done |
 | Cut Out preview line and styles (straight, wave, saw) | done |
 | Corner rounding diamond, up to 50 % | done |
-| Colour picker with My Colors | P6 |
+| Colour picker: swatches, saturation square and hue bar, Mode (Hex, RGB, HSB), My Colors, eyedropper anywhere on the desktop | done |
 | Magic Wand, Simplify, Smart Move | M4 |
 | Custom stamps, text formatting (underline, alignment, padding) | M3 |
 

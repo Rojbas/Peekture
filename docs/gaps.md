@@ -8,11 +8,12 @@ Update this list when something lands or a new gap shows up.
 
 None known.
 
-## The reference app parity (plan P6)
+## The reference app parity
 
 | # | Gap | Hours |
 |---|---|---|
-| 10 | P6 Colour picker with My Colors (saved colours) and an eyedropper | 8 |
+| 14 | Callout while typing: the reference app's square frame, handles and text toolbar | 4 |
+| 15 | Callout pointer row: start, line and end pickers as in the reference app | 3 |
 
 ## Engineering
 

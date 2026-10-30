@@ -11,17 +11,17 @@ One page; the details live in [docs/gaps.md](docs/gaps.md) (ranked work list),
   Library, export, Grab Text and Smart Redact (OCR).
 - **The reference app look**: editor window, toolbar, menus, side panel, status bar, tray
   and Capture Window laid out like the reference app 2025/2026 (P1, P2); crop, Cut Out and
-  corner rounding like the reference app (P3).
+  corner rounding like the reference app (P3); our own icon set; colour picker with
+  My Colors and a desktop-wide eyedropper (P6).
 - **Foundations**: every action is a command (menus, shortcuts, CLI, scripts);
   local control channel to drive the running app; `ATTRIBUTION.md` for every asset, checked by `cargo xtask assets`; crash-safe saving and File › Recover after a crash; crash guard around commands,
   every part of the window; fuzz, junk-parameter, UI smoke and contrast tests;
   our own check box and radio widgets enforced by clippy.
 
-## Now: the reference app parity, plan P6 (P3–P5 done)
+## Now: the reference app parity (P1–P6 done)
 
-| Step | Contents |
-|---|---|
-| P6 | Colour picker with My Colors |
+Next: the callout's look while typing and its pointer controls, then
+[docs/gaps.md](docs/gaps.md).
 
 ## Later milestones
 

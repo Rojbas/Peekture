@@ -2,8 +2,9 @@
 //! (measured at 100 %): a light grey card centred over its button, a tail
 //! pointing down at it, buttons, sliders and number boxes at fixed places.
 
-use super::new_image::{dialog_button, number_field};
+use super::new_image::dialog_button;
 use crate::editor::props;
+use crate::editor::props::number_field;
 use crate::icons::{self, Icon};
 use crate::roadmap;
 use crate::theme::{self, Palette};

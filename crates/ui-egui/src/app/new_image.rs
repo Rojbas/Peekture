@@ -6,7 +6,7 @@
 
 use crate::editor::props;
 use crate::theme::Palette;
-use egui::{Align, Align2, Color32, FontId, Frame, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontId, Frame, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 /// The reference app's dialog is 278 px wide.
 const WIDTH: f32 = 278.0;
@@ -178,87 +178,7 @@ fn size_row(ui: &mut Ui, left: f32, text: &str, value: &mut u32) {
     label(ui, row, text);
     let field = Rect::from_min_size(pos2(left + FIELD_LEFT, row.top()), FIELD);
     let id = ui.id().with(("new-image-size", text));
-    number_field(ui, field, id, value, "px", 1..=MAX_SIDE, true);
-}
-
-/// A white number box, the number right-aligned and `unit` inside it, as
-/// The reference app draws them; `value` changes as soon as the text is a number in
-/// `range`. Returns the text edit's response.
-pub fn number_field(
-    ui: &mut Ui,
-    field: Rect,
-    id: egui::Id,
-    value: &mut u32,
-    unit: &str,
-    range: std::ops::RangeInclusive<u32>,
-    enabled: bool,
-) -> egui::Response {
-    let pal = Palette::get(ui.ctx());
-    let ink = if enabled { pal.text } else { pal.text_dim };
-    // White with a darker border in the light theme, like the reference app.
-    let (field_fill, field_border) = if ui.visuals().dark_mode {
-        (props::field_bg(ui), pal.border)
-    } else {
-        (Color32::WHITE, Color32::from_rgb(163, 169, 170))
-    };
-    ui.painter().rect(
-        field,
-        2,
-        field_fill,
-        Stroke::new(1.0, field_border),
-        egui::StrokeKind::Inside,
-    );
-    let font = FontId::proportional(12.0);
-    let unit_w = ui
-        .painter()
-        .layout_no_wrap(unit.into(), font.clone(), pal.text_dim)
-        .size()
-        .x;
-    ui.painter().text(
-        pos2(field.right() - 4.0, field.center().y),
-        Align2::RIGHT_CENTER,
-        unit,
-        font.clone(),
-        ink,
-    );
-    // The text being typed lives in temporary data until it is a valid number.
-    let mut buf = ui
-        .data(|d| d.get_temp::<String>(id))
-        .unwrap_or_else(|| value.to_string());
-    let area = Rect::from_min_max(
-        field.min + vec2(3.0, 0.0),
-        pos2(field.right() - 5.0 - unit_w, field.bottom()),
-    );
-    let edit = ui
-        .add_enabled_ui(enabled, |ui| {
-            ui.put(
-                area,
-                egui::TextEdit::singleline(&mut buf)
-                    .id(id.with("edit"))
-                    .frame(Frame::NONE)
-                    .horizontal_align(Align::RIGHT)
-                    .vertical_align(Align::Center)
-                    .font(font)
-                    .text_color(ink)
-                    .char_limit(5),
-            )
-        })
-        .inner;
-    if edit.changed() {
-        buf.retain(|c| c.is_ascii_digit());
-        if let Ok(v) = buf.parse::<u32>()
-            && range.contains(&v)
-        {
-            *value = v;
-        }
-    }
-    if edit.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, buf));
-    } else {
-        // Left with junk or nothing: it shows the value in use again.
-        ui.data_mut(|d| d.remove::<String>(id));
-    }
-    edit
+    props::number_field(ui, field, id, value, "px", 1..=MAX_SIDE, true);
 }
 
 /// The reference app's dialog buttons: the default one blue with white text, the

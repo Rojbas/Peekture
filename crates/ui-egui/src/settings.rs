@@ -2,7 +2,7 @@
 
 use crate::theme::ThemeChoice;
 use serde::{Deserialize, Serialize};
-use snapcraft_doc::Style;
+use snapcraft_doc::{Color, Style};
 use snapcraft_engine::Tool;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -161,6 +161,8 @@ pub struct Settings {
     /// files written before this field existed.
     #[serde(default)]
     pub presets_version: u32,
+    /// The colour popup's My Colors, newest first.
+    pub my_colors: Vec<Color>,
 }
 
 /// Room between the Quick Styles and Tool Properties headers: the Theme
@@ -216,6 +218,7 @@ impl Default for Settings {
             tray_size: TraySize::Large,
             show_side_panel: true,
             presets_version: PRESETS_VERSION,
+            my_colors: Vec::new(),
         }
     }
 }

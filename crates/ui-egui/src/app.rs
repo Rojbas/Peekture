@@ -1606,6 +1606,8 @@ impl eframe::App for SnapCraftApp {
                 self.main_window = Some(w.hwnd.get());
             }
         }
+        // My Colors live in the settings; the colour popups edit a copy.
+        crate::editor::color_picker::set_my_colors(ctx, &self.settings.my_colors);
         // Checked every frame so "System" follows the OS setting while running.
         let dark = self.settings.theme.is_dark(ctx);
         if self.applied_dark != Some(dark) {
@@ -1622,6 +1624,12 @@ impl eframe::App for SnapCraftApp {
             self.focus_requested = true;
         }
 
+        // The colour popup's eyedropper picks anywhere on the desktop; without
+        // native windows (tests, the control channel) the canvas picks instead.
+        if crate::editor::color_picker::take_screen_request(ctx) && self.native_ui && !self.remote()
+        {
+            self.capture.start_color_pick(ctx);
+        }
         // During a capture the root window is the selection overlay.
         if self.capture.overlay_active() {
             if let Some(c) = self.capture.overlay_ui(root) {
@@ -1903,6 +1911,11 @@ impl eframe::App for SnapCraftApp {
         if title != self.last_title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.last_title = title;
+        }
+
+        let mine = crate::editor::color_picker::my_colors(ctx);
+        if mine != self.settings.my_colors {
+            self.settings.my_colors = mine;
         }
 
         // Persist settings shortly after any change (Quick Styles, presets, toolbar...).

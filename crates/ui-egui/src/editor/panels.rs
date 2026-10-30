@@ -1028,71 +1028,11 @@ fn paint_cut_tile(
 
 // ----------------------------------------------------------- tool props
 
-fn to32(c: Color) -> Color32 {
-    Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
-}
-
-fn from32(c: Color32) -> Color {
-    let [r, g, b, a] = c.to_srgba_unmultiplied();
-    Color::rgba(r, g, b, a)
-}
-
-const SWATCHES: [Color; 10] = [
-    Color::RED,
-    Color::ORANGE,
-    Color::YELLOW,
-    Color::GREEN,
-    Color::BLUE,
-    Color::PURPLE,
-    Color::BLACK,
-    Color::GRAY,
-    Color::WHITE,
-    Color::TRANSPARENT,
-];
-
-fn color_row(ui: &mut Ui, label: &str, c: &mut Color) {
-    // Wraps: the side panel is narrower than label + picker + all swatches.
-    ui.horizontal_wrapped(|ui| {
+/// "Label [colour ▾]": the same colour popup as the tools'.
+fn color_row(ui: &mut Ui, label: &str, c: &mut Color, allow_none: bool) {
+    ui.horizontal(|ui| {
         ui.add_sized(vec2(70.0, 20.0), egui::Label::new(label));
-        let mut c32 = to32(*c);
-        if egui::color_picker::color_edit_button_srgba(
-            ui,
-            &mut c32,
-            egui::color_picker::Alpha::OnlyBlend,
-        )
-        .changed()
-        {
-            *c = from32(c32);
-        }
-        ui.spacing_mut().item_spacing.x = 2.0;
-        for s in SWATCHES {
-            let (r, resp) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::click());
-            if s.is_transparent() {
-                ui.painter().rect_filled(r, 2, Color32::WHITE);
-                ui.painter().line_segment(
-                    [r.left_bottom(), r.right_top()],
-                    egui::Stroke::new(1.5, Color32::RED),
-                );
-            } else {
-                ui.painter().rect_filled(r, 2, to32(s));
-            }
-            ui.painter().rect_stroke(
-                r,
-                2,
-                egui::Stroke::new(1.0, Color32::from_gray(150)),
-                egui::StrokeKind::Inside,
-            );
-            if resp
-                .on_hover_text(if s.is_transparent() {
-                    "None".to_owned()
-                } else {
-                    s.to_hex()
-                })
-                .clicked()
-            {
-                *c = s;
-            }
-        }
+        props::color_button(ui, label, c, allow_none);
     });
 }
 
@@ -1454,7 +1394,7 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
             .floor()
             .max(1.0);
         slider(ui, "Corners", &mut radius, 0.0..=max, " px");
-        color_row(ui, "Canvas", &mut canvas);
+        color_row(ui, "Canvas", &mut canvas, true);
     });
 
     type Make = fn() -> Effect;
@@ -1579,7 +1519,7 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                     match e {
                         Effect::Border { width, color } => {
                             slider(ui, "Width", width, 1.0..=60.0, " px");
-                            color_row(ui, "Color", color);
+                            color_row(ui, "Color", color, false);
                         }
                         Effect::Shadow {
                             offset,
@@ -1588,7 +1528,10 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                         } => {
                             slider(ui, "Offset", offset, 0.0..=60.0, " px");
                             slider(ui, "Blur", blur, 0.0..=60.0, " px");
-                            color_row(ui, "Color", color);
+                            color_row(ui, "Color", color, false);
+                            let mut pct = color.a as f32 / 2.55;
+                            slider(ui, "Opacity", &mut pct, 5.0..=100.0, "%");
+                            color.a = (pct * 2.55).round().clamp(13.0, 255.0) as u8;
                         }
                         Effect::TornEdge {
                             size,

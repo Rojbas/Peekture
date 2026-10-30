@@ -2,6 +2,7 @@
 //! (Fill / Outline / Color / Shape / Shadow), labelled slider rows with a
 //! number box, and visual line-style / arrow-cap pickers.
 
+use super::color_picker;
 use crate::theme::Palette;
 use egui::{
     Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
@@ -23,11 +24,6 @@ const LABEL_SIZE: f32 = 12.0;
 
 fn to32(c: Color) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
-}
-
-fn from32(c: Color32) -> Color {
-    let [r, g, b, a] = c.to_srgba_unmultiplied();
-    Color::rgba(r, g, b, a)
 }
 
 /// Side panel margin; header bands reach over it to the panel edges.
@@ -254,6 +250,7 @@ fn tile_frame(ui: &mut Ui, caption: &str, id: &str) -> (Response, Rect) {
     );
     let tile = Rect::from_min_size(rect.min + vec2(0.0, 16.0), TILE);
     let resp = ui.interact(tile, ui.id().with(("tile", id)), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, caption));
     let bg = if resp.hovered() { pal.hover } else { tile_bg };
     tile_shadow(ui, tile);
     ui.painter().rect_filled(tile, 4, bg);
@@ -294,97 +291,6 @@ pub fn checker(painter: &egui::Painter, r: Rect) {
     }
 }
 
-const PALETTE: [Color; 20] = [
-    Color::rgb(0, 0, 0),
-    Color::rgb(64, 64, 64),
-    Color::rgb(128, 128, 128),
-    Color::rgb(192, 192, 192),
-    Color::rgb(255, 255, 255),
-    Color::RED,
-    Color::ORANGE,
-    Color::YELLOW,
-    Color::GREEN,
-    Color::BLUE,
-    Color::PURPLE,
-    Color::rgb(255, 120, 200),
-    Color::rgb(80, 200, 255),
-    Color::rgb(140, 90, 40),
-    Color::rgb(0, 128, 128),
-    Color::rgb(255, 235, 160),
-    Color::rgb(200, 240, 200),
-    Color::rgb(200, 225, 255),
-    Color::rgb(255, 210, 210),
-    Color::rgb(230, 210, 255),
-];
-
-/// Popup body: color grid, "No color", custom picker.
-fn color_popup(ui: &mut Ui, c: &mut Color, allow_none: bool) -> bool {
-    let mut changed = false;
-    ui.set_min_width(170.0);
-    egui::Grid::new(ui.id().with("palette"))
-        .spacing([4.0, 4.0])
-        .show(ui, |ui| {
-            for (i, col) in PALETTE.iter().enumerate() {
-                let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                ui.painter().rect_filled(r, 3, to32(*col));
-                let sel = *col == c.with_alpha(255) && c.a > 0;
-                ui.painter().rect_stroke(
-                    r,
-                    3,
-                    Stroke::new(
-                        if sel { 2.0 } else { 1.0 },
-                        if sel {
-                            Color32::from_rgb(0, 112, 224)
-                        } else {
-                            Color32::from_gray(160)
-                        },
-                    ),
-                    StrokeKind::Inside,
-                );
-                if resp.on_hover_text(col.to_hex()).clicked() {
-                    *c = col.with_alpha(if c.a == 0 { 255 } else { c.a });
-                    changed = true;
-                }
-                if i % 5 == 4 {
-                    ui.end_row();
-                }
-            }
-        });
-    ui.separator();
-    if allow_none && ui.selectable_label(c.a == 0, "No color").clicked() {
-        *c = c.with_alpha(0);
-        changed = true;
-    }
-    // The picker is embedded (not a nested popup): a nested popup counts as a
-    // click outside this dropdown and would close it, losing the change.
-    egui::CollapsingHeader::new("Custom color")
-        .id_salt(ui.id().with("custom"))
-        .show(ui, |ui| {
-            let mut c32 = to32(*c);
-            if egui::color_picker::color_picker_color32(
-                ui,
-                &mut c32,
-                egui::color_picker::Alpha::OnlyBlend,
-            ) {
-                *c = from32(c32);
-                changed = true;
-            }
-            let mut hex = c.to_hex();
-            ui.horizontal(|ui| {
-                ui.label("Hex");
-                if ui
-                    .add(egui::TextEdit::singleline(&mut hex).desired_width(90.0))
-                    .changed()
-                    && let Some(h) = Color::from_hex(&hex)
-                {
-                    *c = h;
-                    changed = true;
-                }
-            });
-        });
-    changed
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColorTile {
     /// Filled swatch (checkerboard when empty).
@@ -397,6 +303,10 @@ pub enum ColorTile {
 
 pub fn color_tile(ui: &mut Ui, caption: &str, c: &mut Color, kind: ColorTile, allow_none: bool) {
     let (resp, r) = tile_frame(ui, caption, caption);
+    if let Some(picked) = color_picker::take_picked(ui.ctx(), resp.id) {
+        color_picker::apply_keeping_alpha(c, picked);
+    }
+    dropper_highlight(ui, &resp);
     let p = ui.painter();
     match kind {
         ColorTile::Fill => {
@@ -442,24 +352,20 @@ pub fn color_tile(ui: &mut Ui, caption: &str, c: &mut Color, kind: ColorTile, al
             );
         }
     }
-    egui::Popup::menu(&resp)
-        .align(egui::RectAlign::BOTTOM)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            color_popup(ui, c, allow_none);
-        });
+    color_picker::show_popup(&resp, egui::RectAlign::BOTTOM, c, allow_none, true);
 }
 
 /// A small "[color ▾]" button opening the color popup (the reference app's compact
 /// color pickers next to the font or the pointer).
 pub fn color_button(ui: &mut Ui, id: &str, c: &mut Color, allow_none: bool) {
-    color_button_sized(ui, id, c, allow_none, vec2(46.0, 22.0), false);
+    color_button_sized(ui, id, c, allow_none, vec2(46.0, 22.0), false, true);
 }
 
 /// The larger, raised colour button of the reference app's dialogs (New Image's
-/// "Canvas"): 60 × 28 with a soft shadow, the same popup as the tools'.
+/// "Canvas"): 60 × 28 with a soft shadow, the same popup as the tools'
+/// but without the eyedropper (it picks on the editor's canvas).
 pub fn color_button_large(ui: &mut Ui, id: &str, c: &mut Color, allow_none: bool) {
-    color_button_sized(ui, id, c, allow_none, vec2(60.0, 28.0), true);
+    color_button_sized(ui, id, c, allow_none, vec2(60.0, 28.0), true, false);
 }
 
 fn color_button_sized(
@@ -469,6 +375,7 @@ fn color_button_sized(
     allow_none: bool,
     size: egui::Vec2,
     raised: bool,
+    dropper: bool,
 ) {
     let pal = Palette::get(ui.ctx());
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -478,6 +385,9 @@ fn color_button_sized(
     let resp = ui
         .interact(r, ui.id().with(("color-button", id)), Sense::click())
         .union(resp);
+    if let Some(picked) = color_picker::take_picked(ui.ctx(), resp.id) {
+        color_picker::apply_keeping_alpha(c, picked);
+    }
     let p = ui.painter();
     p.rect_filled(
         r,
@@ -511,12 +421,21 @@ fn color_button_sized(
         pal.icon,
         Stroke::NONE,
     ));
-    egui::Popup::menu(&resp)
-        .align(egui::RectAlign::BOTTOM_END)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            color_popup(ui, c, allow_none);
-        });
+    dropper_highlight(ui, &resp);
+    color_picker::show_popup(&resp, egui::RectAlign::BOTTOM_END, c, allow_none, dropper);
+}
+
+/// An accent frame round the colour control the eyedropper is picking for.
+fn dropper_highlight(ui: &Ui, resp: &Response) {
+    if color_picker::eyedropper_target(ui.ctx()) == Some(resp.id) {
+        let pal = Palette::get(ui.ctx());
+        ui.painter().rect_stroke(
+            resp.rect.expand(1.0),
+            4,
+            Stroke::new(2.0, pal.accent),
+            StrokeKind::Outside,
+        );
+    }
 }
 
 fn paint_shape(p: &egui::Painter, r: Rect, kind: ShapeKind, stroke: Stroke) {
@@ -1212,6 +1131,92 @@ fn tile_bg_dark(dark: bool) -> Color32 {
     }
 }
 
+/// The box behind an entry field: white with a darker border in the light
+/// theme, like the reference app's.
+pub fn field_box(ui: &Ui, field: Rect) {
+    let pal = Palette::get(ui.ctx());
+    let (fill, border) = if ui.visuals().dark_mode {
+        (field_bg(ui), pal.border)
+    } else {
+        (Color32::WHITE, Color32::from_rgb(163, 169, 170))
+    };
+    ui.painter().rect(
+        field,
+        2,
+        fill,
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// A white number box, the number right-aligned and `unit` inside it, as
+/// The reference app draws them; `value` changes as soon as the text is a number in
+/// `range`. Returns the text edit's response.
+pub fn number_field(
+    ui: &mut Ui,
+    field: Rect,
+    id: egui::Id,
+    value: &mut u32,
+    unit: &str,
+    range: std::ops::RangeInclusive<u32>,
+    enabled: bool,
+) -> egui::Response {
+    let pal = Palette::get(ui.ctx());
+    let ink = if enabled { pal.text } else { pal.text_dim };
+    field_box(ui, field);
+    let font = FontId::proportional(12.0);
+    let unit_w = ui
+        .painter()
+        .layout_no_wrap(unit.into(), font.clone(), pal.text_dim)
+        .size()
+        .x;
+    ui.painter().text(
+        pos2(field.right() - 4.0, field.center().y),
+        Align2::RIGHT_CENTER,
+        unit,
+        font.clone(),
+        ink,
+    );
+    // The text being typed lives in temporary data until it is a valid number.
+    let mut buf = ui
+        .data(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| value.to_string());
+    let area = Rect::from_min_max(
+        field.min + vec2(3.0, 0.0),
+        pos2(field.right() - 5.0 - unit_w, field.bottom()),
+    );
+    let edit = ui
+        .add_enabled_ui(enabled, |ui| {
+            ui.put(
+                area,
+                egui::TextEdit::singleline(&mut buf)
+                    .id(id.with("edit"))
+                    .frame(egui::Frame::NONE)
+                    .horizontal_align(egui::Align::RIGHT)
+                    .vertical_align(egui::Align::Center)
+                    .font(font)
+                    .text_color(ink)
+                    .char_limit(5),
+            )
+        })
+        .inner;
+    if edit.changed() {
+        buf.retain(|c| c.is_ascii_digit());
+        if let Ok(v) = buf.parse::<u32>()
+            && range.contains(&v)
+        {
+            *value = v;
+        }
+    }
+    if edit.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, buf));
+    } else {
+        // Left with junk or nothing: it shows the value in use again.
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    edit
+}
+
 /// Background of the reference app's tiles and big buttons.
 pub fn field_bg(ui: &Ui) -> Color32 {
     tile_bg(ui)
@@ -1219,7 +1224,7 @@ pub fn field_bg(ui: &Ui) -> Color32 {
 
 /// The soft drop shadow under the reference app's property tiles.
 /// The reference app's is all around the tile, a little stronger below it.
-fn tile_shadow(ui: &Ui, r: Rect) {
+pub(super) fn tile_shadow(ui: &Ui, r: Rect) {
     let alpha = if ui.visuals().dark_mode { 90 } else { 40 };
     ui.painter().add(
         egui::epaint::Shadow {

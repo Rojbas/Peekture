@@ -885,3 +885,54 @@ fn the_splitter_stays_put_under_a_hovering_pointer() {
         }
     }
 }
+
+#[test]
+fn the_colour_popup_sets_saves_and_picks_from_the_image() {
+    use snapcraft_doc::Color;
+    for scale in [1.0, 1.5] {
+        let mut rig = Rig::new("colours", false, scale);
+        rig.harness.state_mut().editor_mut().tool = Tool::Shape;
+        rig.frames("shape");
+        let fill = |rig: &mut Rig| {
+            rig.harness
+                .state_mut()
+                .settings_mut()
+                .style_for(Tool::Shape)
+                .fill
+        };
+        // The Fill tile opens the popup; a swatch sets the colour.
+        click_lowest(&mut rig, "Fill");
+        click_lowest(&mut rig, &Color::BLUE.to_hex());
+        assert_eq!(fill(&mut rig).with_alpha(255), Color::BLUE);
+        // "+" keeps it in My Colors (the settings), where it shows as a tile.
+        click_lowest(&mut rig, "Add to My Colors");
+        let blue = fill(&mut rig);
+        assert_eq!(rig.harness.state_mut().settings_mut().my_colors, [blue]);
+        assert!(
+            rig.harness
+                .query_all_by_label(&format!("My colour {}", blue.to_hex()))
+                .next()
+                .is_some()
+        );
+        // The eyedropper closes the popup; a click on the canvas picks the
+        // new image's white instead of drawing a shape.
+        click_lowest(&mut rig, "Eyedropper");
+        assert!(
+            rig.harness
+                .query_all_by_label("Eyedropper")
+                .next()
+                .is_none()
+        );
+        click_lowest(&mut rig, "Canvas");
+        rig.frames("picked");
+        assert_eq!(fill(&mut rig), Color::WHITE.with_alpha(blue.a));
+        let ed = rig.harness.state_mut().editor_mut();
+        assert!(ed.doc().unwrap().objects.is_empty(), "the click drew");
+        // Esc cancels the eyedropper and keeps the colour.
+        click_lowest(&mut rig, "Fill");
+        click_lowest(&mut rig, "Eyedropper");
+        rig.escape();
+        click_lowest(&mut rig, "Canvas");
+        assert_eq!(fill(&mut rig), Color::WHITE.with_alpha(blue.a));
+    }
+}

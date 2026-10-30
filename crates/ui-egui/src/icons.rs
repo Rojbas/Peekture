@@ -51,6 +51,8 @@ pub enum Icon {
     /// A circular arrow: back to the defaults.
     Reset,
     Edit,
+    /// A pipette (the colour picker's eyedropper).
+    Eyedropper,
 }
 
 type Pt = (f32, f32);
@@ -432,6 +434,22 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
                 (0.88, 0.5),
             ]);
             pencil(&pen, 0.36, 0.64, 0.86, 0.14, 0.11);
+        }
+        Icon::Eyedropper => {
+            // A tinted bulb, a collar across the neck, a slim glass tube
+            // down to a point at the bottom left.
+            pen.circle_duo(0.76, 0.24, 0.14);
+            pen.thick(&[(0.5, 0.32), (0.68, 0.5)], 1.5);
+            pen.duo(
+                (0.38, 0.62),
+                &[
+                    (0.62, 0.47),
+                    (0.24, 0.85),
+                    (0.1, 0.9),
+                    (0.15, 0.76),
+                    (0.53, 0.38),
+                ],
+            );
         }
         Icon::Back => pen.line(&[(0.62, 0.18), (0.3, 0.5), (0.62, 0.82)]),
         Icon::Reset => {

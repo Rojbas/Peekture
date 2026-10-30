@@ -2,6 +2,7 @@
 //! the active tool, selection and in-progress interactions.
 
 pub mod canvas;
+pub mod color_picker;
 pub mod panels;
 pub mod props;
 pub mod toolbar;

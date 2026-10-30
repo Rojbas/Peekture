@@ -1,0 +1,857 @@
+//! The colour popup behind every colour control, laid out like the reference app's
+//! (measured at 100 %): eight swatches and "no colour", the eyedropper, a
+//! saturation/brightness square beside a hue bar, Mode and the value
+//! fields, then My Colors (kept in the settings: "+" adds the current
+//! colour, a right-click removes one).
+//!
+//! The eyedropper hands over to the canvas: the control asks for a colour
+//! ([`start_eyedropper`]), the canvas samples a click ([`eyedropper_target`],
+//! [`finish_eyedropper`]) and the control takes it on its next frame
+//! ([`take_picked`]), so the change goes through the usual style path.
+
+use super::props;
+use crate::theme::Palette;
+use egui::{
+    Align2, Color32, FontId, Id, Mesh, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    pos2, vec2,
+};
+use snapcraft_doc::Color;
+
+/// Popup width; the layout below is measured from its top-left corner.
+pub const WIDTH: f32 = 212.0;
+const MARGIN: f32 = 9.0;
+const SWATCH: f32 = 20.0;
+const PITCH: f32 = 24.0;
+/// Tiles per row of My Colors, the "+" included.
+const PER_ROW: usize = 8;
+/// Most colours My Colors keeps: three rows with the "+".
+pub const MAX_MY_COLORS: usize = 3 * PER_ROW - 1;
+
+/// Two rows of four: light, grey, red, blue; dark, dark grey, green, yellow.
+const SWATCHES: [Color; 8] = [
+    Color::WHITE,
+    Color::rgb(164, 164, 164),
+    Color::RED,
+    Color::BLUE,
+    Color::BLACK,
+    Color::rgb(68, 68, 68),
+    Color::GREEN,
+    Color::YELLOW,
+];
+
+const fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
+    Rect {
+        min: pos2(x0, y0),
+        max: pos2(x1, y1),
+    }
+}
+
+const NONE_TILE: Rect = rect(129.0, 34.0, 149.0, 54.0);
+const DROPPER: Rect = rect(158.0, 10.0, 203.0, 57.0);
+const SV: Rect = rect(MARGIN, 68.0, 149.0, 189.0);
+const HUE: Rect = rect(172.0, 68.0, 188.0, 189.0);
+const MODE: Rect = rect(10.0, 200.0, 55.0, 218.0);
+const HEX: Rect = rect(141.0, 200.0, 203.0, 220.0);
+const BAND: Rect = rect(0.0, 230.0, WIDTH, 255.0);
+const MY_TOP: f32 = 265.0;
+
+/// How the value row shows the colour; Mode switches through them.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Mode {
+    #[default]
+    Hex,
+    Rgb,
+    Hsb,
+}
+
+impl Mode {
+    fn next(self) -> Self {
+        match self {
+            Mode::Hex => Mode::Rgb,
+            Mode::Rgb => Mode::Hsb,
+            Mode::Hsb => Mode::Hex,
+        }
+    }
+}
+
+fn mode_id() -> Id {
+    Id::new("snapcraft-color-mode")
+}
+
+fn my_colors_id() -> Id {
+    Id::new("snapcraft-my-colors")
+}
+
+/// My Colors as the app last handed them over (see [`set_my_colors`]),
+/// newest first.
+pub fn my_colors(ctx: &egui::Context) -> Vec<Color> {
+    ctx.data(|d| d.get_temp::<Vec<Color>>(my_colors_id()))
+        .unwrap_or_default()
+}
+
+/// The app puts the saved My Colors here each frame and reads them back
+/// with [`my_colors`] afterwards.
+pub fn set_my_colors(ctx: &egui::Context, colors: &[Color]) {
+    ctx.data_mut(|d| d.insert_temp(my_colors_id(), colors.to_vec()));
+}
+
+/// `c` put first in `list` (once), the oldest dropped past the limit.
+pub fn add_my_color(list: &mut Vec<Color>, c: Color) {
+    list.retain(|x| *x != c);
+    list.insert(0, c);
+    list.truncate(MAX_MY_COLORS);
+}
+
+fn dropper_id() -> Id {
+    Id::new("snapcraft-eyedropper")
+}
+
+/// The control `target` waits for a colour picked on the canvas.
+pub fn start_eyedropper(ctx: &egui::Context, target: Id) {
+    ctx.data_mut(|d| {
+        d.insert_temp(dropper_id(), target);
+        d.insert_temp(screen_request_id(), true);
+    });
+}
+
+fn screen_request_id() -> Id {
+    Id::new("snapcraft-eyedropper-screen")
+}
+
+/// True once after [`start_eyedropper`]: the app then picks over the whole
+/// desktop (`CaptureController::start_color_pick`); where it cannot (tests,
+/// the control channel) the canvas picks from the image instead.
+pub fn take_screen_request(ctx: &egui::Context) -> bool {
+    let asked = ctx
+        .data(|d| d.get_temp::<bool>(screen_request_id()))
+        .unwrap_or(false);
+    if asked {
+        ctx.data_mut(|d| d.remove::<bool>(screen_request_id()));
+    }
+    asked
+}
+
+/// The control waiting for the eyedropper, if one is.
+pub fn eyedropper_target(ctx: &egui::Context) -> Option<Id> {
+    ctx.data(|d| d.get_temp::<Id>(dropper_id()))
+}
+
+pub fn cancel_eyedropper(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Id>(dropper_id()));
+}
+
+/// The canvas picked `c`: the waiting control takes it next frame.
+pub fn finish_eyedropper(ctx: &egui::Context, c: Color) {
+    if let Some(target) = eyedropper_target(ctx) {
+        cancel_eyedropper(ctx);
+        ctx.data_mut(|d| d.insert_temp(target.with("picked"), c));
+        ctx.request_repaint();
+    }
+}
+
+/// The colour the eyedropper picked for `target`, once.
+pub fn take_picked(ctx: &egui::Context, target: Id) -> Option<Color> {
+    let id = target.with("picked");
+    let c = ctx.data(|d| d.get_temp::<Color>(id))?;
+    ctx.data_mut(|d| d.remove::<Color>(id));
+    Some(c)
+}
+
+/// `new` in place of `c`, keeping the opacity `c` had (opaque when it was
+/// "no colour"): the swatches, the square and the eyedropper give colours,
+/// the opacity is the style's or the hex field's business.
+pub fn apply_keeping_alpha(c: &mut Color, new: Color) {
+    *c = new.with_alpha(if c.a == 0 { 255 } else { c.a });
+}
+
+/// Hue (degrees), saturation and brightness (0–1) of `c`.
+pub fn to_hsv(c: Color) -> [f32; 3] {
+    let [r, g, b] = [c.r, c.g, c.b].map(|v| v as f32 / 255.0);
+    let max = r.max(g).max(b);
+    let d = max - r.min(g).min(b);
+    let h = if d <= 0.0 {
+        0.0
+    } else if max == r {
+        60.0 * ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    let s = if max <= 0.0 { 0.0 } else { d / max };
+    [h, s, max]
+}
+
+/// The opaque colour of hue `h` (degrees), saturation and brightness (0–1).
+pub fn from_hsv([h, s, v]: [f32; 3]) -> Color {
+    let h = h.rem_euclid(360.0) / 60.0;
+    let (s, v) = (s.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+    let c = v * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    let u = |f: f32| ((f + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    Color::rgb(u(r), u(g), u(b))
+}
+
+/// The nearest of a few plain colour names, for the eyedropper's label.
+pub fn color_name(c: Color) -> &'static str {
+    const NAMES: [(&str, [u8; 3]); 20] = [
+        ("Black", [0, 0, 0]),
+        ("Dark Grey", [64, 64, 64]),
+        ("Grey", [128, 128, 128]),
+        ("Light Grey", [200, 200, 200]),
+        ("White", [255, 255, 255]),
+        ("Red", [230, 30, 30]),
+        ("Dark Red", [128, 0, 0]),
+        ("Pink", [255, 150, 190]),
+        ("Orange", [255, 140, 0]),
+        ("Brown", [140, 80, 30]),
+        ("Yellow", [255, 230, 0]),
+        ("Olive", [128, 128, 0]),
+        ("Green", [40, 180, 60]),
+        ("Dark Green", [0, 100, 0]),
+        ("Teal", [0, 128, 128]),
+        ("Cyan", [0, 220, 240]),
+        ("Light Blue", [60, 160, 240]),
+        ("Blue", [20, 90, 230]),
+        ("Navy", [0, 0, 128]),
+        ("Purple", [140, 50, 200]),
+    ];
+    let d = |[r, g, b]: [u8; 3]| {
+        let sq = |a: u8, b: u8| (i32::from(a) - i32::from(b)).pow(2);
+        // Green counts most and blue least, roughly as the eye weighs them.
+        2 * sq(c.r, r) + 4 * sq(c.g, g) + 3 * sq(c.b, b)
+    };
+    NAMES
+        .iter()
+        .min_by_key(|(_, rgb)| d(*rgb))
+        .map_or("", |(n, _)| n)
+}
+
+/// The eyedropper's label beside the pointer at `at`: the colour, its hex
+/// value and name on a dark chip, kept inside `area`.
+pub fn paint_pick_chip(p: &egui::Painter, area: Rect, at: egui::Pos2, c: Color) {
+    let hex = c.with_alpha(255).to_hex();
+    let name = color_name(c);
+    let font = FontId::proportional(12.0);
+    let w = p
+        .layout_no_wrap(hex.clone(), font.clone(), Color32::WHITE)
+        .size()
+        .x
+        .max(
+            p.layout_no_wrap(name.into(), font.clone(), Color32::WHITE)
+                .size()
+                .x,
+        );
+    let size = vec2(38.0 + w + 8.0, 36.0);
+    let mut min = at + vec2(16.0, 16.0);
+    if min.x + size.x > area.right() {
+        min.x = at.x - 16.0 - size.x;
+    }
+    if min.y + size.y > area.bottom() {
+        min.y = at.y - 16.0 - size.y;
+    }
+    let chip = Rect::from_min_size(min, size);
+    p.add(
+        egui::epaint::Shadow {
+            offset: [0, 2],
+            blur: 8,
+            spread: 0,
+            color: Color32::from_black_alpha(80),
+        }
+        .as_shape(chip, 5),
+    );
+    p.rect_filled(chip, 5, Color32::from_rgb(51, 51, 51));
+    let sw = Rect::from_min_size(chip.min + vec2(7.0, 7.0), vec2(22.0, 22.0));
+    p.rect_filled(sw, 2, to32(c.with_alpha(255)));
+    p.rect_stroke(sw, 2, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+    p.text(
+        pos2(sw.right() + 8.0, chip.top() + 11.0),
+        Align2::LEFT_CENTER,
+        hex,
+        font.clone(),
+        Color32::WHITE,
+    );
+    p.text(
+        pos2(sw.right() + 8.0, chip.bottom() - 11.0),
+        Align2::LEFT_CENTER,
+        name,
+        font,
+        Color32::WHITE,
+    );
+}
+
+fn to32(c: Color) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+}
+
+/// Opens the colour popup under `resp` (a colour control) and returns true
+/// when `c` changed. `allow_none` offers "no colour"; `dropper` offers the
+/// eyedropper (not from a window of its own: it picks on the canvas).
+pub fn show_popup(
+    resp: &Response,
+    align: egui::RectAlign,
+    c: &mut Color,
+    allow_none: bool,
+    dropper: bool,
+) -> bool {
+    let pal = Palette::get(&resp.ctx);
+    let frame = egui::Frame::new()
+        .fill(pal.header)
+        .stroke(Stroke::new(1.0, pal.selected))
+        .corner_radius(4)
+        .shadow(resp.ctx.global_style().visuals.popup_shadow);
+    let mut changed = false;
+    let shown = egui::Popup::menu(resp)
+        .align(align)
+        .gap(8.0)
+        .width(WIDTH)
+        .frame(frame)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            changed = popup(ui, c, allow_none, dropper.then_some(resp.id));
+        });
+    // A notch pointing at the control, as the reference app's popups have.
+    if let Some(shown) = shown {
+        let r = shown.response.rect;
+        if r.top() >= resp.rect.bottom() {
+            let x = resp
+                .rect
+                .center()
+                .x
+                .clamp(r.left() + 12.0, r.right() - 12.0);
+            let p = resp.ctx.layer_painter(shown.response.layer_id);
+            let (l, t, rt) = (
+                pos2(x - 7.0, r.top() + 1.0),
+                pos2(x, r.top() - 6.0),
+                pos2(x + 7.0, r.top() + 1.0),
+            );
+            p.add(Shape::convex_polygon(
+                vec![l, t, rt],
+                pal.header,
+                Stroke::NONE,
+            ));
+            p.line(vec![l, t, rt], Stroke::new(1.0, pal.selected));
+        }
+    }
+    changed
+}
+
+/// The popup's body; true when `c` changed. `dropper`: the control the
+/// eyedropper picks for (None: no eyedropper here).
+pub fn popup(ui: &mut Ui, c: &mut Color, allow_none: bool, dropper: Option<Id>) -> bool {
+    let pal = Palette::get(ui.ctx());
+    let mut mine = my_colors(ui.ctx());
+    let rows = (mine.len() + 1).div_ceil(PER_ROW).max(1) as f32;
+    let height = MY_TOP + rows * PITCH - (PITCH - SWATCH) + MARGIN;
+    let (area, _) = ui.allocate_exact_size(vec2(WIDTH, height), Sense::hover());
+    let o = area.min.to_vec2();
+    let at = |r: Rect| r.translate(o);
+    let id = ui.id().with("color-picker");
+    let before = *c;
+
+    // ---- swatches and "no colour"
+    for (i, col) in SWATCHES.iter().enumerate() {
+        let r = Rect::from_min_size(
+            pos2(
+                MARGIN + (i % 4) as f32 * PITCH,
+                10.0 + (i / 4) as f32 * PITCH,
+            ),
+            Vec2::splat(SWATCH),
+        );
+        let sel = c.a > 0 && col.with_alpha(c.a) == *c;
+        if swatch(ui, at(r), id.with(("swatch", i)), *col, sel)
+            .on_hover_text(col.to_hex())
+            .clicked()
+        {
+            apply_keeping_alpha(c, *col);
+        }
+    }
+    if allow_none {
+        let r = at(NONE_TILE);
+        let resp = ui.interact(r, id.with("none"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "No colour"));
+        let resp = resp.on_hover_text("No colour");
+        props::checker(ui.painter(), r);
+        ring(ui, r, c.a == 0, resp.hovered());
+        if resp.clicked() {
+            *c = c.with_alpha(0);
+        }
+    }
+
+    // ---- eyedropper
+    let r = at(DROPPER);
+    let enabled = dropper.is_some();
+    let resp = ui.interact(
+        r,
+        id.with("dropper"),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "Eyedropper"));
+    raised(ui, r, resp.hovered() && enabled);
+    crate::icons::paint(
+        ui.painter(),
+        r.shrink(8.0),
+        crate::icons::Icon::Eyedropper,
+        if enabled {
+            pal.icon
+        } else {
+            pal.text_dim.gamma_multiply(0.5)
+        },
+    );
+    if enabled {
+        let resp = resp.on_hover_text("Pick a colour from the image (Esc cancels)");
+        if resp.clicked()
+            && let Some(target) = dropper
+        {
+            start_eyedropper(ui.ctx(), target);
+            ui.close();
+        }
+    } else {
+        resp.on_hover_text("The eyedropper picks from the image in the editor");
+    }
+
+    // ---- saturation/brightness square and hue bar
+    // Hue, saturation and brightness are kept between frames: a grey has no
+    // hue of its own, and the square should not jump back to red.
+    let hsv_id = id.with("hsv");
+    let mut hsv = match ui.data(|d| d.get_temp::<(Color, [f32; 3])>(hsv_id)) {
+        Some((was, hsv)) if was.with_alpha(255) == c.with_alpha(255) => hsv,
+        Some((_, [h, ..])) => keep_hue(to_hsv(*c), h),
+        None => to_hsv(*c),
+    };
+    let sv = at(SV);
+    let resp = ui.interact(sv, id.with("sv"), Sense::click_and_drag());
+    if resp.is_pointer_button_down_on()
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        hsv[1] = ((p.x - sv.left()) / sv.width()).clamp(0.0, 1.0);
+        hsv[2] = (1.0 - (p.y - sv.top()) / sv.height()).clamp(0.0, 1.0);
+        apply_keeping_alpha(c, from_hsv(hsv));
+    }
+    paint_sv(ui, sv, hsv);
+    let hue = at(HUE);
+    let resp = ui.interact(
+        hue.expand2(vec2(4.0, 4.0)),
+        id.with("hue"),
+        Sense::click_and_drag(),
+    );
+    if resp.is_pointer_button_down_on()
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        hsv[0] = (1.0 - (p.y - hue.top()) / hue.height()).clamp(0.0, 1.0) * 360.0;
+        apply_keeping_alpha(c, from_hsv(hsv));
+    }
+    paint_hue(ui, hue, hsv[0]);
+
+    // ---- Mode and the value fields
+    let mut mode = ui
+        .data(|d| d.get_temp::<Mode>(mode_id()))
+        .unwrap_or_default();
+    let r = at(MODE);
+    let resp = ui
+        .interact(r, id.with("mode"), Sense::click())
+        .on_hover_text("Show the colour as Hex, RGB or HSB values");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Mode"));
+    raised(ui, r, resp.hovered());
+    ui.painter().text(
+        r.center(),
+        Align2::CENTER_CENTER,
+        "Mode",
+        FontId::proportional(11.5),
+        pal.text,
+    );
+    if resp.clicked() {
+        mode = mode.next();
+        ui.data_mut(|d| d.insert_temp(mode_id(), mode));
+    }
+    match mode {
+        Mode::Hex => hex_field(ui, at(HEX), id.with("hex"), c),
+        Mode::Rgb => {
+            let mut v = [c.r, c.g, c.b].map(u32::from);
+            if number_row(ui, o, id.with("rgb"), ["R:", "G:", "B:"], &mut v, [255; 3]) {
+                let [r, g, b] = v.map(|x| x.min(255) as u8);
+                apply_keeping_alpha(c, Color::rgb(r, g, b));
+            }
+        }
+        Mode::Hsb => {
+            let mut v = [
+                hsv[0].round() as u32 % 360,
+                (hsv[1] * 100.0).round() as u32,
+                (hsv[2] * 100.0).round() as u32,
+            ];
+            if number_row(
+                ui,
+                o,
+                id.with("hsb"),
+                ["H:", "S:", "B:"],
+                &mut v,
+                [359, 100, 100],
+            ) {
+                hsv = [v[0] as f32, v[1] as f32 / 100.0, v[2] as f32 / 100.0];
+                apply_keeping_alpha(c, from_hsv(hsv));
+            }
+        }
+    }
+
+    // ---- My Colors
+    let band = at(BAND);
+    ui.painter().rect_filled(band, 0, pal.border);
+    ui.painter().text(
+        band.center(),
+        Align2::CENTER_CENTER,
+        "My Colors",
+        FontId::proportional(13.0),
+        pal.text,
+    );
+    let tile = |i: usize| {
+        at(Rect::from_min_size(
+            pos2(
+                MARGIN + (i % PER_ROW) as f32 * PITCH,
+                MY_TOP + (i / PER_ROW) as f32 * PITCH,
+            ),
+            Vec2::splat(SWATCH),
+        ))
+    };
+    // "+" comes after the saved colours, as in the reference app.
+    let plus = tile(mine.len());
+    let can_add = c.a > 0;
+    let resp = ui.interact(
+        plus,
+        id.with("add-mine"),
+        if can_add {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, can_add, "Add to My Colors")
+    });
+    raised(ui, plus, resp.hovered() && can_add);
+    crate::icons::paint(
+        ui.painter(),
+        plus.shrink(4.0),
+        crate::icons::Icon::Plus,
+        if can_add {
+            pal.icon
+        } else {
+            pal.text_dim.gamma_multiply(0.5)
+        },
+    );
+    let mut mine_changed = false;
+    if resp
+        .on_hover_text("Add the current colour to My Colors")
+        .clicked()
+        && can_add
+    {
+        add_my_color(&mut mine, *c);
+        mine_changed = true;
+    }
+    let mut remove = None;
+    for (i, col) in mine.iter().enumerate() {
+        let r = tile(i);
+        let resp = ui.interact(r, id.with(("mine", i)), Sense::click());
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                format!("My colour {}", col.to_hex()),
+            )
+        });
+        props::checker(ui.painter(), r);
+        ui.painter().rect_filled(r, 2, to32(*col));
+        ring(ui, r, *col == *c, resp.hovered());
+        let resp = resp.on_hover_text(format!("{} · right-click removes it", col.to_hex()));
+        if resp.clicked() {
+            *c = *col;
+        }
+        if resp.secondary_clicked() {
+            remove = Some(i);
+        }
+    }
+    if let Some(i) = remove {
+        mine.remove(i);
+        mine_changed = true;
+    }
+    if mine_changed {
+        set_my_colors(ui.ctx(), &mine);
+    }
+
+    if *c != before && c.a > 0 && c.with_alpha(255) != from_hsv(hsv) {
+        hsv = keep_hue(to_hsv(*c), hsv[0]);
+    }
+    ui.data_mut(|d| d.insert_temp(hsv_id, (*c, hsv)));
+    *c != before
+}
+
+/// `hsv` with hue `h` when its own hue means nothing (a grey or black).
+fn keep_hue(hsv: [f32; 3], h: f32) -> [f32; 3] {
+    if hsv[1] <= 0.0 || hsv[2] <= 0.0 {
+        [h, hsv[1], hsv[2]]
+    } else {
+        hsv
+    }
+}
+
+/// A colour square with a ring when it is the current colour.
+fn swatch(ui: &mut Ui, r: Rect, id: Id, c: Color, selected: bool) -> Response {
+    let resp = ui.interact(r, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, c.to_hex()));
+    ui.painter().rect_filled(r, 2, to32(c));
+    ring(ui, r, selected, resp.hovered());
+    resp
+}
+
+/// The thin edge of a colour tile; an accent ring round the current one,
+/// a darker edge under the pointer.
+fn ring(ui: &Ui, r: Rect, selected: bool, hovered: bool) {
+    let pal = Palette::get(ui.ctx());
+    let p = ui.painter();
+    p.rect_stroke(
+        r,
+        2,
+        Stroke::new(
+            1.0,
+            Color32::from_black_alpha(if hovered { 110 } else { 40 }),
+        ),
+        StrokeKind::Inside,
+    );
+    if selected {
+        p.rect_stroke(
+            r.expand(1.5),
+            3,
+            Stroke::new(2.0, pal.accent),
+            StrokeKind::Middle,
+        );
+    }
+}
+
+/// The reference app's raised off-white button face with a soft shadow.
+fn raised(ui: &Ui, r: Rect, hovered: bool) {
+    let pal = Palette::get(ui.ctx());
+    props::tile_shadow(ui, r);
+    let p = ui.painter();
+    p.rect_filled(
+        r,
+        4,
+        if hovered {
+            pal.hover
+        } else {
+            props::field_bg(ui)
+        },
+    );
+    p.rect_stroke(r, 4, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+}
+
+/// White at the top left, the hue at the top right, black along the
+/// bottom; the ring marks saturation and brightness.
+fn paint_sv(ui: &Ui, r: Rect, [h, s, v]: [f32; 3]) {
+    const N: usize = 12;
+    let mut mesh = Mesh::default();
+    for j in 0..=N {
+        for i in 0..=N {
+            let (x, y) = (i as f32 / N as f32, j as f32 / N as f32);
+            mesh.colored_vertex(
+                pos2(r.left() + x * r.width(), r.top() + y * r.height()),
+                to32(from_hsv([h, x, 1.0 - y])),
+            );
+        }
+    }
+    let row = (N + 1) as u32;
+    for j in 0..N as u32 {
+        for i in 0..N as u32 {
+            let a = j * row + i;
+            mesh.add_triangle(a, a + 1, a + row);
+            mesh.add_triangle(a + 1, a + row + 1, a + row);
+        }
+    }
+    let p = ui.painter();
+    p.add(mesh);
+    p.rect_stroke(r, 0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
+    let at = pos2(r.left() + s * r.width(), r.top() + (1.0 - v) * r.height());
+    p.circle_stroke(at, 7.0, Stroke::new(1.0, Color32::from_black_alpha(90)));
+    p.circle_stroke(at, 5.5, Stroke::new(2.0, Color32::WHITE));
+}
+
+/// The hues from red at the top round to red at the bottom; the marker
+/// shows the current hue.
+fn paint_hue(ui: &Ui, r: Rect, h: f32) {
+    const STOPS: usize = 12;
+    let mut mesh = Mesh::default();
+    for k in 0..=STOPS {
+        let t = k as f32 / STOPS as f32;
+        let c = to32(from_hsv([360.0 * (1.0 - t), 1.0, 1.0]));
+        let y = r.top() + t * r.height();
+        mesh.colored_vertex(pos2(r.left(), y), c);
+        mesh.colored_vertex(pos2(r.right(), y), c);
+    }
+    for k in 0..STOPS as u32 {
+        let a = 2 * k;
+        mesh.add_triangle(a, a + 1, a + 2);
+        mesh.add_triangle(a + 1, a + 3, a + 2);
+    }
+    let pal = Palette::get(ui.ctx());
+    let p = ui.painter();
+    p.add(mesh);
+    p.rect_stroke(r, 0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
+    let y = r.top() + (1.0 - h / 360.0) * r.height();
+    let m = Rect::from_center_size(pos2(r.center().x, y), vec2(r.width() + 8.0, 8.0));
+    p.rect_filled(m, 1, props::field_bg(ui));
+    p.rect_stroke(m, 1, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+    p.rect_filled(m.shrink(2.0), 0, to32(from_hsv([h, 1.0, 1.0])));
+}
+
+/// "Hex: [#RRGGBB]": a 6-digit value keeps the current opacity, 8 digits
+/// set it too.
+fn hex_field(ui: &mut Ui, field: Rect, id: Id, c: &mut Color) {
+    let pal = Palette::get(ui.ctx());
+    ui.painter().text(
+        pos2(field.left() - 7.0, field.center().y),
+        Align2::RIGHT_CENTER,
+        "Hex:",
+        FontId::proportional(12.0),
+        pal.text,
+    );
+    props::field_box(ui, field);
+    let mut buf = ui
+        .data(|d| d.get_temp::<String>(id))
+        // Empty for "no colour" (its hex would be "#00000000").
+        .unwrap_or_else(|| if c.a == 0 { String::new() } else { c.to_hex() });
+    let edit = ui.put(
+        field.shrink2(vec2(4.0, 0.0)),
+        egui::TextEdit::singleline(&mut buf)
+            .id(id.with("edit"))
+            .frame(egui::Frame::NONE)
+            .horizontal_align(egui::Align::RIGHT)
+            .vertical_align(egui::Align::Center)
+            .font(FontId::proportional(12.0))
+            .text_color(pal.text)
+            .char_limit(9),
+    );
+    if edit.changed()
+        && let Some(h) = Color::from_hex(&buf)
+    {
+        let digits = buf.trim().trim_start_matches('#').len();
+        if digits == 8 {
+            *c = h;
+        } else {
+            apply_keeping_alpha(c, h);
+        }
+    }
+    if edit.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, buf));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+}
+
+/// Three labelled number boxes in the value row ("R [ ] G [ ] B [ ]");
+/// true when one of them changed.
+fn number_row(
+    ui: &mut Ui,
+    o: Vec2,
+    id: Id,
+    labels: [&str; 3],
+    v: &mut [u32; 3],
+    max: [u32; 3],
+) -> bool {
+    let pal = Palette::get(ui.ctx());
+    let mut changed = false;
+    for (k, ((label, v), max)) in labels.into_iter().zip(v.iter_mut()).zip(max).enumerate() {
+        let left = 87.0 + k as f32 * 42.0;
+        let field = rect(left, HEX.top(), left + 32.0, HEX.bottom()).translate(o);
+        ui.painter().text(
+            pos2(field.left() - 3.0, field.center().y),
+            Align2::RIGHT_CENTER,
+            label,
+            FontId::proportional(12.0),
+            pal.text,
+        );
+        let before = *v;
+        props::number_field(ui, field, id.with(label), v, "", 0..=max, true);
+        changed |= *v != before;
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hsv_round_trips_every_swatch() {
+        for c in SWATCHES {
+            assert_eq!(from_hsv(to_hsv(c)), c, "{}", c.to_hex());
+        }
+        assert_eq!(from_hsv([0.0, 1.0, 1.0]), Color::rgb(255, 0, 0));
+        assert_eq!(from_hsv([120.0, 1.0, 1.0]), Color::rgb(0, 255, 0));
+        assert_eq!(from_hsv([240.0, 1.0, 0.5]), Color::rgb(0, 0, 128));
+        assert_eq!(from_hsv([360.0, 1.0, 1.0]), Color::rgb(255, 0, 0));
+        let [h, s, v] = to_hsv(Color::rgb(255, 128, 0));
+        assert!((h - 30.1).abs() < 0.2 && (s - 1.0).abs() < 1e-6 && (v - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn colours_get_plain_names() {
+        assert_eq!(color_name(Color::WHITE), "White");
+        assert_eq!(color_name(Color::BLACK), "Black");
+        assert_eq!(color_name(Color::RED), "Red");
+        assert_eq!(color_name(Color::rgb(25, 156, 244)), "Light Blue");
+        assert_eq!(color_name(Color::rgb(96, 196, 71)), "Green");
+    }
+
+    #[test]
+    fn my_colors_keep_the_newest_first_without_repeats() {
+        let mut list = Vec::new();
+        for i in 0..30u8 {
+            add_my_color(&mut list, Color::rgb(i, 0, 0));
+        }
+        assert_eq!(list.len(), MAX_MY_COLORS);
+        assert_eq!(list.first(), Some(&Color::rgb(29, 0, 0)));
+        add_my_color(&mut list, Color::rgb(20, 0, 0));
+        assert_eq!(list.first(), Some(&Color::rgb(20, 0, 0)));
+        assert_eq!(list.len(), MAX_MY_COLORS);
+        assert_eq!(list.iter().filter(|c| c.r == 20).count(), 1);
+    }
+
+    #[test]
+    fn picking_keeps_the_opacity() {
+        let mut c = Color::rgba(0, 0, 0, 140);
+        apply_keeping_alpha(&mut c, Color::RED);
+        assert_eq!(c, Color::RED.with_alpha(140));
+        let mut none = Color::TRANSPARENT;
+        apply_keeping_alpha(&mut none, Color::BLUE);
+        assert_eq!(none, Color::BLUE);
+    }
+
+    #[test]
+    fn the_eyedropper_hands_the_colour_to_the_waiting_control() {
+        let ctx = egui::Context::default();
+        let target = Id::new("fill");
+        assert_eq!(eyedropper_target(&ctx), None);
+        finish_eyedropper(&ctx, Color::RED);
+        assert_eq!(take_picked(&ctx, target), None, "nobody asked");
+        start_eyedropper(&ctx, target);
+        assert_eq!(eyedropper_target(&ctx), Some(target));
+        finish_eyedropper(&ctx, Color::GREEN);
+        assert_eq!(eyedropper_target(&ctx), None);
+        assert_eq!(take_picked(&ctx, target), Some(Color::GREEN));
+        assert_eq!(take_picked(&ctx, target), None, "taken once");
+        start_eyedropper(&ctx, target);
+        cancel_eyedropper(&ctx);
+        assert_eq!(eyedropper_target(&ctx), None);
+    }
+}
