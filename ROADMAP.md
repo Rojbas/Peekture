@@ -20,7 +20,7 @@ One page; the details live in [docs/gaps.md](docs/gaps.md) (ranked work list),
 
 ## Now: the reference app parity (P1–P6 done)
 
-Next: the callout's look while typing and its pointer controls, then
+Next: the callout's look while typing, then the reported problems in
 [docs/gaps.md](docs/gaps.md).
 
 ## Later milestones
