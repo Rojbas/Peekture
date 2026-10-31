@@ -52,8 +52,11 @@ const SV: Rect = rect(MARGIN, 68.0, 149.0, 189.0);
 const HUE: Rect = rect(172.0, 68.0, 188.0, 189.0);
 const MODE: Rect = rect(10.0, 200.0, 55.0, 218.0);
 const HEX: Rect = rect(141.0, 200.0, 203.0, 220.0);
-const BAND: Rect = rect(0.0, 230.0, WIDTH, 255.0);
-const MY_TOP: f32 = 265.0;
+/// The opacity bar and its percentage, under the value row.
+const ALPHA: Rect = rect(62.0, 231.0, 151.0, 245.0);
+const ALPHA_FIELD: Rect = rect(162.0, 228.0, 203.0, 248.0);
+const BAND: Rect = rect(0.0, 258.0, WIDTH, 283.0);
+const MY_TOP: f32 = 293.0;
 
 /// How the value row shows the colour; Mode switches through them.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -638,6 +641,46 @@ pub fn popup(ui: &mut Ui, c: &mut Color, allow_none: bool, dropper: Option<Id>) 
         }
     }
 
+    // ---- Opacity (the reference app has none): drag the bar or type a percentage.
+    // Where "no colour" is not offered, it stops at 1 %.
+    let min_pct = u32::from(!allow_none);
+    let bar = at(ALPHA);
+    ui.painter().text(
+        pos2(MARGIN + o.x, bar.center().y),
+        Align2::LEFT_CENTER,
+        "Opacity:",
+        FontId::proportional(12.0),
+        pal.text,
+    );
+    let resp = ui.interact(
+        bar.expand2(vec2(4.0, 4.0)),
+        id.with("alpha"),
+        Sense::click_and_drag(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, "Opacity"));
+    if resp.is_pointer_button_down_on()
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        let t = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+        let pct = ((t * 100.0).round() as u32).max(min_pct);
+        *c = c.with_alpha(alpha_of(pct));
+    }
+    paint_alpha(ui, bar, *c);
+    let mut pct = percent_of(c.a);
+    let before_pct = pct;
+    props::number_field(
+        ui,
+        at(ALPHA_FIELD),
+        id.with("alpha-field"),
+        &mut pct,
+        "%",
+        min_pct..=100,
+        true,
+    );
+    if pct != before_pct {
+        *c = c.with_alpha(alpha_of(pct));
+    }
+
     // ---- My Colors
     let band = at(BAND);
     ui.painter().rect_filled(band, 0, pal.border);
@@ -846,6 +889,47 @@ fn paint_hue(ui: &Ui, r: Rect, h: f32) {
     p.rect_filled(m.shrink(2.0), 0, to32(from_hsv([h, 1.0, 1.0])));
 }
 
+/// Opacity in whole percent for an alpha value, and back.
+fn percent_of(a: u8) -> u32 {
+    (u32::from(a) * 100 + 127) / 255
+}
+
+fn alpha_of(pct: u32) -> u8 {
+    u8::try_from((pct.min(100) * 255 + 50) / 100).unwrap_or(u8::MAX)
+}
+
+/// The opacity bar: checks showing through the colour from clear at the
+/// left to solid at the right; the marker shows the current opacity.
+fn paint_alpha(ui: &Ui, r: Rect, c: Color) {
+    let p = ui.painter();
+    let side = r.height() / 2.0;
+    p.rect_filled(r, 0, Color32::WHITE);
+    let cols = (r.width() / side).ceil() as usize;
+    for row in 0..2 {
+        for col in (row % 2..cols).step_by(2) {
+            let min = r.min + vec2(col as f32 * side, row as f32 * side);
+            let check = Rect::from_min_size(min, Vec2::splat(side)).intersect(r);
+            p.rect_filled(check, 0, Color32::from_gray(205));
+        }
+    }
+    let mut mesh = Mesh::default();
+    let clear = to32(c.with_alpha(0));
+    let solid = to32(c.with_alpha(255));
+    mesh.colored_vertex(r.left_top(), clear);
+    mesh.colored_vertex(r.right_top(), solid);
+    mesh.colored_vertex(r.left_bottom(), clear);
+    mesh.colored_vertex(r.right_bottom(), solid);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    p.add(mesh);
+    let pal = Palette::get(ui.ctx());
+    p.rect_stroke(r, 0, Stroke::new(1.0, pal.border), StrokeKind::Outside);
+    let x = r.left() + f32::from(c.a) / 255.0 * r.width();
+    let m = Rect::from_center_size(pos2(x, r.center().y), vec2(6.0, r.height() + 6.0));
+    p.rect_filled(m, 1, props::field_bg(ui));
+    p.rect_stroke(m, 1, Stroke::new(1.0, pal.text_dim), StrokeKind::Inside);
+}
+
 /// "Hex: [#RRGGBB]": a 6-digit value keeps the current opacity, 8 digits
 /// set it too.
 fn hex_field(ui: &mut Ui, field: Rect, id: Id, c: &mut Color) {
@@ -860,8 +944,15 @@ fn hex_field(ui: &mut Ui, field: Rect, id: Id, c: &mut Color) {
     props::field_box(ui, field);
     let mut buf = ui
         .data(|d| d.get_temp::<String>(id))
-        // Empty for "no colour" (its hex would be "#00000000").
-        .unwrap_or_else(|| if c.a == 0 { String::new() } else { c.to_hex() });
+        // Empty for "no colour" (its hex would be "#00000000"); the opacity
+        // has its own row, so six digits.
+        .unwrap_or_else(|| {
+            if c.a == 0 {
+                String::new()
+            } else {
+                c.with_alpha(255).to_hex()
+            }
+        });
     let edit = ui.put(
         field.shrink2(vec2(4.0, 0.0)),
         egui::TextEdit::singleline(&mut buf)
@@ -935,6 +1026,17 @@ mod tests {
         assert_eq!(from_hsv([360.0, 1.0, 1.0]), Color::rgb(255, 0, 0));
         let [h, s, v] = to_hsv(Color::rgb(255, 128, 0));
         assert!((h - 30.1).abs() < 0.2 && (s - 1.0).abs() < 1e-6 && (v - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn opacity_percent_round_trips() {
+        for pct in 0..=100 {
+            assert_eq!(percent_of(alpha_of(pct)), pct);
+        }
+        assert_eq!(alpha_of(100), 255);
+        assert_eq!(alpha_of(0), 0);
+        assert_eq!(alpha_of(500), 255);
+        assert_eq!(percent_of(128), 50);
     }
 
     #[test]
