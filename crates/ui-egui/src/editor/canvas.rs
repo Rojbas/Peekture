@@ -244,26 +244,18 @@ fn store_render(ed: &mut Editor, out: snapcraft_render::DisplayImage) {
     ed.cache.size = size;
 }
 
-fn checker_texture(ctx: &egui::Context, ed: &mut Editor) -> egui::TextureId {
-    ed.cache
-        .checker
-        .get_or_insert_with(|| {
-            let (a, b) = (Color32::from_gray(255), Color32::from_gray(228));
-            let ci = egui::ColorImage::new([2, 2], vec![a, b, b, a]);
-            ctx.load_texture(
-                "checker",
-                ci,
-                TextureOptions {
-                    magnification: egui::TextureFilter::Nearest,
-                    // Zoomed out, the checks blend to an even grey instead of moiré.
-                    minification: egui::TextureFilter::Linear,
-                    wrap_mode: egui::TextureWrapMode::Repeat,
-                    ..TextureOptions::NEAREST
-                },
-            )
-        })
-        .id()
+/// Side of one transparency check in image pixels when one image pixel is
+/// `scale` points on screen: the power of two (at least 1) nearest to 8 points.
+fn checker_size(scale: f32) -> f32 {
+    if !(scale.is_finite() && scale > 0.0) {
+        return 1.0;
+    }
+    (8.0 / scale).log2().round().exp2().max(1.0)
 }
+
+/// The two colours of the transparency checks.
+const CHECK_LIGHT: Color32 = Color32::from_gray(255);
+const CHECK_DARK: Color32 = Color32::from_gray(228);
 
 pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     let pal = Palette::get(ui.ctx());
@@ -361,14 +353,36 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     }
 
     // ---- image
-    // Transparency: one check per image pixel (the texture is 2×2 checks).
-    let checker = checker_texture(&ctx, ed);
-    painter.image(
-        checker,
-        img_rect,
-        ERect::from_min_max(Pos2::ZERO, pos2(w / 2.0, h / 2.0)),
-        Color32::WHITE,
-    );
+    // Transparency: checks about 8 points on screen at any zoom, so zoomed
+    // out they stay checks instead of blending to grey (`checker_size`).
+    // A light fill and one mesh of the darker checks, on whole pixels, over
+    // the part on screen only.
+    let shown = img_rect.intersect(rect);
+    let side = checker_size(scale) * scale;
+    if side > 0.0 && shown.is_positive() {
+        painter.rect_filled(shown, 0, CHECK_LIGHT);
+        let snap = |v: f32| (v * ppp).round() / ppp;
+        let first = ((shown.min - img_rect.min) / side).floor();
+        let last = ((shown.max - img_rect.min) / side).ceil();
+        let mut mesh = egui::Mesh::default();
+        let mut y = first.y;
+        while y < last.y {
+            // Start each row on a dark check: (x + y) odd.
+            let mut x = first.x + (first.x + y + 1.0).rem_euclid(2.0);
+            while x < last.x {
+                let a = img_rect.min + vec2(x, y) * side;
+                let b = a + vec2(side, side);
+                let r = ERect::from_min_max(pos2(snap(a.x), snap(a.y)), pos2(snap(b.x), snap(b.y)))
+                    .intersect(shown);
+                if r.is_positive() {
+                    mesh.add_colored_rect(r, CHECK_DARK);
+                }
+                x += 2.0;
+            }
+            y += 1.0;
+        }
+        painter.add(mesh);
+    }
     ensure_tiles(&ctx, ed, view.zoom);
     for t in &ed.cache.tiles {
         let [x0, y0, x1, y1] = t.rect;
@@ -2068,6 +2082,16 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transparency_checks_grow_as_the_zoom_shrinks() {
+        assert_eq!(checker_size(8.0), 1.0);
+        assert_eq!(checker_size(16.0), 1.0);
+        assert_eq!(checker_size(1.0), 8.0);
+        assert_eq!(checker_size(0.25), 32.0);
+        assert_eq!(checker_size(0.0), 1.0);
+        assert_eq!(checker_size(f32::NAN), 1.0);
+    }
 
     #[test]
     fn mip_level_keeps_the_shown_size_at_half_to_full() {

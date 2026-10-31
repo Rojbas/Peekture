@@ -273,17 +273,32 @@ fn result_window(ctx: &Context, ed: &mut Editor) {
             );
         }
         ui.add_space(6.0);
-        egui::ScrollArea::vertical()
-            .max_height(320.0)
+        // A bordered white box, so it reads as text to select and copy.
+        let pal = Palette::get(ui.ctx());
+        let fill = if ui.visuals().dark_mode {
+            ui.visuals().extreme_bg_color
+        } else {
+            egui::Color32::WHITE
+        };
+        egui::Frame::new()
+            .fill(fill)
+            .stroke(egui::Stroke::new(1.0, pal.border))
+            .corner_radius(4)
+            .inner_margin(6)
             .show(ui, |ui| {
-                let r = ui.add(
-                    egui::TextEdit::multiline(text)
-                        .desired_rows(12)
-                        .desired_width(f32::INFINITY),
-                );
-                if focus {
-                    r.request_focus();
-                }
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        let r = ui.add(
+                            egui::TextEdit::multiline(text)
+                                .frame(egui::Frame::NONE)
+                                .desired_rows(12)
+                                .desired_width(f32::INFINITY),
+                        );
+                        if focus {
+                            r.request_focus();
+                        }
+                    });
             });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -374,4 +389,12 @@ pub fn smart_redact_panel(ui: &mut Ui, ed: &mut Editor, style: &Style) {
         smart_redact(ed, style);
     }
     models_note(ui, ed);
+}
+
+impl Editor {
+    /// Shows `text` in the Grab Text result window, as after a recognition
+    /// (used by the snapshot example and tests).
+    pub fn show_grab_text_result(&mut self, text: impl Into<String>) {
+        self.ocr.result = Some(text.into());
+    }
 }

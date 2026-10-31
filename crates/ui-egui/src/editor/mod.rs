@@ -188,7 +188,6 @@ pub struct CanvasCache {
     pub live: Option<(usize, Vec<u64>)>,
     /// The dragged objects and the document rectangle they cover.
     pub overlay: Option<(TextureHandle, Rect)>,
-    pub checker: Option<TextureHandle>,
     /// Per-object layer cache so unchanged annotations are not re-rasterized.
     pub renderer: snapcraft_render::RenderCache,
 }
@@ -255,7 +254,6 @@ impl Default for Editor {
                 size: [0, 0],
                 live: None,
                 overlay: None,
-                checker: None,
                 renderer: Default::default(),
             },
             style_edit_before: None,

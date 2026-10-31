@@ -279,8 +279,9 @@ pub fn color_name(c: Color) -> String {
         (512 + mean) * sq(c.r, r) + 1024 * sq(c.g, g) + (767 - mean) * sq(c.b, b)
     };
     match NAMES.iter().min_by_key(|(_, rgb)| d(*rgb)) {
-        // Within a few steps per channel: that colour.
-        Some((name, rgb)) if d(*rgb) <= 9 * 256 * 6 * 6 => (*name).to_owned(),
+        // Within about 32 steps per channel: that colour (the list is sparse,
+        // so a tighter range calls nearly everything "Close to").
+        Some((name, rgb)) if d(*rgb) <= 9 * 256 * 32 * 32 => (*name).to_owned(),
         Some((name, _)) => format!("Close to {name}"),
         None => String::new(),
     }
@@ -941,8 +942,9 @@ mod tests {
         assert_eq!(color_name(Color::WHITE), "White");
         assert_eq!(color_name(Color::BLACK), "Black");
         assert_eq!(color_name(Color::rgb(2, 3, 1)), "Black");
-        assert_eq!(color_name(Color::rgb(30, 30, 30)), "Close to Black");
-        assert_eq!(color_name(Color::RED), "Close to Crimson");
+        assert_eq!(color_name(Color::rgb(30, 30, 30)), "Black");
+        assert_eq!(color_name(Color::rgb(60, 60, 60)), "Dark Grey");
+        assert_eq!(color_name(Color::RED), "Crimson");
         assert_eq!(color_name(Color::rgb(30, 144, 255)), "Dodger Blue");
         assert_eq!(color_name(Color::rgb(207, 233, 239)), "Pale Blue");
     }

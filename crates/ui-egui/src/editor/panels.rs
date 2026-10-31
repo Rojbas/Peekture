@@ -1079,13 +1079,12 @@ fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
 /// opacity, padding, line style. Its open state is remembered per tool.
 fn advanced(ui: &mut Ui, id: &str, s: &mut Style) {
     let planned = crate::roadmap::TEMPLATES;
-    // Its rows line up with the rows above it, not indented.
-    ui.spacing_mut().indent = 0.0;
-    ui.visuals_mut().indent_has_left_vline = false;
+    // Its rows line up with the rows above it, not indented (a zero indent
+    // would also take the arrow's room, drawing it over the label).
     egui::CollapsingHeader::new("Advanced")
         .id_salt(("advanced", id))
         .default_open(false)
-        .show(ui, |ui| {
+        .show_unindented(ui, |ui| {
             props::row(ui, "Style", |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 ui.toggle_value(&mut s.bold, RichText::new(" B ").strong())

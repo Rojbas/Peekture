@@ -6,14 +6,7 @@ Update this list when something lands or a new gap shows up.
 
 ## Known problems
 
-Reported 2026-10-30, not started.
-
-| # | Problem | Hours |
-|---|---|---|
-| 16 | Callout: the "Advanced" group overlaps the text below it when opened | 1 |
-| 17 | OCR (Grab Text) result box has no border: it does not read as a text box to copy from | 0.5 |
-| 18 | Transparent background zoomed out looks grey: the checker tiles should grow as the zoom shrinks | 1 |
-| 19 | Eyedropper names: almost every colour is "Close to …"; accept a wider range as the plain name | 1 |
+None open (16–19, reported 2026-10-30, fixed 2026-10-31).
 
 ## The reference app parity
 

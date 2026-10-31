@@ -31,6 +31,7 @@
 //!
 //! * `--objects`           after the last frame, print the document size and its objects
 //! * `--edit-text`         open the first text or callout for typing (after the steps)
+//! * `--grab-text`         show the Grab Text result window with sample text
 //!
 //! Settings and the capture library live in a temporary folder, so the picture does not
 //! depend on (or change) the user's own data.
@@ -75,6 +76,7 @@ struct Args {
     rects: Option<String>,
     objects: bool,
     edit_text: bool,
+    grab_text: bool,
 }
 
 fn parse_pair(s: &str, sep: char) -> Result<(f32, f32)> {
@@ -110,6 +112,7 @@ fn parse_args() -> Result<Args> {
         rects: None,
         objects: false,
         edit_text: false,
+        grab_text: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -131,6 +134,10 @@ fn parse_args() -> Result<Args> {
         }
         if flag == "--edit-text" {
             a.edit_text = true;
+            continue;
+        }
+        if flag == "--grab-text" {
+            a.grab_text = true;
             continue;
         }
         if flag == "--objects" {
@@ -362,6 +369,11 @@ fn run(args: &Args) -> Result<()> {
         }
         if let Some(tool) = args.tool {
             editor.tool = tool;
+        }
+        if args.grab_text {
+            editor.show_grab_text_result(
+                "Invoice 2026-104\nTotal: 128.40 EUR\nThank you for your order.",
+            );
         }
     }
     harness.run_steps(SETTLE_FRAMES);
