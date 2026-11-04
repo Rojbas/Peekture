@@ -130,7 +130,11 @@ fn params(r: &mut Rng, id: &str, doc: &Document) -> Value {
         "object.add" => json!({ "kind": kind(r) }),
         "object.setStyle" => json!({
             "ids": ids(r, doc),
-            "style": { "width": r.num(0, 40), "opacity": 0.5 },
+            "style": {
+                "width": r.num(0, 40), "opacity": 0.5,
+                "step_label": r.pick(&["Numbers", "UpperLetters", "LowerLetters", "UpperRoman", "LowerRoman"]),
+                "step_shape": r.pick(&["Ellipse", "Rectangle", "RoundedRectangle", "Triangle"]),
+            },
         }),
         "object.move" => {
             json!({ "ids": ids(r, doc), "dx": r.num(-300, 300), "dy": r.num(-300, 300) })

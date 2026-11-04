@@ -10,6 +10,7 @@ mod capture_stitch;
 pub mod editor;
 pub mod icons;
 mod library_view;
+pub mod multi_select;
 pub mod ocr_ui;
 mod recovery;
 pub mod roadmap;

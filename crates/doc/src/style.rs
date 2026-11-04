@@ -108,6 +108,100 @@ pub enum BlurMode {
     Solid,
 }
 
+/// How a Step badge shows its number: 1, 2, 3 / A, B, C / a, b, c /
+/// I, II, III / i, ii, iii.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StepLabel {
+    #[default]
+    Numbers,
+    UpperLetters,
+    LowerLetters,
+    UpperRoman,
+    LowerRoman,
+}
+
+impl StepLabel {
+    pub const ALL: [StepLabel; 5] = [
+        StepLabel::Numbers,
+        StepLabel::UpperLetters,
+        StepLabel::LowerLetters,
+        StepLabel::UpperRoman,
+        StepLabel::LowerRoman,
+    ];
+
+    /// The first three labels, as the choice is shown ("A, B, C").
+    pub fn name(&self) -> &'static str {
+        match self {
+            StepLabel::Numbers => "1, 2, 3",
+            StepLabel::UpperLetters => "A, B, C",
+            StepLabel::LowerLetters => "a, b, c",
+            StepLabel::UpperRoman => "I, II, III",
+            StepLabel::LowerRoman => "i, ii, iii",
+        }
+    }
+
+    /// Step `n` in this style. Letters run on as spreadsheet columns do
+    /// (Z, AA, AB, …); Roman numerals stop at 3999, beyond which (and
+    /// for 0, which neither has) the plain number shows.
+    pub fn format(&self, n: u32) -> String {
+        match self {
+            StepLabel::Numbers => n.to_string(),
+            StepLabel::UpperLetters => letters(n).unwrap_or_else(|| n.to_string()),
+            StepLabel::LowerLetters => letters(n)
+                .map(|s| s.to_lowercase())
+                .unwrap_or_else(|| n.to_string()),
+            StepLabel::UpperRoman => roman(n).unwrap_or_else(|| n.to_string()),
+            StepLabel::LowerRoman => roman(n)
+                .map(|s| s.to_lowercase())
+                .unwrap_or_else(|| n.to_string()),
+        }
+    }
+}
+
+/// 1 → A, 26 → Z, 27 → AA; None for 0.
+fn letters(mut n: u32) -> Option<String> {
+    if n == 0 {
+        return None;
+    }
+    let mut out = Vec::new();
+    while n > 0 {
+        n -= 1;
+        out.push(char::from(b'A' + u8::try_from(n % 26).unwrap_or(0)));
+        n /= 26;
+    }
+    Some(out.iter().rev().collect())
+}
+
+/// 1 → I, 4 → IV, 1999 → MCMXCIX; None for 0 and above 3999.
+fn roman(mut n: u32) -> Option<String> {
+    if !(1..=3999).contains(&n) {
+        return None;
+    }
+    const DIGITS: [(u32, &str); 13] = [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut out = String::new();
+    for (value, digits) in DIGITS {
+        while n >= value {
+            out.push_str(digits);
+            n -= value;
+        }
+    }
+    Some(out)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StampKind {
     Check,
@@ -189,6 +283,12 @@ pub struct Style {
     /// Magnify zoom factor.
     pub zoom: f32,
     pub stamp: StampKind,
+    /// Step badges: how the number shows, and the badge's shape (Ellipse:
+    /// a circle; Rectangle: a square; RoundedRectangle: a rounded square).
+    pub step_label: StepLabel,
+    pub step_shape: ShapeKind,
+    /// Eraser: a soft (anti-aliased) edge instead of a hard one.
+    pub antialias: bool,
 }
 
 impl Default for Style {
@@ -220,6 +320,9 @@ impl Default for Style {
             dim: 0.6,
             zoom: 2.0,
             stamp: StampKind::Check,
+            step_label: StepLabel::Numbers,
+            step_shape: ShapeKind::Ellipse,
+            antialias: true,
         }
     }
 }
@@ -237,6 +340,41 @@ impl Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn step_labels_count_in_every_style() {
+        let all = |l: StepLabel| [1, 2, 3, 4, 9, 14, 26, 27, 52, 703, 1999].map(|n| l.format(n));
+        assert_eq!(
+            all(StepLabel::Numbers),
+            [
+                "1", "2", "3", "4", "9", "14", "26", "27", "52", "703", "1999"
+            ]
+        );
+        assert_eq!(
+            all(StepLabel::UpperLetters),
+            ["A", "B", "C", "D", "I", "N", "Z", "AA", "AZ", "AAA", "BXW"]
+        );
+        assert_eq!(StepLabel::LowerLetters.format(28), "ab");
+        assert_eq!(
+            all(StepLabel::UpperRoman),
+            [
+                "I", "II", "III", "IV", "IX", "XIV", "XXVI", "XXVII", "LII", "DCCIII", "MCMXCIX"
+            ]
+        );
+        assert_eq!(StepLabel::LowerRoman.format(14), "xiv");
+        // Neither letters nor Roman numerals have a 0; Roman stops at 3999.
+        assert_eq!(StepLabel::UpperLetters.format(0), "0");
+        assert_eq!(StepLabel::UpperRoman.format(0), "0");
+        assert_eq!(StepLabel::UpperRoman.format(4000), "4000");
+        assert_eq!(StepLabel::UpperRoman.format(3999), "MMMCMXCIX");
+    }
+
+    #[test]
+    fn styles_saved_before_step_labels_load_as_circled_numbers() {
+        let s: Style = serde_json::from_str(r#"{"font_size": 30.0}"#).unwrap();
+        assert_eq!(s.step_label, StepLabel::Numbers);
+        assert_eq!(s.step_shape, ShapeKind::Ellipse);
+    }
 
     #[test]
     fn hex_round_trip() {

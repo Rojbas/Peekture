@@ -355,7 +355,18 @@ impl SnapCraftApp {
                     + u8::from(k.modifiers.command),
             )
         });
+        // The Library uses Ctrl+A, Delete, Enter and Esc for its own picks.
+        let library_keys = [
+            KeyboardShortcut::new(Modifiers::COMMAND, Key::A),
+            KeyboardShortcut::new(Modifiers::NONE, Key::Delete),
+            KeyboardShortcut::new(Modifiers::NONE, Key::Enter),
+            KeyboardShortcut::new(Modifiers::NONE, Key::Escape),
+        ];
+        let in_library = self.view == super::MainView::Library;
         for (k, id) in bound {
+            if in_library && library_keys.contains(&k) {
+                continue;
+            }
             if ctx.input_mut(|i| i.consume_shortcut(&k)) && self.command_enabled(id).is_ok() {
                 self.invoke(ctx, id);
             }

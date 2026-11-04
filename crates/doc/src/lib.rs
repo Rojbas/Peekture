@@ -10,7 +10,7 @@ mod style;
 
 pub use object::{HandleId, Object, ObjectKind};
 pub use style::{
-    ArrowCap, BlurMode, CalloutShape, Color, PointerStyle, ShapeKind, StampKind, Style,
+    ArrowCap, BlurMode, CalloutShape, Color, PointerStyle, ShapeKind, StampKind, StepLabel, Style,
 };
 
 pub use image::RgbaImage;

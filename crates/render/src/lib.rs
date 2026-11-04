@@ -150,6 +150,55 @@ mod tests {
     }
 
     #[test]
+    fn step_badges_take_their_shape_and_label() {
+        use snapcraft_doc::{Pt, ShapeKind, StepLabel};
+        // A red badge, radius 27, with a white label on a black image.
+        let badge = |shape, label| {
+            let mut doc =
+                Document::new(RgbaImage::from_pixel(100, 100, image::Rgba([0, 0, 0, 255])));
+            doc.add(
+                ObjectKind::Step {
+                    center: Pt::new(50.0, 50.0),
+                    number: 18,
+                },
+                Style {
+                    fill: Color::RED,
+                    stroke: Color::RED,
+                    text_color: Color::WHITE,
+                    font_size: 30.0,
+                    shadow: false,
+                    step_shape: shape,
+                    step_label: label,
+                    ..Style::default()
+                },
+            );
+            flatten(&doc)
+        };
+        let red = [Color::RED.r, Color::RED.g, Color::RED.b, 255];
+        // A circle leaves its box's corners empty; a square (half side
+        // 24.3) fills them.
+        let circle = badge(ShapeKind::Ellipse, StepLabel::Numbers);
+        let square = badge(ShapeKind::Rectangle, StepLabel::Numbers);
+        assert_eq!(circle.get_pixel(28, 28).0, [0, 0, 0, 255]);
+        assert_eq!(square.get_pixel(28, 28).0, red);
+        // Light label pixels: how many, and the farthest from the centre.
+        let label = |img: &RgbaImage| {
+            img.enumerate_pixels()
+                .filter(|(_, _, p)| p.0[1] > 150)
+                .map(|(x, y, _)| (x as f32 - 50.0).abs().max((y as f32 - 50.0).abs()))
+                .fold((0, 0.0f32), |(n, far), d| (n + 1, far.max(d)))
+        };
+        // "XVIII" is wider than "18" yet shrinks to stay across the circle.
+        let (n18, far18) = label(&circle);
+        let (n_roman, far_roman) = label(&badge(ShapeKind::Ellipse, StepLabel::UpperRoman));
+        assert!(n18 > 20 && n_roman > 20, "both labels show");
+        assert!(far18 < 22.0, "18 reaches {far18}");
+        assert!(far_roman < 22.0, "XVIII reaches {far_roman}");
+        let (n_letters, _) = label(&badge(ShapeKind::Ellipse, StepLabel::UpperLetters));
+        assert!(n_letters > 20, "R shows");
+    }
+
+    #[test]
     fn filled_shape_paints_pixels() {
         let mut doc = white(100, 100);
         doc.add(

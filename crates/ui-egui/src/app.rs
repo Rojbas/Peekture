@@ -74,6 +74,8 @@ enum Dialog {
     Recover,
     /// Closing with unsaved changes to files outside the Library.
     ConfirmExit,
+    /// Deleting several Library captures at once.
+    ConfirmDelete(Vec<PathBuf>),
 }
 
 impl Dialog {
@@ -216,6 +218,11 @@ impl SnapCraftApp {
         }
         app.capture.window_open = app.settings.show_capture_window_on_start;
         app
+    }
+
+    /// The editor state, for looking at the app from outside (tests).
+    pub fn editor(&self) -> &Editor {
+        &self.editor
     }
 
     /// The editor state, for driving the app from outside (snapshots, tests).
@@ -502,6 +509,34 @@ impl SnapCraftApp {
     }
 
     /// Move the active document's file to the recycle bin and close it.
+    /// Delete Library captures: their open tabs close without asking, the
+    /// files and their index entries go.
+    fn delete_from_library(&mut self, paths: &[PathBuf]) {
+        for p in paths {
+            if let Some(i) = self
+                .editor
+                .tabs
+                .iter()
+                .position(|t| t.path.as_ref() == Some(p))
+            {
+                if let Some(t) = self.editor.tabs.get_mut(i) {
+                    t.dirty = false;
+                }
+                self.editor.close(i);
+            }
+            if let Some(lib) = &mut self.library
+                && let Err(e) = lib.delete(p)
+            {
+                log::warn!("deleting {}: {e}", p.display());
+            }
+            self.library_view.invalidate(p);
+        }
+        if paths.len() > 1 {
+            self.editor
+                .set_status(format!("Deleted {} captures from the Library", paths.len()));
+        }
+    }
+
     fn move_to_recycle_bin(&mut self) -> Result<(), String> {
         let i = self.editor.active.ok_or("No image is open.")?;
         let tab = self.editor.tabs.get(i).ok_or("No image is open.")?;
@@ -1383,6 +1418,22 @@ impl SnapCraftApp {
                         }
                     });
                 }
+                Dialog::ConfirmDelete(paths) => {
+                    ui.heading(format!("Delete {} Captures?", paths.len()));
+                    ui.add_space(6.0);
+                    ui.label("They are deleted from the Library and from disk.");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Delete").clicked() {
+                            let paths = std::mem::take(paths);
+                            apply = Some(Box::new(move |app| app.delete_from_library(&paths)));
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                }
                 Dialog::Message(m) => {
                     ui.label(m.as_str());
                     if ui.button("OK").clicked() {
@@ -1746,9 +1797,45 @@ impl eframe::App for SnapCraftApp {
                                     }
                                     TrayAction::CloseOthers(keep) => {
                                         for i in (0..self.editor.tabs.len()).rev() {
-                                            if i != keep {
+                                            if !keep.contains(&i) {
                                                 self.close_tab(i);
                                             }
+                                        }
+                                    }
+                                    // From the highest index down, so the
+                                    // others keep theirs.
+                                    TrayAction::CloseMany(mut many) => {
+                                        many.sort_unstable();
+                                        for i in many.into_iter().rev() {
+                                            self.close_tab(i);
+                                        }
+                                    }
+                                    TrayAction::DeleteMany(mut many) => {
+                                        many.sort_unstable();
+                                        let mut failed = Vec::new();
+                                        let mut moved = 0;
+                                        for i in many.into_iter().rev() {
+                                            if self
+                                                .editor
+                                                .tabs
+                                                .get(i)
+                                                .is_none_or(|t| t.path.is_none())
+                                            {
+                                                continue;
+                                            }
+                                            self.editor.activate(i);
+                                            match self.move_to_recycle_bin() {
+                                                Ok(()) => moved += 1,
+                                                Err(e) => failed.push(e),
+                                            }
+                                        }
+                                        if failed.is_empty() {
+                                            self.editor.set_status(format!(
+                                                "Moved {moved} captures to the Recycle Bin"
+                                            ));
+                                        } else {
+                                            self.dialog =
+                                                Some(Dialog::Message(failed.join("\n\n")));
                                         }
                                     }
                                     TrayAction::Copy(i) => {
@@ -1857,36 +1944,26 @@ impl eframe::App for SnapCraftApp {
                     });
                     if let Some(a) = action {
                         match a {
-                            LibraryAction::Open(p) => {
-                                if let Some(i) = self
-                                    .editor
-                                    .tabs
-                                    .iter()
-                                    .position(|t| t.path.as_ref() == Some(&p))
-                                {
-                                    self.editor.activate(i);
-                                    self.view = MainView::Editor;
-                                } else {
-                                    self.open_path(&p);
-                                }
-                            }
-                            LibraryAction::Delete(p) => {
-                                if let Some(i) = self
-                                    .editor
-                                    .tabs
-                                    .iter()
-                                    .position(|t| t.path.as_ref() == Some(&p))
-                                {
-                                    if let Some(t) = self.editor.tabs.get_mut(i) {
-                                        t.dirty = false;
+                            LibraryAction::Open(paths) => {
+                                for p in paths {
+                                    if let Some(i) = self
+                                        .editor
+                                        .tabs
+                                        .iter()
+                                        .position(|t| t.path.as_ref() == Some(&p))
+                                    {
+                                        self.editor.activate(i);
+                                        self.view = MainView::Editor;
+                                    } else {
+                                        self.open_path(&p);
                                     }
-                                    self.editor.close(i);
                                 }
-                                if let Some(lib) = &mut self.library {
-                                    let _ = lib.delete(&p);
-                                }
-                                self.library_view.invalidate(&p);
                             }
+                            // One goes at once, as before; several are confirmed.
+                            LibraryAction::Delete(paths) if paths.len() > 1 => {
+                                self.dialog = Some(Dialog::ConfirmDelete(paths));
+                            }
+                            LibraryAction::Delete(paths) => self.delete_from_library(&paths),
                             LibraryAction::RevealFolder => {
                                 self.reveal_folder(&self.paths.library_dir());
                             }

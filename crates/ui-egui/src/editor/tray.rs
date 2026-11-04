@@ -7,17 +7,22 @@ use egui::{
     Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, TextureOptions, Ui, pos2, vec2,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     Close(usize),
+    /// Close these captures (several picked).
+    CloseMany(Vec<usize>),
     /// Paste capture `src` into the active capture as a layer.
     Combine(usize),
     CloseAll,
-    CloseOthers(usize),
+    /// Close every capture but these.
+    CloseOthers(Vec<usize>),
     Copy(usize),
     Rename(usize),
     Duplicate(usize),
     Delete(usize),
+    /// Move these captures' files to the Recycle Bin.
+    DeleteMany(Vec<usize>),
     OpenLocation(usize),
     Details(usize),
     Size(TraySize),
@@ -131,6 +136,22 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
     let pal = Palette::get(ui.ctx());
     let ctx = ui.ctx().clone();
     let mut action = None;
+    // The strip's order (newest first) by tab id, for Shift+click runs.
+    let order: Vec<u64> = ed.tabs.iter().rev().map(|t| t.id).collect();
+    ed.tray_selection.retain(|id| order.contains(id));
+    // The active capture is always picked; another one becoming active
+    // (a new capture, a switch) starts the selection afresh.
+    let shown_id = egui::Id::new("tray-shown-capture");
+    let active = ed.active.and_then(|i| ed.tabs.get(i)).map(|t| t.id);
+    let before = ctx.data(|d| d.get_temp::<Option<u64>>(shown_id)).flatten();
+    if let Some(active) = active {
+        if before != Some(active) {
+            ed.tray_selection.select_only(active);
+        } else if !ed.tray_selection.contains(&active) {
+            ed.tray_selection.add(active);
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(shown_id, active));
     // The wheel scrolls the strip sideways, without Shift.
     ui.style_mut().always_scroll_the_only_direction = true;
     egui::ScrollArea::horizontal()
@@ -146,10 +167,17 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                     };
                     let has_file = t.path.is_some();
                     let active = ed.active == Some(i);
+                    let id = t.id;
+                    let picked = ed.tray_selection.contains(&id);
                     let (rect, resp) = ui.allocate_exact_size(cell, Sense::click_and_drag());
                     let name = format!("{} ({} × {})", t.title(), t.doc.width(), t.doc.height());
                     resp.widget_info(|| {
-                        egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, &name)
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::Button,
+                            true,
+                            active || picked,
+                            &name,
+                        )
                     });
                     let p = ui.painter();
                     if resp.hovered() && !active {
@@ -171,6 +199,15 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                     }
                     if active {
                         p.rect_stroke(rect, 4, Stroke::new(3.0, pal.accent), StrokeKind::Inside);
+                    } else if picked {
+                        // Picked along with the active one: a lighter frame.
+                        p.rect_filled(rect, 4, pal.accent.gamma_multiply(0.12));
+                        p.rect_stroke(
+                            rect,
+                            4,
+                            Stroke::new(2.0, pal.accent.gamma_multiply(0.7)),
+                            StrokeKind::Inside,
+                        );
                     }
                     if let Some(badge) = type_badge(t.path.as_deref()) {
                         // The reference app's badge: an image icon and the type in bold.
@@ -237,7 +274,18 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                     }
                     let resp = resp.on_hover_text(details(t));
                     if resp.clicked() && action.is_none() {
-                        ed.activate(i);
+                        let m = crate::multi_select::click_modifiers(ui.ctx());
+                        if m.command || m.shift {
+                            // Ctrl/Shift pick more captures; the shown one stays.
+                            ed.tray_selection.click(id, &order, m.command, m.shift);
+                        } else {
+                            ed.activate(i);
+                            ed.tray_selection.select_only(id);
+                        }
+                    }
+                    if resp.secondary_clicked() {
+                        // A right-click outside the selection picks that one.
+                        ed.tray_selection.context(&id);
                     }
                     if resp.drag_stopped() && !active {
                         // Dropped above the tray → combine into the active capture.
@@ -262,6 +310,21 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                         );
                     }
                     let count = ed.tabs.len();
+                    // The menu acts on every picked capture (tab indices).
+                    let many: Vec<usize> = if ed.tray_selection.contains(&id) {
+                        ed.tray_selection
+                            .items()
+                            .iter()
+                            .filter_map(|p| ed.tabs.iter().position(|t| t.id == *p))
+                            .collect()
+                    } else {
+                        vec![i]
+                    };
+                    let n = many.len();
+                    let one = n == 1;
+                    let any_file = many
+                        .iter()
+                        .any(|k| ed.tabs.get(*k).is_some_and(|t| t.path.is_some()));
                     resp.context_menu(|ui| {
                         ui.set_min_width(240.0);
                         let item = |ui: &mut Ui, text: &str, enabled: bool| {
@@ -269,34 +332,43 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                                 .clicked()
                         };
                         let mut pick = |a| action = Some(a);
-                        if item(ui, "Close\tCtrl+W", true) {
-                            pick(TrayAction::Close(i));
+                        if one {
+                            if item(ui, "Close\tCtrl+W", true) {
+                                pick(TrayAction::Close(i));
+                            }
+                        } else if item(ui, &format!("Close {n} Captures"), true) {
+                            pick(TrayAction::CloseMany(many.clone()));
                         }
                         if item(ui, "Close All", true) {
                             pick(TrayAction::CloseAll);
                         }
-                        if item(ui, "Close Other Captures", count > 1) {
-                            pick(TrayAction::CloseOthers(i));
+                        if item(ui, "Close Other Captures", count > n) {
+                            pick(TrayAction::CloseOthers(many.clone()));
                         }
                         ui.separator();
-                        if item(ui, "Copy", true) {
+                        // Copy, Rename, Duplicate act on one capture only.
+                        if item(ui, "Copy", one) {
                             pick(TrayAction::Copy(i));
                         }
-                        if item(ui, "Rename\tF2", true) {
+                        if item(ui, "Rename\tF2", one) {
                             pick(TrayAction::Rename(i));
                         }
-                        if item(ui, "Duplicate\tCtrl+Shift+D", true) {
+                        if item(ui, "Duplicate\tCtrl+Shift+D", one) {
                             pick(TrayAction::Duplicate(i));
                         }
-                        if item(ui, "Delete\tCtrl+Del", has_file) {
-                            pick(TrayAction::Delete(i));
+                        if one {
+                            if item(ui, "Delete\tCtrl+Del", has_file) {
+                                pick(TrayAction::Delete(i));
+                            }
+                        } else if item(ui, &format!("Delete {n} Captures"), any_file) {
+                            pick(TrayAction::DeleteMany(many.clone()));
                         }
                         crate::roadmap::LIBRARY.menu_item(ui, "Pin Item", "Ctrl+Shift+P");
                         ui.separator();
-                        if item(ui, "Open File Location", has_file) {
+                        if item(ui, "Open File Location", one && has_file) {
                             pick(TrayAction::OpenLocation(i));
                         }
-                        if item(ui, "Details", true) {
+                        if item(ui, "Details", one) {
                             pick(TrayAction::Details(i));
                         }
                         ui.separator();

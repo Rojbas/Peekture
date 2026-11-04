@@ -19,7 +19,7 @@ Every command, with its id and shortcut, is in [commands.md](commands.md).
 | Annotations drawn past the image edge show while dragging; the canvas grows on release | done |
 | Effects panel: Quick Effects, effect rows | done (Quick Effects M3) |
 | Status bar: Hide Recent, Tag, zoom, image size, Effects/Properties switch | done (Tag M6) |
-| Recent Captures tray: thumbnails, type badge, close ×, details | done |
+| Recent Captures tray: thumbnails, type badge, close ×, details, Ctrl/Shift+click to pick several | done |
 | Tray: newest first, wheel scrolls sideways | done |
 | Light and dark themes, follow Windows | done |
 
@@ -173,6 +173,6 @@ The layout, sizes and colours measured above still apply.
 
 | The reference app | Status |
 |---|---|
-| Grid of captures, search, open, delete, reveal folder | done |
+| Grid of captures, search, open, delete, reveal folder; Ctrl/Shift+click and Ctrl+A pick several to open or delete | done |
 | Sidebar (by date, application, website, tags), sortable columns, text search in images | M6 |
 | Cloud library sync | out |

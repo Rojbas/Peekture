@@ -613,20 +613,64 @@ pub fn flood_fill(doc: &mut Document, p: Pt, color: Color, tolerance: i32) -> bo
     true
 }
 
-/// Eraser: paint the canvas color along a segment with a round brush.
+/// The eraser's brush: radius in image pixels, how much of the canvas
+/// colour it lays down (opacity 0..=1) and whether its edge is soft.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EraserBrush {
+    pub radius: f32,
+    pub opacity: f32,
+    pub antialias: bool,
+}
+
+/// One eraser stroke: how strongly each pixel has been erased so far, so a
+/// stroke that passes a pixel twice does not erase it twice (with an
+/// opacity below 100 %, it would darken where the stroke overlaps itself).
+#[derive(Clone, Debug, Default)]
+pub struct EraseStroke {
+    width: u32,
+    coverage: Vec<u8>,
+}
+
+impl EraseStroke {
+    pub fn new(doc: &Document) -> Self {
+        let (w, h) = (doc.width(), doc.height());
+        Self {
+            width: w,
+            coverage: vec![0; (w as usize) * (h as usize)],
+        }
+    }
+}
+
+/// Eraser: lay the canvas color along the segment `a`–`b` with a round
+/// brush. `original` holds the image as it was when the stroke began; each
+/// pixel becomes `original` blended toward the canvas color by the most
+/// coverage the stroke has given it.
 ///
 /// Returns the pixel rectangle (x, y, width, height) that may have changed,
 /// so the display can refresh just that part.
 pub fn erase_segment(
     doc: &mut Document,
+    original: &RgbaImage,
+    stroke: &mut EraseStroke,
     a: Pt,
     b: Pt,
-    radius: f32,
+    brush: EraserBrush,
 ) -> Option<(u32, u32, u32, u32)> {
-    let color = rgba(doc.canvas_color);
+    let color = doc.canvas_color;
     let (w, h) = (doc.width() as i32, doc.height() as i32);
-    let img = doc.base_mut();
-    let r = radius.max(1.0);
+    if original.dimensions() != (doc.width(), doc.height()) || stroke.width != doc.width() {
+        return None;
+    }
+    let opacity = if brush.opacity.is_finite() {
+        brush.opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let r = if brush.radius.is_finite() {
+        brush.radius.clamp(0.5, 10_000.0)
+    } else {
+        1.0
+    };
     let bb = Rect::from_points(a, b).expand(r + 1.0);
     let x0 = (bb.min.x.floor() as i32).max(0);
     let y0 = (bb.min.y.floor() as i32).max(0);
@@ -635,15 +679,63 @@ pub fn erase_segment(
     if x1 <= x0 || y1 <= y0 {
         return None;
     }
+    let img = doc.base_mut();
     for y in y0..y1 {
         for x in x0..x1 {
             let p = Pt::new(x as f32 + 0.5, y as f32 + 0.5);
-            if snapcraft_doc::Pt::distance(p, nearest(p, a, b)) <= r {
-                img.put_pixel(x as u32, y as u32, color);
+            let d = snapcraft_doc::Pt::distance(p, nearest(p, a, b));
+            // Soft edge: a one-pixel ramp centred on the brush's rim.
+            let cover = if brush.antialias {
+                (r + 0.5 - d).clamp(0.0, 1.0)
+            } else if d <= r {
+                1.0
+            } else {
+                0.0
+            };
+            let level = (cover * opacity * 255.0).round() as u8;
+            let i = y as usize * stroke.width as usize + x as usize;
+            let Some(seen) = stroke.coverage.get_mut(i) else {
+                continue;
+            };
+            if level <= *seen {
+                continue;
             }
+            *seen = level;
+            let (Some(orig), Some(px)) = (
+                original.get_pixel_checked(x as u32, y as u32),
+                img.get_pixel_mut_checked(x as u32, y as u32),
+            ) else {
+                continue;
+            };
+            *px = blend_toward(*orig, color, f32::from(level) / 255.0);
         }
     }
     Some((x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32))
+}
+
+/// `from` moved toward `to` by `t` (0..=1), mixed with premultiplied
+/// alpha: erasing toward a transparent canvas fades the pixel out instead
+/// of darkening it.
+fn blend_toward(from: Rgba<u8>, to: Color, t: f32) -> Rgba<u8> {
+    if t >= 1.0 {
+        return rgba(to);
+    }
+    let fa = f32::from(from.0[3]) / 255.0;
+    let ta = f32::from(to.a) / 255.0;
+    let a = fa + (ta - fa) * t;
+    if a <= 0.0 {
+        return Rgba([0, 0, 0, 0]);
+    }
+    let mix = |f: u8, c: u8| {
+        let pre = f32::from(f) * fa + (f32::from(c) * ta - f32::from(f) * fa) * t;
+        (pre / a).round().clamp(0.0, 255.0) as u8
+    };
+    Rgba([
+        mix(from.0[0], to.r),
+        mix(from.0[1], to.g),
+        mix(from.0[2], to.b),
+        (a * 255.0).round().clamp(0.0, 255.0) as u8,
+    ])
 }
 
 fn nearest(p: Pt, a: Pt, b: Pt) -> Pt {
@@ -711,6 +803,69 @@ mod tests {
 
     fn doc(w: u32, h: u32) -> Document {
         Document::new(RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 255])))
+    }
+
+    /// Erases along `segments` in one stroke on a white 40×40 image.
+    fn erase(canvas: Color, brush: EraserBrush, segments: &[(Pt, Pt)]) -> RgbaImage {
+        let mut d = doc(40, 40);
+        d.canvas_color = canvas;
+        let original = (*d.base).clone();
+        let mut stroke = EraseStroke::new(&d);
+        for (a, b) in segments {
+            erase_segment(&mut d, &original, &mut stroke, *a, *b, brush);
+        }
+        (*d.base).clone()
+    }
+
+    #[test]
+    fn the_eraser_lays_the_canvas_colour_once_per_stroke() {
+        let brush = |opacity, antialias| EraserBrush {
+            radius: 6.0,
+            opacity,
+            antialias,
+        };
+        let c = Pt::new(20.0, 20.0);
+        let black = Color::BLACK;
+        // Full opacity, hard edge: the canvas colour exactly, inside only.
+        let img = erase(black, brush(1.0, false), &[(c, c)]);
+        assert_eq!(img.get_pixel(20, 20).0, [0, 0, 0, 255]);
+        assert_eq!(img.get_pixel(20, 27).0, [255, 255, 255, 255]);
+        // Half opacity: grey; going over the same spot again in the same
+        // stroke changes nothing.
+        let once = erase(black, brush(0.5, false), &[(c, c)]);
+        let twice = erase(
+            black,
+            brush(0.5, false),
+            &[(c, c), (c, Pt::new(21.0, 20.0)), (c, c)],
+        );
+        assert_eq!(once.get_pixel(20, 20).0, [127, 127, 127, 255]);
+        assert_eq!(twice.get_pixel(20, 20), once.get_pixel(20, 20));
+        // Soft edge: a pixel on the rim is partly erased, the hard brush
+        // takes it or leaves it.
+        let soft = erase(black, brush(1.0, true), &[(c, c)]);
+        let rim = soft.get_pixel(25, 22).0; // 6.04 px from the centre
+        assert!(rim[0] > 0 && rim[0] < 255, "rim {rim:?}");
+        // A transparent canvas fades pixels out instead of darkening them.
+        let faded = erase(Color::TRANSPARENT, brush(0.5, false), &[(c, c)]);
+        assert_eq!(faded.get_pixel(20, 20).0, [255, 255, 255, 127]);
+        let gone = erase(Color::TRANSPARENT, brush(1.0, false), &[(c, c)]);
+        assert_eq!(gone.get_pixel(20, 20).0, [0, 0, 0, 0]);
+        // Hostile brushes and a stale stroke do nothing harmful.
+        for r in [f32::NAN, -5.0, f32::INFINITY, 1e9] {
+            let b = EraserBrush {
+                radius: r,
+                opacity: f32::NAN,
+                antialias: true,
+            };
+            erase(black, b, &[(c, Pt::new(f32::MAX, -f32::MAX))]);
+        }
+        let mut d = doc(10, 10);
+        let original = (*d.base).clone();
+        let mut stale = EraseStroke::new(&doc(5, 5));
+        assert_eq!(
+            erase_segment(&mut d, &original, &mut stale, c, c, brush(1.0, true)),
+            None
+        );
     }
 
     #[test]

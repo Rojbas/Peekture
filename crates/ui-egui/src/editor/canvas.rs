@@ -992,10 +992,22 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             if let Some(t) = ed.active.and_then(|i| ed.tabs.get_mut(i)) {
                 // The first dab copies the pixels (undo keeps the old ones),
                 // so the display picks it up as a new image by itself.
-                ops::erase_segment(&mut t.doc, p, p, style.width * 0.5);
+                let mut stroke = ops::EraseStroke::new(&t.doc);
+                ops::erase_segment(
+                    &mut t.doc,
+                    &before.base,
+                    &mut stroke,
+                    p,
+                    p,
+                    eraser_brush(&style),
+                );
                 t.version += 1;
+                ed.drag = Drag::Erase {
+                    before,
+                    last: p,
+                    stroke,
+                };
             }
-            ed.drag = Drag::Erase { before, last: p };
         }
         Tool::CutOut => {
             let s = snap_cut(p, &before);
@@ -1309,9 +1321,15 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                 tab.version += 1;
             }
         }
-        Drag::Erase { last, .. } => {
-            let w = ERASER_WIDTH.with(|c| c.get());
-            if let Some(region) = ops::erase_segment(&mut tab.doc, *last, p, w * 0.5) {
+        Drag::Erase {
+            before,
+            last,
+            stroke,
+        } => {
+            let brush = ERASER.with(|c| c.get());
+            if let Some(region) =
+                ops::erase_segment(&mut tab.doc, &before.base, stroke, *last, p, brush)
+            {
                 ed.cache.renderer.base_edited(&tab.doc.base, region);
             }
             *last = p;
@@ -1334,8 +1352,23 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
 }
 
 thread_local! {
-    /// Eraser brush width, set by the properties panel each frame.
-    pub static ERASER_WIDTH: std::cell::Cell<f32> = const { std::cell::Cell::new(20.0) };
+    /// The eraser's brush, set by the properties panel each frame.
+    pub static ERASER: std::cell::Cell<ops::EraserBrush> = const {
+        std::cell::Cell::new(ops::EraserBrush {
+            radius: 10.0,
+            opacity: 1.0,
+            antialias: true,
+        })
+    };
+}
+
+/// The eraser brush a style describes (its width is the brush's diameter).
+pub fn eraser_brush(s: &Style) -> ops::EraserBrush {
+    ops::EraserBrush {
+        radius: s.width * 0.5,
+        opacity: s.opacity,
+        antialias: s.antialias,
+    }
 }
 
 fn on_release(ed: &mut Editor) {
@@ -1628,7 +1661,12 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
     if ed.tool == Tool::Eraser
         && let Some(hp) = ui.ctx().pointer_hover_pos()
     {
-        let r = ERASER_WIDTH.with(|c| c.get()) * 0.5 * xf.scale;
+        let brush = ERASER.with(|c| c.get());
+        let r = brush.radius * xf.scale;
+        // The inside is shaded (more for a stronger brush), so the brush
+        // reads as the area it erases, not as a ring.
+        let shade = (brush.opacity.clamp(0.0, 1.0) * 110.0) as u8;
+        painter.circle_filled(hp, r, Color32::from_white_alpha(shade));
         painter.circle_stroke(hp, r, Stroke::new(1.0, Color32::BLACK));
         painter.circle_stroke(hp, r + 1.0, Stroke::new(1.0, Color32::WHITE));
     }

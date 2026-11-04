@@ -473,6 +473,27 @@ fn paint_shape(p: &egui::Painter, r: Rect, kind: ShapeKind, stroke: Stroke) {
 }
 
 pub fn shape_tile(ui: &mut Ui, caption: &str, kind: &mut ShapeKind, options: &[ShapeKind]) {
+    let named: Vec<(ShapeKind, &str)> = options.iter().map(|k| (*k, shape_name(*k))).collect();
+    shape_tile_named(ui, caption, kind, &named);
+}
+
+/// A shape's name in the shape menu.
+fn shape_name(k: ShapeKind) -> &'static str {
+    match k {
+        ShapeKind::Rectangle => "Rectangle",
+        ShapeKind::RoundedRectangle => "Rounded Rectangle",
+        ShapeKind::Ellipse => "Ellipse",
+        ShapeKind::Triangle => "Triangle",
+    }
+}
+
+/// [`shape_tile`] with a name of its own for each shape (Step: "Circle").
+pub fn shape_tile_named(
+    ui: &mut Ui,
+    caption: &str,
+    kind: &mut ShapeKind,
+    options: &[(ShapeKind, &str)],
+) {
     let (resp, r) = tile_frame(ui, caption, caption);
     paint_shape(
         ui.painter(),
@@ -484,8 +505,11 @@ pub fn shape_tile(ui: &mut Ui, caption: &str, kind: &mut ShapeKind, options: &[S
         .align(egui::RectAlign::BOTTOM)
         .show(|ui| {
             ui.horizontal(|ui| {
-                for k in options {
+                for (k, name) in options {
                     let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
+                    re.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *name)
+                    });
                     let sel = *k == *kind;
                     ui.painter().rect_filled(
                         rr,
@@ -504,7 +528,7 @@ pub fn shape_tile(ui: &mut Ui, caption: &str, kind: &mut ShapeKind, options: &[S
                         *k,
                         Stroke::new(1.5, ui.visuals().text_color()),
                     );
-                    if re.on_hover_text(format!("{k:?}")).clicked() {
+                    if re.on_hover_text(*name).clicked() {
                         *kind = *k;
                         ui.close();
                     }

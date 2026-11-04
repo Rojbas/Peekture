@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 use snapcraft_doc::{
-    ArrowCap, BlurMode, CalloutShape, Color, ObjectKind, PointerStyle, ShapeKind, StampKind, Style,
+    ArrowCap, BlurMode, CalloutShape, Color, ObjectKind, PointerStyle, ShapeKind, StampKind,
+    StepLabel, Style,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -532,6 +533,14 @@ impl Tool {
                         text_color: ink(c),
                         ..d.clone()
                     }),
+                    // Rounded squares with letters: the other shapes and labels.
+                    row(&|c| Style {
+                        fill: c,
+                        text_color: on(c),
+                        step_shape: ShapeKind::RoundedRectangle,
+                        step_label: StepLabel::UpperLetters,
+                        ..d.clone()
+                    }),
                 ]
                 .concat();
                 for (fill, stroke, text_color) in [
@@ -649,20 +658,14 @@ impl Tool {
                     ..d.clone()
                 },
             ],
-            Tool::Eraser => vec![
-                Style {
-                    width: 8.0,
+            // Eight sizes, shown as circles of their size.
+            Tool::Eraser => [4.0, 8.0, 14.0, 20.0, 32.0, 48.0, 72.0, 100.0]
+                .iter()
+                .map(|w| Style {
+                    width: *w,
                     ..d.clone()
-                },
-                Style {
-                    width: 20.0,
-                    ..d.clone()
-                },
-                Style {
-                    width: 48.0,
-                    ..d.clone()
-                },
-            ],
+                })
+                .collect(),
             _ => Vec::new(),
         }
     }

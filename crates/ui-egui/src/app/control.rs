@@ -267,6 +267,7 @@ impl SnapCraftApp {
             Dialog::NewImage { .. } => "newImage",
             Dialog::Recover => "recover",
             Dialog::ConfirmExit => "confirmExit",
+            Dialog::ConfirmDelete(_) => "confirmDelete",
         });
         let message = match &self.dialog {
             Some(Dialog::Message(m)) => Some(m.as_str()),

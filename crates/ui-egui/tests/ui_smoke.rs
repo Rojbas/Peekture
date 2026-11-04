@@ -936,3 +936,166 @@ fn the_colour_popup_sets_saves_and_picks_from_the_image() {
         assert_eq!(fill(&mut rig), Color::WHITE.with_alpha(blue.a));
     }
 }
+
+/// Clicks the widget whose label contains `text`, holding `mods`.
+fn click_with(rig: &mut Rig, text: &str, mods: egui::Modifiers, button: egui::PointerButton) {
+    rig.harness
+        .get_by_label_contains(text)
+        .click_button_modifiers(button, mods);
+    rig.frames(text);
+}
+
+#[test]
+fn several_captures_are_picked_in_the_tray_and_closed_together() {
+    use egui::{Modifiers, PointerButton};
+    let mut rig = Rig::new("tray-pick", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    for i in 1..=4 {
+        rig.harness
+            .state_mut()
+            .run(
+                &ctx,
+                "file.newImage",
+                &json!({ "width": 400 + i, "height": 300 }),
+            )
+            .unwrap();
+    }
+    rig.frames("five captures");
+    let picked = |rig: &Rig| {
+        let mut v: Vec<u32> = rig
+            .harness
+            .state()
+            .editor()
+            .tray_selection
+            .items()
+            .iter()
+            .filter_map(|id| {
+                let ed = rig.harness.state().editor();
+                ed.tabs.iter().find(|t| t.id == *id).map(|t| t.doc.width())
+            })
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    // The newest (404) is active and picked; Ctrl+click adds 402, Shift+
+    // click picks the run from 402 down to 400 (the strip runs newest first).
+    assert_eq!(picked(&rig), [404]);
+    click_with(
+        &mut rig,
+        "(402 × 300)",
+        Modifiers::COMMAND,
+        PointerButton::Primary,
+    );
+    assert_eq!(picked(&rig), [402, 404]);
+    // The shown capture stays the newest, and stays picked.
+    click_with(
+        &mut rig,
+        "(400 × 300)",
+        Modifiers::SHIFT,
+        PointerButton::Primary,
+    );
+    let active = |rig: &Rig| {
+        let ed = rig.harness.state().editor();
+        ed.active
+            .and_then(|i| ed.tabs.get(i))
+            .map(|t| t.doc.width())
+    };
+    assert_eq!(active(&rig), Some(404));
+    assert_eq!(picked(&rig), [400, 401, 402, 404]);
+    // A right-click on a picked capture offers to close all of them.
+    click_with(
+        &mut rig,
+        "(401 × 300)",
+        Modifiers::NONE,
+        PointerButton::Secondary,
+    );
+    rig.harness.get_by_label("Close 4 Captures").click();
+    rig.frames("close four");
+    let left: Vec<u32> = rig
+        .harness
+        .state()
+        .editor()
+        .tabs
+        .iter()
+        .map(|t| t.doc.width())
+        .collect();
+    assert_eq!(left, [403]);
+    // A plain click picks just that one again.
+    assert_eq!(picked(&rig), [403]);
+}
+
+#[test]
+fn library_captures_are_picked_and_deleted_together() {
+    use egui::{Modifiers, PointerButton};
+    let mut rig = Rig::new("library-pick", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let files: Vec<String> = (0..4)
+        .map(|i| {
+            let p = rig.data.join(format!("import{i}.png"));
+            image::RgbaImage::from_pixel(20 + i, 20, image::Rgba([0, 0, 255, 255]))
+                .save(&p)
+                .unwrap();
+            p.display().to_string()
+        })
+        .collect();
+    rig.harness
+        .state_mut()
+        .run(&ctx, "file.importToLibrary", &json!({ "paths": files }))
+        .unwrap();
+    rig.harness
+        .state_mut()
+        .run(&ctx, "view.library", &json!({}))
+        .unwrap();
+    rig.frames("library");
+    let cards = |rig: &Rig| rig.harness.query_all_by_label_contains("Capture ").count();
+    // How many cards show as selected.
+    let header = |rig: &Rig| {
+        rig.harness
+            .query_all_by_label_contains("Capture ")
+            .filter(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+            .count()
+    };
+    let n = cards(&rig);
+    assert!(n >= 4, "{n} cards");
+    // Pick one, Ctrl+click another, Ctrl+A all; Esc lets go.
+    let first = rig
+        .harness
+        .query_all_by_label_contains("Capture ")
+        .filter_map(|n| n.accesskit_node().label())
+        .collect::<Vec<_>>();
+    click_with(&mut rig, &first[0], Modifiers::NONE, PointerButton::Primary);
+    click_with(
+        &mut rig,
+        &first[2],
+        Modifiers::COMMAND,
+        PointerButton::Primary,
+    );
+    assert_eq!(header(&rig), 2);
+    rig.harness
+        .key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    rig.frames("select all");
+    assert_eq!(header(&rig), n);
+    rig.escape();
+    assert_eq!(header(&rig), 0);
+    // Two picked and Delete: asked first, then both go.
+    click_with(&mut rig, &first[1], Modifiers::NONE, PointerButton::Primary);
+    click_with(
+        &mut rig,
+        &first[3],
+        Modifiers::COMMAND,
+        PointerButton::Primary,
+    );
+    rig.harness.key_press(egui::Key::Delete);
+    rig.frames("delete key");
+    rig.harness.get_by_label("Delete").click();
+    rig.frames("confirm delete");
+    assert_eq!(cards(&rig), n - 2);
+    let gone = [&first[1], &first[3]];
+    for label in rig
+        .harness
+        .query_all_by_label_contains("Capture ")
+        .filter_map(|n| n.accesskit_node().label())
+    {
+        assert!(!gone.contains(&&label), "{label} is still there");
+    }
+}

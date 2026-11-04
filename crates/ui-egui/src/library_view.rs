@@ -1,6 +1,7 @@
 //! Library view: browse, search and reopen every capture.
 
 use crate::editor::to_texture;
+use crate::multi_select::MultiSelect;
 use crate::theme::Palette;
 use egui::{
     Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui,
@@ -14,12 +15,15 @@ use std::path::PathBuf;
 pub struct LibraryView {
     pub query: String,
     thumbs: HashMap<PathBuf, Option<TextureHandle>>,
-    pub selected: Option<PathBuf>,
+    /// The picked captures (click, Ctrl+click, Shift+click, Ctrl+A).
+    pub selected: MultiSelect<PathBuf>,
 }
 
 pub enum LibraryAction {
-    Open(PathBuf),
-    Delete(PathBuf),
+    /// Open these captures in the editor (the last one is shown).
+    Open(Vec<PathBuf>),
+    /// Delete these captures from the Library.
+    Delete(Vec<PathBuf>),
     RevealFolder,
 }
 
@@ -47,10 +51,11 @@ impl LibraryView {
                     .hint_text("Search by name, app or tag")
                     .desired_width(260.0),
             );
-            ui.label(
-                egui::RichText::new(format!("{} captures", lib.entries().len()))
-                    .color(pal.text_dim),
-            );
+            let count = match self.selected.len() {
+                0 => format!("{} captures", lib.entries().len()),
+                n => format!("{} captures, {n} selected", lib.entries().len()),
+            };
+            ui.label(egui::RichText::new(count).color(pal.text_dim));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(8.0);
                 if ui.button("Open Library Folder").clicked() {
@@ -60,6 +65,34 @@ impl LibraryView {
         });
         ui.separator();
         let entries: Vec<_> = lib.search(&self.query).into_iter().cloned().collect();
+        let order: Vec<PathBuf> = entries.iter().map(|e| lib.path_of(e)).collect();
+        // Captures that were deleted or no longer match leave the selection.
+        self.selected.retain(|p| order.contains(p));
+        // Keys, unless a text field (the search box) has them: Ctrl+A picks
+        // every capture shown, Enter opens the picked ones, Delete deletes
+        // them, Esc lets go of them.
+        if !ui.ctx().text_edit_focused() && !modal_open(ui.ctx()) {
+            let (all, open, delete, none) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::A),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Delete),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                )
+            });
+            if all {
+                self.selected.select_all(&order);
+            }
+            if none {
+                self.selected.clear();
+            }
+            if open && !self.selected.is_empty() {
+                action = Some(LibraryAction::Open(self.selected.items().to_vec()));
+            }
+            if delete && !self.selected.is_empty() {
+                action = Some(LibraryAction::Delete(self.selected.items().to_vec()));
+            }
+        }
         let ctx = ui.ctx().clone();
         let mut loaded_this_frame = 0;
         egui::ScrollArea::vertical()
@@ -67,8 +100,8 @@ impl LibraryView {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
-                    for e in &entries {
-                        let path = lib.path_of(e);
+                    for (e, path) in entries.iter().zip(&order) {
+                        let path = path.clone();
                         let (rect, resp) =
                             ui.allocate_exact_size(vec2(CARD, CARD + 34.0), Sense::click());
                         if !ui.is_rect_visible(rect) {
@@ -96,7 +129,15 @@ impl LibraryView {
                         } else if !self.thumbs.contains_key(&path) {
                             ctx.request_repaint();
                         }
-                        let selected = self.selected.as_ref() == Some(&path);
+                        let selected = self.selected.contains(&path);
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::Button,
+                                true,
+                                selected,
+                                format!("Capture {}", e.file),
+                            )
+                        });
                         let p = ui.painter();
                         p.rect_filled(
                             rect,
@@ -112,7 +153,11 @@ impl LibraryView {
                         p.rect_stroke(
                             rect,
                             8,
-                            Stroke::new(1.0, if selected { pal.accent } else { pal.border }),
+                            if selected {
+                                Stroke::new(2.0, pal.accent)
+                            } else {
+                                Stroke::new(1.0, pal.border)
+                            },
                             StrokeKind::Inside,
                         );
                         let img_area = Rect::from_min_size(
@@ -154,17 +199,34 @@ impl LibraryView {
                             pal.text_dim,
                         );
                         if resp.clicked() {
-                            self.selected = Some(path.clone());
+                            let m = crate::multi_select::click_modifiers(ui.ctx());
+                            self.selected
+                                .click(path.clone(), &order, m.command, m.shift);
                         }
                         if resp.double_clicked() {
-                            action = Some(LibraryAction::Open(path.clone()));
+                            self.selected.select_only(path.clone());
+                            action = Some(LibraryAction::Open(vec![path.clone()]));
                         }
+                        if resp.secondary_clicked() {
+                            // A right-click outside the selection picks that one.
+                            self.selected.context(&path);
+                        }
+                        let picked = self.selected.items().to_vec();
                         resp.context_menu(|ui| {
-                            if ui.button("Open in Editor").clicked() {
-                                action = Some(LibraryAction::Open(path.clone()));
+                            let n = picked.len();
+                            let (open, delete) = if n > 1 {
+                                (
+                                    format!("Open {n} in Editor"),
+                                    format!("Delete {n} Captures"),
+                                )
+                            } else {
+                                ("Open in Editor".to_owned(), "Delete".to_owned())
+                            };
+                            if ui.button(open).clicked() {
+                                action = Some(LibraryAction::Open(picked.clone()));
                             }
-                            if ui.button("Delete").clicked() {
-                                action = Some(LibraryAction::Delete(path.clone()));
+                            if ui.button(delete).clicked() {
+                                action = Some(LibraryAction::Delete(picked.clone()));
                             }
                         });
                     }
@@ -180,4 +242,9 @@ impl LibraryView {
             });
         action
     }
+}
+
+/// A dialog is open over the Library: its keys are the dialog's.
+fn modal_open(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.top_modal_layer().is_some())
 }

@@ -1,4 +1,4 @@
-use crate::style::{ArrowCap, CalloutShape, PointerStyle, Style};
+use crate::style::{ArrowCap, CalloutShape, PointerStyle, ShapeKind, Style};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use snapcraft_geom::{Handle, Pt, Rect, bounds_of, distance_to_polyline, distance_to_segment};
@@ -131,6 +131,12 @@ impl Object {
         (style.font_size * 0.9).max(8.0)
     }
 
+    /// Half the side of a square Step badge: a little inside the circle's
+    /// box, so a square and a circle look the same size.
+    pub fn step_half_side(style: &Style) -> f32 {
+        Self::step_radius(style) * 0.9
+    }
+
     /// Put a box-shaped object's edges on whole pixels. Shapes and the
     /// blur, spotlight and magnify boxes never sit between pixels: their
     /// straight edges would otherwise blend with the image below.
@@ -183,7 +189,12 @@ impl Object {
                 .iter()
                 .fold(rect.normalized(), |b, t| b.union(&Rect::new(*t, *t))),
             ObjectKind::Step { center, .. } => {
-                let r = Self::step_radius(&self.style);
+                let r = match self.style.step_shape {
+                    ShapeKind::Rectangle | ShapeKind::RoundedRectangle => {
+                        Self::step_half_side(&self.style)
+                    }
+                    _ => Self::step_radius(&self.style),
+                };
                 Rect::from_center(*center, r, r)
             }
             ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
@@ -201,9 +212,13 @@ impl Object {
             ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
                 distance_to_polyline(p, points) <= half
             }
-            ObjectKind::Step { center, .. } => {
-                center.distance(p) <= Self::step_radius(&self.style) + tol
-            }
+            ObjectKind::Step { center, .. } => match self.style.step_shape {
+                ShapeKind::Rectangle | ShapeKind::RoundedRectangle => {
+                    let h = Self::step_half_side(&self.style) + tol;
+                    Rect::from_center(*center, h, h).contains(p)
+                }
+                _ => center.distance(p) <= Self::step_radius(&self.style) + tol,
+            },
             ObjectKind::Spotlight { rect } => {
                 // Only the outline is grabbable, the inside stays clickable.
                 let r = rect.normalized();

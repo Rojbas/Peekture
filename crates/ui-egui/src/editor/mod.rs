@@ -134,6 +134,8 @@ pub enum Drag {
     Erase {
         before: Document,
         last: Pt,
+        /// How strongly the stroke has erased each pixel so far.
+        stroke: snapcraft_engine::ops::EraseStroke,
     },
     Crop {
         start: Pt,
@@ -205,6 +207,9 @@ pub struct Editor {
     pub cut_vertical: bool,
     /// How Cut Out joins the parts (its Quick Styles; the reference app starts on Sharktooth).
     pub cut_seam: snapcraft_engine::ops::Seam,
+    /// Captures picked in Recent Captures (tab ids); the active one is
+    /// always among them.
+    pub tray_selection: crate::multi_select::MultiSelect<u64>,
     /// Objects copied with Ctrl+C (the whole selection, in stacking order).
     pub clipboard_objects: Vec<Object>,
     /// The tab (by id) the copied objects came from.
@@ -243,6 +248,7 @@ impl Default for Editor {
             crop: None,
             cut_vertical: false,
             cut_seam: snapcraft_engine::ops::Seam::Sharktooth,
+            tray_selection: Default::default(),
             clipboard_objects: Vec::new(),
             clipboard_from: None,
             cache: CanvasCache {

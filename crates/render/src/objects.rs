@@ -548,7 +548,14 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
 fn draw_step(pm: &mut Pixmap, center: Pt, number: u32, s: &Style) {
     let r = Object::step_radius(s);
     let bg = if s.fill.a > 0 { s.fill } else { s.stroke };
-    if let Some(path) = circle(center, r) {
+    let half = Object::step_half_side(s);
+    let square = Rect::from_center(center, half, half);
+    let (path, room) = match s.step_shape {
+        ShapeKind::Rectangle => (rect_path(square), 1.7 * half),
+        ShapeKind::RoundedRectangle => (rounded_rect_path(square, half * 0.35), 1.6 * half),
+        _ => (circle(center, r), 1.5 * r),
+    };
+    if let Some(path) = path {
         pm.fill_path(
             &path,
             &paint(bg),
@@ -564,14 +571,20 @@ fn draw_step(pm: &mut Pixmap, center: Pt, number: u32, s: &Style) {
             pm.stroke_path(&path, &paint(s.stroke), &st, Transform::identity(), None);
         }
     }
-    let ts = Style {
+    let label = s.step_label.format(number);
+    let mut ts = Style {
         bold: true,
         opacity: 1.0,
         ..s.clone()
     };
+    // Long labels ("XVIII", "AB", "100") shrink to fit across the badge.
+    let (w, _) = crate::text::measure_text(&label, &ts, None);
+    if w > room && w > 0.0 {
+        ts.font_size *= room / w;
+    }
     draw_text(
         pm,
-        &number.to_string(),
+        &label,
         Rect::from_center(center, r * 1.5, r),
         &ts,
         TextAlign::Center,

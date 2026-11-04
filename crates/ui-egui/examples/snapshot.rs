@@ -20,6 +20,7 @@
 //!
 //! * `--click-label TEXT`  click the first widget labelled TEXT (a menu, button or tab)
 //! * `--click X,Y`, `--right-click X,Y`, `--hover X,Y`   pointer input at a point
+//! * `--ctrl-click X,Y`, `--shift-click X,Y`   a click holding Ctrl or Shift
 //! * `--drag X1,Y1:X2,Y2`  press at the first point, move to the second, release
 //! * `--hold X1,Y1:X2,Y2`  the same without releasing (the picture shows the drag)
 //! * `--wheel X,Y:DY`      turn the mouse wheel over a point (negative DY scrolls down)
@@ -55,6 +56,8 @@ enum Step {
     ClickLabel(String),
     Click(Pos2),
     RightClick(Pos2),
+    /// A click holding Ctrl or Shift.
+    ModClick(Pos2, Modifiers),
     Hover(Pos2),
     /// From, to, and whether the button is released at the end.
     Drag(Pos2, Pos2, bool),
@@ -172,6 +175,12 @@ fn parse_args() -> Result<Args> {
             }
             "--click-label" => a.steps.push(Step::ClickLabel(value)),
             "--click" => a.steps.push(Step::Click(point(&value)?)),
+            "--ctrl-click" => a
+                .steps
+                .push(Step::ModClick(point(&value)?, Modifiers::COMMAND)),
+            "--shift-click" => a
+                .steps
+                .push(Step::ModClick(point(&value)?, Modifiers::SHIFT)),
             "--right-click" => a.steps.push(Step::RightClick(point(&value)?)),
             "--hover" => a.steps.push(Step::Hover(point(&value)?)),
             "--drag" | "--hold" => {
@@ -239,13 +248,22 @@ fn demo_document() -> Document {
 }
 
 fn click(harness: &Harness<'_, SnapCraftApp>, pos: Pos2, button: PointerButton) {
+    click_with(harness, pos, button, Modifiers::NONE);
+}
+
+fn click_with(
+    harness: &Harness<'_, SnapCraftApp>,
+    pos: Pos2,
+    button: PointerButton,
+    modifiers: Modifiers,
+) {
     harness.hover_at(pos);
     for pressed in [true, false] {
         harness.event(Event::PointerButton {
             pos,
             button,
             pressed,
-            modifiers: Modifiers::NONE,
+            modifiers,
         });
     }
 }
@@ -261,6 +279,7 @@ fn run_step(harness: &mut Harness<'_, SnapCraftApp>, step: &Step) -> Result<()> 
         }
         Step::Click(p) => click(harness, *p, PointerButton::Primary),
         Step::RightClick(p) => click(harness, *p, PointerButton::Secondary),
+        Step::ModClick(p, m) => click_with(harness, *p, PointerButton::Primary, *m),
         Step::Hover(p) => harness.hover_at(*p),
         Step::Wheel(p, dy) => {
             harness.hover_at(*p);

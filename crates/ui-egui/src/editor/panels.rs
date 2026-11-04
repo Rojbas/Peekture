@@ -1,13 +1,13 @@
 //! Right-hand panel: Quick Styles, Tool Properties and Effects.
 
-use super::canvas::{ERASER_WIDTH, apply_crop};
+use super::canvas::{ERASER, apply_crop, eraser_brush};
 use super::{Editor, props, to_texture};
 use crate::settings::{QUICK_STYLES_HEIGHT, Settings};
 use crate::theme::Palette;
 use egui::{Color32, ComboBox, RichText, Slider, TextureOptions, Ui, pos2, vec2};
 use snapcraft_doc::{
     ArrowCap, BlurMode, CalloutShape, Color, Effect, Object, ObjectKind, Pt, Rect, ShapeKind,
-    StampKind, Style,
+    StampKind, StepLabel, Style,
 };
 use snapcraft_engine::Tool;
 use std::hash::{Hash, Hasher};
@@ -743,6 +743,18 @@ fn quick_styles(
                                         tint,
                                     );
                                 }
+                                None if tool == Tool::Eraser => {
+                                    // The brush itself: a filled circle,
+                                    // its area following the size (100 px
+                                    // and up fill the swatch).
+                                    let t = (s.width / 100.0).clamp(0.0, 1.0).sqrt();
+                                    let d = (inner * 0.9 * t).max(3.0);
+                                    let ink = pal.text.gamma_multiply(
+                                        s.opacity.clamp(0.1, 1.0)
+                                            * if is_pending { 0.5 } else { 1.0 },
+                                    );
+                                    p.circle_filled(rect.center(), d / 2.0, ink);
+                                }
                                 None => {
                                     p.text(
                                         rect.center(),
@@ -1232,10 +1244,32 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             props::tile_row(ui, |ui| {
                 props::color_tile(ui, "Fill", &mut s.fill, Fill, true);
                 props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
-                props::color_tile(ui, "Number", &mut s.text_color, Solid, false);
+                props::shape_tile_named(
+                    ui,
+                    "Shape",
+                    &mut s.step_shape,
+                    &[
+                        (ShapeKind::Ellipse, "Circle"),
+                        (ShapeKind::Rectangle, "Square"),
+                        (ShapeKind::RoundedRectangle, "Rounded Square"),
+                    ],
+                );
                 props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
             });
             props::group_separator(ui);
+            // "Labels [A, B, C ▾] [text color ▾]", like the Font row.
+            props::row(ui, "Labels", |ui| {
+                let gap = ui.spacing().item_spacing.x;
+                ComboBox::from_id_salt("step-labels")
+                    .width((ui.available_width() - 46.0 - 2.0 * gap - 8.0).clamp(60.0, 200.0))
+                    .selected_text(s.step_label.name())
+                    .show_ui(ui, |ui| {
+                        for l in StepLabel::ALL {
+                            ui.selectable_value(&mut s.step_label, l, l.name());
+                        }
+                    });
+                props::color_button(ui, "step-text-color", &mut s.text_color, false);
+            });
             props::slider_row(ui, "Size", &mut s.font_size, 8.0..=96.0, "", true);
             opacity_row(ui, s);
             step_number(ui, ed);
@@ -1327,6 +1361,15 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
         }
         Tool::Eraser => {
             props::slider_row(ui, "Size", &mut s.width, 2.0..=200.0, " px", true);
+            // Below 100 % it fades the pixels toward the canvas colour.
+            opacity_row(ui, s);
+            props::unlabelled(ui, |ui| {
+                ui.add(crate::theme::Checkbox::new(
+                    &mut s.antialias,
+                    "Anti-aliasing",
+                ))
+                .on_hover_text("A soft edge instead of a hard, pixel-sharp one");
+            });
             ui.label(
                 RichText::new("Erased pixels take the canvas color (Effects > Canvas).").small(),
             );
@@ -1341,7 +1384,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
         }
     }
     if tool == Tool::Eraser {
-        ERASER_WIDTH.with(|c| c.set(s.width));
+        ERASER.with(|c| c.set(eraser_brush(s)));
     }
 }
 
