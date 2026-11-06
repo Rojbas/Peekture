@@ -261,7 +261,7 @@ impl SnapCraftApp {
             Dialog::About => "about",
             Dialog::Shortcuts => "shortcuts",
             Dialog::CustomizeToolbar => "customizeToolbar",
-            Dialog::Preferences => "preferences",
+            Dialog::Preferences(_) => "preferences",
             Dialog::Message(_) => "message",
             Dialog::Rename { .. } => "rename",
             Dialog::NewImage { .. } => "newImage",

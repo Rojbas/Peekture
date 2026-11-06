@@ -651,7 +651,9 @@ fn grab_text(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
 }
 
 fn preferences(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
-    app.dialog = Some(Dialog::Preferences);
+    app.dialog = Some(Dialog::Preferences(super::preferences::Prefs::of(
+        &app.settings,
+    )));
     ok()
 }
 

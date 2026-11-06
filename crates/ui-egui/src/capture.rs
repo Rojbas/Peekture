@@ -1251,7 +1251,7 @@ fn capture_button(ui: &mut egui::Ui, hotkey: &str) -> bool {
 // ------------------------------------------------------------ window
 
 /// "PrintScreen" → "Print Screen": a key name as people write it.
-fn key_name(key: &str) -> String {
+pub(crate) fn key_name(key: &str) -> String {
     let mut out = String::new();
     let mut prev_lower = false;
     for c in key.chars() {

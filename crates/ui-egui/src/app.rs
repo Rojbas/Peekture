@@ -4,6 +4,7 @@
 mod commands;
 mod control;
 mod new_image;
+mod preferences;
 mod status_popups;
 
 use self::status_popups::Which;
@@ -58,7 +59,7 @@ enum Dialog {
     About,
     Shortcuts,
     CustomizeToolbar,
-    Preferences,
+    Preferences(preferences::Prefs),
     Message(String),
     Rename {
         name: String,
@@ -1102,8 +1103,34 @@ impl SnapCraftApp {
                 None => {}
             }
         }
+        if let Dialog::Preferences(prefs) = dialog {
+            let hotkey = crate::capture::key_name(&self.settings.capture_hotkey);
+            let data_folder = format!(
+                "{}{}",
+                self.paths.root.display(),
+                if self.paths.portable {
+                    " (portable)"
+                } else {
+                    ""
+                }
+            );
+            let facts = preferences::Facts {
+                hotkey: &hotkey,
+                data_folder: &data_folder,
+            };
+            match preferences::show(ctx, prefs, &facts) {
+                Some(preferences::Outcome::Ok) => {
+                    let prefs = prefs.clone();
+                    apply = Some(Box::new(move |app| prefs.apply(&mut app.settings)));
+                    close = true;
+                }
+                Some(preferences::Outcome::Cancel) => close = true,
+                None => {}
+            }
+        }
         let modal = egui::Modal::new(egui::Id::new("snapcraft-dialog"));
-        let modal = (!matches!(dialog, Dialog::NewImage { .. })).then(|| modal.show(ctx, |ui| {
+        let own_window = matches!(dialog, Dialog::NewImage { .. } | Dialog::Preferences(_));
+        let modal = (!own_window).then(|| modal.show(ctx, |ui| {
             ui.set_min_width(340.0);
             match dialog {
                 Dialog::Resize { w, h, keep, ratio } => {
@@ -1262,60 +1289,7 @@ impl SnapCraftApp {
                         }
                     });
                 }
-                Dialog::Preferences => {
-                    ui.heading("Preferences");
-                    egui::Grid::new("prefs")
-                        .num_columns(2)
-                        .spacing([16.0, 8.0])
-                        .show(ui, |ui| {
-                            ui.label("Theme");
-                            ui.horizontal(|ui| {
-                                crate::theme::radio_value(ui,
-                                    &mut self.settings.theme,
-                                    ThemeChoice::Light,
-                                    "Light",
-                                );
-                                crate::theme::radio_value(ui, &mut self.settings.theme, ThemeChoice::Dark, "Dark");
-                                crate::theme::radio_value(ui,
-                                    &mut self.settings.theme,
-                                    ThemeChoice::System,
-                                    "System",
-                                )
-                                .on_hover_text("Follow the Windows light / dark setting");
-                            });
-                            ui.end_row();
-                            ui.label("Capture hotkey");
-                            ui.label(RichText::new(&self.settings.capture_hotkey).monospace());
-                            ui.end_row();
-                            ui.label("Library");
-                            crate::theme::checkbox(ui,
-                                &mut self.settings.auto_save_to_library,
-                                "Automatically save captures to the Library",
-                            );
-                            ui.end_row();
-                            ui.label("Startup");
-                            crate::theme::checkbox(ui,
-                                &mut self.settings.show_capture_window_on_start,
-                                "Show Capture Window on start",
-                            );
-                            ui.end_row();
-                            ui.label("Data folder");
-                            ui.label(format!(
-                                "{}{}",
-                                self.paths.root.display(),
-                                if self.paths.portable {
-                                    " (portable)"
-                                } else {
-                                    ""
-                                }
-                            ));
-                            ui.end_row();
-                        });
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
-                }
-                Dialog::NewImage { .. } => {}
+                Dialog::NewImage { .. } | Dialog::Preferences(_) => {}
                 Dialog::Rename { name, focus } => {
                     ui.heading("Rename");
                     ui.add_space(6.0);
