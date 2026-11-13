@@ -1,6 +1,7 @@
 //! The editing canvas: displays the rendered document and turns pointer
 //! input into tool actions.
 
+use super::canvas_keys::CanvasKeys;
 use super::{CanvasTile, Drag, Editor, default_rect, grow_text_box};
 use crate::settings::Settings;
 use crate::theme::Palette;
@@ -412,11 +413,12 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     // While a colour control waits for the eyedropper, a click picks a
     // colour instead of using the tool.
     if !eyedropper(ui, &resp, ed, xf, rect) {
-        handle_keys(ui, ed);
+        let keys = CanvasKeys::read(ui.ctx(), ed.covered);
+        handle_keys(ui, ed, &keys);
         // The crop buttons sit over the canvas, which also senses drags: a
         // press on them must not start a new crop box.
         let buttons = crop_button_rects(ed, xf, rect);
-        handle_pointer(ui, &resp, ed, settings, xf, &buttons);
+        handle_pointer(ui, &resp, ed, settings, xf, &buttons, keys.space_down);
         context_menu(&resp, ed, xf);
     }
 
@@ -514,31 +516,18 @@ fn empty_state(painter: &egui::Painter, rect: ERect, pal: &Palette) {
 
 // --------------------------------------------------------------------- keys
 
-fn handle_keys(ui: &Ui, ed: &mut Editor) {
-    let ctx = ui.ctx();
+fn handle_keys(ui: &Ui, ed: &mut Editor, keys: &CanvasKeys) {
     if ed.text_edit.is_some() {
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if keys.pressed(Key::Escape) {
             ed.commit_text_edit();
         }
         return;
     }
-    if ctx.egui_wants_keyboard_input() {
+    if ui.ctx().egui_wants_keyboard_input() {
         return;
     }
-    let (keys, mods) = ctx.input(|i| {
-        let keys: Vec<Key> = i
-            .events
-            .iter()
-            .filter_map(|e| match e {
-                egui::Event::Key {
-                    key, pressed: true, ..
-                } => Some(*key),
-                _ => None,
-            })
-            .collect();
-        (keys, i.modifiers)
-    });
-    for key in keys {
+    let mods = keys.mods;
+    for &key in &keys.pressed {
         match key {
             Key::Delete | Key::Backspace if ed.selected.is_some() => ed.delete_selected(),
             Key::Escape => {
@@ -642,12 +631,14 @@ fn handle_pointer(
     settings: &mut Settings,
     xf: Xf,
     buttons: &[ERect],
+    space_down: bool,
 ) {
     let ctx = ui.ctx();
     // Must be queried outside `ctx.input(..)`: calling back into the context
     // while its input lock is held deadlocks (typing a space used to freeze).
     let typing = ctx.egui_wants_keyboard_input() || ed.text_edit.is_some();
-    let (pressed, down, released, pos, mods, double, middle_down, space) = ctx.input(|i| {
+    let space = space_down && !typing;
+    let (pressed, down, released, pos, mods, double, middle_down) = ctx.input(|i| {
         (
             i.pointer.primary_pressed(),
             i.pointer.primary_down(),
@@ -657,7 +648,6 @@ fn handle_pointer(
             i.pointer
                 .button_double_clicked(egui::PointerButton::Primary),
             i.pointer.middle_down(),
-            i.key_down(Key::Space) && !typing,
         )
     });
     let Some(pos) = pos else { return };

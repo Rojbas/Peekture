@@ -25,6 +25,11 @@ pub fn is_open(ctx: &egui::Context, which: Which) -> bool {
     ctx.data(|d| d.get_temp::<Which>(open_id())) == Some(which)
 }
 
+/// Is either popover open?
+pub fn any_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<Which>(open_id())).is_some()
+}
+
 /// Open `which`, or close it when it is already open.
 pub fn toggle(ctx: &egui::Context, which: Which) {
     if is_open(ctx, which) {

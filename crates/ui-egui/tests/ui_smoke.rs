@@ -1099,3 +1099,63 @@ fn library_captures_are_picked_and_deleted_together() {
         assert!(!gone.contains(&&label), "{label} is still there");
     }
 }
+
+/// Keys go to what is on top: Delete under a dialog or an open menu leaves the
+/// selected object alone, and the Escape that closes them keeps the selection.
+#[test]
+fn keys_under_a_dialog_or_a_menu_leave_the_canvas_alone() {
+    let mut rig = Rig::new("covered", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let mut id = 0;
+    rig.harness.state_mut().editor_mut().edit("Add", |d| {
+        id = snapcraft_engine::ops::paste_image(
+            d,
+            image::RgbaImage::new(20, 10),
+            Some(snapcraft_doc::Pt::new(30.0, 20.0)),
+        )
+    });
+    rig.harness.state_mut().editor_mut().select_only(id);
+    rig.frames("selected");
+    let alive = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.doc().is_some_and(|d| d.get(id).is_some())
+    };
+    let selected = |rig: &mut Rig| rig.harness.state_mut().editor_mut().selected;
+
+    rig.harness.state_mut().invoke(&ctx, "help.about");
+    rig.frames("About");
+    rig.harness.key_press(egui::Key::Delete);
+    rig.frames("Delete under About");
+    assert!(
+        alive(&mut rig),
+        "Delete under About deleted the selected object"
+    );
+    rig.escape();
+    rig.frames("About closed");
+    assert_eq!(
+        selected(&mut rig),
+        Some(id),
+        "the Escape closing About deselected"
+    );
+
+    rig.harness.get_by_label("Edit").click();
+    rig.frames("Edit menu");
+    rig.harness.key_press(egui::Key::Delete);
+    rig.frames("Delete under the menu");
+    assert!(
+        alive(&mut rig),
+        "Delete under the Edit menu deleted the selected object"
+    );
+    rig.escape();
+    rig.frames("menu closed");
+    assert_eq!(
+        selected(&mut rig),
+        Some(id),
+        "the Escape closing the menu deselected"
+    );
+
+    // With nothing over it, the canvas takes the keys again.
+    rig.harness.key_press(egui::Key::Delete);
+    rig.frames("Delete");
+    assert!(!alive(&mut rig), "Delete on the bare canvas did nothing");
+}

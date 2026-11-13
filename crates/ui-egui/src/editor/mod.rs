@@ -2,6 +2,7 @@
 //! the active tool, selection and in-progress interactions.
 
 pub mod canvas;
+pub mod canvas_keys;
 pub mod color_picker;
 pub mod panels;
 pub mod props;
@@ -233,6 +234,10 @@ pub struct Editor {
     pub shrink_to_fit: bool,
     /// The canvas size last frame (points).
     pub canvas_size: Option<Vec2>,
+    /// Something is over the editor this frame (a dialog, a menu, a popup):
+    /// the canvas takes no keys. Set by the app at the start of each frame
+    /// (see `canvas_keys`).
+    pub covered: bool,
 }
 
 impl Default for Editor {
@@ -272,6 +277,7 @@ impl Default for Editor {
             ocr: Default::default(),
             shrink_to_fit: true,
             canvas_size: None,
+            covered: false,
         }
     }
 }

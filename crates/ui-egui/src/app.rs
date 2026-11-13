@@ -787,6 +787,17 @@ impl SnapCraftApp {
 
     // ---------------------------------------------------------- shortcuts
 
+    /// Something is over the editor: one of our dialogs, Grab Text, any other
+    /// modal, a menu, a context menu, an open combo box or a status-bar
+    /// popover. The canvas then takes no keys (`editor::canvas_keys`).
+    fn editor_covered(&self, ctx: &Context) -> bool {
+        self.dialog.is_some()
+            || self.editor.ocr.window_open()
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+            || egui::Popup::is_any_open(ctx)
+            || status_popups::any_open(ctx)
+    }
+
     fn shortcuts(&mut self, ctx: &Context) {
         let typing = ctx.egui_wants_keyboard_input() || self.editor.text_edit.is_some();
         self.command_shortcuts(ctx, typing);
@@ -1664,7 +1675,12 @@ impl eframe::App for SnapCraftApp {
             return;
         }
         self.capture.capture_window(ctx, &mut self.settings);
-        if self.dialog.is_none() && !self.editor.ocr.window_open() {
+        // Decided before the menus and popovers draw, so the Escape that
+        // closes one of them this frame does not also reach the canvas. Keys
+        // belong to what is on top: no command shortcuts under a dialog, a
+        // menu or a popup either (Delete under the Edit menu deleted).
+        self.editor.covered = self.editor_covered(ctx);
+        if !self.editor.covered {
             self.shortcuts(ctx);
         }
 
