@@ -1,8 +1,9 @@
 # The reference app UI parity
 
 The reference app 2025/2026 (Windows) against SnapCraft, area by area. Status:
-**done**, **P6** (current plan, see [ROADMAP.md](../ROADMAP.md)), **M2–M7**
-(later milestone, already shown disabled in the UI), **out** (out of scope).
+**done**, **open** (not yet; listed in [gaps.md](gaps.md)), **check** (to be
+confirmed), **M2–M7** (later milestone, see [ROADMAP.md](../ROADMAP.md); already
+shown disabled in the UI), **out** (out of scope).
 Every command, with its id and shortcut, is in [commands.md](commands.md).
 
 ## Editor window
@@ -42,7 +43,7 @@ Found by comparing the editor with the reference app screenshot by screenshot. S
 | 8b | Default arrow styles thick (≈10) with drop shadow, pointing down-left; ★ badge on the default | feature | open |
 | 9 | Theme combo white and enabled, line under the Theme row | look | done |
 | 10 | Header "?" is a white filled circle with a border | look | done |
-| 11 | Shadow tile is a 3×3 direction grid (empty = off) | feature | open |
+| 11 | Shadow tile is a 3×3 direction grid (empty = off) | feature | done |
 | 12 | Line-style row centred: cap shape, thick line preview, filled arrowhead (≈55/120/55 px) | look | done |
 | 13a | Slider labels in title case ("Start Size"), numbers right-aligned in the box | fix | done |
 | 13b | Slider thumb smaller (r≈6), light grey with soft shadow; slider a bit wider | look | done |
