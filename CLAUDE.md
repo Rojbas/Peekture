@@ -40,6 +40,26 @@ Clean-room alternative to the reference app in pure Rust: a workspace of
   cheap: pixels are `Arc`ed).
 - The same renderer (`snapcraft_render::render`) draws the canvas and exports —
   keep it WYSIWYG.
+- Keys go to what is on top. While a dialog, Grab Text, a menu, a context menu, a
+  combo box or a status-bar popover covers the editor (`Editor::covered`, decided
+  at the start of the frame), the canvas gets no keys and command shortcuts do not
+  fire. `editor/canvas.rs` reads keys only through `canvas_keys::CanvasKeys`
+  (`the_canvas_reads_keys_only_through_canvas_keys`;
+  `keys_under_a_dialog_or_a_menu_leave_the_canvas_alone`).
+- Input is hostile beyond command params too (files, control requests): bound
+  recursion, use checked or saturating arithmetic on input-derived numbers, and cap
+  allocations sized by input (`MAX_SIDE`).
+
+## Working
+- Verify, don't guess: open a definition before using it, and confirm a bug's cause
+  in the code before fixing it.
+- A bug or crash fix comes with a test that fails without the fix. Prove it once by
+  reverting the fix and watching the test fail.
+- Guards say why: a check that looks removable says what it prevents and names the
+  test that enforces it. Read that before changing it.
+- Report only what ran: say what was tested, and what could not be run.
+- One behaviour per commit where possible; the subject states the behaviour as it is
+  after the change ("Delete under a dialog leaves the canvas alone").
 
 ## Build on this machine
 Windows, GNU toolchain, no admin. Put the portable mingw-w64 first on PATH:
