@@ -7,7 +7,7 @@ use crate::icons::{self, Icon};
 use crate::settings::Settings;
 use crate::theme::Palette;
 use egui::{Align, Align2, Color32, FontId, Layout, Response, Sense, Stroke, Ui, vec2};
-use snapcraft_engine::Tool;
+use peekture_engine::Tool;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MainView {

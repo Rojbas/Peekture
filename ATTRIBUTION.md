@@ -1,8 +1,8 @@
 # Attribution
 
-Where every non-code file in SnapCraft comes from, and its licence.
+Where every non-code file in Peekture comes from, and its licence.
 `cargo xtask assets` (part of `cargo xtask ci`) fails when an asset file has
-no row here, or a row names a file that is gone. SnapCraft is clean-room: no
+no row here, or a row names a file that is gone. Peekture is clean-room: no
 The reference vendor's code, icons, images or text.
 
 ## In the repository
@@ -18,13 +18,13 @@ A new image, font or other asset file gets a row here.
 
 | File | Made by | Licence |
 |---|---|---|
-| `assets/snapcraft.ico` | `crates/render/src/icon.rs` | MIT OR Apache-2.0 (ours); written by `cargo xtask icon`, not checked in |
+| `assets/peekture.ico` | `crates/render/src/icon.rs` | MIT OR Apache-2.0 (ours); written by `cargo xtask icon`, not checked in |
 
 ## Downloaded at runtime
 
 Fetched on first OCR use (Grab Text, Smart Redact) from PaddlePaddle's
 official model server, checked against a pinned SHA-256
-(`crates/ocr/src/models.rs`). Not shipped with SnapCraft.
+(`crates/ocr/src/models.rs`). Not shipped with Peekture.
 
 | File | Origin | Licence |
 |---|---|---|

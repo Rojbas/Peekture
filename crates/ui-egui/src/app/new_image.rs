@@ -29,7 +29,7 @@ const HEIGHT: f32 = 19.0 + 20.0 + 8.0 + 20.0 + 3.0 + 28.0 + 18.0 + FOOTER_HEIGHT
 
 /// Whether the New Image window is a modal dialog of the main window yet.
 fn attached_id() -> egui::Id {
-    egui::Id::new("snapcraft-new-image-attached")
+    egui::Id::new("peekture-new-image-attached")
 }
 
 /// Shows the New Image window, centred on the main window and modal, as a
@@ -44,13 +44,13 @@ pub fn window(
     h: &mut u32,
     color: &mut Color32,
 ) -> Option<Outcome> {
-    let id = egui::ViewportId::from_hash_of("snapcraft-new-image");
+    let id = egui::ViewportId::from_hash_of("peekture-new-image");
     let embedded = ctx.embed_viewports();
     let mut attached = ctx.data(|d| d.get_temp::<bool>(attached_id()).unwrap_or(false));
     if !embedded
         && !attached
         && let Some(owner) = owner
-        && snapcraft_capture::make_modal(owner, "New Image")
+        && peekture_capture::make_modal(owner, "New Image")
     {
         attached = true;
         ctx.data_mut(|d| d.insert_temp(attached_id(), true));
@@ -58,7 +58,7 @@ pub fn window(
     // Drawn inside the main window (tests, offscreen snapshots) the window
     // would sit under the backdrop, so there is none then.
     if !embedded && !attached {
-        egui::Modal::new(egui::Id::new("snapcraft-new-image-blocker"))
+        egui::Modal::new(egui::Id::new("peekture-new-image-blocker"))
             .frame(Frame::NONE)
             .show(ctx, |_| {});
         if ctx.input(|i| i.pointer.any_pressed()) {
@@ -104,7 +104,7 @@ pub fn release(ctx: &egui::Context, owner: Option<isize>) {
     if ctx.data(|d| d.get_temp::<bool>(attached_id()).unwrap_or(false)) {
         ctx.data_mut(|d| d.remove::<bool>(attached_id()));
         if let Some(owner) = owner {
-            snapcraft_capture::end_modal(owner);
+            peekture_capture::end_modal(owner);
         }
     }
 }
@@ -126,7 +126,7 @@ fn show(ui: &mut Ui, w: &mut u32, h: &mut u32, color: &mut Color32) -> Option<Ou
     label(ui, row, "Canvas:");
     let mut doc_color = {
         let [r, g, b, a] = color.to_srgba_unmultiplied();
-        snapcraft_doc::Color::rgba(r, g, b, a)
+        peekture_doc::Color::rgba(r, g, b, a)
     };
     let button = Rect::from_min_size(pos2(left + FIELD_LEFT, row.top()), vec2(60.0, 28.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {

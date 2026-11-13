@@ -1,11 +1,11 @@
-//! SnapCraft desktop application entry point: window, tray icon and the
+//! Peekture desktop application entry point: window, tray icon and the
 //! global capture hotkey.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use snapcraft_ui::{AppEvent, CaptureMode, SnapCraftApp};
+use peekture_ui::{AppEvent, CaptureMode, PeektureApp};
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -32,7 +32,7 @@ fn main() -> eframe::Result<()> {
     // The control channel (`--control PORT`), for agents and test scripts.
     let (control_tx, control_rx) = channel();
     let control = args.control.and_then(|port| {
-        let data = snapcraft_ui::Paths::detect().root;
+        let data = peekture_ui::Paths::detect().root;
         match control_server::start(port, &data, control_tx, wake) {
             Ok(s) => {
                 log::info!("control channel on 127.0.0.1:{}", s.port);
@@ -82,7 +82,7 @@ fn main() -> eframe::Result<()> {
         }
     }));
 
-    let (icon_rgba, iw, ih) = snapcraft_ui::app_icon_rgba(64);
+    let (icon_rgba, iw, ih) = peekture_ui::app_icon_rgba(64);
     let window_icon = egui::IconData {
         rgba: icon_rgba.clone(),
         width: iw,
@@ -91,8 +91,8 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("SnapCraft Editor")
-            .with_app_id("snapcraft")
+            .with_title("Peekture Editor")
+            .with_app_id("peekture")
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([900.0, 560.0])
             .with_icon(Arc::new(window_icon))
@@ -103,13 +103,13 @@ fn main() -> eframe::Result<()> {
     };
 
     let result = eframe::run_native(
-        "SnapCraft",
+        "Peekture",
         options,
         Box::new(move |cc| {
             let _ = EGUI_CTX.set(cc.egui_ctx.clone());
             // The tray icon must be created on the event-loop thread.
             let tray = build_tray(&tx, icon_rgba, iw, ih);
-            let mut app = SnapCraftApp::new(cc, Some(rx), open);
+            let mut app = PeektureApp::new(cc, Some(rx), open);
             if control_on {
                 let roots = app.enable_control(control_rx, control_roots);
                 log::info!("control channel may use files in {roots:?}");
@@ -157,18 +157,18 @@ impl Args {
     }
 }
 
-/// Diagnostics (`SNAPCRAFT_TRACE_KEYS=1`): log every keyboard-related Windows
+/// Diagnostics (`PEEKTURE_TRACE_KEYS=1`): log every keyboard-related Windows
 /// message to `keytrace.log` in the data folder.
 fn key_trace_hook() -> Option<eframe::EventLoopBuilderHook> {
     #[cfg(windows)]
     {
         use winit::platform::windows::EventLoopBuilderExtWindows;
-        std::env::var_os("SNAPCRAFT_TRACE_KEYS")?;
-        let path = snapcraft_ui::Paths::detect().root.join("keytrace.log");
+        std::env::var_os("PEEKTURE_TRACE_KEYS")?;
+        let path = peekture_ui::Paths::detect().root.join("keytrace.log");
         let _ = std::fs::write(&path, "");
         Some(Box::new(move |builder| {
             builder.with_msg_hook(move |msg| {
-                if let Some((hwnd, m, wp, lp)) = snapcraft_capture::describe_raw_msg(msg) {
+                if let Some((hwnd, m, wp, lp)) = peekture_capture::describe_raw_msg(msg) {
                     let name = match m {
                         0x0100 => "WM_KEYDOWN",
                         0x0101 => "WM_KEYUP",
@@ -203,12 +203,12 @@ fn key_trace_hook() -> Option<eframe::EventLoopBuilderHook> {
 /// Write panics (message, location, backtrace) to `crash.log` in the data
 /// folder, so crashes can be diagnosed even without a console.
 fn install_crash_log() {
-    let path = snapcraft_ui::Paths::detect().root.join("crash.log");
+    let path = peekture_ui::Paths::detect().root.join("crash.log");
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let bt = std::backtrace::Backtrace::force_capture();
         let report = format!(
-            "SnapCraft {} crashed at {:?}\n{info}\n\n{bt}\n\n",
+            "Peekture {} crashed at {:?}\n{info}\n\n{bt}\n\n",
             env!("CARGO_PKG_VERSION"),
             std::time::SystemTime::now()
         );
@@ -239,7 +239,7 @@ fn wgpu_config() -> eframe::egui_wgpu::WgpuConfiguration {
 }
 
 struct AppWithTray {
-    app: SnapCraftApp,
+    app: PeektureApp,
     _tray: Option<tray_icon::TrayIcon>,
     _hotkeys: Option<GlobalHotKeyManager>,
 }
@@ -265,7 +265,7 @@ fn build_tray(tx: &Sender<AppEvent>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tr
     let full = MenuItem::new("Capture Fullscreen", true, None);
     let window = MenuItem::new("Capture Window…", true, None);
     let editor = MenuItem::new("Open Editor", true, None);
-    let quit = MenuItem::new("Exit SnapCraft", true, None);
+    let quit = MenuItem::new("Exit Peekture", true, None);
     let _ = menu.append_items(&[
         &capture,
         &region,
@@ -315,7 +315,7 @@ fn build_tray(tx: &Sender<AppEvent>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tr
     let icon = tray_icon::Icon::from_rgba(rgba, w, h).ok()?;
     match TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("SnapCraft — Print Screen to capture")
+        .with_tooltip("Peekture — Print Screen to capture")
         .with_icon(icon)
         .build()
     {

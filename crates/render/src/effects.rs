@@ -5,8 +5,8 @@ use crate::objects::{paint, rounded_rect_path};
 use crate::pixels::{as_pixels, box_blur_rgba, image_to_pixmap, pixmap_to_image};
 use crate::text::{TextAlign, draw_text_color};
 use image::RgbaImage;
+use peekture_doc::{Color, Effect, Pt, Rect, Style};
 use rayon::prelude::*;
-use snapcraft_doc::{Color, Effect, Pt, Rect, Style};
 use tiny_skia::{FillRule, Mask, Pixmap, PixmapPaint, Transform};
 
 /// Apply `effects` to a flattened canvas. Returns the new image and where

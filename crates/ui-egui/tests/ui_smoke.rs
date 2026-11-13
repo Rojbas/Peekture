@@ -7,21 +7,21 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use peekture_engine::Tool;
+use peekture_ui::theme::ThemeChoice;
+use peekture_ui::{Paths, PeektureApp, catalogue};
 use serde_json::json;
-use snapcraft_engine::Tool;
-use snapcraft_ui::theme::ThemeChoice;
-use snapcraft_ui::{Paths, SnapCraftApp, catalogue};
 use std::path::PathBuf;
 
 struct Rig {
-    harness: Harness<'static, SnapCraftApp>,
+    harness: Harness<'static, PeektureApp>,
     data: PathBuf,
 }
 
 impl Rig {
     fn new(name: &str, dark: bool, scale: f32) -> Self {
         let data =
-            std::env::temp_dir().join(format!("snapcraft-smoke-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("peekture-smoke-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&data).unwrap();
         let paths = Paths {
             root: data.clone(),
@@ -30,7 +30,7 @@ impl Rig {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(1360.0, 860.0))
             .with_pixels_per_point(scale)
-            .build_eframe(|cc| SnapCraftApp::with_paths(cc, None, Vec::new(), paths));
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths));
         // No file pickers or Explorer windows on the desktop running the tests.
         harness.state_mut().disable_native_ui();
         let s = harness.state_mut().settings_mut();
@@ -310,7 +310,7 @@ fn click_lowest(rig: &mut Rig, text: &str) {
 
 #[test]
 fn the_capture_window_switches_tabs_resets_and_shows_its_popups() {
-    use snapcraft_ui::settings::{CaptureMode, CaptureOptions, ShareTarget};
+    use peekture_ui::settings::{CaptureMode, CaptureOptions, ShareTarget};
     for (dark, scale) in [(false, 1.0), (true, 1.5)] {
         let mut rig = Rig::new(&format!("cw-{dark}"), dark, scale);
         rig.harness.state_mut().show_capture_window();
@@ -362,7 +362,7 @@ fn the_crop_buttons_take_clicks_instead_of_starting_a_new_box() {
         {
             let ed = rig.harness.state_mut().editor_mut();
             ed.tool = Tool::Crop;
-            ed.crop = Some(snapcraft_doc::Rect::from_xywh(50.0, 40.0, 200.0, 150.0));
+            ed.crop = Some(peekture_doc::Rect::from_xywh(50.0, 40.0, 200.0, 150.0));
         }
         rig.frames("crop box");
         click_lowest(&mut rig, button);
@@ -524,10 +524,10 @@ fn objects_copied_from_another_image_paste_in_the_middle_of_the_view() {
     let ctx = rig.harness.ctx.clone();
     let mut id = 0;
     rig.harness.state_mut().editor_mut().edit("Add", |d| {
-        id = snapcraft_engine::ops::paste_image(
+        id = peekture_engine::ops::paste_image(
             d,
             image::RgbaImage::new(20, 10),
-            Some(snapcraft_doc::Pt::new(30.0, 20.0)),
+            Some(peekture_doc::Pt::new(30.0, 20.0)),
         )
     });
     {
@@ -888,7 +888,7 @@ fn the_splitter_stays_put_under_a_hovering_pointer() {
 
 #[test]
 fn the_colour_popup_sets_saves_and_picks_from_the_image() {
-    use snapcraft_doc::Color;
+    use peekture_doc::Color;
     for scale in [1.0, 1.5] {
         let mut rig = Rig::new("colours", false, scale);
         rig.harness.state_mut().editor_mut().tool = Tool::Shape;
@@ -1108,10 +1108,10 @@ fn keys_under_a_dialog_or_a_menu_leave_the_canvas_alone() {
     let ctx = rig.harness.ctx.clone();
     let mut id = 0;
     rig.harness.state_mut().editor_mut().edit("Add", |d| {
-        id = snapcraft_engine::ops::paste_image(
+        id = peekture_engine::ops::paste_image(
             d,
             image::RgbaImage::new(20, 10),
-            Some(snapcraft_doc::Pt::new(30.0, 20.0)),
+            Some(peekture_doc::Pt::new(30.0, 20.0)),
         )
     });
     rig.harness.state_mut().editor_mut().select_only(id);

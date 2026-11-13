@@ -8,7 +8,7 @@
 //! emitted as a single line, left to right.
 
 use crate::TextLine;
-use snapcraft_geom::Rect;
+use peekture_geom::Rect;
 
 /// Vertical gutters narrower than this many line heights are word or item
 /// spacing, not columns.

@@ -1,6 +1,6 @@
 [package]
-name = "snapcraft-geom"
-description = "Geometry primitives for SnapCraft"
+name = "peekture-geom"
+description = "Geometry primitives for Peekture"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

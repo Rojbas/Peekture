@@ -2,7 +2,7 @@
 
 use crate::pixels::{box_blur_rgba, image_to_pixmap, pixelate_rgba};
 use crate::text::{TextAlign, draw_text, draw_text_color};
-use snapcraft_doc::{
+use peekture_doc::{
     ArrowCap, BlurMode, CalloutShape, Color, Object, ObjectKind, PointerStyle, Pt, Rect, ShapeKind,
     StampKind, Style,
 };

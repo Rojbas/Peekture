@@ -1,7 +1,7 @@
-# SnapCraft — notes for agents
+# Peekture — notes for agents
 
-Clean-room alternative to the reference app in pure Rust: a workspace of
-`snapcraft-*` crates, engine first, thin egui UI.
+Clean-room alternative to the reference app in pure Rust: a workspace of `peekture-*` crates,
+engine first, thin egui UI.
 
 ## Rules
 - Clean-room: never copy the reference vendor's code, icons, images or text. Icons are
@@ -30,15 +30,15 @@ Clean-room alternative to the reference app in pure Rust: a workspace of
   sequences: save/reload, render, undo/redo) and `every_command_survives_junk` must
   stay green: extend their parameter generators when a command gains a parameter.
   UI code is guarded too: `Editor::guarded_ui` (canvas, side panel) and
-  `SnapCraftApp::guarded` (menus, toolbar, tray, status bar, dialogs, Library);
+  `PeektureApp::guarded` (menus, toolbar, tray, status bar, dialogs, Library);
   new top-level UI goes inside one of them.
-- Files are written with `snapcraft_io::write_atomic` (temporary file, flush, rename,
+- Files are written with `peekture_io::write_atomic` (temporary file, flush, rename,
   folder flush), never `std::fs::write` over a user file. Unsaved captures are copied to
   `<data>/recovery/` every 20 s (`recovery.rs`); File ▸ Recover… reopens them after a crash.
 - Every document mutation in the UI goes through `Editor::edit` / `Editor::commit`
   so it lands in undo history. History is snapshot-based (`Document` clones are
   cheap: pixels are `Arc`ed).
-- The same renderer (`snapcraft_render::render`) draws the canvas and exports —
+- The same renderer (`peekture_render::render`) draws the canvas and exports —
   keep it WYSIWYG.
 - Keys go to what is on top. While a dialog, Grab Text, a menu, a context menu, a
   combo box or a status-bar popover covers the editor (`Editor::covered`, decided
@@ -81,15 +81,15 @@ Docs: `ROADMAP.md`, `docs/gaps.md` (update when a gap closes or appears), `docs/
 `docs/commands.md` is generated (`cargo xtask parity`, checked by a test).
 Widgets: use `theme::checkbox`/`radio`/`radio_value`/`toggle_switch`, not egui's (clippy denies them).
 Tests never open native windows: call `disable_native_ui()` on the app.
-Visual check of the renderer: `cargo run -p snapcraft-cli -- demo -o target/check/demo.png`.
-Visual check of the UI (offscreen, no window): `cargo run -p snapcraft-ui --example snapshot --
+Visual check of the renderer: `cargo run -p peekture-cli -- demo -o target/check/demo.png`.
+Visual check of the UI (offscreen, no window): `cargo run -p peekture-ui --example snapshot --
 --out target/check/ui.png` with `--theme`, `--scale`, `--tool`, `--click-label`, `--right-click X,Y`
 and `--rects TEXT` (measured widget rectangles); options are listed at the top of
 `crates/ui-egui/examples/snapshot.rs`. Look at the PNG before reporting a UI change as done,
 at 100 % and 150 % scale.
-Drive the real app: put an empty `portable.txt` next to `target/debug/snapcraft.exe` (keeps
+Drive the real app: put an empty `portable.txt` next to `target/debug/peekture.exe` (keeps
 your real Library out of it; remove it and `target/debug/data` afterwards), start
-`snapcraft --control 0 --control-root <dir>`, then `snapcraft-cli control METHOD [JSON]`
+`peekture --control 0 --control-root <dir>`, then `peekture-cli control METHOD [JSON]`
 (`ui.inspect`, `app.execute`, `ui.screenshot`, `ui.click`, `ui.key`, `ui.type`).
 A helper that reads, writes, renames or deletes a file calls `guard_path` first; one that
 opens a native dialog checks `native_dialog_allowed` (both in `app/commands.rs`).

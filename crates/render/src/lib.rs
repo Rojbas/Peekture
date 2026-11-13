@@ -1,4 +1,4 @@
-//! CPU renderer for SnapCraft documents.
+//! CPU renderer for Peekture documents.
 //!
 //! One code path serves both the on-screen canvas and file export, so what
 //! the editor shows is exactly what gets saved. Shapes are rasterized with
@@ -18,7 +18,7 @@ pub use objects::SHADOW_REACH;
 pub use pixels::{box_blur_rgba, image_to_pixmap, pixmap_to_image};
 pub use text::{LINE_HEIGHT, TextEngine, font_data, measure_text};
 
-use snapcraft_doc::{Document, Pt, RgbaImage};
+use peekture_doc::{Document, Pt, RgbaImage};
 use tiny_skia::Pixmap;
 
 /// Options for a render pass.
@@ -77,14 +77,14 @@ pub fn flatten(doc: &Document) -> RgbaImage {
 
 /// Preview a raster-effect object (blur, spotlight, magnify) on top of a
 /// sample backdrop, for Quick Styles thumbnails.
-pub fn render_style_swatch_on(obj: &snapcraft_doc::Object, backdrop: &RgbaImage) -> RgbaImage {
+pub fn render_style_swatch_on(obj: &peekture_doc::Object, backdrop: &RgbaImage) -> RgbaImage {
     let mut pm = image_to_pixmap(backdrop);
     objects::draw_object(&mut pm, obj);
     pixmap_to_image(&pm)
 }
 
 /// Render a small preview of a single style for Quick Styles thumbnails.
-pub fn render_style_swatch(obj: &snapcraft_doc::Object, w: u32, h: u32) -> RgbaImage {
+pub fn render_style_swatch(obj: &peekture_doc::Object, w: u32, h: u32) -> RgbaImage {
     let mut pm = pixels::new_pixmap(w, h);
     objects::draw_object(&mut pm, obj);
     pixmap_to_image(&pm)
@@ -93,7 +93,7 @@ pub fn render_style_swatch(obj: &snapcraft_doc::Object, w: u32, h: u32) -> RgbaI
 #[cfg(test)]
 mod tests {
     use super::*;
-    use snapcraft_doc::{Color, Effect, ObjectKind, Rect, Style};
+    use peekture_doc::{Color, Effect, ObjectKind, Rect, Style};
 
     fn white(w: u32, h: u32) -> Document {
         Document::new(RgbaImage::from_pixel(
@@ -128,7 +128,7 @@ mod tests {
                     rect: Rect::from_xywh(10.4, 12.6, 50.3, 40.7),
                 },
                 Style {
-                    shape: snapcraft_doc::ShapeKind::Rectangle,
+                    shape: peekture_doc::ShapeKind::Rectangle,
                     fill: Color::RED,
                     stroke: Color::BLUE,
                     width,
@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn step_badges_take_their_shape_and_label() {
-        use snapcraft_doc::{Pt, ShapeKind, StepLabel};
+        use peekture_doc::{Pt, ShapeKind, StepLabel};
         // A red badge, radius 27, with a white label on a black image.
         let badge = |shape, label| {
             let mut doc =
@@ -242,7 +242,7 @@ mod tests {
                 rect: Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
             },
             Style {
-                blur: snapcraft_doc::BlurMode::Pixelate,
+                blur: peekture_doc::BlurMode::Pixelate,
                 intensity: 8.0,
                 ..Style::default()
             },
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn every_object_kind_renders() {
-        use snapcraft_doc::Pt as P;
+        use peekture_doc::Pt as P;
         let mut doc = white(200, 200);
         let r = Rect::from_xywh(20.0, 20.0, 80.0, 60.0);
         let kinds = vec![

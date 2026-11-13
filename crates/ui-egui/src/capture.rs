@@ -17,12 +17,12 @@ use egui::{
     TextureHandle, TextureOptions, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
 use image::RgbaImage;
-use snapcraft_capture::{DesktopShot, PxRect};
+use peekture_capture::{DesktopShot, PxRect};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 /// Window title prefix; our own windows are excluded from window detection.
-pub const TITLE_PREFIX: &str = "SnapCraft";
+pub const TITLE_PREFIX: &str = "Peekture";
 
 /// A finished capture.
 pub struct Captured {
@@ -212,7 +212,7 @@ impl CaptureController {
             self.window_open = self.reopen_window && !self.options.preview_in_editor;
         }
         if self.excluded {
-            snapcraft_capture::exclude_own_windows_from_capture(false);
+            peekture_capture::exclude_own_windows_from_capture(false);
             self.excluded = false;
         }
         if std::mem::take(&mut self.reshaped) {
@@ -273,7 +273,7 @@ impl CaptureController {
 
     /// Show the countdown widget in the bottom-right corner of the primary monitor.
     fn become_countdown(&mut self, ctx: &Context) {
-        let monitors = snapcraft_capture::monitors().unwrap_or_default();
+        let monitors = peekture_capture::monitors().unwrap_or_default();
         let m = monitors.iter().find(|m| m.primary).or(monitors.first());
         let (rect, scale) = m.map_or(
             (
@@ -381,7 +381,7 @@ impl CaptureController {
             let (tx, r) = channel();
             let ctx2 = ctx.clone();
             std::thread::spawn(move || {
-                let shot = snapcraft_capture::capture_desktop(Some(TITLE_PREFIX))
+                let shot = peekture_capture::capture_desktop(Some(TITLE_PREFIX))
                     .map_err(|e| e.to_string());
                 let _ = tx.send(shot);
                 ctx2.request_repaint();
@@ -474,7 +474,7 @@ impl CaptureController {
                     PanelAction::Start => {
                         if !self.excluded {
                             // Keep the panel out of its own frames.
-                            snapcraft_capture::exclude_own_windows_from_capture(true);
+                            peekture_capture::exclude_own_windows_from_capture(true);
                             self.excluded = true;
                         }
                         *job = Some(capture_stitch::start_panoramic(&ctx, *rect));
@@ -522,7 +522,7 @@ impl CaptureController {
             .with_inner_size(vec2(b.width as f32 / scale, b.height as f32 / scale));
         let mut outcome = None;
         ctx.show_viewport_immediate(
-            ViewportId::from_hash_of("snapcraft-eyedropper"),
+            ViewportId::from_hash_of("peekture-eyedropper"),
             builder,
             |ui, _| {
                 egui::CentralPanel::no_frame().show(ui, |ui| outcome = ov.ui(ui));
@@ -609,7 +609,7 @@ impl CaptureController {
         let mut close = false;
         let mut resize = None;
         ctx.show_viewport_immediate(
-            ViewportId::from_hash_of("snapcraft-capture-window"),
+            ViewportId::from_hash_of("peekture-capture-window"),
             builder,
             |ui, _| {
                 let ctx = ui.ctx().clone();
@@ -1378,7 +1378,7 @@ enum OverlayOutcome {
         source: Option<String>,
     },
     /// The eyedropper's pick.
-    Picked(snapcraft_doc::Color),
+    Picked(peekture_doc::Color),
     Cancel,
 }
 
@@ -1586,7 +1586,7 @@ impl Overlay {
             .shot
             .image
             .get_pixel_checked((px - b.x) as u32, (py - b.y) as u32)
-            .map(|p| snapcraft_doc::Color::rgb(p[0], p[1], p[2]))?;
+            .map(|p| peekture_doc::Color::rgb(p[0], p[1], p[2]))?;
         ctx.set_cursor_icon(CursorIcon::Crosshair);
         if resp.clicked() {
             return Some(OverlayOutcome::Picked(c));

@@ -1,7 +1,7 @@
 use crate::style::{ArrowCap, CalloutShape, PointerStyle, ShapeKind, Style};
 use image::RgbaImage;
+use peekture_geom::{Handle, Pt, Rect, bounds_of, distance_to_polyline, distance_to_segment};
 use serde::{Deserialize, Serialize};
-use snapcraft_geom::{Handle, Pt, Rect, bounds_of, distance_to_polyline, distance_to_segment};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

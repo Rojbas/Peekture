@@ -3,7 +3,7 @@
 # (`cargo install --locked cargo-deny`).
 
 [graph]
-# SnapCraft ships for Windows first; keep the others so a port doesn't surprise us.
+# Peekture ships for Windows first; keep the others so a port doesn't surprise us.
 targets = [
     "x86_64-pc-windows-gnu",
     "x86_64-pc-windows-msvc",

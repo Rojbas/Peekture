@@ -8,10 +8,10 @@
 
 use crate::{OcrError, Result, Word};
 use image::RgbImage;
+use peekture_geom::Rect;
 use rten::Model;
 use rten_tensor::prelude::*;
 use rten_tensor::{NdTensor, Tensor};
-use snapcraft_geom::Rect;
 
 const HEIGHT: u32 = 48;
 

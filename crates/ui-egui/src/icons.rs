@@ -6,7 +6,7 @@
 //! blue as a whole when its tool is selected.
 
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
-use snapcraft_engine::Tool;
+use peekture_engine::Tool;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {

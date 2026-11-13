@@ -3,7 +3,7 @@
 //! A [`Document`] clone is cheap (pixels are behind `Arc`), so each history
 //! entry simply stores the document as it was before an edit.
 
-use snapcraft_doc::Document;
+use peekture_doc::Document;
 
 #[derive(Clone)]
 struct Entry {
@@ -91,7 +91,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use snapcraft_doc::{ObjectKind, Pt, Style};
+    use peekture_doc::{ObjectKind, Pt, Style};
 
     #[test]
     fn undo_redo_round_trip() {

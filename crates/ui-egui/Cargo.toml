@@ -1,19 +1,19 @@
 [package]
-name = "snapcraft-ui"
-description = "egui user interface for SnapCraft"
+name = "peekture-ui"
+description = "egui user interface for Peekture"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-snapcraft-doc.workspace = true
-snapcraft-engine.workspace = true
-snapcraft-render.workspace = true
-snapcraft-io.workspace = true
-snapcraft-capture.workspace = true
-snapcraft-library.workspace = true
-snapcraft-ocr.workspace = true
+peekture-doc.workspace = true
+peekture-engine.workspace = true
+peekture-render.workspace = true
+peekture-io.workspace = true
+peekture-capture.workspace = true
+peekture-library.workspace = true
+peekture-ocr.workspace = true
 egui.workspace = true
 eframe.workspace = true
 image.workspace = true

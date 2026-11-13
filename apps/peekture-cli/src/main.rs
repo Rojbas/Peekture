@@ -1,35 +1,35 @@
-//! Headless SnapCraft.
+//! Headless Peekture.
 //!
 //! ```text
-//! snapcraft-cli capture [--fullscreen|--monitor N|--region X,Y,W,H] [--delay SECS] -o out.png|out.snapcraft
-//! snapcraft-cli scroll  [--region X,Y,W,H] [--horizontal] [--max PX] [--delay SECS] -o out.png
-//! snapcraft-cli render  in.snapcraft -o out.png
-//! snapcraft-cli info    in.snapcraft
-//! snapcraft-cli run     in.png [--cmd ID[=JSON]]... [-o out.png|out.snapcraft]
-//! snapcraft-cli commands
-//! snapcraft-cli control [--info control.json] METHOD [JSON]   (needs `snapcraft --control 0`)
-//! snapcraft-cli monitors | windows
+//! peekture-cli capture [--fullscreen|--monitor N|--region X,Y,W,H] [--delay SECS] -o out.png|out.peekture
+//! peekture-cli scroll  [--region X,Y,W,H] [--horizontal] [--max PX] [--delay SECS] -o out.png
+//! peekture-cli render  in.peekture -o out.png
+//! peekture-cli info    in.peekture
+//! peekture-cli run     in.png [--cmd ID[=JSON]]... [-o out.png|out.peekture]
+//! peekture-cli commands
+//! peekture-cli control [--info control.json] METHOD [JSON]   (needs `peekture --control 0`)
+//! peekture-cli monitors | windows
 //! ```
 
 use anyhow::{Context, Result, bail};
-use snapcraft_capture::PxRect;
-use snapcraft_doc::Document;
+use peekture_capture::PxRect;
+use peekture_doc::Document;
 use std::path::PathBuf;
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  snapcraft-cli capture [--fullscreen|--monitor N|--region X,Y,W,H] [--delay SECS] -o FILE\n  \
-         snapcraft-cli scroll [--region X,Y,W,H] [--horizontal] [--max PX] [--delay SECS] -o FILE\n  \
-         snapcraft-cli render IN.snapcraft -o OUT.png\n  snapcraft-cli info IN.snapcraft\n  \
-         snapcraft-cli run IN [--cmd ID[=JSON]]... [-o OUT]\n  snapcraft-cli commands\n  \
-         snapcraft-cli control [--info FILE] METHOD [JSON]\n  \
-         snapcraft-cli monitors\n  snapcraft-cli windows"
+        "usage:\n  peekture-cli capture [--fullscreen|--monitor N|--region X,Y,W,H] [--delay SECS] -o FILE\n  \
+         peekture-cli scroll [--region X,Y,W,H] [--horizontal] [--max PX] [--delay SECS] -o FILE\n  \
+         peekture-cli render IN.peekture -o OUT.png\n  peekture-cli info IN.peekture\n  \
+         peekture-cli run IN [--cmd ID[=JSON]]... [-o OUT]\n  peekture-cli commands\n  \
+         peekture-cli control [--info FILE] METHOD [JSON]\n  \
+         peekture-cli monitors\n  peekture-cli windows"
     );
     std::process::exit(2)
 }
 
 fn main() -> Result<()> {
-    snapcraft_capture::init_dpi_awareness();
+    peekture_capture::init_dpi_awareness();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else { usage() };
     let opt = |name: &str| {
@@ -45,7 +45,7 @@ fn main() -> Result<()> {
                 let secs: f64 = d.parse().context("--delay expects seconds")?;
                 std::thread::sleep(std::time::Duration::from_secs_f64(secs));
             }
-            let shot = snapcraft_capture::capture_desktop(None)?;
+            let shot = peekture_capture::capture_desktop(None)?;
             let img = if let Some(r) = opt("--region") {
                 let v: Vec<i64> = r
                     .split(',')
@@ -73,12 +73,12 @@ fn main() -> Result<()> {
                 shot.crop(m.rect).context("monitor outside desktop")?
             };
             let out = output()?;
-            if snapcraft_io::is_snapcraft(&out) {
+            if peekture_io::is_peekture(&out) {
                 let mut doc = Document::new(img);
                 doc.meta.captured_at = None;
-                snapcraft_io::save(&doc, &out)?;
+                peekture_io::save(&doc, &out)?;
             } else {
-                snapcraft_io::write_image(&img, &out)?;
+                peekture_io::write_image(&img, &out)?;
             }
             println!("{}", out.display());
         }
@@ -104,9 +104,8 @@ fn main() -> Result<()> {
                     height: h as u32,
                 }
             } else {
-                let (cx, cy) =
-                    snapcraft_capture::cursor_position().context("no cursor position")?;
-                let w = snapcraft_capture::windows(None)
+                let (cx, cy) = peekture_capture::cursor_position().context("no cursor position")?;
+                let w = peekture_capture::windows(None)
                     .into_iter()
                     .find(|w| w.rect.contains(cx, cy));
                 let w = w.context("no window under the cursor")?;
@@ -114,9 +113,9 @@ fn main() -> Result<()> {
                 w.rect
             };
             let horizontal = args.iter().any(|a| a == "--horizontal");
-            let mut opts = snapcraft_engine::stitch::AutoScrollOptions::default();
+            let mut opts = peekture_engine::stitch::AutoScrollOptions::default();
             if horizontal {
-                opts.stitch.direction = snapcraft_engine::stitch::Direction::Horizontal;
+                opts.stitch.direction = peekture_engine::stitch::Direction::Horizontal;
             }
             if let Some(m) = opt("--max") {
                 opts.stitch.max_length = m.parse().context("--max expects pixels")?;
@@ -133,39 +132,39 @@ fn main() -> Result<()> {
                     rect.y + rect.height as i32 / 2,
                 )
             };
-            let restore = snapcraft_capture::cursor_position();
-            let result = snapcraft_engine::stitch::auto_scroll(
-                || snapcraft_capture::capture_region(rect),
+            let restore = peekture_capture::cursor_position();
+            let result = peekture_engine::stitch::auto_scroll(
+                || peekture_capture::capture_region(rect),
                 |n| {
-                    if let Err(e) = snapcraft_capture::scroll_at(cx, cy, n, horizontal) {
+                    if let Err(e) = peekture_capture::scroll_at(cx, cy, n, horizontal) {
                         eprintln!("scroll failed: {e}");
                     }
                 },
                 std::thread::sleep,
                 |p| {
                     eprintln!("frames {} -> {}x{}", p.frames, p.width, p.height);
-                    snapcraft_engine::stitch::Control::Continue
+                    peekture_engine::stitch::Control::Continue
                 },
                 opts,
             );
             if let Some((x, y)) = restore {
-                snapcraft_capture::set_cursor_position(x, y);
+                peekture_capture::set_cursor_position(x, y);
             }
             let (img, end) = result?.context("cancelled")?;
             eprintln!("ended: {end:?}");
             let out = output()?;
-            snapcraft_io::write_image(&img, &out)?;
+            peekture_io::write_image(&img, &out)?;
             println!("{} ({}x{})", out.display(), img.width(), img.height());
         }
         "render" => {
             let input = args.get(1).map(PathBuf::from).unwrap_or_else(|| usage());
-            let doc = snapcraft_io::open(&input)?;
+            let doc = peekture_io::open(&input)?;
             let out = output()?;
-            snapcraft_io::export(&doc, &out)?;
+            peekture_io::export(&doc, &out)?;
             println!("{}", out.display());
         }
         "commands" => {
-            for c in snapcraft_engine::commands::specs() {
+            for c in peekture_engine::commands::specs() {
                 let keys = c.keys.join(", ");
                 println!("{:<22} {:<20} {:<14} {}", c.id, c.label, keys, c.params);
             }
@@ -173,8 +172,8 @@ fn main() -> Result<()> {
         "run" => {
             // run IN [--cmd ID[=JSON]]... [-o OUT]: each result is printed as one JSON line.
             let input = args.get(1).map(PathBuf::from).unwrap_or_else(|| usage());
-            let mut doc = snapcraft_io::open(&input)?;
-            let mut history = snapcraft_engine::History::default();
+            let mut doc = peekture_io::open(&input)?;
+            let mut history = peekture_engine::History::default();
             let mut selection = Vec::new();
             let cmds = args
                 .iter()
@@ -189,17 +188,17 @@ fn main() -> Result<()> {
                     ),
                     None => (c.as_str(), serde_json::Value::Null),
                 };
-                let mut s = snapcraft_engine::Session::new(&mut doc, &mut history, selection);
-                let out = snapcraft_engine::commands::execute_id(&mut s, id, &params);
+                let mut s = peekture_engine::Session::new(&mut doc, &mut history, selection);
+                let out = peekture_engine::commands::execute_id(&mut s, id, &params);
                 selection = s.selection;
                 let out = out.map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
                 println!("{}", serde_json::json!({ "command": id, "result": out }));
             }
             if let Some(out) = opt("-o").map(PathBuf::from) {
-                if snapcraft_io::is_snapcraft(&out) {
-                    snapcraft_io::save(&doc, &out)?;
+                if peekture_io::is_peekture(&out) {
+                    peekture_io::save(&doc, &out)?;
                 } else {
-                    snapcraft_io::export(&doc, &out)?;
+                    peekture_io::export(&doc, &out)?;
                 }
                 eprintln!("{}", out.display());
             }
@@ -234,7 +233,7 @@ fn main() -> Result<()> {
         }
         "info" => {
             let input = args.get(1).map(PathBuf::from).unwrap_or_else(|| usage());
-            let doc = snapcraft_io::open(&input)?;
+            let doc = peekture_io::open(&input)?;
             println!("size: {}x{}", doc.width(), doc.height());
             println!("objects: {}", doc.objects.len());
             for o in &doc.objects {
@@ -247,13 +246,13 @@ fn main() -> Result<()> {
         }
         "icon" => {
             let out = output()?;
-            std::fs::write(&out, snapcraft_render::app_icon_ico()?)?;
+            std::fs::write(&out, peekture_render::app_icon_ico()?)?;
             println!("{}", out.display());
         }
         "quickstyles" => {
             // Contact sheet of the built-in Quick Styles (visual check).
-            use snapcraft_doc::{ObjectKind as K, Pt, Rect};
-            use snapcraft_engine::Tool as T;
+            use peekture_doc::{ObjectKind as K, Pt, Rect};
+            use peekture_engine::Tool as T;
             let tools = [T::Arrow, T::Shape, T::Callout, T::Step, T::Text];
             let (cw, ch, cols) = (120.0_f32, 80.0_f32, 4usize);
             let rows: usize = tools
@@ -276,7 +275,7 @@ fn main() -> Result<()> {
                             b: Pt::new(x + cw - 15.0, y + 15.0),
                         },
                         T::Shape => K::Shape { rect: r },
-                        T::Callout if s.callout == snapcraft_doc::CalloutShape::Arrow => {
+                        T::Callout if s.callout == peekture_doc::CalloutShape::Arrow => {
                             K::Callout {
                                 rect: Rect::from_xywh(x + 12.0, y + 20.0, cw * 0.55, ch * 0.5),
                                 tail: Pt::new(x + cw - 5.0, y + ch * 0.5),
@@ -301,7 +300,7 @@ fn main() -> Result<()> {
                     };
                     doc.add(
                         kind,
-                        snapcraft_doc::Style {
+                        peekture_doc::Style {
                             width: s.width.min(6.0),
                             font_size: s.font_size.min(20.0),
                             ..s
@@ -311,13 +310,13 @@ fn main() -> Result<()> {
                 row += t.quick_styles().len().div_ceil(cols);
             }
             let out = output()?;
-            snapcraft_io::export(&doc, &out)?;
+            peekture_io::export(&doc, &out)?;
             println!("{}", out.display());
         }
         "bench" => {
             // Interactive-render benchmark: many callouts/arrows, one being dragged.
-            use snapcraft_doc::{ObjectKind as K, Pt, Rect};
-            use snapcraft_engine::Tool as T;
+            use peekture_doc::{ObjectKind as K, Pt, Rect};
+            use peekture_engine::Tool as T;
             let mut doc = Document::new(image::RgbaImage::from_pixel(
                 1920,
                 1080,
@@ -343,17 +342,17 @@ fn main() -> Result<()> {
                 );
             }
             let moving = doc.objects.first().context("bench document is empty")?.id;
-            let opts = snapcraft_render::RenderOptions::default();
+            let opts = peekture_render::RenderOptions::default();
             let frames = 20;
             let t = std::time::Instant::now();
             for _ in 0..frames {
                 if let Some(o) = doc.get_mut(moving) {
                     o.translate(Pt::new(1.0, 0.0));
                 }
-                let _ = snapcraft_render::render(&doc, &opts);
+                let _ = peekture_render::render(&doc, &opts);
             }
             let uncached = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
-            let mut cache = snapcraft_render::RenderCache::new();
+            let mut cache = peekture_render::RenderCache::new();
             let _ = cache.render_display(&doc, &opts); // warm-up
             let t = std::time::Instant::now();
             for _ in 0..frames {
@@ -370,15 +369,15 @@ fn main() -> Result<()> {
         "demo" => {
             let doc = demo_document();
             let out = output()?;
-            if snapcraft_io::is_snapcraft(&out) {
-                snapcraft_io::save(&doc, &out)?;
+            if peekture_io::is_peekture(&out) {
+                peekture_io::save(&doc, &out)?;
             } else {
-                snapcraft_io::export(&doc, &out)?;
+                peekture_io::export(&doc, &out)?;
             }
             println!("{}", out.display());
         }
         "monitors" => {
-            for (i, m) in snapcraft_capture::monitors()?.iter().enumerate() {
+            for (i, m) in peekture_capture::monitors()?.iter().enumerate() {
                 println!(
                     "{i}: {} {}x{} at {},{} scale {}{}",
                     m.name,
@@ -392,7 +391,7 @@ fn main() -> Result<()> {
             }
         }
         "windows" => {
-            for w in snapcraft_capture::windows(None) {
+            for w in peekture_capture::windows(None) {
                 println!(
                     "{:>5},{:<5} {:>5}x{:<5} [{}] {}",
                     w.rect.x, w.rect.y, w.rect.width, w.rect.height, w.app, w.title
@@ -404,8 +403,8 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// SnapCraft's data folder, found as the app finds it
-/// (`snapcraft_ui::Paths::detect`): `data` next to the program in portable
+/// Peekture's data folder, found as the app finds it
+/// (`peekture_ui::Paths::detect`): `data` next to the program in portable
 /// mode, else the user's application data.
 fn data_dir() -> PathBuf {
     let exe_dir = std::env::current_exe()
@@ -414,13 +413,13 @@ fn data_dir() -> PathBuf {
     if let Some(dir) = exe_dir.filter(|d| d.join("portable.txt").exists()) {
         return dir.join("data");
     }
-    directories::ProjectDirs::from("app", "SnapCraft", "SnapCraft")
+    directories::ProjectDirs::from("app", "Peekture", "Peekture")
         .map(|d| d.data_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("snapcraft-data"))
+        .unwrap_or_else(|| PathBuf::from("peekture-data"))
 }
 
 /// Send one request over the control channel described by `info`
-/// (`control.json`, written by `snapcraft --control PORT`).
+/// (`control.json`, written by `peekture --control PORT`).
 fn control_request(
     info: &std::path::Path,
     method: &str,
@@ -429,7 +428,7 @@ fn control_request(
     use std::io::{BufRead, BufReader, Write};
     let text = std::fs::read_to_string(info).with_context(|| {
         format!(
-            "{} not found: start SnapCraft with --control 0",
+            "{} not found: start Peekture with --control 0",
             info.display()
         )
     })?;
@@ -444,13 +443,13 @@ fn control_request(
         .context("control.json has no token")?;
     let port = u16::try_from(port)?;
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
-        .context("SnapCraft is not listening (did it exit?)")?;
+        .context("Peekture is not listening (did it exit?)")?;
     let mut lines = BufReader::new(stream.try_clone()?);
     let mut exchange = |req: serde_json::Value| -> Result<serde_json::Value> {
         writeln!(stream, "{req}")?;
         let mut line = String::new();
         if lines.read_line(&mut line)? == 0 {
-            bail!("SnapCraft closed the connection");
+            bail!("Peekture closed the connection");
         }
         Ok(serde_json::from_str(&line)?)
     };
@@ -466,7 +465,7 @@ fn control_request(
 /// A document exercising every annotation type and a few effects
 /// (used for visual regression checks).
 fn demo_document() -> Document {
-    use snapcraft_doc::{
+    use peekture_doc::{
         BlurMode, Color, Effect, ObjectKind as K, Pt, Rect, ShapeKind, StampKind, Style,
     };
     let base = image::RgbaImage::from_fn(900, 600, |x, y| {
@@ -474,8 +473,8 @@ fn demo_document() -> Document {
         image::Rgba([230 - stripe * 30, 236 - stripe * 20, 245 - stripe * 10, 255])
     });
     let mut d = Document::new(base);
-    let tool = snapcraft_engine::Tool::default_style;
-    use snapcraft_engine::Tool as T;
+    let tool = peekture_engine::Tool::default_style;
+    use peekture_engine::Tool as T;
     d.add(
         K::Arrow {
             a: Pt::new(40.0, 40.0),
@@ -513,7 +512,7 @@ fn demo_document() -> Document {
     d.add(
         K::Text {
             rect: Rect::from_xywh(40.0, 230.0, 260.0, 80.0),
-            text: "Hello SnapCraft".into(),
+            text: "Hello Peekture".into(),
         },
         tool(&T::Text),
     );
@@ -525,7 +524,7 @@ fn demo_document() -> Document {
             extra_tails: vec![Pt::new(470.0, 360.0), Pt::new(590.0, 300.0)],
         },
         Style {
-            pointer: snapcraft_doc::PointerStyle::Arrow,
+            pointer: peekture_doc::PointerStyle::Arrow,
             ..tool(&T::Callout)
         },
     );

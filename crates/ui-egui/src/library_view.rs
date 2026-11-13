@@ -7,7 +7,7 @@ use egui::{
     Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui,
     pos2, vec2,
 };
-use snapcraft_library::Library;
+use peekture_library::Library;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -109,8 +109,8 @@ impl LibraryView {
                         }
                         if !self.thumbs.contains_key(&path) && loaded_this_frame < 3 {
                             loaded_this_frame += 1;
-                            let tex = snapcraft_io::load(&path).ok().map(|doc| {
-                                let img = snapcraft_render::render(&doc, &Default::default()).image;
+                            let tex = peekture_io::load(&path).ok().map(|doc| {
+                                let img = peekture_render::render(&doc, &Default::default()).image;
                                 let (w, h) = img.dimensions();
                                 let s = (CARD * 1.5 / w.max(h) as f32).min(1.0);
                                 let small = image::imageops::thumbnail(

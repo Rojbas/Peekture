@@ -4,7 +4,7 @@
 //! `docs/commands.md` is generated from the command catalogue and must match
 //! it: `cargo xtask parity` rewrites it.
 
-use snapcraft_ui::catalogue;
+use peekture_ui::catalogue;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -16,7 +16,7 @@ fn render() -> String {
          Generated from the command catalogue by `cargo xtask parity`; do not edit.\n\
          Every menu item, shortcut and toolbar button runs one of these (see\n\
          `crates/engine/src/commands.rs` and `crates/ui-egui/src/app/commands.rs`).\n\
-         Run them with `snapcraft-cli run` (document commands) or over the control channel.\n\n\
+         Run them with `peekture-cli run` (document commands) or over the control channel.\n\n\
          | Menu | Command | Id | Shortcut | Parameters |\n\
          |---|---|---|---|---|\n",
     );
@@ -47,7 +47,7 @@ fn render() -> String {
 fn commands_md_is_up_to_date() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/commands.md");
     let want = render();
-    if std::env::var_os("SNAPCRAFT_UPDATE_DOCS").is_some() {
+    if std::env::var_os("PEEKTURE_UPDATE_DOCS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &want).unwrap();
         return;

@@ -7,7 +7,7 @@ use crate::theme::Palette;
 use egui::{
     Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
-use snapcraft_doc::{ArrowCap, CalloutShape, Color, ShapeKind};
+use peekture_doc::{ArrowCap, CalloutShape, Color, ShapeKind};
 
 pub const TILE: egui::Vec2 = egui::Vec2::new(47.0, 47.0);
 /// Side of the square option cells in dropdowns.
@@ -1302,8 +1302,8 @@ fn chevron(p: &egui::Painter, c: Pos2, color: Color32) {
 }
 
 /// Callout pointer style: two square options (wedge / arrow).
-pub fn pointer_picker(ui: &mut Ui, style: &mut snapcraft_doc::PointerStyle) {
-    use snapcraft_doc::PointerStyle;
+pub fn pointer_picker(ui: &mut Ui, style: &mut peekture_doc::PointerStyle) {
+    use peekture_doc::PointerStyle;
     let pal = Palette::get(ui.ctx());
     for (k, name) in [
         (PointerStyle::Wedge, "Wedge"),

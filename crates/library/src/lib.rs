@@ -1,9 +1,9 @@
-//! Capture library: every capture is auto-saved as a `.snapcraft` file in
+//! Capture library: every capture is auto-saved as a `.peekture` file in
 //! the library folder, with a small JSON index for fast listing/search.
 
 use chrono::{DateTime, Local};
+use peekture_doc::Document;
 use serde::{Deserialize, Serialize};
-use snapcraft_doc::Document;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
@@ -11,7 +11,7 @@ pub enum LibraryError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
-    Doc(#[from] snapcraft_io::IoError),
+    Doc(#[from] peekture_io::IoError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
@@ -66,7 +66,7 @@ impl Library {
     }
 
     fn write_index(&self) -> Result<()> {
-        snapcraft_io::write_atomic(
+        peekture_io::write_atomic(
             &self.dir.join(INDEX),
             &serde_json::to_vec_pretty(&self.entries)?,
         )?;
@@ -77,14 +77,14 @@ impl Library {
     pub fn add(&mut self, doc: &Document) -> Result<PathBuf> {
         let now = Local::now();
         let stem = now.format("%Y-%m-%d %H.%M.%S").to_string();
-        let mut file = format!("{stem}.{}", snapcraft_io::EXTENSION);
+        let mut file = format!("{stem}.{}", peekture_io::EXTENSION);
         let mut n = 1;
         while self.dir.join(&file).exists() {
             n += 1;
-            file = format!("{stem} ({n}).{}", snapcraft_io::EXTENSION);
+            file = format!("{stem} ({n}).{}", peekture_io::EXTENSION);
         }
         let path = self.dir.join(&file);
-        snapcraft_io::save(doc, &path)?;
+        peekture_io::save(doc, &path)?;
         self.entries.insert(
             0,
             Entry {
@@ -103,7 +103,7 @@ impl Library {
 
     /// Save changes to an existing library document.
     pub fn update(&mut self, path: &Path, doc: &Document) -> Result<()> {
-        snapcraft_io::save(doc, path)?;
+        peekture_io::save(doc, path)?;
         if let Some(e) = self
             .entries
             .iter_mut()
@@ -138,7 +138,7 @@ impl Library {
     /// Rename the library document at `path` to `name` (without extension);
     /// returns the new path. Fails if a file of that name exists.
     pub fn rename(&mut self, path: &Path, name: &str) -> Result<PathBuf> {
-        let file = format!("{name}.{}", snapcraft_io::EXTENSION);
+        let file = format!("{name}.{}", peekture_io::EXTENSION);
         let to = self.dir.join(&file);
         if to.exists() {
             return Err(std::io::Error::new(
@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn add_list_delete() {
-        let dir = std::env::temp_dir().join(format!("snapcraft-lib-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("peekture-lib-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut lib = Library::open(&dir).unwrap();
         let mut doc = Document::default();
@@ -201,13 +201,13 @@ mod tests {
 
     #[test]
     fn rename_and_forget() {
-        let dir = std::env::temp_dir().join(format!("snapcraft-lib-ren-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("peekture-lib-ren-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut lib = Library::open(&dir).unwrap();
         let p = lib.add(&Document::default()).unwrap();
         let q = lib.add(&Document::default()).unwrap();
         let renamed = lib.rename(&p, "Login screen").unwrap();
-        assert!(renamed.ends_with("Login screen.snapcraft") && renamed.exists() && !p.exists());
+        assert!(renamed.ends_with("Login screen.peekture") && renamed.exists() && !p.exists());
         assert!(lib.contains(&renamed));
         // A name that is taken is refused and nothing changes.
         assert!(lib.rename(&q, "Login screen").is_err());

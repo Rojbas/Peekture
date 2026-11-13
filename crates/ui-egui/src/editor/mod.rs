@@ -10,9 +10,9 @@ pub mod toolbar;
 pub mod tray;
 
 use egui::{Context, TextureHandle, TextureOptions, Vec2};
+use peekture_doc::{Document, HandleId, Object, ObjectKind, Pt, Rect, Style};
+use peekture_engine::{CommandError, History, Session, Tool, commands};
 use serde_json::Value;
-use snapcraft_doc::{Document, HandleId, Object, ObjectKind, Pt, Rect, Style};
-use snapcraft_engine::{CommandError, History, Session, Tool, commands};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -49,7 +49,7 @@ pub struct Tab {
     pub id: u64,
     pub doc: Document,
     pub history: History,
-    /// File backing this tab (library `.snapcraft` or a user file).
+    /// File backing this tab (library `.peekture` or a user file).
     pub path: Option<PathBuf>,
     pub dirty: bool,
     /// Bumped on every change; drives re-rendering and thumbnails.
@@ -136,13 +136,13 @@ pub enum Drag {
         before: Document,
         last: Pt,
         /// How strongly the stroke has erased each pixel so far.
-        stroke: snapcraft_engine::ops::EraseStroke,
+        stroke: peekture_engine::ops::EraseStroke,
     },
     Crop {
         start: Pt,
     },
     CropHandle {
-        handle: snapcraft_doc::Handle,
+        handle: peekture_doc::Handle,
     },
     CutOut {
         start: Pt,
@@ -192,7 +192,7 @@ pub struct CanvasCache {
     /// The dragged objects and the document rectangle they cover.
     pub overlay: Option<(TextureHandle, Rect)>,
     /// Per-object layer cache so unchanged annotations are not re-rasterized.
-    pub renderer: snapcraft_render::RenderCache,
+    pub renderer: peekture_render::RenderCache,
 }
 
 pub struct Editor {
@@ -207,7 +207,7 @@ pub struct Editor {
     pub crop: Option<Rect>,
     pub cut_vertical: bool,
     /// How Cut Out joins the parts (its Quick Styles; the reference app starts on Sharktooth).
-    pub cut_seam: snapcraft_engine::ops::Seam,
+    pub cut_seam: peekture_engine::ops::Seam,
     /// Captures picked in Recent Captures (tab ids); the active one is
     /// always among them.
     pub tray_selection: crate::multi_select::MultiSelect<u64>,
@@ -252,7 +252,7 @@ impl Default for Editor {
             text_edit: None,
             crop: None,
             cut_vertical: false,
-            cut_seam: snapcraft_engine::ops::Seam::Sharktooth,
+            cut_seam: peekture_engine::ops::Seam::Sharktooth,
             tray_selection: Default::default(),
             clipboard_objects: Vec::new(),
             clipboard_from: None,
@@ -337,7 +337,7 @@ impl Editor {
         Some(tab)
     }
 
-    /// Run a document command (see [`snapcraft_engine::commands`]) on the
+    /// Run a document command (see [`peekture_engine::commands`]) on the
     /// active document. The result is the command's JSON reply.
     pub fn run(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
         let c = commands::find(id)
@@ -473,7 +473,7 @@ impl Editor {
     fn auto_fit_canvas(&mut self) {
         let ppp = self.ppp.max(0.1);
         let Some(t) = self.tab_mut() else { return };
-        if let Some((l, top, r, b)) = snapcraft_engine::ops::fit_canvas_to_objects(&mut t.doc) {
+        if let Some((l, top, r, b)) = peekture_engine::ops::fit_canvas_to_objects(&mut t.doc) {
             let s = t.view.zoom / ppp;
             t.view.pan += Vec2::new((r - l) as f32, (b - top) as f32) * 0.5 * s;
             t.version += 1;
@@ -724,15 +724,14 @@ impl Editor {
     }
 }
 
-pub use snapcraft_engine::tools::tool_for_kind;
+pub use peekture_engine::tools::tool_for_kind;
 
 /// Make a Text box tall enough for its text.
 pub fn grow_text_box(obj: &mut Object) {
     let style = obj.style.clone();
     if let ObjectKind::Text { rect, text } = &mut obj.kind {
         let r = rect.normalized();
-        let (_, h) =
-            snapcraft_render::measure_text(text, &style, Some((r.width() - 8.0).max(10.0)));
+        let (_, h) = peekture_render::measure_text(text, &style, Some((r.width() - 8.0).max(10.0)));
         if h + 8.0 > r.height() {
             *rect = Rect::new(r.min, Pt::new(r.max.x, r.min.y + h + 10.0));
         }
@@ -771,7 +770,7 @@ pub fn to_texture(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use snapcraft_render::{RenderCache, RenderOptions};
+    use peekture_render::{RenderCache, RenderOptions};
 
     #[test]
     fn a_panic_mid_drag_restores_the_document() {

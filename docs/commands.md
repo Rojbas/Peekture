@@ -3,7 +3,7 @@
 Generated from the command catalogue by `cargo xtask parity`; do not edit.
 Every menu item, shortcut and toolbar button runs one of these (see
 `crates/engine/src/commands.rs` and `crates/ui-egui/src/app/commands.rs`).
-Run them with `snapcraft-cli run` (document commands) or over the control channel.
+Run them with `peekture-cli run` (document commands) or over the control channel.
 
 | Menu | Command | Id | Shortcut | Parameters |
 |---|---|---|---|---|
@@ -25,18 +25,18 @@ Run them with `snapcraft-cli run` (document commands) or over the control channe
 | File | Open… (dialog) | `file.open` | Ctrl+O | `{"path":"file"}` |
 | File | Recover… (dialog) | `file.recover` |  | `{"discard":bool=false}` |
 | File | Save (dialog) | `file.save` | Ctrl+S | `{}` |
-| File | Save As… (dialog) | `file.saveAs` | Ctrl+Shift+S | `{"path":"file.snapcraft"}` |
+| File | Save As… (dialog) | `file.saveAs` | Ctrl+Shift+S | `{"path":"file.peekture"}` |
 | File | Rename (dialog) | `file.rename` | F2 | `{"name":"new name"}` |
 | File | Duplicate | `file.duplicate` | Ctrl+Shift+D | `{}` |
 | File | Move to Recycle Bin | `file.moveToRecycleBin` | Ctrl+Del | `{}` |
 | File | Export… (dialog) | `file.export` |  | `{"path":"file.png\|jpg\|bmp\|…"}` |
-| File | Exit SnapCraft | `file.exit` | Alt+F4 | `{"discard":bool=false}` |
+| File | Exit Peekture | `file.exit` | Alt+F4 | `{"discard":bool=false}` |
 | File/Import | Import to Library… (dialog) | `file.importToLibrary` |  | `{"paths":["file"]}` |
 | File/New | New Image… (dialog) | `file.newImage` | Ctrl+N | `{"width":px=last,"height":px=last,"color":"#RRGGBBAA"=last}` |
 | File/New | New Capture | `file.newCapture` |  | `{"mode":"AllInOne\|Region\|Window\|Fullscreen\|Scrolling\|Panoramic"=settings}` |
 | File/New | New from Clipboard | `file.newFromClipboard` | Ctrl+Shift+N | `{}` |
 | Help | Keyboard Shortcuts… | `help.shortcuts` |  | `{}` |
-| Help | About SnapCraft | `help.about` |  | `{}` |
+| Help | About Peekture | `help.about` |  | `{}` |
 | Image | Smart Redact | `image.smartRedact` |  | `{}` |
 | Image | Flatten | `image.flatten` | Ctrl+T | `{"ids":[id]=selection}` |
 | Image | Flatten All | `image.flattenAll` | Ctrl+Shift+T | `{}` |

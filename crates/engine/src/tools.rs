@@ -1,10 +1,10 @@
 //! Editor tool catalog: names, shortcuts, default styles and Quick Styles.
 
-use serde::{Deserialize, Serialize};
-use snapcraft_doc::{
+use peekture_doc::{
     ArrowCap, BlurMode, CalloutShape, Color, ObjectKind, PointerStyle, ShapeKind, StampKind,
     StepLabel, Style,
 };
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Tool {

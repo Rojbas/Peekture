@@ -1,22 +1,22 @@
 //! File formats.
 //!
-//! `.snapcraft` is SnapCraft's editable capture format: a tiny chunked
+//! `.peekture` is Peekture's editable capture format: a tiny chunked
 //! container holding `doc.json` (objects, effects, metadata), `base.png`
 //! (the capture pixels) and one `img/<id>.png` per floating image object.
 //!
 //! ```text
-//! "SNAPCRFT" u32le(version) u32le(count) { u32le(name_len) name u64le(len) bytes }*
+//! "PEEKTURE" u32le(version) u32le(count) { u32le(name_len) name u64le(len) bytes }*
 //! ```
 
 use image::{ImageFormat, RgbaImage};
-use snapcraft_doc::{Document, ObjectKind};
+use peekture_doc::{Document, ObjectKind};
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-const MAGIC: &[u8; 8] = b"SNAPCRFT";
+const MAGIC: &[u8; 8] = b"PEEKTURE";
 const VERSION: u32 = 1;
-pub const EXTENSION: &str = "snapcraft";
+pub const EXTENSION: &str = "peekture";
 
 #[derive(Debug, thiserror::Error)]
 pub enum IoError {
@@ -26,9 +26,9 @@ pub enum IoError {
     Image(#[from] image::ImageError),
     #[error("invalid document: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("not a SnapCraft file")]
+    #[error("not a Peekture file")]
     BadMagic,
-    #[error("unsupported SnapCraft file version {0}")]
+    #[error("unsupported Peekture file version {0}")]
     Version(u32),
     #[error("missing entry {0}")]
     Missing(String),
@@ -44,7 +44,7 @@ fn png_bytes(img: &RgbaImage) -> Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
-/// Serialize a document to `.snapcraft` bytes.
+/// Serialize a document to `.peekture` bytes.
 pub fn to_bytes(doc: &Document) -> Result<Vec<u8>> {
     let mut entries: Vec<(String, Vec<u8>)> = vec![
         ("doc.json".into(), serde_json::to_vec_pretty(doc)?),
@@ -68,7 +68,7 @@ pub fn to_bytes(doc: &Document) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Parse `.snapcraft` bytes.
+/// Parse `.peekture` bytes.
 pub fn from_bytes(bytes: &[u8]) -> Result<Document> {
     let mut r = Cursor::new(bytes);
     let mut magic = [0u8; 8];
@@ -173,9 +173,9 @@ pub fn load(path: &Path) -> Result<Document> {
     from_bytes(&std::fs::read(path)?)
 }
 
-/// Open any supported file: `.snapcraft` documents or raster images.
+/// Open any supported file: `.peekture` documents or raster images.
 pub fn open(path: &Path) -> Result<Document> {
-    if is_snapcraft(path) {
+    if is_peekture(path) {
         return load(path);
     }
     let img = image::open(path)?.to_rgba8();
@@ -184,7 +184,7 @@ pub fn open(path: &Path) -> Result<Document> {
     Ok(doc)
 }
 
-pub fn is_snapcraft(path: &Path) -> bool {
+pub fn is_peekture(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
 }
@@ -201,21 +201,12 @@ pub const EXPORT_FORMATS: &[(&str, &[&str])] = &[
 
 /// Image extensions accepted by File ▸ Open.
 pub const OPEN_EXTENSIONS: &[&str] = &[
-    "snapcraft",
-    "png",
-    "jpg",
-    "jpeg",
-    "gif",
-    "bmp",
-    "webp",
-    "tif",
-    "tiff",
-    "ico",
+    "peekture", "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "ico",
 ];
 
 /// Flatten with effects and write a raster image; format from the extension.
 pub fn export(doc: &Document, path: &Path) -> Result<()> {
-    let img = snapcraft_render::render(doc, &Default::default()).image;
+    let img = peekture_render::render(doc, &Default::default()).image;
     write_image(&img, path)
 }
 
@@ -248,11 +239,11 @@ fn flatten_on(img: &RgbaImage, bg: [u8; 3]) -> image::RgbImage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use snapcraft_doc::{Effect, Pt, Rect, Style};
+    use peekture_doc::{Effect, Pt, Rect, Style};
 
     #[test]
     fn atomic_writes_replace_the_file_and_leave_no_temporary() {
-        let dir = std::env::temp_dir().join(format!("snapcraft-atomic-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("peekture-atomic-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.png");
         write_atomic(&path, b"old").unwrap();
@@ -297,9 +288,9 @@ mod tests {
     #[test]
     fn rejects_garbage() {
         assert!(matches!(
-            from_bytes(b"NOTSNAPCxxxxxxxx"),
+            from_bytes(b"NOTPEEKTxxxxxxxx"),
             Err(IoError::BadMagic)
         ));
-        assert!(from_bytes(b"SNAP").is_err());
+        assert!(from_bytes(b"PEEK").is_err());
     }
 }

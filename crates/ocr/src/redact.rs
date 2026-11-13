@@ -3,8 +3,8 @@
 //! cover. Pure functions — no model needed.
 
 use crate::{TextLine, Word};
+use peekture_geom::Rect;
 use regex::{Regex, RegexBuilder};
-use snapcraft_geom::Rect;
 use std::ops::Range;
 use std::sync::LazyLock;
 

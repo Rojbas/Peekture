@@ -52,7 +52,7 @@ fn ensure_thumb(ctx: &egui::Context, ed: &mut Editor, i: usize) {
         }
     }
     tab.thumb_updated = Some(std::time::Instant::now());
-    let img = snapcraft_render::render(&tab.doc, &Default::default()).image;
+    let img = peekture_render::render(&tab.doc, &Default::default()).image;
     let (w, h) = img.dimensions();
     // Twice the shown size, for sharp thumbnails on high-DPI screens.
     let s = (2.0 * (THUMB_W / w as f32).min(THUMB_H / h as f32)).min(1.0);
@@ -65,12 +65,12 @@ fn ensure_thumb(ctx: &egui::Context, ed: &mut Editor, i: usize) {
     tab.thumb = Some((tab.version, tex));
 }
 
-/// "PNG", "JPG", "SNAP" (editable) … from the file type; none for
+/// "PNG", "JPG", "PEEK" (editable) … from the file type; none for
 /// captures that are not saved yet.
 fn type_badge(path: Option<&std::path::Path>) -> Option<String> {
     let ext = path?.extension()?.to_string_lossy().to_uppercase();
     match ext.as_str() {
-        "SNAPCRAFT" => Some("SNAP".into()),
+        "PEEKTURE" => Some("PEEK".into()),
         "JPEG" => Some("JPG".into()),
         "TIFF" => Some("TIF".into()),
         _ => Some(ext),
@@ -419,8 +419,8 @@ mod tests {
             Some("JPG")
         );
         assert_eq!(
-            type_badge(Some(Path::new("c.snapcraft"))).as_deref(),
-            Some("SNAP")
+            type_badge(Some(Path::new("c.peekture"))).as_deref(),
+            Some("PEEK")
         );
         assert_eq!(type_badge(None), None);
     }

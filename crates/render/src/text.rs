@@ -2,7 +2,7 @@
 
 use crate::pixels::blend_premul;
 use cosmic_text::{Align, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
-use snapcraft_doc::{Color, Rect, Style};
+use peekture_doc::{Color, Rect, Style};
 use std::sync::{Mutex, OnceLock};
 use tiny_skia::Pixmap;
 

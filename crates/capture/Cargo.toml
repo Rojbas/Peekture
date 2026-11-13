@@ -1,6 +1,6 @@
 [package]
-name = "snapcraft-capture"
-description = "Screen, window and cursor capture for SnapCraft"
+name = "peekture-capture"
+description = "Screen, window and cursor capture for Peekture"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

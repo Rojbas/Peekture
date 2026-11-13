@@ -1,6 +1,6 @@
 # The reference app UI parity
 
-The reference app 2025/2026 (Windows) against SnapCraft, area by area. Status:
+The reference app 2025/2026 (Windows) against Peekture, area by area. Status:
 **done**, **open** (not yet; listed in [gaps.md](gaps.md)), **check** (to be
 confirmed), **M2–M7** (later milestone, see [ROADMAP.md](../ROADMAP.md); already
 shown disabled in the UI), **out** (out of scope).
@@ -61,7 +61,7 @@ drop shadow, so the reference app pixels within ~40 px of a pasted edge are dark
 Two first-pass rows came from that shadow and were wrong (S1, S6). Every
 row below was measured away from the pasted edges.
 
-| # | The reference app (measured) | SnapCraft now | Status |
+| # | The reference app (measured) | Peekture now | Status |
 |---|---|---|---|
 | S1 | Status bar background white (255); the grey gradient was the paste shadow | grey gradient (added in the first pass) | done |
 | S2 | One 1 px line (209,212,213) between panel/canvas and status bar | 3 px (panel, status frame and separator lines stacked) | done |
@@ -117,12 +117,12 @@ Color/Shadow tile positions, Copy All text size, status bar height 37.
 
 ### Own icons (2026-10-30)
 
-SnapCraft no longer copies the reference app's icon shapes. Rows 1, 4, 17b, T7 and P2
+Peekture no longer copies the reference app's icon shapes. Rows 1, 4, 17b, T7 and P2
 above describe the reference app; ours are drawn in one style of their own
 (`icons.rs`): rounded outlines with a soft tint of the same colour inside.
 The layout, sizes and colours measured above still apply.
 
-| Where | SnapCraft |
+| Where | Peekture |
 |---|---|
 | Tools | Arrow up-right, "T" on a card (Text), bubble with three dots (Callout), square and circle overlapping (Shape), peeling sticker with a star (Stamp), drop (Fill), square with a move cross at its corner (Move), dashed frame with handles (Selection), scissors (Cut Out), pencil, marker, numbered list (Step), magnifier with +, sparkle wand |
 | Left group | Library 2 × 2 tiles, Assets cube, Capture viewfinder corners round a red dot, Create tinted square with + |

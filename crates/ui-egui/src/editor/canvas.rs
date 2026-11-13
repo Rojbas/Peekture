@@ -9,9 +9,9 @@ use egui::{
     Align2, Color32, CursorIcon, FontId, Id, Key, Modifiers, Order, Pos2, Rect as ERect, Sense,
     Shape, Stroke, StrokeKind, TextureOptions, Ui, Vec2, pos2, vec2,
 };
-use snapcraft_doc::{Handle, HandleId, ObjectKind, Pt, Rect, Style};
-use snapcraft_engine::{Tool, ops};
-use snapcraft_render::RenderOptions;
+use peekture_doc::{Handle, HandleId, ObjectKind, Pt, Rect, Style};
+use peekture_engine::{Tool, ops};
+use peekture_render::RenderOptions;
 
 /// Screen ↔ document transform for the current frame.
 #[derive(Clone, Copy)]
@@ -228,7 +228,7 @@ fn render_live(ctx: &egui::Context, ed: &mut Editor, i: usize, live: Vec<u64>) -
 }
 
 /// Keep a finished render as the canvas image.
-fn store_render(ed: &mut Editor, out: snapcraft_render::DisplayImage) {
+fn store_render(ed: &mut Editor, out: peekture_render::DisplayImage) {
     let size = [out.width as usize, out.height as usize];
     let mut pixels = out.data;
     if !out.premultiplied {
@@ -456,7 +456,7 @@ fn eyedropper(ui: &Ui, resp: &egui::Response, ed: &Editor, xf: Xf, canvas: ERect
     ctx.set_cursor_icon(CursorIcon::Crosshair);
     let picked = sample(ed, xf, pos).filter(|c| c.a() > 0).map(|c| {
         let [r, g, b, _] = c.to_srgba_unmultiplied();
-        snapcraft_doc::Color::rgb(r, g, b)
+        peekture_doc::Color::rgb(r, g, b)
     });
     if pressed {
         if let Some(c) = picked {
@@ -698,7 +698,7 @@ fn handle_pointer(
 
 /// Screen position of a handle. The callout move handle sits a fixed
 /// distance above the box on screen, independent of zoom.
-fn handle_screen_pos(obj: &snapcraft_doc::Object, h: HandleId, hp: Pt, xf: Xf) -> Pos2 {
+fn handle_screen_pos(obj: &peekture_doc::Object, h: HandleId, hp: Pt, xf: Xf) -> Pos2 {
     match (&obj.kind, h) {
         (ObjectKind::Callout { rect, .. }, HandleId::MoveBox) => {
             let r = rect.normalized();
@@ -714,7 +714,7 @@ fn handle_screen_pos(obj: &snapcraft_doc::Object, h: HandleId, hp: Pt, xf: Xf) -
             HandleId::AddTail,
         ) => {
             // Next to the last pointer, on the side facing away from the box.
-            let tails = snapcraft_doc::Object::callout_tails(rect, *tail, extra_tails, &obj.style);
+            let tails = peekture_doc::Object::callout_tails(rect, *tail, extra_tails, &obj.style);
             let last = *tails.last().unwrap_or(tail);
             let away = if last.x >= rect.normalized().center().x {
                 1.0
@@ -1025,7 +1025,7 @@ fn snap_tolerance(xf: Xf, mods: Modifiers) -> f32 {
 
 /// The capture inside the canvas: what shapes snap to. The canvas itself can
 /// be larger when an object reaches past the capture.
-fn image_area(d: &snapcraft_doc::Document) -> Rect {
+fn image_area(d: &peekture_doc::Document) -> Rect {
     d.original.unwrap_or_else(|| d.bounds())
 }
 
@@ -1059,7 +1059,7 @@ fn snap_corner(p: Pt, area: Rect, tol: f32, outset: f32) -> Pt {
 
 /// Where a cut starts or ends: on whole pixels, no snapping; past the
 /// canvas it stays on the canvas edge.
-fn snap_cut(p: Pt, d: &snapcraft_doc::Document) -> Pt {
+fn snap_cut(p: Pt, d: &peekture_doc::Document) -> Pt {
     snap_to_border(clamp_to(p, d), d.bounds(), 0.0)
 }
 
@@ -1082,7 +1082,7 @@ fn snap_rect_offset(r: Rect, area: Rect, tol: f32) -> Pt {
 
 /// The visible rectangle (outline included) of the box-shaped objects that
 /// snap to the image border.
-fn snap_rect(o: &snapcraft_doc::Object) -> Option<Rect> {
+fn snap_rect(o: &peekture_doc::Object) -> Option<Rect> {
     match &o.kind {
         ObjectKind::Shape { rect }
         | ObjectKind::Blur { rect }
@@ -1092,7 +1092,7 @@ fn snap_rect(o: &snapcraft_doc::Object) -> Option<Rect> {
     }
 }
 
-fn clamp_to(p: Pt, d: &snapcraft_doc::Document) -> Pt {
+fn clamp_to(p: Pt, d: &peekture_doc::Document) -> Pt {
     Pt::new(
         p.x.clamp(0.0, d.width() as f32),
         p.y.clamp(0.0, d.height() as f32),
@@ -1104,7 +1104,7 @@ fn clamp_to(p: Pt, d: &snapcraft_doc::Document) -> Pt {
 /// creates nothing.
 fn create(
     ed: &mut Editor,
-    before: snapcraft_doc::Document,
+    before: peekture_doc::Document,
     kind: ObjectKind,
     style: Style,
     start: Pt,
@@ -1126,7 +1126,7 @@ fn create(
 
 fn add_created(
     ed: &mut Editor,
-    before: snapcraft_doc::Document,
+    before: peekture_doc::Document,
     kind: ObjectKind,
     style: Style,
     start: Pt,
@@ -1821,7 +1821,7 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
     // difference above, half below); egui starts the glyphs at the top of
     // the line: the box moves by that half.
     let natural = ui.ctx().fonts_mut(|f| f.row_height(&font));
-    let line_height = obj.style.font_size.max(4.0) * snapcraft_render::LINE_HEIGHT * xf.scale;
+    let line_height = obj.style.font_size.max(4.0) * peekture_render::LINE_HEIGHT * xf.scale;
     let c = obj.style.text_color;
     let color = Color32::from_rgb(c.r, c.g, c.b);
     // Laid out as the renderer lays it out: its font and line height,
@@ -1859,7 +1859,7 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
     };
     let lead = (line_height - natural) / 2.0;
     let sr_text = ERect::from_min_max(sr.min + vec2(0.0, drop + lead), sr.max);
-    egui::Area::new(Id::new(("snapcraft-text-edit", id)))
+    egui::Area::new(Id::new(("peekture-text-edit", id)))
         .order(Order::Foreground)
         .fixed_pos(sr_text.min)
         .show(&ctx, |ui| {
@@ -1918,7 +1918,7 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
 /// The egui font family for the document font of `style`: the face the
 /// renderer uses, loaded once. Until it is ready (fonts change between
 /// frames) or when none matches, the UI font stands in.
-fn document_font(ctx: &egui::Context, style: &snapcraft_doc::Style) -> egui::FontFamily {
+fn document_font(ctx: &egui::Context, style: &peekture_doc::Style) -> egui::FontFamily {
     let key = format!(
         "doc:{}:{}:{}",
         style.font_family, style.bold as u8, style.italic as u8
@@ -1927,10 +1927,10 @@ fn document_font(ctx: &egui::Context, style: &snapcraft_doc::Style) -> egui::Fon
     if ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
         return family;
     }
-    let tried = Id::new(("snapcraft-doc-font", &key));
+    let tried = Id::new(("peekture-doc-font", &key));
     if !ctx.data(|d| d.get_temp::<bool>(tried).unwrap_or(false)) {
         ctx.data_mut(|d| d.insert_temp(tried, true));
-        if let Some((data, index)) = snapcraft_render::font_data(style) {
+        if let Some((data, index)) = peekture_render::font_data(style) {
             let mut data = egui::FontData::from_owned(data);
             data.index = index;
             ctx.add_font(egui::epaint::text::FontInsert::new(
@@ -2226,7 +2226,7 @@ mod tests {
 
     #[test]
     fn a_cut_does_not_snap_but_stays_on_the_canvas() {
-        let mut d = snapcraft_doc::Document::new(image::RgbaImage::new(804, 604));
+        let mut d = peekture_doc::Document::new(image::RgbaImage::new(804, 604));
         d.original = Some(AREA);
         // Beyond the canvas: held on its edge.
         assert_eq!(snap_cut(Pt::new(-50.0, 900.0), &d), Pt::new(0.0, 604.0));

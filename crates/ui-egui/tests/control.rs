@@ -5,13 +5,13 @@
 //! TCP: requests reach the app, commands run, files stay inside the roots.
 
 use egui_kittest::Harness;
+use peekture_ui::{ControlReply, ControlRequest, Paths, PeektureApp};
 use serde_json::{Value, json};
-use snapcraft_ui::{ControlReply, ControlRequest, Paths, SnapCraftApp};
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
 
 struct Rig {
-    harness: Harness<'static, SnapCraftApp>,
+    harness: Harness<'static, PeektureApp>,
     tx: Sender<ControlRequest>,
     data: PathBuf,
 }
@@ -19,7 +19,7 @@ struct Rig {
 impl Rig {
     fn new(name: &str) -> Self {
         let data =
-            std::env::temp_dir().join(format!("snapcraft-control-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("peekture-control-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&data).unwrap();
         let paths = Paths {
             root: data.clone(),
@@ -27,7 +27,7 @@ impl Rig {
         };
         let mut harness = Harness::builder()
             .with_size(egui::vec2(1200.0, 800.0))
-            .build_eframe(|cc| SnapCraftApp::with_paths(cc, None, Vec::new(), paths));
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths));
         // No file pickers or Explorer windows on the desktop running the tests.
         harness.state_mut().disable_native_ui();
         harness
@@ -119,8 +119,7 @@ fn files_stay_inside_the_allowed_folders() {
         .unwrap();
     assert!(inside.exists());
 
-    let outside =
-        std::env::temp_dir().join(format!("snapcraft-outside-{}.png", std::process::id()));
+    let outside = std::env::temp_dir().join(format!("peekture-outside-{}.png", std::process::id()));
     let err = rig
         .execute("file.export", json!({ "path": outside }))
         .unwrap_err();
@@ -188,12 +187,11 @@ fn every_command_survives_junk() {
 fn captures_left_by_a_crash_are_offered_and_recovered() {
     // A session that crashed: its folder has no fresh "alive" mark.
     let name = "recover";
-    let data =
-        std::env::temp_dir().join(format!("snapcraft-control-{name}-{}", std::process::id()));
+    let data = std::env::temp_dir().join(format!("peekture-control-{name}-{}", std::process::id()));
     let old = data.join("recovery").join("1-1");
     std::fs::create_dir_all(&old).unwrap();
-    let doc = snapcraft_doc::Document::new(image::RgbaImage::new(33, 22));
-    snapcraft_io::save(&doc, &old.join("9.snapcraft")).unwrap();
+    let doc = peekture_doc::Document::new(image::RgbaImage::new(33, 22));
+    peekture_io::save(&doc, &old.join("9.peekture")).unwrap();
     std::fs::write(
         old.join("9.json"),
         r#"{"title":"Login screen","path":null,"saved":"2026-10-23 14:05"}"#,
@@ -266,9 +264,9 @@ fn closing_with_unsaved_files_asks_first() {
 #[test]
 fn synthetic_keys_get_the_same_limits() {
     let mut rig = Rig::new("keys");
-    let outside = std::env::temp_dir().join(format!("snapcraft-keep-{}.png", std::process::id()));
+    let outside = std::env::temp_dir().join(format!("peekture-keep-{}.png", std::process::id()));
     image::RgbaImage::new(20, 10).save(&outside).unwrap();
-    let doc = snapcraft_io::open(&outside).unwrap();
+    let doc = peekture_io::open(&outside).unwrap();
     rig.harness
         .state_mut()
         .editor_mut()

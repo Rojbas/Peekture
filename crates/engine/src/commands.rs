@@ -10,8 +10,8 @@
 //! step.
 
 use crate::{History, ops};
+use peekture_doc::{Document, Effect, Object, ObjectKind, Pt, Rect, Style};
 use serde_json::{Map, Value, json};
-use snapcraft_doc::{Document, Effect, Object, ObjectKind, Pt, Rect, Style};
 
 /// Largest image side a command may produce, in pixels.
 pub const MAX_SIDE: u32 = 20_000;
@@ -1020,7 +1020,7 @@ mod tests {
     use super::*;
 
     fn doc() -> Document {
-        Document::new(snapcraft_doc::RgbaImage::new(100, 80))
+        Document::new(peekture_doc::RgbaImage::new(100, 80))
     }
 
     fn run(doc: &mut Document, h: &mut History, id: &str, p: Value) -> Result<Value> {
@@ -1163,7 +1163,7 @@ mod tests {
             s.selection.clear();
             s.history.push(
                 "half done",
-                Document::new(snapcraft_doc::RgbaImage::new(1, 1)),
+                Document::new(peekture_doc::RgbaImage::new(1, 1)),
             );
             s.changed = true;
             panic!("boom");
@@ -1242,7 +1242,7 @@ mod tests {
     /// a selection, with history to undo and redo.
     fn states() -> Vec<(Document, History, Vec<u64>)> {
         let tiny = (
-            Document::new(snapcraft_doc::RgbaImage::new(1, 1)),
+            Document::new(peekture_doc::RgbaImage::new(1, 1)),
             History::default(),
             Vec::new(),
         );

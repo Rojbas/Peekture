@@ -7,10 +7,10 @@
 
 use crate::{OcrError, Result};
 use image::RgbImage;
+use peekture_geom::Rect;
 use rten::Model;
 use rten_tensor::prelude::*;
 use rten_tensor::{NdTensor, Tensor};
-use snapcraft_geom::Rect;
 
 /// Probability above which a pixel counts as text.
 const THRESH: f32 = 0.2;

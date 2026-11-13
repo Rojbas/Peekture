@@ -1,4 +1,4 @@
-//! The SnapCraft document model.
+//! The Peekture document model.
 //!
 //! A [`Document`] is a base raster (the capture) plus a stack of editable
 //! annotation [`Object`]s and a list of whole-image [`Effect`]s. It is plain
@@ -14,7 +14,7 @@ pub use style::{
 };
 
 pub use image::RgbaImage;
-pub use snapcraft_geom::{Handle, Pt, Rect};
+pub use peekture_geom::{Handle, Pt, Rect};
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

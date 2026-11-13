@@ -1,26 +1,26 @@
 //! App commands: what needs the app rather than one document (files, the
 //! clipboard, captures, views, windows). Together with the engine's document
-//! commands ([`snapcraft_engine::commands`]) they are everything a menu,
-//! shortcut or toolbar button does: those call [`SnapCraftApp::invoke`],
-//! scripts and agents call [`SnapCraftApp::run`] with JSON parameters.
+//! commands ([`peekture_engine::commands`]) they are everything a menu,
+//! shortcut or toolbar button does: those call [`PeektureApp::invoke`],
+//! scripts and agents call [`PeektureApp::run`] with JSON parameters.
 //!
 //! `run` never opens a native (blocking) dialog: a command that needs a file
 //! name takes it as a parameter. `invoke` opens the command's dialog when it
 //! has one, so the user can fill it in.
 
-use super::{Dialog, SnapCraftApp};
+use super::{Dialog, PeektureApp};
 use crate::editor::canvas;
 use crate::editor::panels::RightTab;
 use crate::editor::toolbar::MainView;
 use crate::settings::CaptureMode;
 use crate::theme::ThemeChoice;
 use egui::{Context, Key, KeyboardShortcut, Modifiers, ViewportCommand};
+use peekture_engine::{CommandError, Tool, commands as doc_commands};
 use serde_json::{Value, json};
-use snapcraft_engine::{CommandError, Tool, commands as doc_commands};
 use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, CommandError>;
-type Enabled = fn(&SnapCraftApp) -> std::result::Result<(), &'static str>;
+type Enabled = fn(&PeektureApp) -> std::result::Result<(), &'static str>;
 
 /// Who runs a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -53,13 +53,13 @@ pub fn within_roots(path: &Path, roots: &[PathBuf]) -> std::result::Result<PathB
         Ok(canonical)
     } else {
         Err(format!(
-            "“{}” is outside the folders the control channel may use (start SnapCraft with --control-root DIR to allow one)",
+            "“{}” is outside the folders the control channel may use (start Peekture with --control-root DIR to allow one)",
             path.display()
         ))
     }
 }
 
-impl SnapCraftApp {
+impl PeektureApp {
     /// Whether what happens now comes from another program: a command sent
     /// over the control channel, or the synthetic clicks and keys it sends.
     pub(super) fn remote(&self) -> bool {
@@ -100,9 +100,9 @@ pub struct AppCommand {
     pub params: &'static str,
     pub enabled: Enabled,
     /// Run with parameters; never opens a native dialog.
-    pub run: fn(&mut SnapCraftApp, &Context, &Value) -> Result<Value>,
+    pub run: fn(&mut PeektureApp, &Context, &Value) -> Result<Value>,
     /// What a menu item or shortcut does instead of `run`: ask for input.
-    pub dialog: Option<fn(&mut SnapCraftApp, &Context)>,
+    pub dialog: Option<fn(&mut PeektureApp, &Context)>,
 }
 
 fn find(id: &str) -> Option<&'static AppCommand> {
@@ -124,7 +124,7 @@ const WHILE_TYPING: &[&str] = &[
 ];
 
 /// The dialog a document command opens from a menu.
-fn doc_dialog(id: &str) -> Option<fn(&mut SnapCraftApp, &Context)> {
+fn doc_dialog(id: &str) -> Option<fn(&mut PeektureApp, &Context)> {
     Some(match id {
         "image.resize" => |app, _| {
             if let Some(d) = app.editor.doc() {
@@ -210,7 +210,7 @@ pub fn parse_keys(s: &str) -> Vec<KeyboardShortcut> {
     keys.iter().map(|k| KeyboardShortcut::new(m, *k)).collect()
 }
 
-impl SnapCraftApp {
+impl PeektureApp {
     /// Run a command by id with JSON parameters, as a script or agent does.
     pub fn run(&mut self, ctx: &Context, id: &str, params: &Value) -> Result<Value> {
         self.run_as(ctx, id, params, Caller::User)
@@ -263,7 +263,7 @@ impl SnapCraftApp {
         let Some(t) = self.editor.tab_mut() else {
             return Err("No image is open.");
         };
-        let s = snapcraft_engine::Session::new(&mut t.doc, &mut t.history, selection);
+        let s = peekture_engine::Session::new(&mut t.doc, &mut t.history, selection);
         (spec.enabled)(&s)
     }
 
@@ -411,32 +411,32 @@ fn ok() -> Result<Value> {
 
 // ---------------------------------------------------------- availability
 
-fn always(_: &SnapCraftApp) -> std::result::Result<(), &'static str> {
+fn always(_: &PeektureApp) -> std::result::Result<(), &'static str> {
     Ok(())
 }
 
-fn has_doc(app: &SnapCraftApp) -> std::result::Result<(), &'static str> {
+fn has_doc(app: &PeektureApp) -> std::result::Result<(), &'static str> {
     match app.editor.active {
         Some(_) => Ok(()),
         None => Err("No image is open."),
     }
 }
 
-fn has_recovered(app: &SnapCraftApp) -> std::result::Result<(), &'static str> {
+fn has_recovered(app: &PeektureApp) -> std::result::Result<(), &'static str> {
     match app.recovered.is_empty() {
-        true => Err("There is nothing to recover: SnapCraft closed properly last time."),
+        true => Err("There is nothing to recover: Peekture closed properly last time."),
         false => Ok(()),
     }
 }
 
-fn has_file(app: &SnapCraftApp) -> std::result::Result<(), &'static str> {
+fn has_file(app: &PeektureApp) -> std::result::Result<(), &'static str> {
     match app.editor.tab().map(|t| t.path.is_some()) {
         Some(true) => Ok(()),
         _ => Err("Only a capture that has been saved to a file can be moved to the Recycle Bin."),
     }
 }
 
-fn has_selection(app: &SnapCraftApp) -> std::result::Result<(), &'static str> {
+fn has_selection(app: &PeektureApp) -> std::result::Result<(), &'static str> {
     match app.editor.selected {
         Some(_) => Ok(()),
         None => Err("Select one or more objects first."),
@@ -445,7 +445,7 @@ fn has_selection(app: &SnapCraftApp) -> std::result::Result<(), &'static str> {
 
 // --------------------------------------------------------------- commands
 
-fn new_image(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn new_image(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     let side = |k: &str| -> Result<u32> {
         match p.get(k).filter(|v| !v.is_null()) {
             None => {
@@ -465,7 +465,7 @@ fn new_image(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
             let [r, g, b, a] = app.settings.new_image_color;
             egui::Color32::from_rgba_unmultiplied(r, g, b, a)
         }
-        Some(s) => snapcraft_doc::Color::from_hex(s)
+        Some(s) => peekture_doc::Color::from_hex(s)
             .map(|c| {
                 let [r, g, b, a] = c.to_array();
                 egui::Color32::from_rgba_unmultiplied(r, g, b, a)
@@ -476,14 +476,14 @@ fn new_image(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
     Ok(json!({ "width": w, "height": h }))
 }
 
-fn new_capture(app: &mut SnapCraftApp, ctx: &Context, p: &Value) -> Result<Value> {
+fn new_capture(app: &mut PeektureApp, ctx: &Context, p: &Value) -> Result<Value> {
     let mode: Option<CaptureMode> = enum_param(p, "mode")?;
     app.start_capture(ctx, mode);
     ok()
 }
 
-fn new_from_clipboard(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
-    match SnapCraftApp::clipboard_image() {
+fn new_from_clipboard(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
+    match PeektureApp::clipboard_image() {
         Some(img) => {
             app.new_from_image(img, Some("Clipboard".into()));
             ok()
@@ -492,13 +492,13 @@ fn new_from_clipboard(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<
     }
 }
 
-fn open(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn open(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     let path = path_param(p)?;
     app.open_file(&path).map_err(bad)?;
     ok()
 }
 
-fn recover(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn recover(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     let discard = match p.get("discard").filter(|v| !v.is_null()) {
         None => false,
         Some(v) => v
@@ -509,11 +509,11 @@ fn recover(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
     Ok(json!({ "recovered": done, "failed": failed }))
 }
 
-fn save(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn save(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     let i = app.editor.active.ok_or_else(|| bad("No image is open."))?;
     match app.editor.tabs.get(i).and_then(|t| t.path.clone()) {
         Some(p) if app.is_library_path(&p) => app.autosave(i),
-        Some(p) if snapcraft_io::is_snapcraft(&p) => app.save_to(i, &p).map_err(bad)?,
+        Some(p) if peekture_io::is_peekture(&p) => app.save_to(i, &p).map_err(bad)?,
         _ => {
             return Err(bad(
                 "This capture has no file yet: use file.saveAs with a “path”.",
@@ -523,17 +523,17 @@ fn save(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
     ok()
 }
 
-fn save_as(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn save_as(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     let i = app.editor.active.ok_or_else(|| bad("No image is open."))?;
     let mut path = path_param(p)?;
-    if !snapcraft_io::is_snapcraft(&path) {
-        path.set_extension(snapcraft_io::EXTENSION);
+    if !peekture_io::is_peekture(&path) {
+        path.set_extension(peekture_io::EXTENSION);
     }
     app.save_to(i, &path).map_err(bad)?;
     Ok(json!({ "path": path }))
 }
 
-fn export(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn export(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     let mut path = path_param(p)?;
     if path.extension().is_none() {
         path.set_extension("png");
@@ -542,7 +542,7 @@ fn export(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
     Ok(json!({ "path": path }))
 }
 
-fn rename(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn rename(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     let name = str_param(p, "name")?.ok_or_else(|| bad("missing “name”"))?;
     if let Some(problem) = super::rename_problem(name) {
         return Err(bad(problem));
@@ -551,17 +551,17 @@ fn rename(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
     ok()
 }
 
-fn duplicate(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn duplicate(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     app.duplicate_document();
     ok()
 }
 
-fn recycle(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn recycle(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     app.move_to_recycle_bin().map_err(bad)?;
     ok()
 }
 
-fn import(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn import(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     let files: Vec<PathBuf> = enum_param::<Vec<String>>(p, "paths")?
         .ok_or_else(|| bad("missing “paths”"))?
         .into_iter()
@@ -571,7 +571,7 @@ fn import(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
     Ok(json!({ "imported": done, "failed": failed }))
 }
 
-fn close(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn close(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     let i = match p.get("index").filter(|v| !v.is_null()) {
         None => app.editor.active.ok_or_else(|| bad("No image is open."))?,
         Some(v) => v
@@ -591,7 +591,7 @@ fn close(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
     ok()
 }
 
-fn switch_to(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn switch_to(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     let i = p
         .get("index")
         .and_then(Value::as_u64)
@@ -603,7 +603,7 @@ fn switch_to(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
     ok()
 }
 
-fn exit(app: &mut SnapCraftApp, ctx: &Context, p: &Value) -> Result<Value> {
+fn exit(app: &mut PeektureApp, ctx: &Context, p: &Value) -> Result<Value> {
     // With unsaved files outside the Library the window asks first, unless
     // the caller already chose to throw those changes away.
     if let Some(v) = p.get("discard").filter(|v| !v.is_null()) {
@@ -617,7 +617,7 @@ fn exit(app: &mut SnapCraftApp, ctx: &Context, p: &Value) -> Result<Value> {
     ok()
 }
 
-fn cut(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn cut(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     if let Some(img) = app.selected_image() {
         app.copy_image(&img);
     }
@@ -627,7 +627,7 @@ fn cut(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
     ok()
 }
 
-fn copy(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn copy(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     app.editor.copy_selected();
     if let Some(img) = app.selected_image() {
         app.copy_image(&img);
@@ -635,29 +635,29 @@ fn copy(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
     ok()
 }
 
-fn copy_all(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn copy_all(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     app.copy_all();
     ok()
 }
 
-fn paste(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn paste(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     app.paste();
     ok()
 }
 
-fn grab_text(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn grab_text(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     canvas::select_tool(&mut app.editor, Tool::GrabText);
     ok()
 }
 
-fn preferences(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn preferences(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     app.dialog = Some(Dialog::Preferences(super::preferences::Prefs::of(
         &app.settings,
     )));
     ok()
 }
 
-fn select_tool(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn select_tool(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     let tool: Tool = enum_param(p, "tool")?.ok_or_else(|| bad("missing “tool”"))?;
     if !tool.implemented() {
         return Err(bad(format!("{} is not available yet", tool.name())));
@@ -666,34 +666,34 @@ fn select_tool(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> 
     ok()
 }
 
-fn smart_redact(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn smart_redact(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     canvas::select_tool(&mut app.editor, Tool::Blur);
     app.right_tab = RightTab::Properties;
     ok()
 }
 
-fn zoom_by(app: &mut SnapCraftApp, f: f32) {
+fn zoom_by(app: &mut PeektureApp, f: f32) {
     if let Some(t) = app.editor.tab_mut() {
         t.view.zoom = (t.view.zoom * f).clamp(0.05, 16.0);
     }
 }
 
-fn zoom_in(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn zoom_in(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     zoom_by(app, 1.25);
     ok()
 }
 
-fn zoom_out(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn zoom_out(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     zoom_by(app, 0.8);
     ok()
 }
 
-fn zoom_to_fit(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn zoom_to_fit(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     app.refit();
     ok()
 }
 
-fn set_zoom(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn set_zoom(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     let pct = match p.get("percent").filter(|v| !v.is_null()) {
         None => 100.0,
         Some(v) => v
@@ -707,22 +707,22 @@ fn set_zoom(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
     ok()
 }
 
-fn show_effects(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn show_effects(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     app.right_tab = RightTab::Effects;
     ok()
 }
 
-fn show_properties(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn show_properties(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     app.right_tab = RightTab::Properties;
     ok()
 }
 
-fn show_library(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn show_library(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     app.view = MainView::Library;
     ok()
 }
 
-fn show_editor(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn show_editor(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     app.view = MainView::Editor;
     ok()
 }
@@ -738,19 +738,19 @@ fn toggle(p: &Value, v: &mut bool) -> Result<Value> {
     Ok(json!({ "show": *v }))
 }
 
-fn side_bar(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn side_bar(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     toggle(p, &mut app.settings.show_side_panel)
 }
 
-fn tray(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn tray(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     toggle(p, &mut app.settings.show_tray)
 }
 
-fn tool_labels(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn tool_labels(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     toggle(p, &mut app.settings.show_tool_labels)
 }
 
-fn theme(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
+fn theme(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     app.settings.theme = match str_param(p, "theme")? {
         Some("light") => ThemeChoice::Light,
         Some("dark") => ThemeChoice::Dark,
@@ -760,29 +760,29 @@ fn theme(app: &mut SnapCraftApp, _: &Context, p: &Value) -> Result<Value> {
     ok()
 }
 
-fn library_folder(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn library_folder(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     let dir = app.paths.library_dir();
     app.reveal_folder(&dir);
     ok()
 }
 
-fn customize_toolbar(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn customize_toolbar(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     app.dialog = Some(Dialog::CustomizeToolbar);
     ok()
 }
 
-fn shortcuts(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn shortcuts(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     app.dialog = Some(Dialog::Shortcuts);
     ok()
 }
 
-fn about(app: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn about(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     app.dialog = Some(Dialog::About);
     ok()
 }
 
 /// The commands, with what they list.
-fn list(_: &mut SnapCraftApp, _: &Context, _: &Value) -> Result<Value> {
+fn list(_: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     let all: Vec<Value> = catalogue()
         .iter()
         .map(|e| {
@@ -865,7 +865,7 @@ const APP: &[AppCommand] = &[
         label: "Save As…",
         menu: "File",
         keys: &["Ctrl+Shift+S"],
-        params: r#"{"path":"file.snapcraft"}"#,
+        params: r#"{"path":"file.peekture"}"#,
         enabled: has_doc,
         run: save_as,
         dialog: Some(|app, _| app.save_as()),
@@ -946,7 +946,7 @@ const APP: &[AppCommand] = &[
     },
     AppCommand {
         id: "file.exit",
-        label: "Exit SnapCraft",
+        label: "Exit Peekture",
         menu: "File",
         keys: &["Alt+F4"],
         params: r#"{"discard":bool=false}"#,
@@ -1186,7 +1186,7 @@ const APP: &[AppCommand] = &[
     },
     AppCommand {
         id: "help.about",
-        label: "About SnapCraft",
+        label: "About Peekture",
         menu: "Help",
         keys: &[],
         params: "{}",
@@ -1221,7 +1221,7 @@ mod tests {
 
     #[test]
     fn control_paths_stay_inside_the_roots() {
-        let base = std::env::temp_dir().join(format!("snapcraft-roots-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("peekture-roots-{}", std::process::id()));
         let root = base.join("allowed");
         let other = base.join("other");
         std::fs::create_dir_all(root.join("sub")).unwrap();

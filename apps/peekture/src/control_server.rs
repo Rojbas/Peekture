@@ -1,6 +1,6 @@
 //! The control channel's transport: JSON lines on `127.0.0.1`.
 //!
-//! Off unless SnapCraft starts with `--control PORT`. Each launch makes a
+//! Off unless Peekture starts with `--control PORT`. Each launch makes a
 //! fresh 256-bit token and writes `{port, token, pid}` to
 //! `<data>/control.json` (inside the user's profile); the file is removed on
 //! exit. The first line of every connection must be
@@ -8,10 +8,10 @@
 //! else closes the connection. Then each line is a request
 //! `{"id":…,"method":…,"params":…}` and gets one reply line
 //! `{"id":…,"ok":true,"result":…}` or `{"id":…,"ok":false,"error":"…"}`.
-//! `snapcraft-cli control` is a client.
+//! `peekture-cli control` is a client.
 
+use peekture_ui::{ControlReply, ControlRequest};
 use serde_json::{Value, json};
-use snapcraft_ui::{ControlReply, ControlRequest};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -189,11 +189,11 @@ fn forward(tx: &Sender<ControlRequest>, wake: fn(), method: &str, params: Value)
         params,
         reply,
     })
-    .map_err(|_| "SnapCraft is closing".to_owned())?;
+    .map_err(|_| "Peekture is closing".to_owned())?;
     wake();
     answer
         .recv_timeout(REPLY_DEADLINE)
-        .map_err(|_| "timeout: SnapCraft did not answer in time".to_owned())?
+        .map_err(|_| "timeout: Peekture did not answer in time".to_owned())?
 }
 
 #[cfg(test)]

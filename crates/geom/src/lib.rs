@@ -1,4 +1,4 @@
-//! Geometry primitives shared by every SnapCraft crate.
+//! Geometry primitives shared by every Peekture crate.
 //!
 //! All coordinates are in document pixels (f32), origin top-left, y down.
 

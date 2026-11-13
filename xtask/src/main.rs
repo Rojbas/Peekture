@@ -1,11 +1,11 @@
 //! `cargo xtask <task>`
 //!
 //! * `dist` — release build, then `target/dist/`:
-//!   * `SnapCraft-<ver>-windows-x64-portable.zip` (exe + `portable.txt`)
-//!   * `SnapCraft-<ver>-windows-x64.msi` (per-user install, no admin needed)
+//!   * `Peekture-<ver>-windows-x64-portable.zip` (exe + `portable.txt`)
+//!   * `Peekture-<ver>-windows-x64.msi` (per-user install, no admin needed)
 //!     when the WiX v4+ CLI (`wix`) is available
 //!     (`dotnet tool install --global wix`).
-//! * `icon` — regenerate `assets/snapcraft.ico` from the procedural app icon.
+//! * `icon` — regenerate `assets/peekture.ico` from the procedural app icon.
 //! * `layers` — check the crate layering (see `layers.rs`).
 //! * `parity` — regenerate `docs/commands.md` from the command catalogue.
 //! * `assets` — check that `ATTRIBUTION.md` lists every asset file (see `assets.rs`).
@@ -120,8 +120,8 @@ fn coverage() -> Result<()> {
 
 fn parity() -> Result<()> {
     run(cargo_in_root()
-        .args(["test", "-p", "snapcraft-ui", "--test", "docs"])
-        .env("SNAPCRAFT_UPDATE_DOCS", "1"))?;
+        .args(["test", "-p", "peekture-ui", "--test", "docs"])
+        .env("PEEKTURE_UPDATE_DOCS", "1"))?;
     eprintln!("parity: docs/commands.md updated");
     Ok(())
 }
@@ -163,18 +163,10 @@ fn exe(name: &str) -> String {
 }
 
 fn icon() -> Result<()> {
-    let out = root().join("assets").join("snapcraft.ico");
+    let out = root().join("assets").join("peekture.ico");
     run(cargo()
         .current_dir(root())
-        .args([
-            "run",
-            "--release",
-            "-p",
-            "snapcraft-cli",
-            "--",
-            "icon",
-            "-o",
-        ])
+        .args(["run", "--release", "-p", "peekture-cli", "--", "icon", "-o"])
         .arg(&out))?;
     Ok(())
 }
@@ -186,9 +178,9 @@ fn dist() -> Result<()> {
         "build",
         "--release",
         "-p",
-        "snapcraft",
+        "peekture",
         "-p",
-        "snapcraft-cli",
+        "peekture-cli",
     ]))?;
 
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
@@ -203,14 +195,14 @@ fn dist() -> Result<()> {
     } else {
         "linux"
     };
-    let name = format!("SnapCraft-{ver}-{os}-x64-portable");
+    let name = format!("Peekture-{ver}-{os}-x64-portable");
     let stage = dist.join(&name);
     if stage.exists() {
         std::fs::remove_dir_all(&stage)?;
     }
     std::fs::create_dir_all(&stage)?;
 
-    for f in [exe("snapcraft"), exe("snapcraft-cli")] {
+    for f in [exe("peekture"), exe("peekture-cli")] {
         std::fs::copy(bin.join(&f), stage.join(&f)).with_context(|| format!("copy {f}"))?;
     }
     for f in [
@@ -223,8 +215,8 @@ fn dist() -> Result<()> {
     }
     std::fs::write(
         stage.join("portable.txt"),
-        "This file switches SnapCraft to portable mode:\r\n\
-         settings and the capture library are stored in the 'data' folder next to snapcraft.exe.\r\n\
+        "This file switches Peekture to portable mode:\r\n\
+         settings and the capture library are stored in the 'data' folder next to peekture.exe.\r\n\
          Delete this file to use the per-user application data folder instead.\r\n",
     )?;
     font_licenses(&stage.join("licenses").join("fonts"))?;
@@ -296,10 +288,10 @@ fn font_licenses(out: &Path) -> Result<()> {
 
 fn msi(root: &Path, bin: &Path, dist: &Path, ver: &str) -> Result<PathBuf> {
     let wix = which("wix").context("WiX CLI `wix` not found on PATH")?;
-    let out = dist.join(format!("SnapCraft-{ver}-windows-x64.msi"));
+    let out = dist.join(format!("Peekture-{ver}-windows-x64.msi"));
     run(Command::new(wix)
         .arg("build")
-        .arg(root.join("packaging/windows/snapcraft.wxs"))
+        .arg(root.join("packaging/windows/peekture.wxs"))
         .args(["-arch", "x64"])
         .arg("-d")
         .arg(format!("Version={ver}"))

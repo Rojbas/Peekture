@@ -1,13 +1,13 @@
 //! Persistent settings and data locations (installed vs. portable mode).
 
 use crate::theme::ThemeChoice;
+use peekture_doc::{Color, Style};
+use peekture_engine::Tool;
 use serde::{Deserialize, Serialize};
-use snapcraft_doc::{Color, Style};
-use snapcraft_engine::Tool;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Where SnapCraft keeps its data.
+/// Where Peekture keeps its data.
 ///
 /// If a file named `portable.txt` sits next to the executable, everything
 /// lives in `./data` beside it (USB-stick friendly). Otherwise the per-user
@@ -29,9 +29,9 @@ impl Paths {
                 portable: true,
             };
         }
-        let root = directories::ProjectDirs::from("app", "SnapCraft", "SnapCraft")
+        let root = directories::ProjectDirs::from("app", "Peekture", "Peekture")
             .map(|d| d.data_dir().to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("snapcraft-data"));
+            .unwrap_or_else(|| PathBuf::from("peekture-data"));
         Self {
             root,
             portable: false,
@@ -254,7 +254,7 @@ impl Settings {
         let _ = std::fs::create_dir_all(&paths.root);
         match serde_json::to_vec_pretty(self) {
             Ok(b) => {
-                if let Err(e) = snapcraft_io::write_atomic(&paths.settings_file(), &b) {
+                if let Err(e) = peekture_io::write_atomic(&paths.settings_file(), &b) {
                     log::warn!("saving settings failed: {e}");
                 }
             }

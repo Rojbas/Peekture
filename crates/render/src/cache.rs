@@ -14,7 +14,7 @@ use crate::objects::{draw_object, is_layered, rasterize_layer};
 use crate::pixels::{image_to_pixmap, pixmap_to_image};
 use crate::{RenderOptions, apply_effects};
 use image::RgbaImage;
-use snapcraft_doc::{Document, Object, ObjectKind, Pt};
+use peekture_doc::{Document, Object, ObjectKind, Pt};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -238,7 +238,7 @@ fn local_object(obj: &Object) -> (i32, i32, Object) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use snapcraft_doc::{Color, ObjectKind, Rect, Style};
+    use peekture_doc::{Color, ObjectKind, Rect, Style};
 
     #[test]
     fn cached_render_matches_uncached() {

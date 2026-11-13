@@ -18,7 +18,7 @@
 //!   window points; the reply comes once the app has handled it
 
 use super::commands::{Caller, catalogue, within_roots};
-use super::{Dialog, SnapCraftApp};
+use super::{Dialog, PeektureApp};
 use crate::editor::panels::RightTab;
 use crate::editor::toolbar::MainView;
 use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, ViewportCommand};
@@ -58,7 +58,7 @@ pub(super) struct ControlState {
     shots: Vec<(PathBuf, Sender<ControlReply>, Instant)>,
 }
 
-impl SnapCraftApp {
+impl PeektureApp {
     /// Accept control requests from `rx`. Commands may then use files in
     /// the Library, `<data>/automation` and `extra_roots`; returns those
     /// folders.

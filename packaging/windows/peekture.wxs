@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Peekture MSI (WiX v4+). Built by `cargo xtask dist`.
+  Per-user install: no administrator rights required; installs to
+  %LOCALAPPDATA%\Programs\Peekture and adds a Start menu shortcut.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Peekture"
+           Manufacturer="Peekture contributors"
+           Version="$(var.Version)"
+           UpgradeCode="6F1C2C3E-8B0B-4C55-9C1E-5A7D3B2E9F41"
+           Scope="perUser"
+           Compressed="yes">
+    <SummaryInformation Description="Peekture — screen capture and image annotation" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Peekture is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="PeektureIcon" SourceFile="$(var.RootDir)\assets\peekture.ico" />
+    <Property Id="ARPPRODUCTICON" Value="PeektureIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/peekture-app/peekture" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Peekture" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Component Id="PeektureExe" Guid="4A899263-DB09-4B04-8377-613DE916A51B">
+        <File Id="PeektureExeFile" Source="$(var.BinDir)\peekture.exe" />
+        <RegistryValue Root="HKCU" Key="Software\Peekture" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
+      </Component>
+      <Component Id="PeektureCli" Guid="2A741AEB-7BAA-4107-BB01-60126F8AFE54">
+        <File Id="PeektureCliFile" Source="$(var.BinDir)\peekture-cli.exe" />
+        <RegistryValue Root="HKCU" Key="Software\Peekture" Name="Cli" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="Licenses" Guid="C1E037CD-E0AC-4864-8DC6-754F1418D6D2">
+        <File Id="LicenseMit" Source="$(var.RootDir)\LICENSE-MIT" />
+        <File Id="LicenseApache" Source="$(var.RootDir)\LICENSE-APACHE" />
+        <RegistryValue Root="HKCU" Key="Software\Peekture" Name="Licenses" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="StartMenu" Guid="0A0A3869-2D21-49D0-BFD8-1B7570CE5C45">
+        <Shortcut Id="StartMenuShortcut"
+                  Directory="ProgramMenuFolder"
+                  Name="Peekture"
+                  Description="Screen capture and image annotation"
+                  Target="[INSTALLFOLDER]peekture.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="PeektureIcon" />
+        <RegistryValue Root="HKCU" Key="Software\Peekture" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="Peekture" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+    </Feature>
+  </Package>
+</Wix>

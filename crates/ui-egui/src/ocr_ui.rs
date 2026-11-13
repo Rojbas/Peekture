@@ -9,9 +9,9 @@ use crate::editor::{Editor, props};
 use crate::theme::Palette;
 use egui::{Context, RichText, Ui};
 use image::RgbaImage;
-use snapcraft_doc::{ObjectKind, Pt, Rect, Style};
-use snapcraft_engine::ops;
-use snapcraft_ocr::{OcrEngine, RedactOptions, TextLine};
+use peekture_doc::{ObjectKind, Pt, Rect, Style};
+use peekture_engine::ops;
+use peekture_ocr::{OcrEngine, RedactOptions, TextLine};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -135,7 +135,7 @@ fn spawn_worker(ctx: &Context, models_dir: PathBuf) -> std::io::Result<Worker> {
     let (msg_tx, msg_rx) = channel::<Msg>();
     let ctx = ctx.clone();
     std::thread::Builder::new()
-        .name("snapcraft-ocr".into())
+        .name("peekture-ocr".into())
         .spawn(move || {
             let send = |m: Msg| {
                 let _ = msg_tx.send(m);
@@ -183,7 +183,7 @@ pub fn show(ctx: &Context, ed: &mut Editor) {
             },
         };
         let w = ed.ocr.worker.insert(w);
-        let first = !snapcraft_ocr::models_present(&ed.ocr.models_dir);
+        let first = !peekture_ocr::models_present(&ed.ocr.models_dir);
         ed.ocr.busy = Some(if first {
             "Preparing text recognition…".into()
         } else {
@@ -223,7 +223,7 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
     };
     match job.kind {
         JobKind::GrabText => {
-            ed.ocr.result = Some(snapcraft_ocr::lines_to_text(&lines));
+            ed.ocr.result = Some(peekture_ocr::lines_to_text(&lines));
             ed.ocr.focus_result = true;
         }
         JobKind::Redact { tab, style, opts } => {
@@ -234,7 +234,7 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
             let Some(bounds) = ed.doc().map(|d| d.bounds()) else {
                 return;
             };
-            let rects: Vec<Rect> = snapcraft_ocr::find_redactions(&lines, &opts)
+            let rects: Vec<Rect> = peekture_ocr::find_redactions(&lines, &opts)
                 .into_iter()
                 .map(|r| r.translate(job.offset).expand(2.0).intersect(&bounds))
                 .filter(|r| !r.is_empty())
@@ -263,7 +263,7 @@ fn result_window(ctx: &Context, ed: &mut Editor) {
     let mut close = false;
     let mut copied = None;
     let focus = std::mem::take(&mut ed.ocr.focus_result);
-    let modal = egui::Modal::new(egui::Id::new("snapcraft-grab-text")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::new("peekture-grab-text")).show(ctx, |ui| {
         ui.set_width(480.0);
         ui.heading("Grab Text");
         if text.trim().is_empty() {
@@ -352,7 +352,7 @@ pub fn grab_text_panel(ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn models_note(ui: &mut Ui, ed: &Editor) {
-    if !snapcraft_ocr::models_present(&ed.ocr.models_dir) {
+    if !peekture_ocr::models_present(&ed.ocr.models_dir) {
         ui.add_space(4.0);
         ui.label(
             RichText::new("The first use downloads the text recognition models (about 31 MB).")

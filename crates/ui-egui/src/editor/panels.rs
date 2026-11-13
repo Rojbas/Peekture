@@ -5,11 +5,11 @@ use super::{Editor, props, to_texture};
 use crate::settings::{QUICK_STYLES_HEIGHT, Settings};
 use crate::theme::Palette;
 use egui::{Color32, ComboBox, RichText, Slider, TextureOptions, Ui, pos2, vec2};
-use snapcraft_doc::{
+use peekture_doc::{
     ArrowCap, BlurMode, CalloutShape, Color, Effect, Object, ObjectKind, Pt, Rect, ShapeKind,
     StampKind, StepLabel, Style,
 };
-use snapcraft_engine::Tool;
+use peekture_engine::Tool;
 use std::hash::{Hash, Hasher};
 
 /// Quick Style tile side and gap.
@@ -622,9 +622,9 @@ fn quick_styles(
                 let o = sample_object(tool, s, inner * ppp * k, inner * ppp * k)?;
                 let (pw, ph) = ((inner * ppp * k) as u32, (inner * ppp * k) as u32);
                 let img = if matches!(tool, Tool::Blur | Tool::Spotlight | Tool::Magnify) {
-                    snapcraft_render::render_style_swatch_on(&o, &demo_backdrop(pw, ph))
+                    peekture_render::render_style_swatch_on(&o, &demo_backdrop(pw, ph))
                 } else {
-                    snapcraft_render::render_style_swatch(&o, pw, ph)
+                    peekture_render::render_style_swatch(&o, pw, ph)
                 };
                 Some(to_texture(
                     &ctx,
@@ -874,7 +874,7 @@ fn quick_styles(
 /// Cut Out's Quick Styles: every seam across the image, then
 /// every seam down it, twelve tiles; its Tool Properties stay empty.
 fn cut_out_styles(ui: &mut Ui, ed: &mut Editor) {
-    use snapcraft_engine::ops::Seam;
+    use peekture_engine::ops::Seam;
     let spacing = ui.spacing().item_spacing;
     ui.spacing_mut().item_spacing.y = 0.0;
     props::header(ui, "Quick Styles", None);
@@ -919,10 +919,10 @@ fn cut_out_styles(ui: &mut Ui, ed: &mut Editor) {
 }
 
 /// "Horizontal Sharktooth", or plain "Vertical" for a straight cut.
-fn cut_style_name(vertical: bool, seam: snapcraft_engine::ops::Seam) -> String {
+fn cut_style_name(vertical: bool, seam: peekture_engine::ops::Seam) -> String {
     let dir = if vertical { "Vertical" } else { "Horizontal" };
     match seam {
-        snapcraft_engine::ops::Seam::Straight => dir.to_owned(),
+        peekture_engine::ops::Seam::Straight => dir.to_owned(),
         s => format!("{dir} {}", s.name()),
     }
 }
@@ -946,10 +946,10 @@ fn paint_cut_tile(
     p: &egui::Painter,
     center: egui::Pos2,
     vertical: bool,
-    seam: snapcraft_engine::ops::Seam,
+    seam: peekture_engine::ops::Seam,
     pal: &Palette,
 ) {
-    use snapcraft_engine::ops::Seam;
+    use peekture_engine::ops::Seam;
     // A 32 × 26 picture, cut in the middle.
     let (len, depth) = if vertical { (26.0, 32.0) } else { (32.0, 26.0) };
     let (half_gap, swing) = match seam {
@@ -1066,7 +1066,7 @@ fn slider(
 
 fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
     if ed.font_families.is_empty() {
-        let mut eng = snapcraft_render::TextEngine::global()
+        let mut eng = peekture_render::TextEngine::global()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         ed.font_families = eng.families();

@@ -1,13 +1,13 @@
 //! Scrolling and Panoramic capture: worker threads around
-//! [`snapcraft_engine::stitch`], plus the Panoramic control panel.
+//! [`peekture_engine::stitch`], plus the Panoramic control panel.
 //!
 //! The capture flow ([`crate::capture`]) owns the root window; these jobs
 //! only grab, scroll and stitch, and report progress through atomics.
 
 use egui::{Color32, Context, RichText, vec2};
 use image::RgbaImage;
-use snapcraft_capture::PxRect;
-use snapcraft_engine::stitch::{
+use peekture_capture::PxRect;
+use peekture_engine::stitch::{
     AutoEnd, AutoScrollOptions, Control, Direction, Push, StitchOptions, Stitcher, auto_scroll,
 };
 use std::cell::Cell;
@@ -117,12 +117,12 @@ pub fn start_scrolling(ctx: &Context, rect: PxRect) -> Job {
     Job::spawn(ctx, move |progress| {
         std::thread::sleep(HIDE_DELAY);
         let (cx, cy) = wheel_point(rect);
-        let restore = snapcraft_capture::cursor_position();
+        let restore = peekture_capture::cursor_position();
         let scrolled = Cell::new(false);
         let result = auto_scroll(
-            || snapcraft_capture::capture_region(rect).map_err(|e| e.to_string()),
+            || peekture_capture::capture_region(rect).map_err(|e| e.to_string()),
             |n| {
-                if let Err(e) = snapcraft_capture::scroll_at(cx, cy, n, false) {
+                if let Err(e) = peekture_capture::scroll_at(cx, cy, n, false) {
                     log::warn!("scrolling failed: {e}");
                 }
                 scrolled.set(true);
@@ -135,7 +135,7 @@ pub fn start_scrolling(ctx: &Context, rect: PxRect) -> Job {
                     return Control::Cancel;
                 }
                 let user_moved = scrolled.get()
-                    && snapcraft_capture::cursor_position()
+                    && peekture_capture::cursor_position()
                         .is_some_and(|(x, y)| (x - cx).abs() + (y - cy).abs() > 24);
                 if user_moved || progress.stop.load(Ordering::Relaxed) {
                     return Control::Stop;
@@ -145,7 +145,7 @@ pub fn start_scrolling(ctx: &Context, rect: PxRect) -> Job {
             AutoScrollOptions::default(),
         );
         if let Some((x, y)) = restore {
-            snapcraft_capture::set_cursor_position(x, y);
+            peekture_capture::set_cursor_position(x, y);
         }
         match result? {
             None => Ok(None),
@@ -167,7 +167,7 @@ const NOT_SCROLLING: &str = "Nothing scrolled. The area is already at its end, o
 /// the first movement.
 pub fn start_panoramic(ctx: &Context, rect: PxRect) -> Job {
     Job::spawn(ctx, move |progress| {
-        let grab = || snapcraft_capture::capture_region(rect).map_err(|e| e.to_string());
+        let grab = || peekture_capture::capture_region(rect).map_err(|e| e.to_string());
         let opts = StitchOptions {
             direction: Direction::Auto,
             ..Default::default()
@@ -184,7 +184,7 @@ pub fn start_panoramic(ctx: &Context, rect: PxRect) -> Job {
             }
             // Rows under the pointer are highlighted by the page; tell the
             // stitcher so it takes them from other frames.
-            let pointer = snapcraft_capture::cursor_position()
+            let pointer = peekture_capture::cursor_position()
                 .filter(|&(x, y)| rect.contains(x, y))
                 .map(|(x, y)| ((x - rect.x) as u32, (y - rect.y) as u32));
             st.set_pointer(pointer);

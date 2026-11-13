@@ -1,15 +1,15 @@
 //! Crash recovery: every few seconds each capture with unsaved changes is
-//! written to `<data>/recovery/<session>/<tab id>.snapcraft`, next to a small
+//! written to `<data>/recovery/<session>/<tab id>.peekture`, next to a small
 //! JSON file naming where it came from. A clean exit removes the session
 //! folder; one left behind by a crash is offered by File ▸ Recover….
 //!
 //! A worker thread does the writing (encoding a large capture takes a while)
-//! and touches `alive` regularly, so a second SnapCraft running at the same
+//! and touches `alive` regularly, so a second Peekture running at the same
 //! time never takes this session's files for a crashed one.
 
 use crate::editor::Tab;
+use peekture_doc::Document;
 use serde::{Deserialize, Serialize};
-use snapcraft_doc::Document;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -100,7 +100,7 @@ impl Recovery {
             if let Ok(entries) = std::fs::read_dir(&dir) {
                 for e in entries.flatten() {
                     let file = e.path();
-                    if !snapcraft_io::is_snapcraft(&file) {
+                    if !peekture_io::is_peekture(&file) {
                         continue;
                     }
                     let meta: Option<Meta> = std::fs::read(file.with_extension("json"))
@@ -244,20 +244,20 @@ fn work(session: &Path, jobs: &Receiver<Job>) {
 fn run(session: &Path, job: Job) {
     match job {
         Job::Write { id, doc, meta } => {
-            let file = session.join(format!("{id}.{}", snapcraft_io::EXTENSION));
+            let file = session.join(format!("{id}.{}", peekture_io::EXTENSION));
             let written = std::fs::create_dir_all(session)
-                .map_err(snapcraft_io::IoError::from)
-                .and_then(|()| snapcraft_io::save(&doc, &file))
+                .map_err(peekture_io::IoError::from)
+                .and_then(|()| peekture_io::save(&doc, &file))
                 .and_then(|()| {
                     let json = serde_json::to_vec(&meta)?;
-                    snapcraft_io::write_atomic(&file.with_extension("json"), &json)
+                    peekture_io::write_atomic(&file.with_extension("json"), &json)
                 });
             if let Err(e) = written {
                 log::warn!("writing recovery file {} failed: {e}", file.display());
             }
         }
         Job::Remove { id } => {
-            let file = session.join(format!("{id}.{}", snapcraft_io::EXTENSION));
+            let file = session.join(format!("{id}.{}", peekture_io::EXTENSION));
             std::fs::remove_file(&file).ok();
             std::fs::remove_file(file.with_extension("json")).ok();
         }
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn unsaved_captures_survive_a_crash_and_a_clean_exit_leaves_nothing() {
-        let root = std::env::temp_dir().join(format!("snapcraft-recovery-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("peekture-recovery-{}", std::process::id()));
         std::fs::remove_dir_all(&root).ok();
 
         // A session that "crashes": its folder is left, and it stops beating.
@@ -300,12 +300,12 @@ mod tests {
         tabs[1].path = Some(PathBuf::from("C:/shots/b.png"));
         crashed.tick(&tabs, true);
         let dir = crashed.session.clone();
-        let file = dir.join(format!("{}.snapcraft", tabs[1].id));
+        let file = dir.join(format!("{}.peekture", tabs[1].id));
         wait_for("recovery files", || file.with_extension("json").exists());
         // Saving the first tab drops its file.
         tabs[0].dirty = false;
         crashed.tick(&tabs, true);
-        let first = dir.join(format!("{}.snapcraft", tabs[0].id));
+        let first = dir.join(format!("{}.peekture", tabs[0].id));
         wait_for("removal", || !first.exists());
         std::mem::forget(crashed);
 
@@ -324,7 +324,7 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].path.as_deref(), Some(Path::new("C:/shots/b.png")));
         assert_eq!(found[0].title, "b");
-        assert_eq!(snapcraft_io::load(&found[0].file).unwrap().width(), 6);
+        assert_eq!(peekture_io::load(&found[0].file).unwrap().width(), 6);
 
         next.forget(&found);
         wait_for("old session removed", || !dir.exists());

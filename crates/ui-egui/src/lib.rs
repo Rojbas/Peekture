@@ -1,8 +1,8 @@
-//! SnapCraft's egui user interface.
+//! Peekture's egui user interface.
 //!
 //! A thin layer over the engine crates: everything that changes a document
-//! goes through `snapcraft-engine`, everything that draws one goes through
-//! `snapcraft-render`.
+//! goes through `peekture-engine`, everything that draws one goes through
+//! `peekture-render`.
 
 mod app;
 pub mod capture;
@@ -18,11 +18,11 @@ pub mod settings;
 pub mod theme;
 
 pub use app::{
-    AppEvent, Caller, CommandEntry, ControlReply, ControlRequest, SnapCraftApp, catalogue,
+    AppEvent, Caller, CommandEntry, ControlReply, ControlRequest, PeektureApp, catalogue,
 };
 pub use settings::{CaptureMode, Paths, Settings};
 
 /// Application icon pixels (RGBA, `size`×`size`).
 pub fn app_icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
-    (snapcraft_render::app_icon(size).into_raw(), size, size)
+    (peekture_render::app_icon(size).into_raw(), size, size)
 }

@@ -1,13 +1,13 @@
 [package]
-name = "snapcraft-doc"
-description = "Pure-data document model for SnapCraft captures"
+name = "peekture-doc"
+description = "Pure-data document model for Peekture captures"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-snapcraft-geom.workspace = true
+peekture-geom.workspace = true
 serde.workspace = true
 image.workspace = true
 

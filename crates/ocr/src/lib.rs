@@ -9,7 +9,7 @@
 //! Pipeline: [`det`] finds text regions at native resolution, [`rec`] reads
 //! each one, lines with low confidence (icons mistaken for text) are dropped,
 //! and [`layout`] puts the rest into reading order. The models are not
-//! shipped with SnapCraft; [`OcrEngine::load`] downloads and verifies them on
+//! shipped with Peekture; [`OcrEngine::load`] downloads and verifies them on
 //! first use (see [`models`]).
 
 pub mod det;
@@ -19,8 +19,8 @@ pub mod rec;
 pub mod redact;
 
 use image::{RgbImage, RgbaImage};
+use peekture_geom::Rect;
 use rten::Model;
-use snapcraft_geom::Rect;
 use std::path::Path;
 
 pub use layout::reading_order;

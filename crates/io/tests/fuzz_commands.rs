@@ -9,13 +9,13 @@
 //! Random command sequences: whatever a script throws at the editor, the
 //! document survives a save and reload unchanged, renders, stays within the
 //! size limit, and undo/redo walk back and forth through the same states.
-//! Corrupt `.snapcraft` files are errors, never crashes.
+//! Corrupt `.peekture` files are errors, never crashes.
 
+use peekture_doc::{Document, RgbaImage};
+use peekture_engine::History;
+use peekture_engine::commands::{self, MAX_SIDE, Session};
+use peekture_render::{RenderOptions, render};
 use serde_json::{Value, json};
-use snapcraft_doc::{Document, RgbaImage};
-use snapcraft_engine::History;
-use snapcraft_engine::commands::{self, MAX_SIDE, Session};
-use snapcraft_render::{RenderOptions, render};
 
 /// xorshift64*: deterministic, so a failure names a seed that reproduces it.
 struct Rng(u64);
@@ -147,7 +147,7 @@ fn params(r: &mut Rng, id: &str, doc: &Document) -> Value {
 
 /// Everything that makes two documents the same to a user.
 fn fingerprint(doc: &Document) -> Vec<u8> {
-    snapcraft_io::to_bytes(doc).unwrap()
+    peekture_io::to_bytes(doc).unwrap()
 }
 
 fn check(doc: &Document, seed: u64, step: usize, render_it: bool) {
@@ -157,7 +157,7 @@ fn check(doc: &Document, seed: u64, step: usize, render_it: bool) {
         "{at}: too large"
     );
     let bytes = fingerprint(doc);
-    let back = snapcraft_io::from_bytes(&bytes).unwrap_or_else(|e| panic!("{at}: reload: {e}"));
+    let back = peekture_io::from_bytes(&bytes).unwrap_or_else(|e| panic!("{at}: reload: {e}"));
     assert!(
         fingerprint(&back) == bytes,
         "{at}: save and reload changed the document"
@@ -221,10 +221,10 @@ fn corrupt_files_are_errors() {
     let arrow =
         json!({ "kind": { "Arrow": { "a": { "x": 1, "y": 1 }, "b": { "x": 20, "y": 15 } } } });
     commands::execute_id(&mut s, "object.add", &arrow).unwrap();
-    let good = snapcraft_io::to_bytes(&doc).unwrap();
+    let good = peekture_io::to_bytes(&doc).unwrap();
 
     for n in 0..good.len().min(400) {
-        snapcraft_io::from_bytes(&good[..n]).ok();
+        peekture_io::from_bytes(&good[..n]).ok();
     }
     let mut r = Rng(7);
     for _ in 0..2000 {
@@ -234,14 +234,14 @@ fn corrupt_files_are_errors() {
             bad[i] = r.next() as u8;
         }
         // Whatever loads must still save.
-        if let Ok(d) = snapcraft_io::from_bytes(&bad)
+        if let Ok(d) = peekture_io::from_bytes(&bad)
             && d.width() <= MAX_SIDE
             && d.height() <= MAX_SIDE
         {
-            snapcraft_io::to_bytes(&d).unwrap();
+            peekture_io::to_bytes(&d).unwrap();
         }
     }
     assert!(
-        snapcraft_io::from_bytes(b"SNAPCRFT\x01\0\0\0\xff\xff\xff\xff\xff\xff\xff\xff").is_err()
+        peekture_io::from_bytes(b"PEEKTURE\x01\0\0\0\xff\xff\xff\xff\xff\xff\xff\xff").is_err()
     );
 }

@@ -1,7 +1,7 @@
-//! Render the full SnapCraft UI offscreen (no window, no focus stealing) and save a PNG.
+//! Render the full Peekture UI offscreen (no window, no focus stealing) and save a PNG.
 //!
 //! ```sh
-//! cargo run -p snapcraft-ui --example snapshot -- --out target/check/ui.png \
+//! cargo run -p peekture-ui --example snapshot -- --out target/check/ui.png \
 //!     --size 1360x860 --scale 1.5 --theme dark --tool callout --click-label File
 //! ```
 //!
@@ -10,7 +10,7 @@
 //! * `--scale N`           pixels per point: 1 = 100 % display scaling, 1.5 = 150 %, …
 //! * `--theme light|dark|system`
 //! * `--tool NAME`         active tool, by its name in the toolbar (`arrow`, `cut out`, …)
-//! * `--open FILE`         image or `.snapcraft` file to show instead of the demo document
+//! * `--open FILE`         image or `.peekture` file to show instead of the demo document
 //!   (repeat it to open several; the last one opened is the newest)
 //! * `--empty`             start without a document
 //! * `--crashed`           pretend the last session crashed (shows the Recover dialog)
@@ -40,10 +40,10 @@
 use egui::{Event, Modifiers, PointerButton, Pos2, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use snapcraft_doc::{Document, ObjectKind, Pt, Rect};
-use snapcraft_engine::Tool;
-use snapcraft_ui::theme::ThemeChoice;
-use snapcraft_ui::{Paths, SnapCraftApp};
+use peekture_doc::{Document, ObjectKind, Pt, Rect};
+use peekture_engine::Tool;
+use peekture_ui::theme::ThemeChoice;
+use peekture_ui::{Paths, PeektureApp};
 use std::path::PathBuf;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -231,7 +231,7 @@ fn demo_document() -> Document {
     d.add(
         ObjectKind::Text {
             rect: Rect::from_xywh(80.0, 300.0, 280.0, 80.0),
-            text: "Hello SnapCraft".into(),
+            text: "Hello Peekture".into(),
         },
         Tool::Text.default_style(),
     );
@@ -247,12 +247,12 @@ fn demo_document() -> Document {
     d
 }
 
-fn click(harness: &Harness<'_, SnapCraftApp>, pos: Pos2, button: PointerButton) {
+fn click(harness: &Harness<'_, PeektureApp>, pos: Pos2, button: PointerButton) {
     click_with(harness, pos, button, Modifiers::NONE);
 }
 
 fn click_with(
-    harness: &Harness<'_, SnapCraftApp>,
+    harness: &Harness<'_, PeektureApp>,
     pos: Pos2,
     button: PointerButton,
     modifiers: Modifiers,
@@ -268,7 +268,7 @@ fn click_with(
     }
 }
 
-fn run_step(harness: &mut Harness<'_, SnapCraftApp>, step: &Step) -> Result<()> {
+fn run_step(harness: &mut Harness<'_, PeektureApp>, step: &Step) -> Result<()> {
     match step {
         Step::ClickLabel(label) => {
             let node = harness
@@ -332,7 +332,7 @@ fn run_step(harness: &mut Harness<'_, SnapCraftApp>, step: &Step) -> Result<()> 
     Ok(())
 }
 
-fn print_rects(harness: &Harness<'_, SnapCraftApp>, contains: &str, scale: f32) {
+fn print_rects(harness: &Harness<'_, PeektureApp>, contains: &str, scale: f32) {
     // Plain labels expose their text as the value, so match on either.
     for node in harness.query_all_by_label_contains("") {
         let n = node.accesskit_node();
@@ -357,7 +357,7 @@ fn print_rects(harness: &Harness<'_, SnapCraftApp>, contains: &str, scale: f32) 
 }
 
 fn run(args: &Args) -> Result<()> {
-    let data = std::env::temp_dir().join(format!("snapcraft-snapshot-{}", std::process::id()));
+    let data = std::env::temp_dir().join(format!("peekture-snapshot-{}", std::process::id()));
     std::fs::create_dir_all(&data)?;
     let paths = Paths {
         root: data.clone(),
@@ -372,7 +372,7 @@ fn run(args: &Args) -> Result<()> {
         .with_size(args.size)
         .with_pixels_per_point(args.scale)
         .wgpu()
-        .build_eframe(|cc| SnapCraftApp::with_paths(cc, None, open, paths));
+        .build_eframe(|cc| PeektureApp::with_paths(cc, None, open, paths));
     {
         let app = harness.state_mut();
         app.disable_native_ui();
@@ -458,7 +458,7 @@ fn plant_crashed_session(data: &std::path::Path) -> Result<()> {
             200,
             image::Rgba([90, 140, 200, 255]),
         ));
-        snapcraft_io::save(&doc, &dir.join(format!("{id}.snapcraft")))?;
+        peekture_io::save(&doc, &dir.join(format!("{id}.peekture")))?;
         std::fs::write(
             dir.join(format!("{id}.json")),
             format!(r#"{{"title":"{title}","path":{path},"saved":"2026-10-23 14:0{id}"}}"#),

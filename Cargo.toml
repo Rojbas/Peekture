@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
-default-members = ["apps/snapcraft", "apps/snapcraft-cli"]
+default-members = ["apps/peekture", "apps/peekture-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,19 +10,19 @@ rust-version = "1.90"
 license = "MIT OR Apache-2.0"
 # Nothing is published to crates.io (cargo-deny relies on this too).
 publish = false
-authors = ["SnapCraft contributors"]
-repository = "https://github.com/snapcraft-app/snapcraft"
+authors = ["Peekture contributors"]
+repository = "https://github.com/peekture-app/peekture"
 
 [workspace.dependencies]
-snapcraft-geom = { path = "crates/geom" }
-snapcraft-doc = { path = "crates/doc" }
-snapcraft-engine = { path = "crates/engine" }
-snapcraft-render = { path = "crates/render" }
-snapcraft-io = { path = "crates/io" }
-snapcraft-capture = { path = "crates/capture" }
-snapcraft-library = { path = "crates/library" }
-snapcraft-ui = { path = "crates/ui-egui" }
-snapcraft-ocr = { path = "crates/ocr" }
+peekture-geom = { path = "crates/geom" }
+peekture-doc = { path = "crates/doc" }
+peekture-engine = { path = "crates/engine" }
+peekture-render = { path = "crates/render" }
+peekture-io = { path = "crates/io" }
+peekture-capture = { path = "crates/capture" }
+peekture-library = { path = "crates/library" }
+peekture-ui = { path = "crates/ui-egui" }
+peekture-ocr = { path = "crates/ocr" }
 
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
@@ -89,10 +89,10 @@ opt-level = 2
 debug = false
 
 # Pixel loops are unusable unoptimized; keep them fast in dev builds too.
-[profile.dev.package.snapcraft-render]
+[profile.dev.package.peekture-render]
 opt-level = 3
 
-[profile.dev.package.snapcraft-engine]
+[profile.dev.package.peekture-engine]
 opt-level = 3
 
 [profile.release]
@@ -100,8 +100,8 @@ lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
 
-[profile.dev.package.snapcraft-ui]
+[profile.dev.package.peekture-ui]
 opt-level = 2
 
-[profile.dev.package.snapcraft-ocr]
+[profile.dev.package.peekture-ocr]
 opt-level = 3

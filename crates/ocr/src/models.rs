@@ -2,7 +2,7 @@
 //! verified, and where they live on disk.
 //!
 //! The models are the official PP-OCRv6 *small* ONNX exports published by
-//! PaddlePaddle (Apache-2.0). They are not shipped with SnapCraft: the first
+//! PaddlePaddle (Apache-2.0). They are not shipped with Peekture: the first
 //! OCR use downloads the two archives (~31 MB), checks every extracted file
 //! against a pinned SHA-256 and keeps only the files we need.
 

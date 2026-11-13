@@ -113,7 +113,7 @@ pub fn show(ctx: &egui::Context, prefs: &mut Prefs, facts: &Facts) -> Option<Out
             color: egui::Color32::from_black_alpha(60),
         });
     let mut outcome = None;
-    let modal = egui::Modal::new(egui::Id::new("snapcraft-preferences"))
+    let modal = egui::Modal::new(egui::Id::new("peekture-preferences"))
         .frame(frame)
         .show(ctx, |ui| outcome = body(ui, prefs, facts));
     if outcome.is_none() && modal.should_close() {
@@ -134,7 +134,7 @@ fn body(ui: &mut Ui, prefs: &mut Prefs, facts: &Facts) -> Option<Outcome> {
     ui.painter().text(
         title.center(),
         Align2::CENTER_CENTER,
-        "SnapCraft Preferences",
+        "Peekture Preferences",
         FontId::proportional(13.0),
         pal.text,
     );
@@ -255,7 +255,7 @@ fn general(ui: &mut Ui, prefs: &mut Prefs, facts: &Facts) {
     section(ui, "Capture");
     field_row(ui, "Capture hotkey:", |ui| {
         read_only_field(ui, facts.hotkey).on_hover_text(
-            "Starts a capture from anywhere, also when SnapCraft is in the background",
+            "Starts a capture from anywhere, also when Peekture is in the background",
         );
     });
 }

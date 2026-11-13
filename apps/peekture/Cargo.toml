@@ -1,17 +1,17 @@
 [package]
-name = "snapcraft"
-description = "SnapCraft — screen capture and image annotation"
+name = "peekture"
+description = "Peekture — screen capture and image annotation"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "snapcraft"
+name = "peekture"
 path = "src/main.rs"
 
 [dependencies]
-snapcraft-ui.workspace = true
+peekture-ui.workspace = true
 eframe.workspace = true
 egui.workspace = true
 global-hotkey.workspace = true
@@ -26,7 +26,7 @@ getrandom.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winit = { version = "0.30", default-features = false }
-snapcraft-capture.workspace = true
+peekture-capture.workspace = true
 
 [lints]
 workspace = true

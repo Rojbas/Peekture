@@ -15,7 +15,7 @@ use egui::{
     Align2, Color32, FontId, Id, Mesh, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
     pos2, vec2,
 };
-use snapcraft_doc::Color;
+use peekture_doc::Color;
 
 /// Popup width; the layout below is measured from its top-left corner.
 pub const WIDTH: f32 = 212.0;
@@ -78,11 +78,11 @@ impl Mode {
 }
 
 fn mode_id() -> Id {
-    Id::new("snapcraft-color-mode")
+    Id::new("peekture-color-mode")
 }
 
 fn my_colors_id() -> Id {
-    Id::new("snapcraft-my-colors")
+    Id::new("peekture-my-colors")
 }
 
 /// My Colors as the app last handed them over (see [`set_my_colors`]),
@@ -111,7 +111,7 @@ pub fn add_my_color(list: &mut Vec<Color>, c: Color) {
 }
 
 fn dropper_id() -> Id {
-    Id::new("snapcraft-eyedropper")
+    Id::new("peekture-eyedropper")
 }
 
 /// The control `target` waits for a colour picked on the canvas.
@@ -123,7 +123,7 @@ pub fn start_eyedropper(ctx: &egui::Context, target: Id) {
 }
 
 fn screen_request_id() -> Id {
-    Id::new("snapcraft-eyedropper-screen")
+    Id::new("peekture-eyedropper-screen")
 }
 
 /// True once after [`start_eyedropper`]: the app then picks over the whole
@@ -437,7 +437,7 @@ pub fn show_popup_window(resp: &Response, c: &mut Color, allow_none: bool) -> bo
             .map_or(egui::Pos2::ZERO, |r| r.min);
         let at = origin + vec2(resp.rect.center().x - WIDTH / 2.0, resp.rect.bottom() + 4.0);
         let builder = egui::ViewportBuilder::default()
-            .with_title("SnapCraft Colours")
+            .with_title("Peekture Colours")
             .with_decorations(false)
             .with_resizable(false)
             .with_taskbar(false)

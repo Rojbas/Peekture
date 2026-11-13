@@ -1,6 +1,6 @@
 # Gaps
 
-What SnapCraft still lacks, most valuable first. Hours are rough estimates
+What Peekture still lacks, most valuable first. Hours are rough estimates
 for one person who knows the code, including tests and a snapshot check.
 Update this list when something lands or a new gap shows up: delete a gap's
 row and its details when it is done. Gaps with a **Details** entry below say
@@ -13,7 +13,7 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 
 | # | Problem | Hours |
 |---|---|---|
-| 26 | A hostile `.snapcraft` file can break ids, allocate without limit, or save a file that never opens again | 5 |
+| 26 | A hostile `.peekture` file can break ids, allocate without limit, or save a file that never opens again | 5 |
 | 27 | Undo history has a step limit but no memory limit; every command deep-clones it | 3 |
 | 28 | Log messages are lost in release builds; `crash.log` grows without limit | 2 |
 | 29 | Edits that change nothing count as edits; undoing back to the saved state still shows unsaved; unknown parameter keys are ignored | 4 |
@@ -35,7 +35,7 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 
 | # | Gap | Hours |
 |---|---|---|
-| 33 | `.snapcraft` format versioning and migrations; keep keys from newer versions | 3 |
+| 33 | `.peekture` format versioning and migrations; keep keys from newer versions | 3 |
 | 34 | A `ci` check that UI handlers change the document only through commands | 12 |
 | 12 | Kittest tests for canvas drawing (create, move, resize, text editing per tool) | 8 |
 | 13 | Fuzz canvas interactions (random drags and keys), not only commands | 4 |
@@ -53,10 +53,10 @@ several days of work. Their menu entries and toolbar buttons are already in plac
 
 ## Details
 
-### 26 Hostile `.snapcraft` files
+### 26 Hostile `.peekture` files
 
 - **Where.** `crates/io/src/lib.rs`: `load` → `from_bytes`. The container is
-  `"SNAPCRFT" u32le(version) u32le(count) { u32le(name_len) name u64le(len) bytes }*`
+  `"PEEKTURE" u32le(version) u32le(count) { u32le(name_len) name u64le(len) bytes }*`
   with entries `doc.json`, `base.png` and `img/<id>.png`. `crates/doc/src/lib.rs`:
   `Document::alloc_id`, and the field `next_id` (`#[serde(default)]`). Plain images go
   through `io::open` → `image::open`.
@@ -125,7 +125,7 @@ several days of work. Their menu entries and toolbar buttons are already in plac
 
 ### 28 Log messages lost in release builds
 
-- **Where.** `apps/snapcraft/src/main.rs`:
+- **Where.** `apps/peekture/src/main.rs`:
   - `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`;
   - `env_logger` initialised to stderr in `main`;
   - `install_crash_log` appends panics to `<data>/crash.log` and never trims it.
@@ -134,7 +134,7 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   autosave failure in `app.rs`, recovery and the library.
 - **What goes wrong.** Release builds have no console, so nothing is recorded, and a
   report like "autosave didn't work" can't be diagnosed. `crash.log` grows forever.
-- **Fix.** Log to `<data>/logs/snapcraft.log`, and to stderr in debug builds:
+- **Fix.** Log to `<data>/logs/peekture.log`, and to stderr in debug builds:
   - rotate to `.1` and `.2` at a few MB;
   - buffer records logged before the data folder is known;
   - route caught panics (the guards) through the same log;
@@ -200,9 +200,9 @@ several days of work. Their menu entries and toolbar buttons are already in plac
 
 ### 31 `control.json`
 
-- **Where.** `apps/snapcraft/src/control_server.rs`, `start`:
+- **Where.** `apps/peekture/src/control_server.rs`, `start`:
   `std::fs::write(<data>/control.json, {"port","token","pid"})`. Read by
-  `snapcraft-cli control` (`apps/snapcraft-cli/src/main.rs`) and deleted at exit.
+  `peekture-cli control` (`apps/peekture-cli/src/main.rs`) and deleted at exit.
 - **What goes wrong.**
   - The token is the only thing standing between another local user and control of the
     app: open and save files within the allowed folders, take screenshots.
@@ -231,14 +231,14 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   - Fix: return a `Result`; exports report the error and the canvas logs it.
   - Test: a zero-size image is an error, not blank.
 
-### 33 `.snapcraft` format versioning
+### 33 `.peekture` format versioning
 
 - **Where.** `crates/io/src/lib.rs`: `VERSION = 1` is the container's version, and newer
   ones are refused. `doc.json` is serde of `Document` (`crates/doc/src/lib.rs`), with no
   version of its own. serde ignores unknown keys, so they vanish on the next save.
 - **What goes wrong.**
   - The first change to an object's fields breaks old files, or silently changes them.
-  - A file saved by a newer SnapCraft and re-saved by an older one loses the new data.
+  - A file saved by a newer Peekture and re-saved by an older one loses the new data.
 - **Fix.**
   - Add `"format_version"` to `doc.json`.
   - Add `migrate(&mut serde_json::Value, from)`, which runs `STEPS[i]` (version i+1 →
@@ -247,7 +247,7 @@ several days of work. Their menu entries and toolbar buttons are already in plac
     `Object`, so unknown keys survive. Check that it works with the enum tagging.
   - Refuse a newer `format_version` with a clear message.
 - **Test.**
-  - Commit a small version-1 file (e.g. `crates/io/tests/files/v1.snapcraft`, written by a
+  - Commit a small version-1 file (e.g. `crates/io/tests/files/v1.peekture`, written by a
     test helper) and load it in a test. Check `cargo xtask assets` about whether it needs
     an `ATTRIBUTION.md` row.
   - Unknown keys survive load → save.
@@ -285,10 +285,10 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   A stack overflow, an abort (out of memory) or an endless loop kills or hangs the whole
   `cargo test` run, and leaves no reproducer.
 - **Plan.**
-  - A new `snapcraft-cli check FILE`: open, render, run a few commands, save to a
+  - A new `peekture-cli check FILE`: open, render, run a few commands, save to a
     temporary file, reload, compare.
   - `cargo xtask fuzz [--time S] [--seed N] [--timeout S]`:
-    - seeds: generated `.snapcraft` files and small PNG/JPEG;
+    - seeds: generated `.peekture` files and small PNG/JPEG;
     - mutations: flip, insert and delete bytes; splice the extreme tokens from 26 into
       `doc.json`; change entry lengths;
     - run the CLI as a child process with a timeout: death by signal or abort is a crash,
@@ -314,10 +314,10 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   - proptest for `geom` (laws of normalised / union / intersect; `drag_handle` keeps the
     opposite corner) and for `doc` edits.
   - Golden render tests:
-    - about 6 scenes (the `snapcraft-cli demo` document, each effect, text) rendered by
-      `snapcraft_render::render`;
+    - about 6 scenes (the `peekture-cli demo` document, each effect, text) rendered by
+      `peekture_render::render`;
     - compared with committed PNGs by PSNR, max and p99 difference within a tolerance;
-    - `SNAPCRAFT_BLESS=1` rewrites them, and a failure writes the actual image and a
+    - `PEEKTURE_BLESS=1` rewrites them, and a failure writes the actual image and a
       diff to `target/`;
     - the goldens are our renderer's output: give them `ATTRIBUTION.md` rows under
       `## Generated`, with the test file as generator.
@@ -330,7 +330,7 @@ several days of work. Their menu entries and toolbar buttons are already in plac
 - **Today.** Gestures in `editor/canvas.rs` (`on_press` → `Drag::Create / Move / Handle /
   Stroke / Erase / BoxMove`, then `on_drag`, `on_release`) change the document live and
   `Editor::commit` a `before` snapshot.
-  - Scripts (`snapcraft-cli run`, control `app.execute`) can't create or move annotations
+  - Scripts (`peekture-cli run`, control `app.execute`) can't create or move annotations
     the way a user does.
   - The kittests (12) and canvas fuzzing (13) have to synthesise mouse input.
 - **Plan.**

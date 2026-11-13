@@ -2,7 +2,7 @@
 //! place; callers record history before calling.
 
 use image::{Rgba, RgbaImage, imageops};
-use snapcraft_doc::{Color, Document, ObjectKind, Pt, Rect, Style};
+use peekture_doc::{Color, Document, ObjectKind, Pt, Rect, Style};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -84,7 +84,7 @@ pub fn fit_canvas_to_objects(doc: &mut Document) -> Option<(i32, i32, i32, i32)>
             let mut r = o.bounds().expand(o.outline_outset());
             if o.style.shadow {
                 let [dx, dy] = o.style.shadow_dir;
-                let reach = snapcraft_render::SHADOW_REACH;
+                let reach = peekture_render::SHADOW_REACH;
                 match dx.signum() {
                     1 => r.max.x += reach,
                     -1 => r.min.x -= reach,
@@ -120,7 +120,7 @@ pub fn flatten(doc: &mut Document) {
     if doc.objects.is_empty() {
         return;
     }
-    let img = snapcraft_render::flatten(doc);
+    let img = peekture_render::flatten(doc);
     doc.base = Arc::new(img);
     doc.objects.clear();
     // Everything flattened is now image: the whole canvas becomes original.
@@ -138,7 +138,7 @@ pub fn flatten_objects(doc: &mut Document, ids: &[u64]) {
     if only.objects.is_empty() {
         return;
     }
-    doc.base = Arc::new(snapcraft_render::flatten(&only));
+    doc.base = Arc::new(peekture_render::flatten(&only));
     doc.objects.retain(|o| !ids.contains(&o.id));
     doc.original = None;
 }
@@ -683,7 +683,7 @@ pub fn erase_segment(
     for y in y0..y1 {
         for x in x0..x1 {
             let p = Pt::new(x as f32 + 0.5, y as f32 + 0.5);
-            let d = snapcraft_doc::Pt::distance(p, nearest(p, a, b));
+            let d = peekture_doc::Pt::distance(p, nearest(p, a, b));
             // Soft edge: a one-pixel ramp centred on the brush's rim.
             let cover = if brush.antialias {
                 (r + 0.5 - d).clamp(0.0, 1.0)
@@ -774,7 +774,7 @@ pub fn lift_selection(doc: &mut Document, rect: Rect) -> Option<u64> {
 
 /// Copy the flattened pixels under `rect`.
 pub fn copy_region(doc: &Document, rect: Rect) -> Option<RgbaImage> {
-    let flat = snapcraft_render::flatten(doc);
+    let flat = peekture_render::flatten(doc);
     let (x, y, w, h) = rect.to_pixel_bounds(flat.width(), flat.height())?;
     Some(imageops::crop_imm(&flat, x, y, w, h).to_image())
 }
@@ -888,7 +888,7 @@ mod tests {
         assert_eq!(fit_canvas_to_objects(&mut d), Some((0, 0, 3, 0)));
 
         // A shadow adds its reach on the sides it falls towards.
-        let reach = snapcraft_render::SHADOW_REACH as i32;
+        let reach = peekture_render::SHADOW_REACH as i32;
         for (dir, grow) in [
             ([1, 1], (0, 0, reach, reach)),
             ([1, 0], (0, 0, reach, 0)),
@@ -1155,7 +1155,7 @@ mod tests {
 
     #[test]
     fn callout_pointers_add_and_remove() {
-        use snapcraft_doc::{HandleId, Object};
+        use peekture_doc::{HandleId, Object};
         let mut d = doc(300, 300);
         let id = d.add(
             ObjectKind::Callout {

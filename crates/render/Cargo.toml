@@ -1,13 +1,13 @@
 [package]
-name = "snapcraft-render"
-description = "CPU renderer for SnapCraft documents"
+name = "peekture-render"
+description = "CPU renderer for Peekture documents"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-snapcraft-doc.workspace=true
+peekture-doc.workspace=true
 tiny-skia.workspace=true
 cosmic-text.workspace=true
 image.workspace=true

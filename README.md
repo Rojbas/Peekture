@@ -1,4 +1,4 @@
-# SnapCraft
+# Peekture
 
 Screen capture and image annotation — a clean-room, open-source alternative
 to the reference app, written entirely in Rust: an engine-first Cargo
@@ -29,7 +29,7 @@ Effects/Properties switch; Recent Captures tray)
 - Image: Crop, Trim, Resize, Canvas Size, Rotate, Flip, Flatten
 - Unlimited undo/redo, copy/paste objects, paste images, combine captures by
   dragging tray thumbnails onto the canvas
-- Library: every capture is auto-saved as an editable `.snapcraft` file;
+- Library: every capture is auto-saved as an editable `.peekture` file;
   searchable grid view
 - Export to PNG, JPEG, GIF, BMP, WebP, TIFF; copy to clipboard
 - File: Save As (editable), Rename, Duplicate, Move to Recycle Bin, Import to
@@ -64,21 +64,21 @@ crates/geom      geometry primitives
 crates/doc       document model (base raster + annotation objects + effects)
 crates/engine    commands, undo history, image operations, tool catalog & Quick Styles
 crates/render    CPU renderer (tiny-skia + cosmic-text), used for screen and export
-crates/io        .snapcraft container format, image import/export
+crates/io        .peekture container format, image import/export
 crates/capture   screen / window capture (xcap + Win32)
 crates/library   capture library on disk
 crates/ocr       text detection + recognition (PaddleOCR PP-OCRv6 on rten), Smart Redact matching
 crates/ui-egui   the egui interface
-apps/snapcraft      desktop app (eframe/wgpu, tray icon, global hotkeys)
-apps/snapcraft-cli  headless capture/render/inspect, runs document commands
+apps/peekture      desktop app (eframe/wgpu, tray icon, global hotkeys)
+apps/peekture-cli  headless capture/render/inspect, runs document commands
 xtask               packaging (`cargo xtask dist`)
 ```
 
 ## Build
 
 ```sh
-cargo run --release -p snapcraft          # the app
-cargo run --release -p snapcraft-cli -- capture -o shot.png
+cargo run --release -p peekture          # the app
+cargo run --release -p peekture-cli -- capture -o shot.png
 cargo test --workspace
 cargo xtask dist                          # portable zip (+ MSI if WiX is installed)
 ```
@@ -91,23 +91,23 @@ parameters: document commands in `crates/engine/src/commands.rs` (`image.rotate`
 (`file.saveAs`, `view.zoomIn`, …). The CLI runs the document ones:
 
 ```sh
-snapcraft-cli commands                                   # ids, shortcuts, parameters
-snapcraft-cli run shot.png --cmd image.trim \
+peekture-cli commands                                   # ids, shortcuts, parameters
+peekture-cli run shot.png --cmd image.trim \
   --cmd 'image.resize={"width":800}' --cmd doc.info -o small.png
 ```
 
 ### Control channel
 
-`snapcraft --control 0` lets scripts and agents drive the running app over
+`peekture --control 0` lets scripts and agents drive the running app over
 JSON lines on `127.0.0.1` (off by default). Each launch writes a fresh token and
-the port to `<data>/control.json`; `snapcraft-cli control` reads it:
+the port to `<data>/control.json`; `peekture-cli control` reads it:
 
 ```sh
-snapcraft --control 0 --control-root D:\work\shots
-snapcraft-cli control app.execute '{"command":"file.newImage","params":{"width":800,"height":500}}'
-snapcraft-cli control ui.screenshot '{"path":"D:/work/shots/editor.png"}'
-snapcraft-cli control ui.click '{"x":48,"y":14}'
-snapcraft-cli control ui.inspect
+peekture --control 0 --control-root D:\work\shots
+peekture-cli control app.execute '{"command":"file.newImage","params":{"width":800,"height":500}}'
+peekture-cli control ui.screenshot '{"path":"D:/work/shots/editor.png"}'
+peekture-cli control ui.click '{"x":48,"y":14}'
+peekture-cli control ui.inspect
 ```
 
 Methods: `app.commands`, `app.execute`, `ui.inspect`, `ui.screenshot`,
@@ -125,14 +125,14 @@ per-user, without administrator rights.
 
 ## Portable mode
 
-If a file called `portable.txt` sits next to `snapcraft.exe`, settings and
+If a file called `portable.txt` sits next to `peekture.exe`, settings and
 the capture library are stored in a `data` folder beside the executable. The
 portable zip ships with that file.
 
 ## License
 
 Dual-licensed under MIT or Apache-2.0, at your option. "the reference app" is a trademark
-of the reference vendor Corporation; SnapCraft is not affiliated with the reference vendor.
+of the reference vendor Corporation; Peekture is not affiliated with the reference vendor.
 
 ### Third-party models
 

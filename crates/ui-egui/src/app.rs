@@ -1,4 +1,4 @@
-//! The SnapCraft application: window layout, menus, shortcuts, dialogs and
+//! The Peekture application: window layout, menus, shortcuts, dialogs and
 //! file/clipboard plumbing around the Editor, Library and Capture flows.
 
 mod commands;
@@ -21,9 +21,9 @@ use crate::theme::{self, Palette, ThemeChoice};
 pub use commands::{Caller, Entry as CommandEntry, catalogue};
 pub use control::{ControlReply, ControlRequest};
 use egui::{Context, Key, RichText, ViewportCommand, vec2};
-use snapcraft_doc::{Document, RgbaImage};
-use snapcraft_engine::{Tool, ops};
-use snapcraft_library::Library;
+use peekture_doc::{Document, RgbaImage};
+use peekture_engine::{Tool, ops};
+use peekture_library::Library;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
@@ -93,7 +93,7 @@ impl Dialog {
     }
 }
 
-pub struct SnapCraftApp {
+pub struct PeektureApp {
     paths: Paths,
     settings: Settings,
     library: Option<Library>,
@@ -133,9 +133,9 @@ pub struct SnapCraftApp {
 }
 
 /// What a dialog's OK button does, run once the dialog has closed.
-type DialogAction = Box<dyn FnOnce(&mut SnapCraftApp)>;
+type DialogAction = Box<dyn FnOnce(&mut PeektureApp)>;
 
-impl SnapCraftApp {
+impl PeektureApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         events: Option<Receiver<AppEvent>>,
@@ -156,7 +156,7 @@ impl SnapCraftApp {
         theme::install_system_font(&cc.egui_ctx);
         // Font discovery for annotations is slow; warm it up off the UI thread.
         std::thread::spawn(|| {
-            drop(snapcraft_render::TextEngine::global().lock());
+            drop(peekture_render::TextEngine::global().lock());
         });
         let library = match Library::open(paths.library_dir()) {
             Ok(l) => Some(l),
@@ -209,7 +209,7 @@ impl SnapCraftApp {
                 .map(|e| lib.path_of(e))
                 .collect();
             for p in recent.into_iter().rev() {
-                if let Ok(doc) = snapcraft_io::load(&p) {
+                if let Ok(doc) = peekture_io::load(&p) {
                     app.editor.open(doc, Some(p));
                 }
             }
@@ -253,7 +253,7 @@ impl SnapCraftApp {
 
     fn open_file(&mut self, p: &Path) -> Result<(), String> {
         self.guard_path(p)?;
-        let doc = snapcraft_io::open(p).map_err(|e| e.to_string())?;
+        let doc = peekture_io::open(p).map_err(|e| e.to_string())?;
         self.editor.open(doc, Some(p.to_path_buf()));
         self.settings.push_recent(p.to_path_buf());
         self.view = MainView::Editor;
@@ -266,7 +266,7 @@ impl SnapCraftApp {
         }
         let files = rfd::FileDialog::new()
             .set_title("Open")
-            .add_filter("Images and captures", snapcraft_io::OPEN_EXTENSIONS)
+            .add_filter("Images and captures", peekture_io::OPEN_EXTENSIONS)
             .pick_files();
         for f in files.unwrap_or_default() {
             self.open_path(&f);
@@ -310,7 +310,7 @@ impl SnapCraftApp {
                 self.autosave(i);
                 self.editor.set_status("Saved to Library");
             }
-            Some(p) if snapcraft_io::is_snapcraft(&p) => {
+            Some(p) if peekture_io::is_peekture(&p) => {
                 if let Err(e) = self.save_to(i, &p) {
                     self.dialog = Some(Dialog::Message(format!("Save failed: {e}")));
                 }
@@ -319,11 +319,11 @@ impl SnapCraftApp {
         }
     }
 
-    /// Save tab `i` as an editable `.snapcraft` file; the tab then belongs to it.
+    /// Save tab `i` as an editable `.peekture` file; the tab then belongs to it.
     fn save_to(&mut self, i: usize, path: &Path) -> Result<(), String> {
         self.guard_path(path)?;
         let tab = self.editor.tabs.get_mut(i).ok_or("no such capture")?;
-        snapcraft_io::save(&tab.doc, path).map_err(|e| e.to_string())?;
+        peekture_io::save(&tab.doc, path).map_err(|e| e.to_string())?;
         tab.path = Some(path.to_path_buf());
         tab.dirty = false;
         if !self.is_library_path(path) {
@@ -345,16 +345,16 @@ impl SnapCraftApp {
         };
         let mut dlg = rfd::FileDialog::new()
             .set_title("Save As")
-            .set_file_name(format!("{}.{}", title, snapcraft_io::EXTENSION))
-            .add_filter("SnapCraft (editable)", &[snapcraft_io::EXTENSION]);
+            .set_file_name(format!("{}.{}", title, peekture_io::EXTENSION))
+            .add_filter("Peekture (editable)", &[peekture_io::EXTENSION]);
         if let Some(dir) = &self.settings.last_export_dir {
             dlg = dlg.set_directory(dir);
         }
         let Some(mut path) = dlg.save_file() else {
             return;
         };
-        if !snapcraft_io::is_snapcraft(&path) {
-            path.set_extension(snapcraft_io::EXTENSION);
+        if !peekture_io::is_peekture(&path) {
+            path.set_extension(peekture_io::EXTENSION);
         }
         self.settings.last_export_dir = path.parent().map(Path::to_path_buf);
         if let Err(e) = self.save_to(i, &path) {
@@ -373,7 +373,7 @@ impl SnapCraftApp {
         let mut dlg = rfd::FileDialog::new()
             .set_title("Export")
             .set_file_name(format!("{title}.png"));
-        for (name, exts) in snapcraft_io::EXPORT_FORMATS {
+        for (name, exts) in peekture_io::EXPORT_FORMATS {
             dlg = dlg.add_filter(*name, exts);
         }
         if let Some(dir) = &self.settings.last_export_dir {
@@ -395,7 +395,7 @@ impl SnapCraftApp {
     fn export_to(&mut self, path: &Path) -> Result<(), String> {
         self.guard_path(path)?;
         let doc = self.editor.doc().ok_or("No image is open.")?;
-        snapcraft_io::export(doc, path).map_err(|e| e.to_string())?;
+        peekture_io::export(doc, path).map_err(|e| e.to_string())?;
         self.editor
             .set_status(format!("Exported {}", path.display()));
         Ok(())
@@ -456,7 +456,7 @@ impl SnapCraftApp {
     /// Reopen the captures a crash left behind, with their unsaved changes
     /// (or throw them away); returns how many opened and how many failed.
     fn recover(&mut self, discard: bool) -> Result<(usize, usize), String> {
-        // Reopening reads only SnapCraft's own files; throwing the user's
+        // Reopening reads only Peekture's own files; throwing the user's
         // work away is not for a remote caller outside its folders.
         if discard {
             for r in &self.recovered {
@@ -467,7 +467,7 @@ impl SnapCraftApp {
         let (mut done, mut failed) = (0, 0);
         if !discard {
             for r in &found {
-                match snapcraft_io::load(&r.file) {
+                match peekture_io::load(&r.file) {
                     Ok(doc) => {
                         let i = self.editor.open(doc, r.path.clone());
                         if let Some(t) = self.editor.tabs.get_mut(i) {
@@ -569,7 +569,7 @@ impl SnapCraftApp {
         }
         let Some(files) = rfd::FileDialog::new()
             .set_title("Import to Library")
-            .add_filter("Images and captures", snapcraft_io::OPEN_EXTENSIONS)
+            .add_filter("Images and captures", peekture_io::OPEN_EXTENSIONS)
             .pick_files()
         else {
             return;
@@ -599,7 +599,7 @@ impl SnapCraftApp {
             .ok_or("The library is not available.")?;
         let (mut done, mut failed) = (0, Vec::new());
         for f in files {
-            let doc = snapcraft_io::open(f).map(|mut d| {
+            let doc = peekture_io::open(f).map(|mut d| {
                 if d.meta.source.is_none() {
                     d.meta.source = f.file_name().map(|n| n.to_string_lossy().into_owned());
                 }
@@ -638,7 +638,7 @@ impl SnapCraftApp {
     }
 
     /// Save every capture with unsaved changes (Save As for those without a
-    /// `.snapcraft` file), then close if nothing is left unsaved.
+    /// `.peekture` file), then close if nothing is left unsaved.
     fn save_all_and_exit(&mut self, ctx: &Context) {
         for i in self.unsaved_files() {
             self.editor.activate(i);
@@ -648,7 +648,7 @@ impl SnapCraftApp {
             self.exit_now(ctx);
         } else {
             self.editor
-                .set_status("Not every capture was saved, so SnapCraft stays open.");
+                .set_status("Not every capture was saved, so Peekture stays open.");
         }
     }
 
@@ -700,7 +700,7 @@ impl SnapCraftApp {
 
     fn copy_all(&mut self) {
         if let Some(doc) = self.editor.doc() {
-            let img = snapcraft_render::render(doc, &Default::default()).image;
+            let img = peekture_render::render(doc, &Default::default()).image;
             if self.copy_image(&img) {
                 self.editor.copied_at = Some(std::time::Instant::now());
             }
@@ -842,7 +842,7 @@ impl SnapCraftApp {
         }
         // egui drops Ctrl+V entirely when the clipboard holds only an image,
         // so also watch the physical key chord.
-        let chord = ctx.input(|i| i.focused) && snapcraft_capture::paste_chord_down();
+        let chord = ctx.input(|i| i.focused) && peekture_capture::paste_chord_down();
         let paste = paste || (chord && !self.paste_chord_down);
         self.paste_chord_down = chord;
         if paste {
@@ -853,7 +853,7 @@ impl SnapCraftApp {
     /// Pixels of a selected Image layer (for copying selections to the OS clipboard).
     fn selected_image(&self) -> Option<RgbaImage> {
         match &self.editor.selected_object()?.kind {
-            snapcraft_doc::ObjectKind::Image { pixels, .. } => Some((**pixels).clone()),
+            peekture_doc::ObjectKind::Image { pixels, .. } => Some((**pixels).clone()),
             _ => None,
         }
     }
@@ -1139,7 +1139,7 @@ impl SnapCraftApp {
                 None => {}
             }
         }
-        let modal = egui::Modal::new(egui::Id::new("snapcraft-dialog"));
+        let modal = egui::Modal::new(egui::Id::new("peekture-dialog"));
         let own_window = matches!(dialog, Dialog::NewImage { .. } | Dialog::Preferences(_));
         let modal = (!own_window).then(|| modal.show(ctx, |ui| {
             ui.set_min_width(340.0);
@@ -1214,7 +1214,7 @@ impl SnapCraftApp {
                     });
                 }
                 Dialog::About => {
-                    ui.heading("SnapCraft");
+                    ui.heading("Peekture");
                     ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
                     ui.label("Screen capture and image annotation, written entirely in Rust.");
                     ui.label("Clean-room. Licensed under MIT OR Apache-2.0.");
@@ -1334,7 +1334,7 @@ impl SnapCraftApp {
                 Dialog::Recover => {
                     ui.heading("Recover Captures");
                     ui.add_space(6.0);
-                    ui.label("SnapCraft did not close properly. These captures had unsaved changes:");
+                    ui.label("Peekture did not close properly. These captures had unsaved changes:");
                     ui.add_space(4.0);
                     let dim = ui.visuals().weak_text_color();
                     egui::ScrollArea::vertical()
@@ -1612,7 +1612,7 @@ impl SnapCraftApp {
     }
 }
 
-impl eframe::App for SnapCraftApp {
+impl eframe::App for PeektureApp {
     fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
         self.control_input_hook(ctx, raw_input);
     }
@@ -1874,7 +1874,7 @@ impl eframe::App for SnapCraftApp {
                                     TrayAction::Library => self.invoke(ctx, "view.library"),
                                     TrayAction::Combine(src) => {
                                         if let Some(img) = self.editor.tabs.get(src).map(|t| {
-                                            snapcraft_render::render(&t.doc, &Default::default())
+                                            peekture_render::render(&t.doc, &Default::default())
                                                 .image
                                         }) {
                                             let mut id = 0;
@@ -2015,7 +2015,7 @@ impl eframe::App for SnapCraftApp {
     }
 }
 
-impl SnapCraftApp {
+impl PeektureApp {
     /// Open a folder in the platform's file manager; refused like a native
     /// dialog (control channel, tests).
     pub(crate) fn reveal_folder(&mut self, path: &Path) {
@@ -2102,13 +2102,13 @@ mod tests {
 
     #[test]
     fn a_panic_in_app_ui_is_reported_and_undone() {
-        let data = std::env::temp_dir().join(format!("snapcraft-guard-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("peekture-guard-{}", std::process::id()));
         let paths = Paths {
             root: data.clone(),
             portable: true,
         };
         let mut harness = egui_kittest::Harness::builder()
-            .build_eframe(|cc| SnapCraftApp::with_paths(cc, None, Vec::new(), paths));
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths));
         let app = harness.state_mut();
         app.disable_native_ui();
         app.editor.open(Document::new(RgbaImage::new(10, 10)), None);
@@ -2134,13 +2134,13 @@ mod tests {
 
     #[test]
     fn new_image_remembers_the_last_canvas_colour() {
-        let data = std::env::temp_dir().join(format!("snapcraft-newimg-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("peekture-newimg-{}", std::process::id()));
         let paths = Paths {
             root: data.clone(),
             portable: true,
         };
         let mut harness = egui_kittest::Harness::builder()
-            .build_eframe(|cc| SnapCraftApp::with_paths(cc, None, Vec::new(), paths));
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths));
         let app = harness.state_mut();
         app.disable_native_ui();
         app.settings.auto_save_to_library = false;

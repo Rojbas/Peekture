@@ -1,10 +1,10 @@
 //! End-to-end OCR on rendered text. Downloads the models (~31 MB) on first
 //! run, so it is ignored by default:
-//! `cargo test -p snapcraft-ocr --test recognize -- --ignored`
+//! `cargo test -p peekture-ocr --test recognize -- --ignored`
 
 use image::{Rgba, RgbaImage};
-use snapcraft_doc::{Color, Document, ObjectKind, Rect, Style};
-use snapcraft_ocr::{OcrEngine, RedactOptions, find_redactions, lines_to_text};
+use peekture_doc::{Color, Document, ObjectKind, Rect, Style};
+use peekture_ocr::{OcrEngine, RedactOptions, find_redactions, lines_to_text};
 
 fn models_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ocr-models")
@@ -29,7 +29,7 @@ fn render(w: u32, h: u32, texts: &[(f32, f32, &str)]) -> RgbaImage {
             style.clone(),
         );
     }
-    snapcraft_render::flatten(&doc)
+    peekture_render::flatten(&doc)
 }
 
 #[test]

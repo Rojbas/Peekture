@@ -3901,6 +3901,157 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
 
 [[package]]
+name = "peekture"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "env_logger",
+ "getrandom 0.3.4",
+ "global-hotkey",
+ "log",
+ "peekture-capture",
+ "peekture-ui",
+ "serde_json",
+ "tray-icon",
+ "winit",
+]
+
+[[package]]
+name = "peekture-capture"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "log",
+ "thiserror 2.0.21",
+ "windows",
+ "xcap",
+]
+
+[[package]]
+name = "peekture-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "directories",
+ "image",
+ "peekture-capture",
+ "peekture-doc",
+ "peekture-engine",
+ "peekture-io",
+ "peekture-render",
+ "serde_json",
+]
+
+[[package]]
+name = "peekture-doc"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "peekture-geom",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "peekture-engine"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "peekture-doc",
+ "peekture-render",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "peekture-geom"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "peekture-io"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "peekture-doc",
+ "peekture-engine",
+ "peekture-render",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "peekture-library"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "peekture-doc",
+ "peekture-io",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "peekture-ocr"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "log",
+ "peekture-doc",
+ "peekture-geom",
+ "peekture-render",
+ "regex",
+ "rten",
+ "rten-tensor",
+ "sha2",
+ "tar",
+ "thiserror 2.0.21",
+ "ureq",
+ "yaml-rust2",
+]
+
+[[package]]
+name = "peekture-render"
+version = "0.1.0"
+dependencies = [
+ "cosmic-text",
+ "image",
+ "peekture-doc",
+ "rayon",
+ "tiny-skia",
+]
+
+[[package]]
+name = "peekture-ui"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "chrono",
+ "directories",
+ "eframe",
+ "egui",
+ "egui_kittest",
+ "image",
+ "log",
+ "peekture-capture",
+ "peekture-doc",
+ "peekture-engine",
+ "peekture-io",
+ "peekture-library",
+ "peekture-ocr",
+ "peekture-render",
+ "raw-window-handle",
+ "rfd",
+ "serde",
+ "serde_json",
+ "trash",
+]
+
+[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5155,157 +5306,6 @@ name = "smol_str"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4aaa7368fcf4852a4c2dd92df0cace6a71f2091ca0a23391ce7f3a31833f1523"
-
-[[package]]
-name = "snapcraft"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "egui",
- "env_logger",
- "getrandom 0.3.4",
- "global-hotkey",
- "log",
- "serde_json",
- "snapcraft-capture",
- "snapcraft-ui",
- "tray-icon",
- "winit",
-]
-
-[[package]]
-name = "snapcraft-capture"
-version = "0.1.0"
-dependencies = [
- "image",
- "log",
- "thiserror 2.0.21",
- "windows",
- "xcap",
-]
-
-[[package]]
-name = "snapcraft-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "directories",
- "image",
- "serde_json",
- "snapcraft-capture",
- "snapcraft-doc",
- "snapcraft-engine",
- "snapcraft-io",
- "snapcraft-render",
-]
-
-[[package]]
-name = "snapcraft-doc"
-version = "0.1.0"
-dependencies = [
- "image",
- "serde",
- "serde_json",
- "snapcraft-geom",
-]
-
-[[package]]
-name = "snapcraft-engine"
-version = "0.1.0"
-dependencies = [
- "image",
- "serde",
- "serde_json",
- "snapcraft-doc",
- "snapcraft-render",
-]
-
-[[package]]
-name = "snapcraft-geom"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "snapcraft-io"
-version = "0.1.0"
-dependencies = [
- "image",
- "serde_json",
- "snapcraft-doc",
- "snapcraft-engine",
- "snapcraft-render",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "snapcraft-library"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
- "snapcraft-doc",
- "snapcraft-io",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "snapcraft-ocr"
-version = "0.1.0"
-dependencies = [
- "image",
- "log",
- "regex",
- "rten",
- "rten-tensor",
- "sha2",
- "snapcraft-doc",
- "snapcraft-geom",
- "snapcraft-render",
- "tar",
- "thiserror 2.0.21",
- "ureq",
- "yaml-rust2",
-]
-
-[[package]]
-name = "snapcraft-render"
-version = "0.1.0"
-dependencies = [
- "cosmic-text",
- "image",
- "rayon",
- "snapcraft-doc",
- "tiny-skia",
-]
-
-[[package]]
-name = "snapcraft-ui"
-version = "0.1.0"
-dependencies = [
- "arboard",
- "chrono",
- "directories",
- "eframe",
- "egui",
- "egui_kittest",
- "image",
- "log",
- "raw-window-handle",
- "rfd",
- "serde",
- "serde_json",
- "snapcraft-capture",
- "snapcraft-doc",
- "snapcraft-engine",
- "snapcraft-io",
- "snapcraft-library",
- "snapcraft-ocr",
- "snapcraft-render",
- "trash",
-]
 
 [[package]]
 name = "spirv"

@@ -1,13 +1,13 @@
 [package]
-name = "snapcraft-ocr"
-description = "Text recognition (OCR) and sensitive-text matching for SnapCraft"
+name = "peekture-ocr"
+description = "Text recognition (OCR) and sensitive-text matching for Peekture"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-snapcraft-geom.workspace = true
+peekture-geom.workspace = true
 image.workspace = true
 rten.workspace = true
 rten-tensor.workspace = true
@@ -20,8 +20,8 @@ thiserror.workspace = true
 log.workspace = true
 
 [dev-dependencies]
-snapcraft-doc.workspace = true
-snapcraft-render.workspace = true
+peekture-doc.workspace = true
+peekture-render.workspace = true
 
 [lints]
 workspace = true

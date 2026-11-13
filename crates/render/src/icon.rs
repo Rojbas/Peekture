@@ -1,4 +1,4 @@
-//! The SnapCraft application icon, drawn procedurally (no bundled artwork):
+//! The Peekture application icon, drawn procedurally (no bundled artwork):
 //! a red rounded square with a white aperture ring.
 
 use image::RgbaImage;

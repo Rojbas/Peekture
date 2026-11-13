@@ -24,19 +24,19 @@ const UI_LAYER: u8 = 6;
 
 /// The layering table, by package name. A new crate must be added here.
 const TABLE: &[(&str, Class)] = &[
-    ("snapcraft-geom", Class::Layer(0)),
+    ("peekture-geom", Class::Layer(0)),
     // OS capture: depends on no workspace crate.
-    ("snapcraft-capture", Class::Layer(0)),
-    ("snapcraft-doc", Class::Layer(1)),
+    ("peekture-capture", Class::Layer(0)),
+    ("peekture-doc", Class::Layer(1)),
     // Text recognition works on plain images and geometry only.
-    ("snapcraft-ocr", Class::Layer(1)),
-    ("snapcraft-render", Class::Layer(2)),
-    ("snapcraft-engine", Class::Layer(3)),
-    ("snapcraft-io", Class::Layer(4)),
-    ("snapcraft-library", Class::Layer(5)),
-    ("snapcraft-ui", Class::Layer(UI_LAYER)),
-    ("snapcraft", Class::Exempt),
-    ("snapcraft-cli", Class::Exempt),
+    ("peekture-ocr", Class::Layer(1)),
+    ("peekture-render", Class::Layer(2)),
+    ("peekture-engine", Class::Layer(3)),
+    ("peekture-io", Class::Layer(4)),
+    ("peekture-library", Class::Layer(5)),
+    ("peekture-ui", Class::Layer(UI_LAYER)),
+    ("peekture", Class::Exempt),
+    ("peekture-cli", Class::Exempt),
     ("xtask", Class::Exempt),
 ];
 
@@ -169,10 +169,10 @@ mod tests {
     #[test]
     fn downward_dependencies_pass() {
         let crates = [
-            krate("snapcraft-doc", &["snapcraft-geom", "serde"]),
-            krate("snapcraft-library", &["snapcraft-io", "snapcraft-doc"]),
-            krate("snapcraft-ui", &["snapcraft-engine", "egui", "rfd"]),
-            krate("snapcraft", &["snapcraft-ui", "eframe"]),
+            krate("peekture-doc", &["peekture-geom", "serde"]),
+            krate("peekture-library", &["peekture-io", "peekture-doc"]),
+            krate("peekture-ui", &["peekture-engine", "egui", "rfd"]),
+            krate("peekture", &["peekture-ui", "eframe"]),
         ];
         assert_eq!(violations(&crates), Vec::<String>::new());
     }
@@ -180,23 +180,23 @@ mod tests {
     #[test]
     fn upward_and_same_layer_dependencies_fail() {
         let crates = [
-            krate("snapcraft-doc", &["snapcraft-render"]),
-            krate("snapcraft-ocr", &["snapcraft-doc"]),
+            krate("peekture-doc", &["peekture-render"]),
+            krate("peekture-ocr", &["peekture-doc"]),
         ];
         assert_eq!(violations(&crates).len(), 2);
     }
 
     #[test]
     fn ui_crates_below_the_ui_layer_fail() {
-        let found = violations(&[krate("snapcraft-engine", &["egui_extras", "winit"])]);
+        let found = violations(&[krate("peekture-engine", &["egui_extras", "winit"])]);
         assert_eq!(found.len(), 2, "{found:?}");
     }
 
     #[test]
     fn unregistered_and_app_dependencies_fail() {
         let crates = [
-            krate("snapcraft-new", &[]),
-            krate("snapcraft-io", &["snapcraft-cli"]),
+            krate("peekture-new", &[]),
+            krate("peekture-io", &["peekture-cli"]),
         ];
         assert_eq!(violations(&crates).len(), 2);
     }
