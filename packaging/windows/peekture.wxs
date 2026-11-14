@@ -17,7 +17,6 @@
 
     <Icon Id="PeektureIcon" SourceFile="$(var.RootDir)\assets\peekture.ico" />
     <Property Id="ARPPRODUCTICON" Value="PeektureIcon" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/peekture-app/peekture" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
