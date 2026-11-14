@@ -3,7 +3,7 @@
 Where every non-code file in Peekture comes from, and its licence.
 `cargo xtask assets` (part of `cargo xtask ci`) fails when an asset file has
 no row here, or a row names a file that is gone. Peekture is clean-room: no
-The reference vendor's code, icons, images or text.
+code, icons, images or text of the reference vendor's.
 
 ## In the repository
 

@@ -8,6 +8,9 @@ engine first, thin egui UI.
   drawn in `crates/ui-egui/src/icons.rs`; the app icon is procedural.
   Every asset file (image, font, model) gets a row in `ATTRIBUTION.md`
   (`cargo xtask assets`, part of `ci`, checks it).
+- Never name the reference app or its vendor, in any file, path or commit message:
+  write "the reference app" / "the reference vendor". `cargo xtask names` (part of
+  `ci`) checks every tracked file, and `.githooks/commit-msg` checks each commit message.
 - Layering: `geom → doc → render → engine → io/library → ui-egui → apps`.
   `doc` is pure data; nothing below `ui-egui` depends on egui. Enforced by
   `cargo xtask layers`; register a new crate in `xtask/src/layers.rs`.

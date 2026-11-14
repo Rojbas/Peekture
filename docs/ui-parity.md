@@ -1,4 +1,4 @@
-# The reference app UI parity
+# UI parity with the reference app
 
 The reference app 2025/2026 (Windows) against Peekture, area by area. Status:
 **done**, **open** (not yet; listed in [gaps.md](gaps.md)), **check** (to be
@@ -38,7 +38,7 @@ Found by comparing the editor with the reference app screenshot by screenshot. S
 | 4b | Assets ↗ mark (the reference app opens a web page; ours is M3) | look | M3 |
 | 5 | Slot after Move holds the last tool picked from More | feature | done |
 | 6 | Blue strip with × above Quick Styles hides the panel | feature | open |
-| 7 | Cut Out: Quick Styles tiles (horizontal/vertical × straight, fade, tear, sharktooth, wave, saw; seams measured on the reference app output, random tear), empty Tool Properties | feature | done |
+| 7 | Cut Out: Quick Styles tiles (horizontal/vertical × straight, fade, tear, sharktooth, wave, saw; seams measured on the reference app's output, random tear), empty Tool Properties | feature | done |
 | 8a | Quick Styles show whole rows only, never a sliver of the next row; scrollbar | fix | done |
 | 8b | Default arrow styles thick (≈10) with drop shadow, pointing down-left; ★ badge on the default | feature | open |
 | 9 | Theme combo white and enabled, line under the Theme row | look | done |
@@ -57,7 +57,7 @@ Found by comparing the editor with the reference app screenshot by screenshot. S
 ### Second pass (2026-10-25), checked against pixels
 
 The screenshots are composites: our window is pasted over the reference app's with a
-drop shadow, so the reference app pixels within ~40 px of a pasted edge are darkened.
+drop shadow, so the reference app's pixels within ~40 px of a pasted edge are darkened.
 Two first-pass rows came from that shadow and were wrong (S1, S6). Every
 row below was measured away from the pasted edges.
 

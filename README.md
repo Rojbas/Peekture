@@ -131,8 +131,8 @@ portable zip ships with that file.
 
 ## License
 
-Dual-licensed under MIT or Apache-2.0, at your option. "the reference app" is a trademark
-of the reference vendor Corporation; Peekture is not affiliated with the reference vendor.
+Dual-licensed under MIT or Apache-2.0, at your option. Peekture is an independent
+project, not affiliated with the maker of any other screen-capture product.
 
 ### Third-party models
 

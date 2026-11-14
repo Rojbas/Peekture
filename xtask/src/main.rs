@@ -9,11 +9,13 @@
 //! * `layers` — check the crate layering (see `layers.rs`).
 //! * `parity` — regenerate `docs/commands.md` from the command catalogue.
 //! * `assets` — check that `ATTRIBUTION.md` lists every asset file (see `assets.rs`).
+//! * `names` — no tracked file names the reference app or its vendor; with
+//!   `--message FILE`, check a commit message instead (see `names.rs`).
 //! * `deny` — `cargo deny check` (advisories, licences, bans, sources; see `deny.toml`).
 //! * `machete` — `cargo machete`: dependencies a crate lists but does not use.
 //! * `coverage` — test coverage with cargo-llvm-cov (`target/llvm-cov/html/`).
 //! * `ci` — the full local gate: fmt, clippy (warnings are errors), layers, assets,
-//!   deny, machete, tests. Run it before committing; `.githooks/pre-commit` runs it
+//!   names, deny, machete, tests. Run it before committing; `.githooks/pre-commit` runs it
 //!   automatically once enabled with `git config core.hooksPath .githooks`.
 
 use anyhow::{Context, Result, bail};
@@ -22,22 +24,28 @@ use std::process::Command;
 
 mod assets;
 mod layers;
+mod names;
 
 fn main() -> Result<()> {
-    let task = std::env::args().nth(1).unwrap_or_default();
-    match task.as_str() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let task = args.first().map_or("", String::as_str);
+    match task {
         "dist" => dist(),
         "icon" => icon(),
         "layers" => layers::check(cargo_in_root()),
         "parity" => parity(),
         "assets" => assets::check(&root()),
+        "names" => match args.get(1..) {
+            Some([flag, file]) if flag == "--message" => names::check_message(Path::new(file)),
+            _ => names::check(&root()),
+        },
         "deny" => deny(),
         "machete" => machete(),
         "coverage" => coverage(),
         "ci" => ci(),
         _ => {
             eprintln!(
-                "usage: cargo xtask <dist|icon|layers|parity|assets|deny|machete|coverage|ci>"
+                "usage: cargo xtask <dist|icon|layers|parity|assets|names [--message FILE]|deny|machete|coverage|ci>"
             );
             std::process::exit(2)
         }
@@ -72,6 +80,7 @@ fn ci() -> Result<()> {
     ]))?;
     layers::check(cargo_in_root())?;
     assets::check(&root())?;
+    names::check(&root())?;
     deny()?;
     machete()?;
     run(cargo_in_root().args(["test", "--workspace", "--locked"]))?;

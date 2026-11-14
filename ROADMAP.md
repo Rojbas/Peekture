@@ -1,7 +1,7 @@
 # Roadmap
 
 One page; the details live in [docs/gaps.md](docs/gaps.md) (ranked work list),
-[docs/ui-parity.md](docs/ui-parity.md) (the reference app checklist) and
+[docs/ui-parity.md](docs/ui-parity.md) (parity checklist) and
 [docs/commands.md](docs/commands.md) (every command, generated).
 
 ## Done
@@ -18,7 +18,7 @@ One page; the details live in [docs/gaps.md](docs/gaps.md) (ranked work list),
   every part of the window; fuzz, junk-parameter, UI smoke and contrast tests;
   our own check box and radio widgets enforced by clippy.
 
-## Now: the reference app parity (P1–P6 done)
+## Now: parity with the reference app (P1–P6 done)
 
 Next: the callout's look while typing, then the reported problems in
 [docs/gaps.md](docs/gaps.md).

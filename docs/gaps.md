@@ -21,7 +21,7 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 | 31 | `control.json` (the control token) is not atomic and, in portable mode, may be readable by other users | 1 |
 | 32 | Wrong undo label for Remove All Effects; a failed image conversion renders blank without an error | 1 |
 
-## The reference app parity
+## Parity with the reference app
 
 | # | Gap | Hours |
 |---|---|---|

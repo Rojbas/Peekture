@@ -1,0 +1,5 @@
+#!/bin/sh
+# Refuse a commit message that names the reference app or its vendor
+# (xtask/src/names.rs). Enabled with the other hooks: git config core.hooksPath .githooks
+export PATH="$HOME/tools/mingw64/bin:$HOME/.cargo/bin:$PATH"
+exec cargo xtask names --message "$1"
