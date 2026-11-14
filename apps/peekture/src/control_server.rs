@@ -86,14 +86,14 @@ fn serve_listener(
 }
 
 /// 32 random bytes as hex.
-fn new_token() -> std::io::Result<String> {
+pub(crate) fn new_token() -> std::io::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Compare without stopping at the first difference.
-fn same_token(a: &str, b: &str) -> bool {
+pub(crate) fn same_token(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())
@@ -102,7 +102,7 @@ fn same_token(a: &str, b: &str) -> bool {
 }
 
 /// One line, at most [`MAX_LINE`] bytes; `None` at the end of the stream.
-fn read_line(r: &mut impl BufRead) -> std::io::Result<Option<String>> {
+pub(crate) fn read_line(r: &mut impl BufRead) -> std::io::Result<Option<String>> {
     let mut buf = Vec::new();
     let n = r.by_ref().take(MAX_LINE).read_until(b'\n', &mut buf)?;
     if n == 0 {
@@ -116,7 +116,7 @@ fn read_line(r: &mut impl BufRead) -> std::io::Result<Option<String>> {
         .map_err(|_| std::io::Error::other("request is not UTF-8"))
 }
 
-fn send(stream: &mut TcpStream, v: &Value) -> std::io::Result<()> {
+pub(crate) fn send(stream: &mut TcpStream, v: &Value) -> std::io::Result<()> {
     writeln!(stream, "{v}")?;
     stream.flush()
 }

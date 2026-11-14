@@ -373,6 +373,17 @@ pub fn make_modal(owner: isize, dialog_title: &str) -> bool {
     }
 }
 
+/// Lets process `pid` bring its window to the front. Windows otherwise refuses
+/// that to a process the user is not interacting with, so a running Editor
+/// that is handed files by a second launch could only flash in the taskbar.
+/// Call it from the process the user just started, before handing over.
+pub fn allow_set_foreground(pid: u32) {
+    #[cfg(windows)]
+    os::allow_set_foreground(pid);
+    #[cfg(not(windows))]
+    let _ = pid;
+}
+
 /// Undoes [`make_modal`]: the owner takes input again.
 pub fn end_modal(owner: isize) {
     #[cfg(windows)]
@@ -533,6 +544,12 @@ mod os {
         // SAFETY: `owner` is a live window of this process.
         let _ = unsafe { EnableWindow(owner, false) };
         true
+    }
+
+    pub fn allow_set_foreground(pid: u32) {
+        use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+        // SAFETY: plain Win32 call without pointers; an unknown pid fails harmlessly.
+        let _ = unsafe { AllowSetForegroundWindow(pid) };
     }
 
     pub fn end_modal(owner: isize) {

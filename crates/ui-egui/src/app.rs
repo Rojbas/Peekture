@@ -33,12 +33,16 @@ const STATUS_BAR_HEIGHT: f32 = 38.0;
 /// Hide Recent and Tag (about 280) plus zoom and size (300) and a gap.
 const STATUS_FULL_WIDTH: f32 = 620.0;
 
-/// Events from outside the UI thread (tray icon, global hotkey).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Events from outside the UI thread (tray icon, global hotkey, a later
+/// launch of Peekture).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppEvent {
     Capture,
     CaptureMode(CaptureMode),
     ShowEditor,
+    /// A later launch handed over these files (absolute paths; may be none):
+    /// open them and come to the front.
+    Open(Vec<PathBuf>),
     ShowCaptureWindow,
     Quit,
 }
@@ -1440,6 +1444,13 @@ impl PeektureApp {
 
     // ------------------------------------------------------------- events
 
+    fn show_editor(&mut self, ctx: &Context) {
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.view = MainView::Editor;
+    }
+
     fn poll_events(&mut self, ctx: &Context) {
         let events: Vec<AppEvent> = self
             .events
@@ -1450,11 +1461,16 @@ impl PeektureApp {
             match e {
                 AppEvent::Capture => self.start_capture(ctx, None),
                 AppEvent::CaptureMode(m) => self.start_capture(ctx, Some(m)),
-                AppEvent::ShowEditor => {
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
-                    self.view = MainView::Editor;
+                AppEvent::ShowEditor => self.show_editor(ctx),
+                AppEvent::Open(paths) => {
+                    for p in &paths {
+                        self.open_path(p);
+                    }
+                    // A capture in progress owns the window and restores it
+                    // when it ends; the opened files wait in their tabs.
+                    if !self.capture.is_busy() {
+                        self.show_editor(ctx);
+                    }
                 }
                 AppEvent::ShowCaptureWindow => self.capture.window_open = true,
                 AppEvent::Quit => {
@@ -2128,6 +2144,38 @@ mod tests {
                 .is_some_and(|m| m.contains("Toolbar failed (boom)")),
             "{status:?}"
         );
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn files_handed_over_by_a_later_launch_open_in_tabs() {
+        let data = std::env::temp_dir().join(format!("peekture-handover-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let file = data.join("handed.peekture");
+        peekture_io::save(&Document::new(RgbaImage::new(7, 9)), &file).unwrap();
+        let paths = Paths {
+            root: data.join("data"),
+            portable: true,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, Some(rx), Vec::new(), paths));
+        harness.state_mut().disable_native_ui();
+        tx.send(AppEvent::Open(vec![file.clone()])).unwrap();
+        harness.run();
+        let app = harness.state();
+        assert_eq!(
+            app.editor.doc().map(|d| (d.width(), d.height())),
+            Some((7, 9))
+        );
+        assert!(
+            app.editor
+                .tabs
+                .iter()
+                .any(|t| t.path.as_deref() == Some(file.as_path()))
+        );
+        assert!(app.dialog.is_none());
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

@@ -38,6 +38,10 @@ engine first, thin egui UI.
 - Files are written with `peekture_io::write_atomic` (temporary file, flush, rename,
   folder flush), never `std::fs::write` over a user file. Unsaved captures are copied to
   `<data>/recovery/` every 20 s (`recovery.rs`); File ▸ Recover… reopens them after a crash.
+- One Editor per data folder (`apps/peekture/src/instance.rs`): the first `peekture` holds
+  `<data>/editor.lock`; a later launch hands its files to it over `<data>/editor.json` and
+  exits, or, when the running Editor is another executable, says so and exits. Nothing
+  may start a second Editor on the same data folder.
 - Every document mutation in the UI goes through `Editor::edit` / `Editor::commit`
   so it lands in undo history. History is snapshot-based (`Document` clones are
   cheap: pixels are `Arc`ed).
@@ -91,7 +95,10 @@ and `--rects TEXT` (measured widget rectangles); options are listed at the top o
 `crates/ui-egui/examples/snapshot.rs`. Look at the PNG before reporting a UI change as done,
 at 100 % and 150 % scale.
 Drive the real app: put an empty `portable.txt` next to `target/debug/peekture.exe` (keeps
-your real Library out of it; remove it and `target/debug/data` afterwards), start
+your real Library out of it, and gives the build its own data folder, so a running
+installed Peekture does not take over the launch; remove it and `target/debug/data`
+afterwards). Without `portable.txt`, exit any running Peekture first (tray ▸ Exit): otherwise
+the launch only shows "already running from …" and the new build never starts. Start
 `peekture --control 0 --control-root <dir>`, then `peekture-cli control METHOD [JSON]`
 (`ui.inspect`, `app.execute`, `ui.screenshot`, `ui.click`, `ui.key`, `ui.type`).
 A helper that reads, writes, renames or deletes a file calls `guard_path` first; one that

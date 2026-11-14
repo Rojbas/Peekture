@@ -13,6 +13,10 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, TrayIconBuilder, TrayIconEvent};
 
 mod control_server;
+mod instance;
+
+use instance::{Claim, HandOverError};
+use std::path::Path;
 
 /// Lets OS callbacks (hotkey, tray) wake the UI.
 static EGUI_CTX: OnceLock<egui::Context> = OnceLock::new();
@@ -27,27 +31,52 @@ fn main() -> eframe::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     install_crash_log();
     let args = Args::parse(std::env::args().skip(1));
+    let data = peekture_ui::Paths::detect().root;
+
+    // One Editor per data folder: a later launch hands its files to the
+    // running one and exits (see `instance.rs`).
+    let lock = match instance::claim(&data, instance::EDITOR) {
+        Ok(Claim::First(lock)) => Some(lock),
+        Ok(Claim::Running) => {
+            already_running(&data, &args.open);
+            return Ok(());
+        }
+        Err(e) => {
+            log::warn!("single-instance lock unavailable ({e}); starting anyway");
+            None
+        }
+    };
     let open = args.open;
+    let (tx, rx) = channel::<AppEvent>();
+    let open_tx = Mutex::new(tx.clone());
+    let _instance = lock.and_then(|lock| {
+        lock.serve(move |paths| {
+            if let Ok(tx) = open_tx.lock() {
+                let _ = tx.send(AppEvent::Open(paths));
+            }
+            wake();
+        })
+        .map_err(|e| log::warn!("later launches cannot hand over files: {e}"))
+        .ok()
+    });
 
     // The control channel (`--control PORT`), for agents and test scripts.
     let (control_tx, control_rx) = channel();
-    let control = args.control.and_then(|port| {
-        let data = peekture_ui::Paths::detect().root;
-        match control_server::start(port, &data, control_tx, wake) {
-            Ok(s) => {
-                log::info!("control channel on 127.0.0.1:{}", s.port);
-                Some(s)
-            }
-            Err(e) => {
-                log::error!("control channel: {e}");
-                None
-            }
-        }
-    });
+    let control =
+        args.control.and_then(
+            |port| match control_server::start(port, &data, control_tx, wake) {
+                Ok(s) => {
+                    log::info!("control channel on 127.0.0.1:{}", s.port);
+                    Some(s)
+                }
+                Err(e) => {
+                    log::error!("control channel: {e}");
+                    None
+                }
+            },
+        );
     let control_on = control.is_some();
     let control_roots = args.control_roots;
-
-    let (tx, rx) = channel::<AppEvent>();
 
     // Global hotkeys: Print Screen = capture, Ctrl+Shift+C as an alternative.
     let hotkeys = GlobalHotKeyManager::new().ok();
@@ -124,6 +153,28 @@ fn main() -> eframe::Result<()> {
     // Removes control.json.
     drop(control);
     result
+}
+
+/// This launch found an Editor running on the same data folder: give it the
+/// files, or tell the user why not. Never start a second Editor.
+fn already_running(data: &Path, files: &[PathBuf]) {
+    let msg = match instance::hand_over(data, instance::EDITOR, files) {
+        Ok(()) => return,
+        Err(HandOverError::OtherExe(exe)) => format!(
+            "Peekture is already running from\n{}\n\nExit it (tray icon ▸ Exit Peekture) to start this copy.",
+            exe.display()
+        ),
+        Err(HandOverError::NoAnswer(e)) => format!(
+            "Peekture is already running but does not respond ({e}).\n\n\
+             End it in Task Manager, then start Peekture again."
+        ),
+    };
+    log::error!("{msg}");
+    let _ = rfd::MessageDialog::new()
+        .set_title("Peekture")
+        .set_description(msg)
+        .set_level(rfd::MessageLevel::Warning)
+        .show();
 }
 
 /// Command-line arguments: files to open, and the control channel.
@@ -294,7 +345,7 @@ fn build_tray(tx: &Sender<AppEvent>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tr
     MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
         if let Some((_, ev)) = ids.iter().find(|(id, _)| *id == e.id) {
             if let Ok(tx) = menu_tx.lock() {
-                let _ = tx.send(*ev);
+                let _ = tx.send(ev.clone());
             }
             wake();
         }
