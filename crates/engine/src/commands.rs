@@ -13,8 +13,27 @@ use crate::{History, ops};
 use peekture_doc::{Document, Effect, Object, ObjectKind, Pt, Rect, Style};
 use serde_json::{Map, Value, json};
 
-/// Largest image side a command may produce, in pixels.
-pub const MAX_SIDE: u32 = 20_000;
+/// Longest image side a command may produce, in pixels: room for a scrolling
+/// capture of a very long page.
+pub const MAX_SIDE: u32 = 1_000_000;
+/// Most pixels an image a command produces may have: 1.6 GB as RGBA, the same
+/// bound as 20 000 × 20 000 had. Memory, not shape, is what needs a cap: a
+/// 1920 px wide capture may be about 208 000 px long.
+pub const MAX_PIXELS: u64 = 400_000_000;
+
+/// Whether commands may produce a `w` × `h` image.
+pub fn size_allowed(w: u64, h: u64) -> bool {
+    let side = 1..=u64::from(MAX_SIDE);
+    side.contains(&w) && side.contains(&h) && w.saturating_mul(h) <= MAX_PIXELS
+}
+
+/// Why `w` × `h` is refused, for error messages.
+pub fn size_problem(w: u64, h: u64) -> String {
+    format!(
+        "the image would be {w} × {h} pixels; at most {} megapixels and {MAX_SIDE} pixels a side",
+        MAX_PIXELS / 1_000_000
+    )
+}
 /// Largest magnitude of any number in a command's parameters.
 const MAX_NUMBER: f64 = 1_000_000.0;
 /// Deepest nesting of arrays and objects in a command's parameters.
@@ -214,7 +233,8 @@ pub fn panic_message(label: &str, payload: &(dyn std::any::Any + Send)) -> Strin
     format!("{} failed ({why})", label.trim_end_matches('…'))
 }
 
-/// The canvas a document's objects would grow it to stays within [`MAX_SIDE`].
+/// The canvas a document's objects would grow it to stays within
+/// [`size_allowed`].
 fn check_extent(doc: &Document) -> Result<()> {
     let content = doc
         .objects
@@ -222,11 +242,13 @@ fn check_extent(doc: &Document) -> Result<()> {
         // Room for outlines and shadows.
         .map(|o| o.bounds().expand(64.0))
         .fold(doc.bounds(), |a, b| a.union(&b));
-    let max = MAX_SIDE as f32;
-    if content.width() > max || content.height() > max {
-        return Err(CommandError::new(format!(
-            "the image would be larger than {MAX_SIDE} × {MAX_SIDE} pixels"
-        )));
+    // Float-to-int casts saturate: a huge extent is refused, not wrapped.
+    let (w, h) = (
+        content.width().ceil().max(1.0) as u64,
+        content.height().ceil().max(1.0) as u64,
+    );
+    if !size_allowed(w, h) {
+        return Err(CommandError::new(size_problem(w, h)));
     }
     Ok(())
 }
@@ -558,6 +580,10 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let max = f64::from(MAX_SIDE);
     let (w, h) = (w.clamp(1.0, max) as u32, h.clamp(1.0, max) as u32);
+    // Before resizing: the new pixels are allocated at once.
+    if !size_allowed(u64::from(w), u64::from(h)) {
+        return Err(bad(size_problem(u64::from(w), u64::from(h))));
+    }
     s.edit("Resize Image", |d| {
         ops::resize(d, w, h);
         Ok(())
@@ -571,10 +597,14 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
     let (l, t, r, b) = (get("left")?, get("top")?, get("right")?, get("bottom")?);
     let w = i64::from(s.doc.width()) + l + r;
     let h = i64::from(s.doc.height()) + t + b;
-    let max = i64::from(MAX_SIDE);
-    if !(1..=max).contains(&w) || !(1..=max).contains(&h) {
+    let fits = u64::try_from(w)
+        .ok()
+        .zip(u64::try_from(h).ok())
+        .is_some_and(|(w, h)| size_allowed(w, h));
+    if !fits {
         return Err(bad(format!(
-            "the canvas would be {w} × {h} pixels; each side must be 1 to {MAX_SIDE}"
+            "the canvas would be {w} × {h} pixels; at most {} megapixels and 1 to {MAX_SIDE} pixels a side",
+            MAX_PIXELS / 1_000_000
         )));
     }
     s.edit("Canvas Size", |d| {
@@ -1107,6 +1137,35 @@ mod tests {
     }
 
     #[test]
+    fn long_scrolling_captures_can_be_edited() {
+        // Narrow, so the test stays light; the rule is about the long side.
+        let mut d = Document::new(peekture_doc::RgbaImage::new(10, 50_000));
+        let mut h = History::default();
+        run(
+            &mut d,
+            &mut h,
+            "image.canvasSize",
+            json!({ "bottom": 10_000 }),
+        )
+        .unwrap();
+        assert_eq!(d.height(), 60_000);
+        run(&mut d, &mut h, "image.resize", json!({ "height": 120_000 })).unwrap();
+        assert_eq!((d.width(), d.height()), (20, 120_000));
+        run(
+            &mut d,
+            &mut h,
+            "image.rotate",
+            json!({ "direction": "right" }),
+        )
+        .unwrap();
+        assert_eq!((d.width(), d.height()), (120_000, 20));
+        // Memory is still bounded: too many pixels is refused, document untouched.
+        let err = run(&mut d, &mut h, "image.resize", json!({ "height": 4_000 })).unwrap_err();
+        assert!(err.to_string().contains("megapixels"), "{err}");
+        assert_eq!((d.width(), d.height()), (120_000, 20));
+    }
+
+    #[test]
     fn hostile_params_are_errors() {
         let (mut d, mut h) = (doc(), History::default());
         for (id, p) in [
@@ -1115,7 +1174,15 @@ mod tests {
             ("image.resize", json!({ "width": 2.5 })),
             ("image.resize", json!({ "width": "wide" })),
             ("image.canvasSize", json!({ "left": -100 })),
-            ("image.canvasSize", json!({ "right": 19990 })),
+            (
+                "image.canvasSize",
+                json!({ "right": 999_000, "bottom": 999_000 }),
+            ),
+            ("image.canvasSize", json!({ "right": 1_000_001 })),
+            (
+                "image.resize",
+                json!({ "width": 1_000_000, "height": 1_000_000 }),
+            ),
             (
                 "image.crop",
                 json!({ "x": 500, "y": 500, "width": 5, "height": 5 }),
@@ -1132,7 +1199,7 @@ mod tests {
             ("object.add", json!({ "kind": { "Pen": { "points": [] } } })),
             (
                 "object.add",
-                json!({ "kind": { "Step": { "center": { "x": 900000, "y": 0 }, "number": 1 } } }),
+                json!({ "kind": { "Step": { "center": { "x": 900000, "y": 900000 }, "number": 1 } } }),
             ),
             ("object.move", json!({ "ids": [42], "dx": 1 })),
             ("object.setStyle", json!({ "style": { "width": 5 } })),
@@ -1286,7 +1353,7 @@ mod tests {
         let (mut d, mut h) = (doc(), History::default());
         run(&mut d, &mut h, "object.add", arrow()).unwrap();
         let before = d.objects[0].bounds();
-        let p = json!({ "ids": [d.objects[0].id], "dx": 50000 });
+        let p = json!({ "ids": [d.objects[0].id], "dx": 999_999 });
         assert!(run(&mut d, &mut h, "object.move", p).is_err());
         assert_eq!(d.objects[0].bounds(), before);
     }

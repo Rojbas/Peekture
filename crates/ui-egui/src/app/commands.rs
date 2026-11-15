@@ -472,7 +472,7 @@ fn new_image(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
             })
             .ok_or_else(|| bad("“color” must be #RRGGBB or #RRGGBBAA"))?,
     };
-    app.new_blank(w, h, color);
+    app.new_blank(w, h, color).map_err(bad)?;
     Ok(json!({ "width": w, "height": h }))
 }
 

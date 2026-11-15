@@ -13,7 +13,7 @@
 
 use peekture_doc::{Document, RgbaImage};
 use peekture_engine::History;
-use peekture_engine::commands::{self, MAX_SIDE, Session};
+use peekture_engine::commands::{self, Session};
 use peekture_render::{RenderOptions, render};
 use serde_json::{Value, json};
 
@@ -153,7 +153,7 @@ fn fingerprint(doc: &Document) -> Vec<u8> {
 fn check(doc: &Document, seed: u64, step: usize, render_it: bool) {
     let at = format!("seed {seed} step {step}");
     assert!(
-        doc.width() <= MAX_SIDE && doc.height() <= MAX_SIDE,
+        commands::size_allowed(doc.width().into(), doc.height().into()),
         "{at}: too large"
     );
     let bytes = fingerprint(doc);
@@ -235,8 +235,7 @@ fn corrupt_files_are_errors() {
         }
         // Whatever loads must still save.
         if let Ok(d) = peekture_io::from_bytes(&bad)
-            && d.width() <= MAX_SIDE
-            && d.height() <= MAX_SIDE
+            && commands::size_allowed(d.width().into(), d.height().into())
         {
             peekture_io::to_bytes(&d).unwrap();
         }

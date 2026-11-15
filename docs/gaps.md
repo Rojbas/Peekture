@@ -69,9 +69,11 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   - `load` reads the whole file with `std::fs::read`, with no size limit. Entry lengths
     are already capped by the file's size, so the file itself is the only uncapped
     allocation.
-  - `base.png`, `img/*.png` and `io::open` decode with the `image` crate's default
-    limits only. `MAX_SIDE` (20 000 px, `engine::commands`) is not applied, so a
-    30 000 × 4 000 image opens and the first command then fails `check_extent`.
+  - Done: `base.png`, `img/*.png`, `io::open` and the capture inbox decode through
+    `io::decode` / `decode_file`, whose memory bound (`MAX_DECODE`) is sized to the largest
+    image commands allow (`engine::commands::MAX_PIXELS`, 400 megapixels; sides up to
+    `MAX_SIDE`, 1 000 000 px). An image above `MAX_PIXELS` but within the decoder's headroom
+    still opens, and the first command then fails `check_extent`.
   - serde_json writes NaN and ±∞ in an `f32` as `null`, and `null` does not read back
     into an `f32`. Such a save "succeeds" and the file never opens again. Command
     parameters are checked (`check_params`), but UI edits (`Editor::edit` / `commit`)
@@ -82,8 +84,7 @@ several days of work. Their menu entries and toolbar buttons are already in plac
     replace non-finite numbers, clamp coordinates to a sane range.
   - `alloc_id` with checked arithmetic.
   - `load` refuses files above a size cap before reading.
-  - Decode with `image::ImageReader` and `Limits` set to `MAX_SIDE`. `io` may depend on
-    `engine` per the layering, or the constant moves down into `doc`.
+  - Refuse, at open, an image above `MAX_PIXELS` (decoded size known from the header).
   - `to_bytes` walks the document and refuses non-finite numbers, naming the field.
 - **Test.**
   - One unit test in `io` per case, built by hand-writing a container (`to_bytes` of a
@@ -92,7 +93,7 @@ several days of work. Their menu entries and toolbar buttons are already in plac
     bytes only, which almost never produces these values. Give it a mutator that splices
     `18446744073709551615`, `-1`, `1e39`, `-0`, `null` and a duplicated object into
     `doc.json`.
-  - Its filter `d.width() <= MAX_SIDE` becomes an assertion.
+  - Its filter `size_allowed(d.width(), d.height())` becomes an assertion.
 
 ### 27 Undo history without a memory limit
 
@@ -308,7 +309,7 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   - A `crates/testkit` crate, dev-dependency only; register it in `xtask/src/layers.rs`.
     It holds:
     - `check_document`: unique ids, `next_id` above every id, finite numbers, within
-      `MAX_SIDE`, image objects' pixels matching their rects;
+      `size_allowed`, image objects' pixels matching their rects;
     - the RNG and generators now private to `fuzz_commands.rs`;
     - fixture builders.
   - proptest for `geom` (laws of normalised / union / intersect; `drag_handle` keeps the

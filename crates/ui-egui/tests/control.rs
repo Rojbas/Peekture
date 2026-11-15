@@ -105,6 +105,16 @@ fn execute_and_inspect() {
     assert_eq!(state["undo"], "Rotate Left");
 
     assert!(rig.execute("image.resize", json!({ "width": 0 })).is_err());
+    // Long is fine, too many pixels is refused before anything is allocated.
+    rig.execute("file.newImage", json!({ "width": 4, "height": 120_000 }))
+        .unwrap();
+    let err = rig
+        .execute(
+            "file.newImage",
+            json!({ "width": 1_000_000, "height": 1_000_000 }),
+        )
+        .unwrap_err();
+    assert!(err.contains("megapixels"), "{err}");
     assert!(rig.call("no.such.method", Value::Null).is_err());
     assert!(rig.execute("no.such.command", Value::Null).is_err());
 }

@@ -87,8 +87,8 @@ impl Dialog {
     fn new_image(settings: &Settings) -> Self {
         let [w, h] = settings.new_image_size;
         Dialog::NewImage {
-            w: w.clamp(1, 20000),
-            h: h.clamp(1, 20000),
+            w: w.clamp(1, peekture_engine::commands::MAX_SIDE),
+            h: h.clamp(1, peekture_engine::commands::MAX_SIDE),
             color: {
                 let [r, g, b, a] = settings.new_image_color;
                 egui::Color32::from_rgba_unmultiplied(r, g, b, a)
@@ -736,10 +736,17 @@ impl PeektureApp {
         }
     }
 
-    fn new_blank(&mut self, w: u32, h: u32, c: egui::Color32) {
+    /// A new image of one colour; refused, before allocating, beyond what
+    /// commands may produce (`size_allowed`).
+    fn new_blank(&mut self, w: u32, h: u32, c: egui::Color32) -> Result<(), String> {
+        let (w, h) = (w.max(1), h.max(1));
+        if !peekture_engine::commands::size_allowed(w.into(), h.into()) {
+            return Err(peekture_engine::commands::size_problem(w.into(), h.into()));
+        }
         let [r, g, b, a] = c.to_srgba_unmultiplied();
-        let img = RgbaImage::from_pixel(w.max(1), h.max(1), image::Rgba([r, g, b, a]));
+        let img = RgbaImage::from_pixel(w, h, image::Rgba([r, g, b, a]));
         self.new_from_image(img, Some("New Image".into()));
+        Ok(())
     }
 
     fn new_from_image(&mut self, img: RgbaImage, source: Option<String>) {
@@ -1110,7 +1117,9 @@ impl PeektureApp {
                     apply = Some(Box::new(move |app| {
                         app.settings.new_image_size = [w, h];
                         app.settings.new_image_color = c.to_srgba_unmultiplied();
-                        app.new_blank(w, h, c)
+                        if let Err(e) = app.new_blank(w, h, c) {
+                            app.dialog = Some(Dialog::Message(format!("New Image: {e}")));
+                        }
                     }));
                     close = true;
                 }
@@ -1154,7 +1163,7 @@ impl PeektureApp {
                     egui::Grid::new("resize").num_columns(2).show(ui, |ui| {
                         ui.label("Width");
                         if ui
-                            .add(egui::DragValue::new(w).range(1..=20000).suffix(" px"))
+                            .add(egui::DragValue::new(w).range(1..=peekture_engine::commands::MAX_SIDE).suffix(" px"))
                             .changed()
                             && *keep
                         {
@@ -1163,7 +1172,7 @@ impl PeektureApp {
                         ui.end_row();
                         ui.label("Height");
                         if ui
-                            .add(egui::DragValue::new(h).range(1..=20000).suffix(" px"))
+                            .add(egui::DragValue::new(h).range(1..=peekture_engine::commands::MAX_SIDE).suffix(" px"))
                             .changed()
                             && *keep
                         {

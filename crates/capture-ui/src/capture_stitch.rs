@@ -7,6 +7,7 @@
 use egui::{Color32, Context, RichText, vec2};
 use image::RgbaImage;
 use peekture_capture::PxRect;
+use peekture_engine::commands::{MAX_PIXELS, MAX_SIDE};
 use peekture_engine::stitch::{
     AutoEnd, AutoScrollOptions, Control, Direction, Push, StitchOptions, Stitcher, auto_scroll,
 };
@@ -15,6 +16,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
+
+/// How long a scrolling or Panoramic capture of `rect` may grow: as long as
+/// the Editor can take ([`MAX_PIXELS`], [`MAX_SIDE`]), so a long page is not
+/// cut at an arbitrary length. The larger side of the frame is the cross
+/// size either way the capture goes.
+fn max_length(rect: PxRect) -> u32 {
+    let cross = u64::from(rect.width.max(rect.height).max(1));
+    let len = (MAX_PIXELS / cross).min(u64::from(MAX_SIDE));
+    u32::try_from(len).unwrap_or(MAX_SIDE)
+}
+
+/// Scroll steps before an automatic capture gives up: high enough that the
+/// length, not the count, ends a long page (moving the mouse stops it early).
+const MAX_SCROLL_STEPS: u32 = 5_000;
 
 /// Time for our overlay to disappear before the first grab.
 const HIDE_DELAY: Duration = Duration::from_millis(450);
@@ -142,7 +157,14 @@ pub fn start_scrolling(ctx: &Context, rect: PxRect) -> Job {
                 }
                 Control::Continue
             },
-            AutoScrollOptions::default(),
+            AutoScrollOptions {
+                stitch: StitchOptions {
+                    max_length: max_length(rect),
+                    ..Default::default()
+                },
+                max_steps: MAX_SCROLL_STEPS,
+                ..Default::default()
+            },
         );
         if let Some((x, y)) = restore {
             peekture_capture::set_cursor_position(x, y);
@@ -170,6 +192,7 @@ pub fn start_panoramic(ctx: &Context, rect: PxRect) -> Job {
         let grab = || peekture_capture::capture_region(rect).map_err(|e| e.to_string());
         let opts = StitchOptions {
             direction: Direction::Auto,
+            max_length: max_length(rect),
             ..Default::default()
         };
         let mut st = Stitcher::new(grab()?, opts);
@@ -309,6 +332,21 @@ mod tests {
         width: 1920,
         height: 1080,
     };
+
+    #[test]
+    fn long_pages_are_cut_only_by_the_memory_bound() {
+        // A full-HD window: about 208 000 px, not the old 30 000.
+        assert_eq!(max_length(MON), 208_333);
+        let len = u64::from(max_length(MON));
+        assert!(len * 1920 <= MAX_PIXELS);
+        // A narrow strip: the side limit, not the pixel count, decides.
+        let strip = PxRect {
+            width: 40,
+            height: 30,
+            ..MON
+        };
+        assert_eq!(max_length(strip), MAX_SIDE);
+    }
 
     fn overlaps(a: PxRect, (x, y): (i32, i32), (w, h): (u32, u32)) -> bool {
         a.intersect(&PxRect {

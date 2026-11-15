@@ -16,7 +16,7 @@ const FIELD_LEFT: f32 = 143.0;
 const FIELD: egui::Vec2 = egui::Vec2::new(60.0, 20.0);
 const FOOTER_HEIGHT: f32 = 46.0;
 const BUTTON: egui::Vec2 = egui::Vec2::new(83.0, 24.0);
-pub const MAX_SIDE: u32 = 20000;
+pub use peekture_engine::commands::MAX_SIDE;
 
 /// What the person chose.
 pub enum Outcome {

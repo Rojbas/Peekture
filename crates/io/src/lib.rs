@@ -38,6 +38,33 @@ pub enum IoError {
 
 pub type Result<T> = std::result::Result<T, IoError>;
 
+/// Most bytes decoding one image may allocate: an image of
+/// [`MAX_PIXELS`](peekture_engine::commands::MAX_PIXELS) as RGBA, plus room for
+/// the decoder. The image crate's own default (512 MB) would refuse long
+/// scrolling captures that Peekture itself made; no limit at all would let a
+/// crafted header claim any size.
+const MAX_DECODE: u64 = peekture_engine::commands::MAX_PIXELS * 4 + 256 * 1024 * 1024;
+
+fn limits() -> image::Limits {
+    let mut l = image::Limits::default();
+    l.max_alloc = Some(MAX_DECODE);
+    l
+}
+
+/// Decode an image (format from its bytes) within [`MAX_DECODE`].
+pub fn decode(bytes: &[u8]) -> Result<RgbaImage> {
+    let mut r = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    r.limits(limits());
+    Ok(r.decode()?.to_rgba8())
+}
+
+/// Decode an image file (format from its contents) within [`MAX_DECODE`].
+pub fn decode_file(path: &Path) -> Result<RgbaImage> {
+    let mut r = image::ImageReader::open(path)?.with_guessed_format()?;
+    r.limits(limits());
+    Ok(r.decode()?.to_rgba8())
+}
+
 fn png_bytes(img: &RgbaImage) -> Result<Vec<u8>> {
     let mut out = Cursor::new(Vec::new());
     img.write_to(&mut out, ImageFormat::Png)?;
@@ -105,11 +132,11 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Document> {
     }
     let get = |n: &str| entries.get(n).ok_or_else(|| IoError::Missing(n.to_owned()));
     let mut doc: Document = serde_json::from_slice(get("doc.json")?)?;
-    doc.base = Arc::new(image::load_from_memory(get("base.png")?)?.to_rgba8());
+    doc.base = Arc::new(decode(get("base.png")?)?);
     for o in &mut doc.objects {
         let id = o.id;
         if let ObjectKind::Image { pixels, .. } = &mut o.kind {
-            let img = image::load_from_memory(get(&format!("img/{id}.png"))?)?.to_rgba8();
+            let img = decode(get(&format!("img/{id}.png"))?)?;
             *pixels = Arc::new(img);
         }
     }
@@ -178,7 +205,7 @@ pub fn open(path: &Path) -> Result<Document> {
     if is_peekture(path) {
         return load(path);
     }
-    let img = image::open(path)?.to_rgba8();
+    let img = decode_file(path)?;
     let mut doc = Document::new(img);
     doc.meta.source = path.file_name().map(|n| n.to_string_lossy().into_owned());
     Ok(doc)
@@ -240,6 +267,45 @@ fn flatten_on(img: &RgbaImage, bg: [u8; 3]) -> image::RgbImage {
 mod tests {
     use super::*;
     use peekture_doc::{Effect, Pt, Rect, Style};
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+
+    #[test]
+    fn a_header_claiming_a_huge_image_is_refused() {
+        let mut png = png_bytes(&RgbaImage::new(1, 1)).unwrap();
+        // IHDR: length at 8, type at 12, width and height at 16 and 20, CRC
+        // (over type and data) at 29.
+        png[16..20].copy_from_slice(&900_000u32.to_be_bytes());
+        png[20..24].copy_from_slice(&900_000u32.to_be_bytes());
+        let crc = crc32(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+        let err = decode(&png).unwrap_err().to_string();
+        assert!(err.to_lowercase().contains("limit"), "{err}");
+    }
+
+    #[test]
+    fn the_decoder_takes_the_largest_image_commands_allow() {
+        // The image crate's default (512 MB) refused long scrolling captures.
+        let max_rgba = peekture_engine::commands::MAX_PIXELS * 4;
+        assert!(MAX_DECODE >= max_rgba, "{MAX_DECODE} < {max_rgba}");
+        let long = RgbaImage::new(3, 70_000);
+        let doc = Document::new(long);
+        let back = from_bytes(&to_bytes(&doc).unwrap()).unwrap();
+        assert_eq!((back.width(), back.height()), (3, 70_000));
+    }
 
     #[test]
     fn atomic_writes_replace_the_file_and_leave_no_temporary() {

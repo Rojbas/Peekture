@@ -56,7 +56,8 @@ engine first, thin egui UI.
   `keys_under_a_dialog_or_a_menu_leave_the_canvas_alone`).
 - Input is hostile beyond command params too (files, control requests): bound
   recursion, use checked or saturating arithmetic on input-derived numbers, and cap
-  allocations sized by input (`MAX_SIDE`).
+  allocations sized by input (`size_allowed`: `MAX_PIXELS` in total, `MAX_SIDE` a side;
+  memory is what is capped, not shape, so long scrolling captures fit).
 
 ## Working
 - Verify, don't guess: open a definition before using it, and confirm a bug's cause
