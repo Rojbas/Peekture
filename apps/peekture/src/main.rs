@@ -13,9 +13,8 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, TrayIconBuilder, TrayIconEvent};
 
 mod control_server;
-mod instance;
 
-use instance::{Claim, HandOverError};
+use peekture_ui_common::instance::{self, Claim, HandOverError};
 use std::path::Path;
 
 /// Lets OS callbacks (hotkey, tray) wake the UI.

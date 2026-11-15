@@ -11,7 +11,7 @@ code, icons, images or text of the reference vendor's.
 |---|---|---|
 
 None yet. The toolbar and menu icons are drawn in code
-(`crates/ui-egui/src/icons.rs`); Quick Styles and stamps are built in code too.
+(`crates/ui-common/src/icons.rs`); Quick Styles and stamps are built in code too.
 A new image, font or other asset file gets a row here.
 
 ## Generated

@@ -1,0 +1,19 @@
+[package]
+name = "peekture-capture-ui"
+description = "Peekture's capture flow: Capture Window, selection overlay, scrolling capture, desktop eyedropper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+peekture-ui-common.workspace = true
+peekture-capture.workspace = true
+peekture-doc.workspace = true
+peekture-engine.workspace = true
+egui.workspace = true
+image.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

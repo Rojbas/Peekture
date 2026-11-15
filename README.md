@@ -68,7 +68,9 @@ crates/io        .peekture container format, image import/export
 crates/capture   screen / window capture (xcap + Win32)
 crates/library   capture library on disk
 crates/ocr       text detection + recognition (PaddleOCR PP-OCRv6 on rten), Smart Redact matching
-crates/ui-egui   the egui interface
+crates/ui-common shared by Editor and Capture: theme, icons, settings, single instance
+crates/capture-ui the capture flow: Capture Window, selection overlay, scrolling capture
+crates/ui-egui   the egui Editor and Library view
 apps/peekture      desktop app (eframe/wgpu, tray icon, global hotkeys)
 apps/peekture-cli  headless capture/render/inspect, runs document commands
 xtask               packaging (`cargo xtask dist`)

@@ -16,7 +16,7 @@
 //! A portable copy has its own data folder and so its own lock: it runs next
 //! to the installed one.
 
-use crate::control_server::{new_token, read_line, same_token, send};
+use crate::wire::{new_token, read_line, same_token, send};
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::BufReader;
@@ -262,7 +262,7 @@ fn try_hand_over(
         .and_then(Value::as_u64)
         .and_then(|p| u32::try_from(p).ok())
     {
-        allow_set_foreground(pid);
+        peekture_capture::allow_set_foreground(pid);
     }
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(1)).map_err(|e| no(&e))?;
@@ -299,13 +299,6 @@ fn same_exe(a: &Path, b: &Path) -> bool {
         if cfg!(windows) { s.to_lowercase() } else { s }
     };
     norm(a) == norm(b)
-}
-
-fn allow_set_foreground(pid: u32) {
-    #[cfg(windows)]
-    peekture_capture::allow_set_foreground(pid);
-    #[cfg(not(windows))]
-    let _ = pid;
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 //! `cargo xtask layers` — enforce the crate layering from `CLAUDE.md`:
-//! `geom → doc → render → engine → io/library → ui-egui → apps`.
+//! `geom → doc → render → engine → io/library → ui-common → capture-ui → ui-egui → apps`.
 //!
 //! A crate may depend only on workspace crates in a strictly lower layer, and
 //! nothing below the UI layer may pull in a UI toolkit. Dev-dependencies are
@@ -34,11 +34,22 @@ const TABLE: &[(&str, Class)] = &[
     ("peekture-engine", Class::Layer(3)),
     ("peekture-io", Class::Layer(4)),
     ("peekture-library", Class::Layer(5)),
-    ("peekture-ui", Class::Layer(UI_LAYER)),
+    // Shared by the Editor and Capture programs.
+    ("peekture-ui-common", Class::Layer(UI_LAYER)),
+    // The capture flow; never the Library (see FORBIDDEN).
+    ("peekture-capture-ui", Class::Layer(UI_LAYER + 1)),
+    ("peekture-ui", Class::Layer(UI_LAYER + 2)),
     ("peekture", Class::Exempt),
     ("peekture-cli", Class::Exempt),
     ("xtask", Class::Exempt),
 ];
+
+/// Dependencies a crate must not have although its layer allows them, with why.
+const FORBIDDEN: &[(&str, &str, &str)] = &[(
+    "peekture-capture-ui",
+    "peekture-library",
+    "only the Editor writes the Library (docs/capture-split.md)",
+)];
 
 /// External crates that make up a UI toolkit or windowing dependency.
 /// Entries ending in `*` are prefixes.
@@ -81,6 +92,13 @@ pub fn violations(crates: &[Crate]) -> Vec<String> {
             Some(Class::Layer(l)) => l,
         };
         for dep in &c.deps {
+            if let Some((_, _, why)) = FORBIDDEN
+                .iter()
+                .find(|(from, to, _)| *from == c.name && to == dep)
+            {
+                out.push(format!("{} must not depend on {dep}: {why}", c.name));
+                continue;
+            }
             match classify(dep) {
                 Some(Class::Layer(to)) if to >= layer => {
                     out.push(format!(
@@ -184,6 +202,13 @@ mod tests {
             krate("peekture-ocr", &["peekture-doc"]),
         ];
         assert_eq!(violations(&crates).len(), 2);
+    }
+
+    #[test]
+    fn the_capture_flow_never_reaches_the_library() {
+        let found = violations(&[krate("peekture-capture-ui", &["peekture-library", "egui"])]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("only the Editor"), "{found:?}");
     }
 
     #[test]

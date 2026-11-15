@@ -5,15 +5,16 @@ engine first, thin egui UI.
 
 ## Rules
 - Clean-room: never copy the reference vendor's code, icons, images or text. Icons are
-  drawn in `crates/ui-egui/src/icons.rs`; the app icon is procedural.
+  drawn in `crates/ui-common/src/icons.rs`; the app icon is procedural.
   Every asset file (image, font, model) gets a row in `ATTRIBUTION.md`
   (`cargo xtask assets`, part of `ci`, checks it).
 - Never name the reference app or its vendor, in any file, path or commit message:
   write "the reference app" / "the reference vendor". `cargo xtask names` (part of
   `ci`) checks every tracked file, and `.githooks/commit-msg` checks each commit message.
-- Layering: `geom → doc → render → engine → io/library → ui-egui → apps`.
-  `doc` is pure data; nothing below `ui-egui` depends on egui. Enforced by
-  `cargo xtask layers`; register a new crate in `xtask/src/layers.rs`.
+- Layering: `geom → doc → render → engine → io/library → ui-common → capture-ui → ui-egui → apps`.
+  `doc` is pure data; nothing below `ui-common` depends on egui. `ui-common` is what the
+  Editor and the capture flow share; `capture-ui` never writes the Library (only the Editor
+  does). Enforced by `cargo xtask layers`; register a new crate in `xtask/src/layers.rs`.
 - Never crash: non-test code does not `unwrap`/`expect`/`panic!`/`unreachable!`
   (clippy denies them; tests are exempt). Return an error or handle the `None`.
   A provably infallible call may carry `#[allow(clippy::expect_used)]` with the
@@ -38,7 +39,7 @@ engine first, thin egui UI.
 - Files are written with `peekture_io::write_atomic` (temporary file, flush, rename,
   folder flush), never `std::fs::write` over a user file. Unsaved captures are copied to
   `<data>/recovery/` every 20 s (`recovery.rs`); File ▸ Recover… reopens them after a crash.
-- One Editor per data folder (`apps/peekture/src/instance.rs`): the first `peekture` holds
+- One Editor per data folder (`crates/ui-common/src/instance.rs`): the first `peekture` holds
   `<data>/editor.lock`; a later launch hands its files to it over `<data>/editor.json` and
   exits, or, when the running Editor is another executable, says so and exits. Nothing
   may start a second Editor on the same data folder.

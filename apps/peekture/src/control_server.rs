@@ -11,8 +11,9 @@
 //! `peekture-cli control` is a client.
 
 use peekture_ui::{ControlReply, ControlRequest};
+use peekture_ui_common::wire::{new_token, read_line, same_token, send};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::BufReader;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,8 +25,6 @@ use std::time::Duration;
 const AUTH_DEADLINE: Duration = Duration::from_secs(5);
 /// Time a request may wait for the UI.
 const REPLY_DEADLINE: Duration = Duration::from_secs(30);
-/// Longest request line.
-const MAX_LINE: u64 = 1024 * 1024;
 /// Most connections served at once.
 const MAX_CONNECTIONS: usize = 8;
 
@@ -83,42 +82,6 @@ fn serve_listener(
             });
         }
     });
-}
-
-/// 32 random bytes as hex.
-pub(crate) fn new_token() -> std::io::Result<String> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// Compare without stopping at the first difference.
-pub(crate) fn same_token(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-            == 0
-}
-
-/// One line, at most [`MAX_LINE`] bytes; `None` at the end of the stream.
-pub(crate) fn read_line(r: &mut impl BufRead) -> std::io::Result<Option<String>> {
-    let mut buf = Vec::new();
-    let n = r.by_ref().take(MAX_LINE).read_until(b'\n', &mut buf)?;
-    if n == 0 {
-        return Ok(None);
-    }
-    if !buf.ends_with(b"\n") && n as u64 >= MAX_LINE {
-        return Err(std::io::Error::other("request line too long"));
-    }
-    String::from_utf8(buf)
-        .map(|s| Some(s.trim_end().to_owned()))
-        .map_err(|_| std::io::Error::other("request is not UTF-8"))
-}
-
-pub(crate) fn send(stream: &mut TcpStream, v: &Value) -> std::io::Result<()> {
-    writeln!(stream, "{v}")?;
-    stream.flush()
 }
 
 fn serve(
@@ -199,6 +162,7 @@ fn forward(tx: &Sender<ControlRequest>, wake: fn(), method: &str, params: Value)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, Write};
     use std::sync::mpsc::Receiver;
 
     const TOKEN: &str = "ab12";
@@ -289,15 +253,5 @@ mod tests {
         let port = server(Duration::from_millis(200));
         let (_s, mut r) = connect(port);
         assert!(reply(&mut r).is_none());
-    }
-
-    #[test]
-    fn tokens_are_fresh_and_compared_fully() {
-        let (a, b) = (new_token().unwrap(), new_token().unwrap());
-        assert_eq!(a.len(), 64);
-        assert_ne!(a, b);
-        assert!(same_token(&a, &a.clone()));
-        assert!(!same_token(&a, &b));
-        assert!(!same_token(&a, &a[..63]));
     }
 }

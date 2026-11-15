@@ -175,11 +175,11 @@ impl CaptureController {
     /// grabbed as it is (our windows included) and shown frozen in a
     /// borderless window over all monitors ([`Self::color_pick_ui`]); a click
     /// hands the pixel's colour to the waiting colour control
-    /// ([`crate::editor::color_picker::finish_eyedropper`]). The main window
+    /// ([`crate::eyedropper::finish_eyedropper`]). The main window
     /// is left alone, so nothing in it moves or redraws.
     pub fn start_color_pick(&mut self, ctx: &Context) {
         if self.is_busy() {
-            crate::editor::color_picker::cancel_eyedropper(ctx);
+            crate::eyedropper::cancel_eyedropper(ctx);
             return;
         }
         self.picking = true;
@@ -423,7 +423,7 @@ impl CaptureController {
             }
             Some(Err(e)) => {
                 if self.picking {
-                    crate::editor::color_picker::cancel_eyedropper(ctx);
+                    crate::eyedropper::cancel_eyedropper(ctx);
                 }
                 self.error = Some(e);
                 self.finish(ctx);
@@ -452,12 +452,12 @@ impl CaptureController {
                     OverlayOutcome::Done { rect, source } => self.selected(&ctx, rect, source),
                     OverlayOutcome::Picked(c) => {
                         self.finish(&ctx);
-                        crate::editor::color_picker::finish_eyedropper(&ctx, c);
+                        crate::eyedropper::finish_eyedropper(&ctx, c);
                         None
                     }
                     OverlayOutcome::Cancel => {
                         if self.picking {
-                            crate::editor::color_picker::cancel_eyedropper(&ctx);
+                            crate::eyedropper::cancel_eyedropper(&ctx);
                         }
                         self.finish(&ctx);
                         None
@@ -535,8 +535,8 @@ impl CaptureController {
         self.state = State::Idle;
         self.picking = false;
         match outcome {
-            OverlayOutcome::Picked(c) => crate::editor::color_picker::finish_eyedropper(ctx, c),
-            _ => crate::editor::color_picker::cancel_eyedropper(ctx),
+            OverlayOutcome::Picked(c) => crate::eyedropper::finish_eyedropper(ctx, c),
+            _ => crate::eyedropper::cancel_eyedropper(ctx),
         }
         ctx.request_repaint();
     }
@@ -1251,7 +1251,7 @@ fn capture_button(ui: &mut egui::Ui, hotkey: &str) -> bool {
 // ------------------------------------------------------------ window
 
 /// "PrintScreen" → "Print Screen": a key name as people write it.
-pub(crate) fn key_name(key: &str) -> String {
+pub fn key_name(key: &str) -> String {
     let mut out = String::new();
     let mut prev_lower = false;
     for c in key.chars() {
@@ -1591,7 +1591,7 @@ impl Overlay {
         if resp.clicked() {
             return Some(OverlayOutcome::Picked(c));
         }
-        crate::editor::color_picker::paint_pick_chip(painter, full, at, c);
+        crate::eyedropper::paint_pick_chip(painter, full, at, c);
         None
     }
 

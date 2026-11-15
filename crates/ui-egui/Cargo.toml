@@ -14,6 +14,8 @@ peekture-io.workspace = true
 peekture-capture.workspace = true
 peekture-library.workspace = true
 peekture-ocr.workspace = true
+peekture-ui-common.workspace = true
+peekture-capture-ui.workspace = true
 egui.workspace = true
 eframe.workspace = true
 image.workspace = true
@@ -22,7 +24,6 @@ arboard.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
-directories.workspace = true
 log.workspace = true
 trash.workspace = true
 # The main window's handle, for the New Image dialog's owner (eframe's own version).

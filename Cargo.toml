@@ -20,6 +20,8 @@ peekture-render = { path = "crates/render" }
 peekture-io = { path = "crates/io" }
 peekture-capture = { path = "crates/capture" }
 peekture-library = { path = "crates/library" }
+peekture-ui-common = { path = "crates/ui-common" }
+peekture-capture-ui = { path = "crates/capture-ui" }
 peekture-ui = { path = "crates/ui-egui" }
 peekture-ocr = { path = "crates/ocr" }
 
