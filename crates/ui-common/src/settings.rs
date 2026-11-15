@@ -45,6 +45,11 @@ impl Paths {
     pub fn library_dir(&self) -> PathBuf {
         self.root.join("Library")
     }
+
+    /// Where finished captures wait for the Editor (`inbox.rs`).
+    pub fn inbox_dir(&self) -> PathBuf {
+        self.root.join("inbox")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

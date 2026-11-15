@@ -24,6 +24,7 @@ use egui::{Context, Key, RichText, ViewportCommand, vec2};
 use peekture_doc::{Document, RgbaImage};
 use peekture_engine::{Tool, ops};
 use peekture_library::Library;
+use peekture_ui_common::inbox::{self, Inbox};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
@@ -134,6 +135,10 @@ pub struct PeektureApp {
     recovery: Option<Recovery>,
     /// Captures a crashed session left behind, not yet recovered or discarded.
     recovered: Vec<Recovered>,
+    /// Finished captures wait here until the Editor opens them (`inbox.rs`).
+    inbox: Inbox,
+    /// Captures left in the inbox by an earlier run have been opened.
+    inbox_swept: bool,
 }
 
 /// What a dialog's OK button does, run once the dialog has closed.
@@ -157,6 +162,7 @@ impl PeektureApp {
         paths: Paths,
     ) -> Self {
         let settings = Settings::load(&paths);
+        let inbox_dir = paths.inbox_dir();
         theme::install_system_font(&cc.egui_ctx);
         // Font discovery for annotations is slow; warm it up off the UI thread.
         std::thread::spawn(|| {
@@ -195,6 +201,8 @@ impl PeektureApp {
             control: None,
             recovery: None,
             recovered: Vec::new(),
+            inbox: Inbox::new(inbox_dir),
+            inbox_swept: false,
         };
         let recovery = Recovery::start(app.paths.root.join("recovery"));
         app.recovered = recovery.find();
@@ -777,19 +785,75 @@ impl PeektureApp {
         self.capture.start(ctx, o);
     }
 
+    /// A capture finished: it goes through the inbox, the way it will come
+    /// from a separate Capture program, then straight back out.
     fn on_captured(&mut self, ctx: &Context, c: Captured) {
-        let image = c.image;
         if c.options.copy_to_clipboard || c.options.share == ShareTarget::Clipboard {
-            self.copy_image(&image);
+            self.copy_image(&c.image);
         }
-        if !c.options.preview_in_editor && c.options.share != ShareTarget::File {
+        let meta = inbox::Meta {
+            source: c.source,
+            preview_in_editor: c.options.preview_in_editor,
+            share: c.options.share,
+        };
+        match self.inbox.put(&c.image, &meta) {
+            Ok(_) => self.take_from_inbox(ctx, true),
+            Err(e) => {
+                // Never lose a capture over the inbox: open it directly.
+                log::warn!("capture inbox unavailable ({e}); opening the capture directly");
+                self.deliver(ctx, c.image, meta);
+            }
+        }
+    }
+
+    /// Open the captures waiting in the inbox, oldest first, then delete
+    /// them there. `live`: just captured, so the window does what the capture
+    /// asked for; otherwise left over from an earlier run (opened as tabs).
+    fn take_from_inbox(&mut self, ctx: &Context, live: bool) {
+        let (mut left_over, mut unreadable) = (0, 0);
+        for p in self.inbox.pending() {
+            match p.read() {
+                Ok((image, meta)) => {
+                    if live {
+                        self.deliver(ctx, image, meta);
+                    } else {
+                        self.new_from_image(image, meta.source);
+                        left_over += 1;
+                    }
+                    p.remove();
+                }
+                Err(e) => {
+                    log::error!("capture {} unreadable: {e}", p.image_path().display());
+                    p.set_aside();
+                    unreadable += 1;
+                }
+            }
+        }
+        let plural = |n: usize| if n == 1 { "capture" } else { "captures" };
+        if unreadable > 0 {
+            self.editor.set_status(format!(
+                "{unreadable} {} could not be read; kept in {}",
+                plural(unreadable),
+                self.inbox.dir().display()
+            ));
+        } else if left_over > 0 {
+            self.editor.set_status(format!(
+                "Opened {left_over} {} left from the last session",
+                plural(left_over)
+            ));
+        }
+    }
+
+    /// Open a capture the way its options ask: to the front, minimised, or
+    /// straight to Export.
+    fn deliver(&mut self, ctx: &Context, image: RgbaImage, meta: inbox::Meta) {
+        self.new_from_image(image, meta.source);
+        if !meta.preview_in_editor && meta.share != ShareTarget::File {
             // Still keep it in the library/tray, just don't pull focus.
-            self.new_from_image(image, c.source);
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             return;
         }
-        self.new_from_image(image, c.source);
-        if c.options.share == ShareTarget::File {
+        if meta.share == ShareTarget::File {
             self.export();
         }
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -1644,6 +1708,10 @@ impl eframe::App for PeektureApp {
 
     /// Runs every frame, including while the window is hidden for a capture.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if !self.inbox_swept {
+            self.inbox_swept = true;
+            self.take_from_inbox(ctx, false);
+        }
         self.poll_events(ctx);
         self.poll_control(ctx);
         if let Some(c) = self.capture.logic(ctx) {
@@ -2185,6 +2253,98 @@ mod tests {
                 .any(|t| t.path.as_deref() == Some(file.as_path()))
         );
         assert!(app.dialog.is_none());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    fn inbox_rig(tag: &str) -> (PathBuf, Paths) {
+        let data =
+            std::env::temp_dir().join(format!("peekture-inbox-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let paths = Paths {
+            root: data.clone(),
+            portable: true,
+        };
+        (data, paths)
+    }
+
+    fn inbox_files(paths: &Paths) -> Vec<String> {
+        std::fs::read_dir(paths.inbox_dir())
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_capture_goes_through_the_inbox_into_the_library() {
+        let (data, paths) = inbox_rig("live");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let library_before = app.library.as_ref().map_or(0, |l| l.entries().len());
+        app.on_captured(
+            &ctx,
+            Captured {
+                image: RgbaImage::new(11, 6),
+                source: Some("Notepad".into()),
+                options: Default::default(),
+            },
+        );
+        let doc = app.editor.doc().unwrap();
+        assert_eq!((doc.width(), doc.height()), (11, 6));
+        assert_eq!(doc.meta.source.as_deref(), Some("Notepad"));
+        assert_eq!(
+            app.library.as_ref().map_or(0, |l| l.entries().len()),
+            library_before + 1
+        );
+        assert_eq!(
+            inbox_files(&paths),
+            Vec::<String>::new(),
+            "taken out of the inbox"
+        );
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn captures_left_in_the_inbox_open_at_the_next_start() {
+        let (data, paths) = inbox_rig("left");
+        let inbox = Inbox::new(paths.inbox_dir());
+        inbox
+            .put(&RgbaImage::new(4, 3), &inbox::Meta::default())
+            .unwrap();
+        let bad = inbox
+            .put(&RgbaImage::new(2, 2), &inbox::Meta::default())
+            .unwrap();
+        std::fs::write(&bad, b"not a png").unwrap();
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let app = harness.state();
+        assert!(
+            app.editor
+                .tabs
+                .iter()
+                .any(|t| (t.doc.width(), t.doc.height()) == (4, 3)),
+            "the good capture is open"
+        );
+        let left = inbox_files(&paths);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].ends_with(".png.unreadable"), "{left:?}");
+        let status = app
+            .editor
+            .status
+            .as_ref()
+            .map(|(m, _)| m.clone())
+            .unwrap_or_default();
+        assert!(status.contains("could not be read"), "{status}");
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }
