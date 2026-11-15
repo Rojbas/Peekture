@@ -16,7 +16,7 @@ use crate::editor::{Editor, canvas};
 use crate::library_view::{LibraryAction, LibraryView};
 use crate::recovery::{Recovered, Recovery};
 use crate::roadmap;
-use crate::settings::{CaptureMode, Paths, Settings, ShareTarget};
+use crate::settings::{CaptureMode, Owner, Paths, Settings, ShareTarget};
 use crate::theme::{self, Palette, ThemeChoice};
 pub use commands::{Caller, Entry as CommandEntry, catalogue};
 pub use control::{ControlReply, ControlRequest};
@@ -34,19 +34,20 @@ const STATUS_BAR_HEIGHT: f32 = 38.0;
 /// Hide Recent and Tag (about 280) plus zoom and size (300) and a gap.
 const STATUS_FULL_WIDTH: f32 = 620.0;
 
-/// Events from outside the UI thread (tray icon, global hotkey, a later
-/// launch of Peekture).
+/// Events from outside the UI thread: a later launch of the Editor, the
+/// Capture program.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppEvent {
-    Capture,
-    CaptureMode(CaptureMode),
-    ShowEditor,
-    /// A later launch handed over these files (absolute paths; may be none):
-    /// open them and come to the front.
+    /// Open these files (absolute paths; may be none) and come to the front.
     Open(Vec<PathBuf>),
-    ShowCaptureWindow,
-    Quit,
+    /// The Capture program put captures in the inbox: take them.
+    Captured,
 }
+
+/// How the Editor asks the Capture program for a capture (in this mode, or
+/// with the Capture Window's options). Without one, the Editor captures by
+/// itself (tests, snapshots).
+pub type CaptureLink = Box<dyn Fn(Option<CaptureMode>) -> Result<(), String>>;
 
 enum Dialog {
     Resize {
@@ -111,7 +112,6 @@ pub struct PeektureApp {
     dialog: Option<Dialog>,
     /// Whether the dark theme is the one applied (`None` before the first frame).
     applied_dark: Option<bool>,
-    quitting: bool,
     /// The user chose to close despite unsaved files (or saved them).
     exit_confirmed: bool,
     /// Ctrl+V state last frame (image-only pastes never reach egui as events).
@@ -139,6 +139,11 @@ pub struct PeektureApp {
     inbox: Inbox,
     /// Captures left in the inbox by an earlier run have been opened.
     inbox_swept: bool,
+    /// Started by the Capture program: what waits in the inbox at start is
+    /// new (shown as its capture asked), not left over.
+    inbox_live_at_start: bool,
+    /// How New Capture reaches the Capture program (`None`: capture here).
+    capture_link: Option<CaptureLink>,
 }
 
 /// What a dialog's OK button does, run once the dialog has closed.
@@ -187,7 +192,6 @@ impl PeektureApp {
             events,
             dialog: None,
             applied_dark: None,
-            quitting: false,
             exit_confirmed: false,
             paste_chord_down: false,
             focus_requested: false,
@@ -203,6 +207,8 @@ impl PeektureApp {
             recovered: Vec::new(),
             inbox: Inbox::new(inbox_dir),
             inbox_swept: false,
+            inbox_live_at_start: false,
+            capture_link: None,
         };
         let recovery = Recovery::start(app.paths.root.join("recovery"));
         app.recovered = recovery.find();
@@ -229,7 +235,6 @@ impl PeektureApp {
         for p in open {
             app.open_path(&p);
         }
-        app.capture.window_open = app.settings.show_capture_window_on_start;
         app
     }
 
@@ -247,9 +252,21 @@ impl PeektureApp {
         &mut self.settings
     }
 
-    /// Open the Capture Window, as the tray icon does.
+    /// Open the Capture Window in the Editor (tests and snapshots; the real
+    /// one belongs to the Capture program).
     pub fn show_capture_window(&mut self) {
         self.capture.window_open = true;
+    }
+
+    /// Send New Capture to the Capture program through `link`.
+    pub fn set_capture_link(&mut self, link: CaptureLink) {
+        self.capture_link = Some(link);
+    }
+
+    /// Started by the Capture program (`--take-captures`): take the inbox at
+    /// start as just captured.
+    pub fn take_captures_at_start(&mut self) {
+        self.inbox_live_at_start = true;
     }
 
     // ------------------------------------------------------------- files
@@ -782,11 +799,18 @@ impl PeektureApp {
         if let Some(i) = self.editor.active {
             self.autosave(i);
         }
+        if let Some(link) = &self.capture_link {
+            if let Err(e) = link(mode) {
+                self.dialog = Some(Dialog::Message(format!("Capture failed: {e}")));
+            }
+            return;
+        }
         self.capture.start(ctx, o);
     }
 
-    /// A capture finished: it goes through the inbox, the way it will come
-    /// from a separate Capture program, then straight back out.
+    /// A capture taken here (no Capture program: tests, snapshots) goes
+    /// through the inbox like one from the Capture program, then straight
+    /// back out.
     fn on_captured(&mut self, ctx: &Context, c: Captured) {
         if c.options.copy_to_clipboard || c.options.share == ShareTarget::Clipboard {
             self.copy_image(&c.image);
@@ -838,7 +862,7 @@ impl PeektureApp {
             ));
         } else if left_over > 0 {
             self.editor.set_status(format!(
-                "Opened {left_over} {} left from the last session",
+                "Opened {left_over} {} waiting in the inbox",
                 plural(left_over)
             ));
         }
@@ -1532,9 +1556,7 @@ impl PeektureApp {
             .unwrap_or_default();
         for e in events {
             match e {
-                AppEvent::Capture => self.start_capture(ctx, None),
-                AppEvent::CaptureMode(m) => self.start_capture(ctx, Some(m)),
-                AppEvent::ShowEditor => self.show_editor(ctx),
+                AppEvent::Captured => self.take_from_inbox(ctx, true),
                 AppEvent::Open(paths) => {
                     for p in &paths {
                         self.open_path(p);
@@ -1544,11 +1566,6 @@ impl PeektureApp {
                     if !self.capture.is_busy() {
                         self.show_editor(ctx);
                     }
-                }
-                AppEvent::ShowCaptureWindow => self.capture.window_open = true,
-                AppEvent::Quit => {
-                    self.quitting = true;
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             }
         }
@@ -1710,7 +1727,7 @@ impl eframe::App for PeektureApp {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         if !self.inbox_swept {
             self.inbox_swept = true;
-            self.take_from_inbox(ctx, false);
+            self.take_from_inbox(ctx, self.inbox_live_at_start);
         }
         self.poll_events(ctx);
         self.poll_control(ctx);
@@ -2085,7 +2102,7 @@ impl eframe::App for PeektureApp {
             let json = serde_json::to_string(&self.settings).unwrap_or_default();
             if json != self.saved_settings {
                 if !self.saved_settings.is_empty() {
-                    self.settings.save(&self.paths);
+                    self.settings.save_as(&self.paths, Owner::Editor);
                 }
                 self.saved_settings = json;
             }
@@ -2101,7 +2118,7 @@ impl eframe::App for PeektureApp {
                 self.dialog = Some(Dialog::ConfirmExit);
                 return;
             }
-            self.settings.save(&self.paths);
+            self.settings.save_as(&self.paths, Owner::Editor);
             // A clean exit: nothing to recover next time.
             self.recovery = None;
         }

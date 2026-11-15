@@ -32,6 +32,10 @@
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
         <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
       </Component>
+      <Component Id="PeektureCaptureExe" Guid="C9784258-A662-4628-9DCC-4C4AB91DBB18">
+        <File Id="PeektureCaptureExeFile" Source="$(var.BinDir)\peekture-capture.exe" />
+        <RegistryValue Root="HKCU" Key="Software\Peekture" Name="Capture" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
       <Component Id="PeektureCli" Guid="2A741AEB-7BAA-4107-BB01-60126F8AFE54">
         <File Id="PeektureCliFile" Source="$(var.BinDir)\peekture-cli.exe" />
         <RegistryValue Root="HKCU" Key="Software\Peekture" Name="Cli" Type="integer" Value="1" KeyPath="yes" />
@@ -50,6 +54,16 @@
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="PeektureIcon" />
         <RegistryValue Root="HKCU" Key="Software\Peekture" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="StartMenuCapture" Guid="3F17967F-7D0E-4909-A5B4-46F392611D49">
+        <Shortcut Id="StartMenuCaptureShortcut"
+                  Directory="ProgramMenuFolder"
+                  Name="Peekture Capture"
+                  Description="Tray icon and capture hotkeys"
+                  Target="[INSTALLFOLDER]peekture-capture.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="PeektureIcon" />
+        <RegistryValue Root="HKCU" Key="Software\Peekture" Name="StartMenuCapture" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 

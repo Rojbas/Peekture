@@ -40,6 +40,7 @@ const TABLE: &[(&str, Class)] = &[
     ("peekture-capture-ui", Class::Layer(UI_LAYER + 1)),
     ("peekture-ui", Class::Layer(UI_LAYER + 2)),
     ("peekture", Class::Exempt),
+    ("peekture-capture-app", Class::Exempt),
     ("peekture-cli", Class::Exempt),
     ("xtask", Class::Exempt),
 ];

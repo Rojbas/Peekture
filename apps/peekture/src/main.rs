@@ -1,23 +1,20 @@
-//! Peekture desktop application entry point: window, tray icon and the
-//! global capture hotkey.
+//! The Peekture Editor: the main window, the Library and the control channel.
+//!
+//! Capturing (tray icon, hotkeys, Capture Window) is the Capture program's
+//! (`peekture-capture`); its captures arrive through the inbox. One Editor
+//! runs per data folder.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use peekture_ui::{AppEvent, CaptureMode, PeektureApp};
-use std::path::PathBuf;
-use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{MouseButton, TrayIconBuilder, TrayIconEvent};
-
 mod control_server;
 
-use peekture_ui_common::instance::{self, Claim, HandOverError};
-use std::path::Path;
+use peekture_ui::{AppEvent, PeektureApp};
+use peekture_ui_common::instance::{self, CAPTURE, CAPTURE_EXE, Claim, HandOverError, Request};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex, OnceLock};
 
-/// Lets OS callbacks (hotkey, tray) wake the UI.
+/// Lets other threads (the instance link, the control channel) wake the UI.
 static EGUI_CTX: OnceLock<egui::Context> = OnceLock::new();
 
 fn wake() {
@@ -32,12 +29,12 @@ fn main() -> eframe::Result<()> {
     let args = Args::parse(std::env::args().skip(1));
     let data = peekture_ui::Paths::detect().root;
 
-    // One Editor per data folder: a later launch hands its files to the
-    // running one and exits (see `instance.rs`).
+    // One Editor per data folder: a later launch hands its files (or news
+    // from the Capture program) to the running one and exits (`instance.rs`).
     let lock = match instance::claim(&data, instance::EDITOR) {
         Ok(Claim::First(lock)) => Some(lock),
         Ok(Claim::Running) => {
-            already_running(&data, &args.open);
+            already_running(&data, &args);
             return Ok(());
         }
         Err(e) => {
@@ -45,17 +42,24 @@ fn main() -> eframe::Result<()> {
             None
         }
     };
-    let open = args.open;
     let (tx, rx) = channel::<AppEvent>();
-    let open_tx = Mutex::new(tx.clone());
+    let link_tx = Mutex::new(tx);
     let _instance = lock.and_then(|lock| {
-        lock.serve(move |paths| {
-            if let Ok(tx) = open_tx.lock() {
-                let _ = tx.send(AppEvent::Open(paths));
+        lock.serve(move |req| {
+            let ev = match req {
+                Request::Open(paths) => AppEvent::Open(paths),
+                Request::Captured => AppEvent::Captured,
+                Request::Capture(_) | Request::ShowWindow => {
+                    return Err("this is the Editor, not the Capture program".into());
+                }
+            };
+            if let Ok(tx) = link_tx.lock() {
+                let _ = tx.send(ev);
             }
             wake();
+            Ok(())
         })
-        .map_err(|e| log::warn!("later launches cannot hand over files: {e}"))
+        .map_err(|e| log::warn!("later launches cannot reach this Editor: {e}"))
         .ok()
     });
 
@@ -76,43 +80,12 @@ fn main() -> eframe::Result<()> {
         );
     let control_on = control.is_some();
     let control_roots = args.control_roots;
-
-    // Global hotkeys: Print Screen = capture, Ctrl+Shift+C as an alternative.
-    let hotkeys = GlobalHotKeyManager::new().ok();
-    let capture_keys = [
-        HotKey::new(None, Code::PrintScreen),
-        HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyC),
-    ];
-    let fullscreen_key = HotKey::new(Some(Modifiers::SHIFT), Code::PrintScreen);
-    if let Some(m) = &hotkeys {
-        for k in capture_keys.iter().chain([&fullscreen_key]) {
-            if let Err(e) = m.register(*k) {
-                log::warn!("could not register hotkey {k:?}: {e}");
-            }
-        }
-    }
-    let capture_ids: Vec<u32> = capture_keys.iter().map(|k| k.id()).collect();
-    let fullscreen_id = fullscreen_key.id();
-    let hk_tx = Mutex::new(tx.clone());
-    GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
-        if e.state == HotKeyState::Pressed {
-            let ev = if e.id == fullscreen_id {
-                Some(AppEvent::CaptureMode(CaptureMode::Fullscreen))
-            } else if capture_ids.contains(&e.id) {
-                Some(AppEvent::Capture)
-            } else {
-                None
-            };
-            if let (Some(ev), Ok(tx)) = (ev, hk_tx.lock()) {
-                let _ = tx.send(ev);
-                wake();
-            }
-        }
-    }));
+    let open = args.open;
+    let take_captures = args.take_captures;
 
     let (icon_rgba, iw, ih) = peekture_ui::app_icon_rgba(64);
     let window_icon = egui::IconData {
-        rgba: icon_rgba.clone(),
+        rgba: icon_rgba,
         width: iw,
         height: ih,
     };
@@ -135,18 +108,33 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             let _ = EGUI_CTX.set(cc.egui_ctx.clone());
-            // The tray icon must be created on the event-loop thread.
-            let tray = build_tray(&tx, icon_rgba, iw, ih);
             let mut app = PeektureApp::new(cc, Some(rx), open);
+            // New Capture asks the Capture program, starting it if needed.
+            app.set_capture_link(Box::new(move |mode| {
+                let name = mode.and_then(|m| match serde_json::to_value(m) {
+                    Ok(serde_json::Value::String(s)) => Some(s),
+                    _ => None,
+                });
+                let mut launch = vec!["--capture"];
+                if let Some(m) = &name {
+                    launch.extend(["--mode", m.as_str()]);
+                }
+                instance::ask_or_launch(
+                    &data,
+                    CAPTURE,
+                    &Request::Capture(mode),
+                    CAPTURE_EXE,
+                    &launch,
+                )
+            }));
+            if take_captures {
+                app.take_captures_at_start();
+            }
             if control_on {
                 let roots = app.enable_control(control_rx, control_roots);
                 log::info!("control channel may use files in {roots:?}");
             }
-            Ok(Box::new(AppWithTray {
-                app,
-                _tray: tray,
-                _hotkeys: hotkeys,
-            }))
+            Ok(Box::new(app))
         }),
     );
     // Removes control.json.
@@ -155,12 +143,18 @@ fn main() -> eframe::Result<()> {
 }
 
 /// This launch found an Editor running on the same data folder: give it the
-/// files, or tell the user why not. Never start a second Editor.
-fn already_running(data: &Path, files: &[PathBuf]) {
-    let msg = match instance::hand_over(data, instance::EDITOR, files) {
+/// files (or tell it captures wait), or tell the user why not. Never start a
+/// second Editor.
+fn already_running(data: &Path, args: &Args) {
+    let req = if args.take_captures {
+        Request::Captured
+    } else {
+        Request::Open(args.open.clone())
+    };
+    let msg = match instance::hand_over(data, instance::EDITOR, &req) {
         Ok(()) => return,
         Err(HandOverError::OtherExe(exe)) => format!(
-            "Peekture is already running from\n{}\n\nExit it (tray icon ▸ Exit Peekture) to start this copy.",
+            "Peekture is already running from\n{}\n\nClose that Editor to start this copy.",
             exe.display()
         ),
         Err(HandOverError::NoAnswer(e)) => format!(
@@ -184,6 +178,9 @@ struct Args {
     control: Option<u16>,
     /// `--control-root DIR`: a folder the control channel may use.
     control_roots: Vec<PathBuf>,
+    /// `--take-captures`: started by the Capture program; the captures in
+    /// the inbox are new, not left over.
+    take_captures: bool,
 }
 
 impl Args {
@@ -200,6 +197,7 @@ impl Args {
                     Some(dir) => out.control_roots.push(PathBuf::from(dir)),
                     None => log::error!("--control-root expects a folder"),
                 },
+                "--take-captures" => out.take_captures = true,
                 _ => out.open.push(PathBuf::from(a)),
             }
         }
@@ -288,95 +286,6 @@ fn wgpu_config() -> eframe::egui_wgpu::WgpuConfiguration {
     cfg
 }
 
-struct AppWithTray {
-    app: PeektureApp,
-    _tray: Option<tray_icon::TrayIcon>,
-    _hotkeys: Option<GlobalHotKeyManager>,
-}
-
-impl eframe::App for AppWithTray {
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.app.logic(ctx, frame);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.app.ui(ui, frame);
-    }
-
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        self.app.control_input_hook(ctx, raw_input);
-    }
-}
-
-fn build_tray(tx: &Sender<AppEvent>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tray_icon::TrayIcon> {
-    let menu = Menu::new();
-    let capture = MenuItem::new("New Capture", true, None);
-    let region = MenuItem::new("Capture Region", true, None);
-    let full = MenuItem::new("Capture Fullscreen", true, None);
-    let window = MenuItem::new("Capture Window…", true, None);
-    let editor = MenuItem::new("Open Editor", true, None);
-    let quit = MenuItem::new("Exit Peekture", true, None);
-    let _ = menu.append_items(&[
-        &capture,
-        &region,
-        &full,
-        &PredefinedMenuItem::separator(),
-        &window,
-        &editor,
-        &PredefinedMenuItem::separator(),
-        &quit,
-    ]);
-    let ids = [
-        (capture.id().clone(), AppEvent::Capture),
-        (
-            region.id().clone(),
-            AppEvent::CaptureMode(CaptureMode::Region),
-        ),
-        (
-            full.id().clone(),
-            AppEvent::CaptureMode(CaptureMode::Fullscreen),
-        ),
-        (window.id().clone(), AppEvent::ShowCaptureWindow),
-        (editor.id().clone(), AppEvent::ShowEditor),
-        (quit.id().clone(), AppEvent::Quit),
-    ];
-    let menu_tx = Mutex::new(tx.clone());
-    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-        if let Some((_, ev)) = ids.iter().find(|(id, _)| *id == e.id) {
-            if let Ok(tx) = menu_tx.lock() {
-                let _ = tx.send(ev.clone());
-            }
-            wake();
-        }
-    }));
-    let click_tx = Mutex::new(tx.clone());
-    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-        if let TrayIconEvent::DoubleClick {
-            button: MouseButton::Left,
-            ..
-        } = e
-        {
-            if let Ok(tx) = click_tx.lock() {
-                let _ = tx.send(AppEvent::ShowEditor);
-            }
-            wake();
-        }
-    }));
-    let icon = tray_icon::Icon::from_rgba(rgba, w, h).ok()?;
-    match TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_tooltip("Peekture — Print Screen to capture")
-        .with_icon(icon)
-        .build()
-    {
-        Ok(t) => Some(t),
-        Err(e) => {
-            log::warn!("tray icon unavailable: {e}");
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,9 +298,12 @@ mod tests {
         assert_eq!(a.open, vec![PathBuf::from("a.png"), PathBuf::from("b.png")]);
         assert_eq!(a.control, Some(0));
         assert_eq!(a.control_roots, vec![PathBuf::from("D:/x")]);
+        assert!(!a.take_captures);
         assert_eq!(
             Args::parse(["--control", "x"].map(String::from)).control,
             None
         );
+        let c = Args::parse(["--take-captures"].map(String::from));
+        assert!(c.take_captures && c.open.is_empty());
     }
 }

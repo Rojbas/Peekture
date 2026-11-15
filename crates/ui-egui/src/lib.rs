@@ -12,7 +12,8 @@ pub mod ocr_ui;
 mod recovery;
 
 pub use app::{
-    AppEvent, Caller, CommandEntry, ControlReply, ControlRequest, PeektureApp, catalogue,
+    AppEvent, Caller, CaptureLink, CommandEntry, ControlReply, ControlRequest, PeektureApp,
+    catalogue,
 };
 pub use peekture_capture_ui::capture;
 pub use peekture_ui_common::{

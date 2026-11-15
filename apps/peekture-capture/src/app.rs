@@ -1,0 +1,289 @@
+//! The Capture program's window: the Capture Window when shown, the capture
+//! flow's overlay while capturing, hidden otherwise.
+
+use eframe::egui::{self, Context, ViewportCommand};
+use peekture_capture_ui::capture::{CaptureController, Captured};
+use peekture_ui_common::inbox::{self, Inbox};
+use peekture_ui_common::instance::{self, EDITOR, EDITOR_EXE, Request};
+use peekture_ui_common::settings::{Owner, ShareTarget};
+use peekture_ui_common::{CaptureMode, Paths, Settings, theme};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant, SystemTime};
+
+/// The window title; starts with the capture flow's `TITLE_PREFIX`, so window
+/// capture never offers our own window.
+pub const TITLE: &str = "Peekture Capture";
+
+/// What the tray, the hotkeys and the Editor ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A capture, in this mode or with the Capture Window's options.
+    Capture(Option<CaptureMode>),
+    ShowWindow,
+    OpenEditor,
+    Quit,
+}
+
+/// The Capture Window's size on first show.
+pub fn initial_size() -> egui::Vec2 {
+    CaptureController::default().window_size()
+}
+
+/// A message box, off the UI thread so the tray and hotkeys keep working.
+pub fn message(text: &str) {
+    log::warn!("{text}");
+    let text = text.to_owned();
+    std::thread::spawn(move || {
+        let _ = rfd::MessageDialog::new()
+            .set_title("Peekture Capture")
+            .set_description(text)
+            .set_level(rfd::MessageLevel::Warning)
+            .show();
+    });
+}
+
+pub struct CaptureApp {
+    paths: Paths,
+    settings: Settings,
+    capture: CaptureController,
+    events: Receiver<Event>,
+    inbox: Inbox,
+    applied_dark: Option<bool>,
+    quitting: bool,
+    /// Our part of the settings as last written ([`Owner::Capture`]).
+    saved: String,
+    checked: Instant,
+    /// The settings file's time when we last read the Editor's part.
+    seen: Option<SystemTime>,
+}
+
+impl CaptureApp {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        paths: Paths,
+        settings: Settings,
+        events: Receiver<Event>,
+        show: bool,
+    ) -> Self {
+        theme::install_system_font(&cc.egui_ctx);
+        let mut capture = CaptureController::default();
+        capture.root_is_window = true;
+        capture.window_open = show;
+        Self {
+            inbox: Inbox::new(paths.inbox_dir()),
+            saved: owned_json(&settings),
+            seen: modified(&paths),
+            paths,
+            settings,
+            capture,
+            events,
+            applied_dark: None,
+            quitting: false,
+            checked: Instant::now(),
+        }
+    }
+
+    fn start(&mut self, ctx: &Context, mode: Option<CaptureMode>) {
+        let mut o = self.settings.capture;
+        if let Some(m) = mode {
+            o.mode = m;
+            o.delay_secs = 0;
+        }
+        self.capture.start(ctx, o);
+    }
+
+    fn show_window(&mut self, ctx: &Context) {
+        if self.capture.is_busy() {
+            return;
+        }
+        self.capture.window_open = true;
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.capture.window_size()));
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+
+    fn hide_window(&mut self, ctx: &Context) {
+        self.capture.window_open = false;
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+    }
+
+    /// Copy if asked, put the capture in the inbox, then hand it to the
+    /// Editor: tell a running one, start one when the capture should show,
+    /// otherwise leave it for the Editor's next start.
+    fn on_captured(&mut self, c: Captured) {
+        if c.options.copy_to_clipboard || c.options.share == ShareTarget::Clipboard {
+            copy_image(&c.image);
+        }
+        let meta = inbox::Meta {
+            source: c.source,
+            preview_in_editor: c.options.preview_in_editor,
+            share: c.options.share,
+        };
+        if let Err(e) = self.inbox.put(&c.image, &meta) {
+            message(&format!("The capture could not be saved: {e}"));
+            return;
+        }
+        let wants_editor = meta.preview_in_editor || meta.share == ShareTarget::File;
+        let root = self.paths.root.clone();
+        // Off the UI thread: reaching the Editor may take a moment.
+        std::thread::spawn(move || hand_to_editor(&root, wants_editor));
+    }
+
+    fn poll_events(&mut self, ctx: &Context) {
+        let mut events: Vec<Event> = self.events.try_iter().collect();
+        if std::mem::take(&mut self.capture.open_editor) {
+            events.push(Event::OpenEditor);
+        }
+        for e in events {
+            match e {
+                Event::Capture(mode) => self.start(ctx, mode),
+                Event::ShowWindow => self.show_window(ctx),
+                Event::OpenEditor => {
+                    let root = self.paths.root.clone();
+                    std::thread::spawn(move || {
+                        let open = Request::Open(Vec::new());
+                        if let Err(e) =
+                            instance::ask_or_launch(&root, EDITOR, &open, EDITOR_EXE, &[])
+                        {
+                            message(&e);
+                        }
+                    });
+                }
+                Event::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    /// Write our settings when they changed; take the Editor's (theme, …)
+    /// when the file changed under us.
+    fn sync_settings(&mut self) {
+        if self.checked.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.checked = Instant::now();
+        let now = owned_json(&self.settings);
+        if now != self.saved {
+            self.settings.save_as(&self.paths, Owner::Capture);
+            self.saved = now;
+            self.seen = modified(&self.paths);
+        } else if modified(&self.paths) != self.seen {
+            self.settings.take_others(&self.paths, Owner::Capture);
+            self.seen = modified(&self.paths);
+        }
+    }
+}
+
+impl eframe::App for CaptureApp {
+    /// Runs every frame, also while the window is hidden.
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.poll_events(ctx);
+        if let Some(c) = self.capture.logic(ctx) {
+            self.on_captured(c);
+        }
+        if let Some(e) = self.capture.error.take() {
+            message(&format!("Capture failed: {e}"));
+        }
+        // Closing the Capture Window hides it; the program keeps running in
+        // the tray until Exit.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.hide_window(ctx);
+        }
+        self.sync_settings();
+        // Settings changes from the Editor, tray clicks while idle.
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
+        let dark = self.settings.theme.is_dark(&ctx);
+        if self.applied_dark != Some(dark) {
+            theme::apply(&ctx, dark);
+            self.applied_dark = Some(dark);
+        }
+        if self.capture.overlay_active() {
+            if let Some(c) = self.capture.overlay_ui(root) {
+                self.on_captured(c);
+            }
+            return;
+        }
+        if !self.capture.window_open {
+            return;
+        }
+        if let Some(o) = self.capture.window_ui(root, &mut self.settings) {
+            self.capture.start(&ctx, o);
+        }
+    }
+}
+
+/// The app with what must live as long as it: the tray icon and the hotkeys.
+pub struct WithTray {
+    pub app: CaptureApp,
+    pub _tray: Option<tray_icon::TrayIcon>,
+    pub _hotkeys: Option<global_hotkey::GlobalHotKeyManager>,
+}
+
+impl eframe::App for WithTray {
+    fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        self.app.logic(ctx, frame);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.app.ui(ui, frame);
+    }
+}
+
+/// Tell the Editor a capture waits in the inbox, starting it if it should
+/// show the capture and is not running.
+fn hand_to_editor(root: &std::path::Path, wants_editor: bool) {
+    let result = if instance::is_running(root, EDITOR) {
+        instance::hand_over(root, EDITOR, &Request::Captured).map_err(|e| e.to_string())
+    } else if wants_editor {
+        instance::launch(EDITOR_EXE, &["--take-captures"])
+            .map_err(|e| format!("could not start the Editor: {e}"))
+    } else {
+        // Copied or kept quietly: the Editor takes it at its next start.
+        Ok(())
+    };
+    if let Err(e) = result {
+        message(&format!(
+            "The capture is safe in {}, but the Editor could not take it: {e}",
+            root.join("inbox").display()
+        ));
+    }
+}
+
+/// Our part of the settings, to notice changes.
+fn owned_json(s: &Settings) -> String {
+    let Ok(serde_json::Value::Object(all)) = serde_json::to_value(s) else {
+        return String::new();
+    };
+    let mine: serde_json::Map<_, _> = all
+        .into_iter()
+        .filter(|(k, _)| Owner::Capture.owns(k))
+        .collect();
+    serde_json::Value::Object(mine).to_string()
+}
+
+fn modified(paths: &Paths) -> Option<SystemTime> {
+    std::fs::metadata(paths.settings_file())
+        .and_then(|m| m.modified())
+        .ok()
+}
+
+fn copy_image(img: &image::RgbaImage) {
+    let res = arboard::Clipboard::new().and_then(|mut c| {
+        c.set_image(arboard::ImageData {
+            width: img.width() as usize,
+            height: img.height() as usize,
+            bytes: std::borrow::Cow::Borrowed(img.as_raw()),
+        })
+    });
+    if let Err(e) = res {
+        message(&format!("Copying the capture to the clipboard failed: {e}"));
+    }
+}

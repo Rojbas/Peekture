@@ -612,7 +612,6 @@ fn exit(app: &mut PeektureApp, ctx: &Context, p: &Value) -> Result<Value> {
             .ok_or_else(|| bad("“discard” must be true or false"))?;
         app.exit_confirmed = discard;
     }
-    app.quitting = true;
     ctx.send_viewport_cmd(ViewportCommand::Close);
     ok()
 }

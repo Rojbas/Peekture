@@ -4,6 +4,7 @@ use crate::theme::ThemeChoice;
 use peekture_doc::{Color, Style};
 use peekture_engine::Tool;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -255,15 +256,56 @@ impl Settings {
         s
     }
 
-    pub fn save(&self, paths: &Paths) {
+    /// Write the keys `owner` owns into the settings file, keeping the other
+    /// program's keys as they are on disk. The Editor and the Capture program
+    /// both keep the whole settings in memory; a plain save by one would
+    /// undo the other's changes. A missing or unreadable file is written whole.
+    pub fn save_as(&self, paths: &Paths, owner: Owner) {
         let _ = std::fs::create_dir_all(&paths.root);
-        match serde_json::to_vec_pretty(self) {
+        let mine = match serde_json::to_value(self) {
+            Ok(Value::Object(m)) => m,
+            Ok(_) => return,
+            Err(e) => {
+                log::warn!("serializing settings failed: {e}");
+                return;
+            }
+        };
+        let merged = match read_object(paths) {
+            None => mine,
+            Some(mut disk) => {
+                for (k, v) in mine {
+                    if owner.owns(&k) {
+                        disk.insert(k, v);
+                    }
+                }
+                disk
+            }
+        };
+        match serde_json::to_vec_pretty(&Value::Object(merged)) {
             Ok(b) => {
                 if let Err(e) = peekture_io::write_atomic(&paths.settings_file(), &b) {
                     log::warn!("saving settings failed: {e}");
                 }
             }
             Err(e) => log::warn!("serializing settings failed: {e}"),
+        }
+    }
+
+    /// Take the keys `owner` does not own from the settings file (the other
+    /// program changed them: the theme, say); keep the rest as it is.
+    pub fn take_others(&mut self, paths: &Paths, owner: Owner) {
+        let (Some(disk), Ok(Value::Object(mut mine))) =
+            (read_object(paths), serde_json::to_value(&*self))
+        else {
+            return;
+        };
+        for (k, v) in disk {
+            if !owner.owns(&k) {
+                mine.insert(k, v);
+            }
+        }
+        if let Ok(s) = serde_json::from_value(Value::Object(mine)) {
+            *self = s;
         }
     }
 
@@ -281,9 +323,67 @@ impl Settings {
     }
 }
 
+/// Which program a settings key belongs to: the Capture program writes
+/// [`CAPTURE_KEYS`], the Editor everything else (see [`Settings::save_as`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Editor,
+    Capture,
+}
+
+/// The settings the Capture Window edits.
+pub const CAPTURE_KEYS: [&str; 3] = ["capture", "presets", "presets_version"];
+
+impl Owner {
+    pub fn owns(self, key: &str) -> bool {
+        CAPTURE_KEYS.contains(&key) == (self == Owner::Capture)
+    }
+}
+
+fn read_object(paths: &Paths) -> Option<serde_json::Map<String, Value>> {
+    match serde_json::from_slice(&std::fs::read(paths.settings_file()).ok()?).ok()? {
+        Value::Object(m) => Some(m),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_program_saves_only_its_own_settings() {
+        let root = std::env::temp_dir().join(format!("peekture-owners-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths {
+            root: root.clone(),
+            portable: true,
+        };
+        // Both start from the same file.
+        Settings::default().save_as(&paths, Owner::Editor);
+        let mut editor = Settings::load(&paths);
+        let mut capture = Settings::load(&paths);
+        // Each changes its own and the other's settings, then saves.
+        editor.theme = ThemeChoice::Dark;
+        editor.capture.delay_secs = 9;
+        capture.capture.delay_secs = 4;
+        capture.presets.clear();
+        capture.theme = ThemeChoice::System;
+        capture.save_as(&paths, Owner::Capture);
+        editor.save_as(&paths, Owner::Editor);
+        let s = Settings::load(&paths);
+        assert_eq!(s.theme, ThemeChoice::Dark, "the Editor's key");
+        assert_eq!(s.capture.delay_secs, 4, "the Capture program's key");
+        // The Capture program picks up the Editor's change, keeps its own.
+        capture.take_others(&paths, Owner::Capture);
+        assert_eq!(capture.theme, ThemeChoice::Dark);
+        assert_eq!(capture.capture.delay_secs, 4);
+        // A broken file is written whole.
+        std::fs::write(paths.settings_file(), "{oops").expect("write");
+        capture.save_as(&paths, Owner::Capture);
+        assert_eq!(Settings::load(&paths).theme, ThemeChoice::Dark);
+        std::fs::remove_dir_all(&root).ok();
+    }
 
     #[test]
     fn the_new_image_size_survives_a_restart() {

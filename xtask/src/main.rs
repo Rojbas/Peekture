@@ -189,6 +189,8 @@ fn dist() -> Result<()> {
         "-p",
         "peekture",
         "-p",
+        "peekture-capture-app",
+        "-p",
         "peekture-cli",
     ]))?;
 
@@ -211,7 +213,11 @@ fn dist() -> Result<()> {
     }
     std::fs::create_dir_all(&stage)?;
 
-    for f in [exe("peekture"), exe("peekture-cli")] {
+    for f in [
+        exe("peekture"),
+        exe("peekture-capture"),
+        exe("peekture-cli"),
+    ] {
         std::fs::copy(bin.join(&f), stage.join(&f)).with_context(|| format!("copy {f}"))?;
     }
     for f in [

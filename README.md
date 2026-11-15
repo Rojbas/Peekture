@@ -15,6 +15,10 @@ workspace with a thin egui UI on top.
   Editor, Copy to Clipboard, magnifier, time delay, presets (rename, delete)
 - Global hotkeys: **Print Screen** (capture), **Shift+Print Screen**
   (fullscreen), **Ctrl+Shift+C**; tray icon with a capture menu
+- Capturing runs in a program of its own, **Peekture Capture**
+  (`peekture-capture.exe`): it keeps the tray icon and hotkeys while the Editor is
+  closed, and starts the Editor when a capture should be shown. Start it by hand (Start
+  menu or the exe); the Editor's New Capture starts it too.
 
 **Editor** (reference-style layout: toolbar with Library · Capture · Create,
 tools and Undo/Redo; fixed-width side panel with Quick Styles + Tool
@@ -71,7 +75,8 @@ crates/ocr       text detection + recognition (PaddleOCR PP-OCRv6 on rten), Smar
 crates/ui-common shared by Editor and Capture: theme, icons, settings, single instance
 crates/capture-ui the capture flow: Capture Window, selection overlay, scrolling capture
 crates/ui-egui   the egui Editor and Library view
-apps/peekture      desktop app (eframe/wgpu, tray icon, global hotkeys)
+apps/peekture      the Editor (eframe/wgpu), one per data folder
+apps/peekture-capture  Peekture Capture: tray icon, hotkeys, Capture Window (package peekture-capture-app)
 apps/peekture-cli  headless capture/render/inspect, runs document commands
 xtask               packaging (`cargo xtask dist`)
 ```

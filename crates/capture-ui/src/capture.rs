@@ -97,6 +97,13 @@ pub struct CaptureController {
     excluded: bool,
     /// The flow is the colour popup's eyedropper, not a capture.
     picking: bool,
+    /// The root window is the Capture Window (the Capture program): after a
+    /// capture it comes back only if the Capture Window should be open,
+    /// instead of always (the Editor's main window).
+    pub root_is_window: bool,
+    /// With [`Self::root_is_window`]: Open Editor was clicked; the program
+    /// takes (resets) it and asks the Editor.
+    pub open_editor: bool,
     pub error: Option<String>,
 }
 
@@ -115,6 +122,8 @@ impl Default for CaptureController {
             reshaped: false,
             excluded: false,
             picking: false,
+            root_is_window: false,
+            open_editor: false,
             error: None,
         }
     }
@@ -231,7 +240,9 @@ impl CaptureController {
                 }
             }
         }
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Visible(
+            !self.root_is_window || self.window_open,
+        ));
         ctx.request_repaint();
     }
 
@@ -591,93 +602,37 @@ impl CaptureController {
 
     // ------------------------------------------------------------ window
 
+    /// The Capture Window's size, with or without the presets list.
+    pub fn window_size(&self) -> Vec2 {
+        if self.presets_shown {
+            WINDOW_SIZE
+        } else {
+            WINDOW_SIZE_NO_PRESETS
+        }
+    }
+
+    /// The Capture Window as a window of the Editor (tests, snapshots and the
+    /// in-process capture flow; the Capture program draws [`Self::window_ui`]
+    /// into its own main window).
     pub fn capture_window(&mut self, ctx: &Context, settings: &mut Settings) {
         if !self.window_open {
             return;
         }
-        let size = if self.presets_shown {
-            WINDOW_SIZE
-        } else {
-            WINDOW_SIZE_NO_PRESETS
-        };
         let builder = ViewportBuilder::default()
             .with_title(format!("{TITLE_PREFIX} Capture"))
-            .with_inner_size(size)
+            .with_inner_size(self.window_size())
             .with_min_inner_size([640.0, WINDOW_SIZE_NO_PRESETS.y])
             .with_resizable(true);
         let mut start: Option<CaptureOptions> = None;
         let mut close = false;
-        let mut resize = None;
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("peekture-capture-window"),
             builder,
             |ui, _| {
-                let ctx = ui.ctx().clone();
-                if ctx.input(|i| i.viewport().close_requested()) {
+                if ui.ctx().input(|i| i.viewport().close_requested()) {
                     close = true;
                 }
-                let pal = Palette::get(&ctx);
-                let hotkey = key_name(&settings.capture_hotkey);
-                self.tab = if settings.capture.mode == CaptureMode::AllInOne {
-                    CaptureTab::AllInOne
-                } else {
-                    CaptureTab::Image
-                };
-                let frame = egui::Frame::new()
-                    .fill(pal.canvas_bg)
-                    .inner_margin(egui::Margin {
-                        left: 4,
-                        right: 10,
-                        top: 8,
-                        bottom: 4,
-                    });
-                egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-                    let o = &mut settings.capture;
-                    ui.horizontal_top(|ui| {
-                        // Left: what to capture.
-                        ui.vertical(|ui| {
-                            ui.set_width(TAB_WIDTH);
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            for (t, label, icon) in [
-                                (CaptureTab::AllInOne, "All-in-One", Icon::AllInOne),
-                                (CaptureTab::Image, "Image", Icon::Image),
-                            ] {
-                                if capture_tab(ui, icon, label, self.tab == t).clicked() {
-                                    match t {
-                                        CaptureTab::AllInOne if o.mode != CaptureMode::AllInOne => {
-                                            self.image_mode = o.mode;
-                                            o.mode = CaptureMode::AllInOne;
-                                        }
-                                        CaptureTab::Image if o.mode == CaptureMode::AllInOne => {
-                                            o.mode = self.image_mode;
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
-                        });
-                        if self.card(ui, o, &hotkey) {
-                            start = Some(*o);
-                        }
-                    });
-                    ui.add_space(4.0);
-                    if let Some(show) = self.presets_bar(ui, settings) {
-                        self.presets_shown = show;
-                        resize = Some(if show {
-                            WINDOW_SIZE
-                        } else {
-                            WINDOW_SIZE_NO_PRESETS
-                        });
-                    }
-                    if self.presets_shown
-                        && let Some(o) = presets_list(ui, settings)
-                    {
-                        start = Some(o);
-                    }
-                });
-                if let Some(size) = resize {
-                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-                }
+                start = self.window_ui(ui, settings);
             },
         );
         if close {
@@ -686,6 +641,82 @@ impl CaptureController {
         if let Some(o) = start {
             self.start(ctx, o);
         }
+    }
+
+    /// The Capture Window's contents, filling `ui`'s window. The options to
+    /// capture with when Capture or a preset was clicked. Showing or hiding
+    /// the presets list resizes the window.
+    pub fn window_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        settings: &mut Settings,
+    ) -> Option<CaptureOptions> {
+        let ctx = ui.ctx().clone();
+        let mut start: Option<CaptureOptions> = None;
+        let mut resize = None;
+        let pal = Palette::get(&ctx);
+        let hotkey = key_name(&settings.capture_hotkey);
+        self.tab = if settings.capture.mode == CaptureMode::AllInOne {
+            CaptureTab::AllInOne
+        } else {
+            CaptureTab::Image
+        };
+        let frame = egui::Frame::new()
+            .fill(pal.canvas_bg)
+            .inner_margin(egui::Margin {
+                left: 4,
+                right: 10,
+                top: 8,
+                bottom: 4,
+            });
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            let o = &mut settings.capture;
+            ui.horizontal_top(|ui| {
+                // Left: what to capture.
+                ui.vertical(|ui| {
+                    ui.set_width(TAB_WIDTH);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    for (t, label, icon) in [
+                        (CaptureTab::AllInOne, "All-in-One", Icon::AllInOne),
+                        (CaptureTab::Image, "Image", Icon::Image),
+                    ] {
+                        if capture_tab(ui, icon, label, self.tab == t).clicked() {
+                            match t {
+                                CaptureTab::AllInOne if o.mode != CaptureMode::AllInOne => {
+                                    self.image_mode = o.mode;
+                                    o.mode = CaptureMode::AllInOne;
+                                }
+                                CaptureTab::Image if o.mode == CaptureMode::AllInOne => {
+                                    o.mode = self.image_mode;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                });
+                if self.card(ui, o, &hotkey) {
+                    start = Some(*o);
+                }
+            });
+            ui.add_space(4.0);
+            if let Some(show) = self.presets_bar(ui, settings) {
+                self.presets_shown = show;
+                resize = Some(if show {
+                    WINDOW_SIZE
+                } else {
+                    WINDOW_SIZE_NO_PRESETS
+                });
+            }
+            if self.presets_shown
+                && let Some(o) = presets_list(ui, settings)
+            {
+                start = Some(o);
+            }
+        });
+        if let Some(size) = resize {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        }
+        start
     }
 
     /// The white card: lists, switches, the Capture button and Reset.
@@ -933,7 +964,10 @@ impl CaptureController {
                     vec2(15.0, 15.0),
                 );
                 crate::icons::paint(ui.painter(), r, Icon::Edit, pal.icon);
-                if open.clicked() {
+                if open.clicked() && self.root_is_window {
+                    // The Editor is another program: the Capture program asks it.
+                    self.open_editor = true;
+                } else if open.clicked() {
                     let root = ViewportId::ROOT;
                     ui.ctx()
                         .send_viewport_cmd_to(root, ViewportCommand::Minimized(false));

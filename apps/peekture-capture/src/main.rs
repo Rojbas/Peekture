@@ -1,0 +1,333 @@
+//! Peekture Capture: the tray icon, the global capture hotkeys, the Capture
+//! Window and the capture flow, in a small program of its own that keeps
+//! running while the Editor is closed.
+//!
+//! A finished capture goes to the inbox (`<data>/inbox/`) and on to the
+//! Editor (`peekture`), which alone writes the Library. One Capture program
+//! runs per data folder: a later launch shows the running one's Capture
+//! Window, or starts a capture with `--capture [--mode MODE]`.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+
+use app::{CaptureApp, Event};
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use peekture_ui_common::instance::{self, CAPTURE, Claim, Request};
+use peekture_ui_common::{CaptureMode, Paths, Settings};
+use std::str::FromStr;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{MouseButton, TrayIconBuilder, TrayIconEvent};
+
+/// Lets OS callbacks (hotkey, tray, the instance link) wake the UI.
+static EGUI_CTX: OnceLock<egui::Context> = OnceLock::new();
+
+fn wake() {
+    if let Some(ctx) = EGUI_CTX.get() {
+        ctx.request_repaint();
+    }
+}
+
+/// Command-line arguments.
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    /// `--capture`: start a capture right away.
+    capture: bool,
+    /// `--mode MODE`: with `--capture`, this mode instead of the Capture
+    /// Window's (`Region`, `Fullscreen`, …).
+    mode: Option<CaptureMode>,
+}
+
+impl Args {
+    fn parse(args: impl IntoIterator<Item = String>) -> Self {
+        let mut out = Args::default();
+        let mut it = args.into_iter();
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "--capture" => out.capture = true,
+                "--mode" => match it.next().map(|m| serde_json::from_value(m.into())) {
+                    Some(Ok(m)) => out.mode = Some(m),
+                    _ => log::error!("--mode expects a capture mode (Region, Fullscreen, …)"),
+                },
+                other => log::warn!("ignoring argument {other:?}"),
+            }
+        }
+        out
+    }
+
+    /// What a later launch asks of the running Capture program.
+    fn request(&self) -> Request {
+        if self.capture {
+            Request::Capture(self.mode)
+        } else {
+            Request::ShowWindow
+        }
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let args = Args::parse(std::env::args().skip(1));
+    let paths = Paths::detect();
+    install_crash_log(&paths);
+
+    let lock = match instance::claim(&paths.root, CAPTURE) {
+        Ok(Claim::First(lock)) => Some(lock),
+        Ok(Claim::Running) => {
+            if let Err(e) = instance::hand_over(&paths.root, CAPTURE, &args.request()) {
+                app::message(&format!(
+                    "{e}\n\nExit it from its tray icon, then try again."
+                ));
+            }
+            return Ok(());
+        }
+        Err(e) => {
+            log::warn!("single-instance lock unavailable ({e}); starting anyway");
+            None
+        }
+    };
+
+    let (tx, rx) = channel::<Event>();
+    let link_tx = Mutex::new(tx.clone());
+    let _instance = lock.and_then(|lock| {
+        lock.serve(move |req| {
+            let ev = match req {
+                Request::Capture(mode) => Event::Capture(mode),
+                Request::ShowWindow => Event::ShowWindow,
+                Request::Open(_) | Request::Captured => {
+                    return Err("this is the Capture program, not the Editor".into());
+                }
+            };
+            if let Ok(tx) = link_tx.lock() {
+                let _ = tx.send(ev);
+            }
+            wake();
+            Ok(())
+        })
+        .map_err(|e| log::warn!("the Editor cannot reach this Capture program: {e}"))
+        .ok()
+    });
+    if args.capture {
+        let _ = tx.send(Event::Capture(args.mode));
+    }
+
+    let settings = Settings::load(&paths);
+    let hotkeys = register_hotkeys(&settings.capture_hotkey, &tx);
+
+    let (icon_rgba, iw, ih) = peekture_ui_common::app_icon_rgba(64);
+    let window_icon = egui::IconData {
+        rgba: icon_rgba.clone(),
+        width: iw,
+        height: ih,
+    };
+    // The main window is the Capture Window; the capture flow borrows it for
+    // the overlay. Hidden unless the Capture Window shows at start.
+    let show = settings.show_capture_window_on_start && !args.capture;
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(app::TITLE)
+            .with_app_id("peekture-capture")
+            .with_inner_size(app::initial_size())
+            .with_min_inner_size([640.0, 200.0])
+            .with_visible(show)
+            .with_icon(Arc::new(window_icon)),
+        wgpu_options: wgpu_config(),
+        ..Default::default()
+    };
+    eframe::run_native(
+        app::TITLE,
+        options,
+        Box::new(move |cc| {
+            let _ = EGUI_CTX.set(cc.egui_ctx.clone());
+            // The tray icon must be created on the event-loop thread.
+            let tray = build_tray(&tx, icon_rgba, iw, ih);
+            let app = CaptureApp::new(cc, paths, settings, rx, show);
+            Ok(Box::new(app::WithTray {
+                app,
+                _tray: tray,
+                _hotkeys: hotkeys,
+            }))
+        }),
+    )
+}
+
+/// Prefer DX12 (then OpenGL) on Windows: some Intel Vulkan drivers crash
+/// during surface setup (the Editor does the same). `WGPU_BACKEND` still
+/// overrides this.
+fn wgpu_config() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, wgpu};
+    let mut cfg = WgpuConfiguration::default();
+    if cfg!(windows)
+        && std::env::var_os("WGPU_BACKEND").is_none()
+        && let WgpuSetup::CreateNew(c) = &mut cfg.wgpu_setup
+    {
+        c.instance_descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::GL;
+    }
+    cfg
+}
+
+/// The capture hotkey from the settings (Print Screen by default), Ctrl+Shift+C
+/// as an alternative, and Shift+Print Screen for the whole screen.
+fn register_hotkeys(key: &str, tx: &Sender<Event>) -> Option<GlobalHotKeyManager> {
+    let manager = GlobalHotKeyManager::new()
+        .map_err(|e| log::warn!("global hotkeys unavailable: {e}"))
+        .ok()?;
+    let main = HotKey::from_str(key).unwrap_or_else(|e| {
+        log::warn!("capture hotkey {key:?} not understood ({e}); using Print Screen");
+        HotKey::new(None, Code::PrintScreen)
+    });
+    let capture_keys = [
+        main,
+        HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyC),
+    ];
+    let fullscreen_key = HotKey::new(Some(Modifiers::SHIFT), Code::PrintScreen);
+    for k in capture_keys.iter().chain([&fullscreen_key]) {
+        if let Err(e) = manager.register(*k) {
+            log::warn!("could not register hotkey {k:?}: {e}");
+            // The main key failing leaves capturing without its key, silently
+            // otherwise: usually another program (an older Peekture) has it.
+            if k == &main {
+                app::message(&format!(
+                    "The capture key {key} is taken by another program, so it does nothing \
+                     here ({e}).\n\nIf an older Peekture is still running, exit it from its \
+                     tray icon, then start Peekture Capture again. The tray icon's New Capture \
+                     still works."
+                ));
+            }
+        }
+    }
+    let capture_ids: Vec<u32> = capture_keys.iter().map(|k| k.id()).collect();
+    let fullscreen_id = fullscreen_key.id();
+    let hk_tx = Mutex::new(tx.clone());
+    GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+        if e.state != HotKeyState::Pressed {
+            return;
+        }
+        let ev = if e.id == fullscreen_id {
+            Some(Event::Capture(Some(CaptureMode::Fullscreen)))
+        } else if capture_ids.contains(&e.id) {
+            Some(Event::Capture(None))
+        } else {
+            None
+        };
+        if let (Some(ev), Ok(tx)) = (ev, hk_tx.lock()) {
+            let _ = tx.send(ev);
+            wake();
+        }
+    }));
+    Some(manager)
+}
+
+fn build_tray(tx: &Sender<Event>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tray_icon::TrayIcon> {
+    let menu = Menu::new();
+    let capture = MenuItem::new("New Capture", true, None);
+    let region = MenuItem::new("Capture Region", true, None);
+    let full = MenuItem::new("Capture Fullscreen", true, None);
+    let window = MenuItem::new("Capture Window…", true, None);
+    let editor = MenuItem::new("Open Editor", true, None);
+    let quit = MenuItem::new("Exit Peekture Capture", true, None);
+    let _ = menu.append_items(&[
+        &capture,
+        &region,
+        &full,
+        &PredefinedMenuItem::separator(),
+        &window,
+        &editor,
+        &PredefinedMenuItem::separator(),
+        &quit,
+    ]);
+    let ids = [
+        (capture.id().clone(), Event::Capture(None)),
+        (
+            region.id().clone(),
+            Event::Capture(Some(CaptureMode::Region)),
+        ),
+        (
+            full.id().clone(),
+            Event::Capture(Some(CaptureMode::Fullscreen)),
+        ),
+        (window.id().clone(), Event::ShowWindow),
+        (editor.id().clone(), Event::OpenEditor),
+        (quit.id().clone(), Event::Quit),
+    ];
+    let menu_tx = Mutex::new(tx.clone());
+    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+        if let Some((_, ev)) = ids.iter().find(|(id, _)| *id == e.id) {
+            if let Ok(tx) = menu_tx.lock() {
+                let _ = tx.send(*ev);
+            }
+            wake();
+        }
+    }));
+    let click_tx = Mutex::new(tx.clone());
+    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+        if let TrayIconEvent::DoubleClick {
+            button: MouseButton::Left,
+            ..
+        } = e
+        {
+            if let Ok(tx) = click_tx.lock() {
+                let _ = tx.send(Event::OpenEditor);
+            }
+            wake();
+        }
+    }));
+    let icon = tray_icon::Icon::from_rgba(rgba, w, h).ok()?;
+    match TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip("Peekture Capture — Print Screen to capture")
+        .with_icon(icon)
+        .build()
+    {
+        Ok(t) => Some(t),
+        Err(e) => {
+            log::warn!("tray icon unavailable: {e}");
+            None
+        }
+    }
+}
+
+/// Write panics (message, location, backtrace) to `crash-capture.log` in the
+/// data folder, so crashes can be diagnosed even without a console.
+fn install_crash_log(paths: &Paths) {
+    let path = paths.root.join("crash-capture.log");
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let bt = std::backtrace::Backtrace::force_capture();
+        let report = format!(
+            "Peekture Capture {} crashed at {:?}\n{info}\n\n{bt}\n\n",
+            env!("CARGO_PKG_VERSION"),
+            std::time::SystemTime::now()
+        );
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, report.as_bytes()));
+        default(info);
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments() {
+        let a = Args::parse(["--capture", "--mode", "Region"].map(String::from));
+        assert_eq!(a.request(), Request::Capture(Some(CaptureMode::Region)));
+        assert_eq!(
+            Args::parse(["--capture"].map(String::from)).request(),
+            Request::Capture(None)
+        );
+        assert_eq!(Args::parse(Vec::new()).request(), Request::ShowWindow);
+        let bad = Args::parse(["--capture", "--mode", "Sideways"].map(String::from));
+        assert_eq!(bad.request(), Request::Capture(None));
+    }
+}
