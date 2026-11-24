@@ -349,7 +349,7 @@ fn toolbar_button(
     } else {
         egui::Rect::from_center_size(rect.center(), vec2(s, s))
     };
-    icons::paint_weight(p, icon_rect, icon, color, 1.3);
+    icons::paint_weight(p, icon_rect, icon, color, icons::BOLD);
     if show_label {
         let text = if enabled { pal.text } else { pal.text_dim };
         let y = if kind == Kind::Main { 41.0 } else { 49.0 };

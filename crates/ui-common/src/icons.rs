@@ -193,6 +193,10 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     paint_weight(painter, rect, icon, color, 1.0);
 }
 
+/// The editor toolbar's line weight (see [`paint_weight`]); other windows use it
+/// to look like the editor.
+pub const BOLD: f32 = 1.3;
+
 /// [`paint`] with lines `weight` times as thick (bolder toolbar icons).
 pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, weight: f32) {
     let side = rect.width().min(rect.height());
@@ -263,29 +267,30 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
         Icon::Undo => turn_arrow(&pen, false),
         Icon::Redo => turn_arrow(&pen, true),
         Icon::Region => {
+            pen.rect_fill(0.15, 0.2, 0.85, 0.8, 0, pen.tint());
             dashed_rect(&pen, 0.15, 0.2, 0.85, 0.8);
             pen.line(&[(0.5, 0.05), (0.5, 0.35)]);
             pen.line(&[(0.35, 0.2), (0.65, 0.2)]);
         }
         Icon::Window => {
-            pen.rect(0.1, 0.18, 0.9, 0.82, r);
+            pen.rect_duo(0.1, 0.18, 0.9, 0.82, r);
             pen.line(&[(0.1, 0.34), (0.9, 0.34)]);
             pen.circle_fill(0.2, 0.26, 0.03, color);
             pen.circle_fill(0.29, 0.26, 0.03, color);
         }
         Icon::Fullscreen => {
-            pen.rect(0.1, 0.15, 0.9, 0.72, r);
+            pen.rect_duo(0.1, 0.15, 0.9, 0.72, r);
             pen.line(&[(0.35, 0.88), (0.65, 0.88)]);
             pen.line(&[(0.5, 0.72), (0.5, 0.88)]);
         }
         Icon::Scrolling => {
-            pen.rect(0.2, 0.1, 0.65, 0.9, r);
+            pen.rect_duo(0.2, 0.1, 0.65, 0.9, r);
             pen.line(&[(0.82, 0.25), (0.82, 0.75)]);
             pen.line(&[(0.74, 0.35), (0.82, 0.25), (0.9, 0.35)]);
             pen.line(&[(0.74, 0.65), (0.82, 0.75), (0.9, 0.65)]);
         }
         Icon::Panoramic => {
-            pen.rect(0.08, 0.3, 0.92, 0.7, r);
+            pen.rect_duo(0.08, 0.3, 0.92, 0.7, r);
             pen.line(&[
                 (0.2, 0.62),
                 (0.4, 0.45),
@@ -299,7 +304,7 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
             pen.closed(&[(0.65, 0.42), (0.9, 0.28), (0.9, 0.72), (0.65, 0.58)]);
         }
         Icon::Image => {
-            pen.rect(0.1, 0.18, 0.9, 0.82, r);
+            pen.rect_duo(0.1, 0.18, 0.9, 0.82, r);
             pen.line(&[
                 (0.15, 0.75),
                 (0.4, 0.48),
@@ -310,7 +315,7 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
             pen.circle_fill(0.68, 0.36, 0.07, color);
         }
         Icon::AllInOne => {
-            pen.circle(0.5, 0.5, 0.36);
+            pen.circle_duo(0.5, 0.5, 0.36);
             pen.line(&[(0.5, 0.05), (0.5, 0.3)]);
             pen.line(&[(0.5, 0.7), (0.5, 0.95)]);
             pen.line(&[(0.05, 0.5), (0.3, 0.5)]);

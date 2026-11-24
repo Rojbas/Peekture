@@ -797,7 +797,7 @@ impl CaptureController {
             if reset.hovered() {
                 ui.painter().rect_filled(r, 4, pal.hover);
             }
-            crate::icons::paint(ui.painter(), r.shrink(3.0), Icon::Reset, pal.icon);
+            paint_icon(ui.painter(), r.shrink(3.0), Icon::Reset, pal.icon);
             reset
                 .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Reset"));
             if reset.on_hover_text("Reset to default settings").clicked() {
@@ -918,7 +918,7 @@ impl CaptureController {
             }
             let r =
                 Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(14.0, 14.0));
-            crate::icons::paint(ui.painter(), r, Icon::Gear, pal.icon);
+            paint_icon(ui.painter(), r, Icon::Gear, pal.icon);
             ui.painter().text(
                 pos2(rect.left() + 30.0, rect.center().y),
                 Align2::LEFT_CENTER,
@@ -993,7 +993,7 @@ impl CaptureController {
                     pos2(open.rect.left() - 10.0, open.rect.center().y),
                     vec2(15.0, 15.0),
                 );
-                crate::icons::paint(ui.painter(), r, Icon::Edit, pal.icon);
+                paint_icon(ui.painter(), r, Icon::Edit, pal.icon);
                 if open.clicked() && self.root_is_window {
                     // The Editor is another program: the Capture program asks it.
                     self.open_editor = true;
@@ -1024,6 +1024,12 @@ pub const DEFAULT_DELAY: u32 = 5;
 /// How long the presets drawer takes to open or close.
 const DRAWER_SECS: f32 = 0.28;
 
+/// An icon at the editor toolbar's line weight, so the Capture Window's
+/// icons look like the editor's.
+fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
+    crate::icons::paint_weight(painter, rect, icon, color, crate::icons::BOLD);
+}
+
 /// A Capture Window tab: an icon over its name; the chosen one's icon sits
 /// on an accent square.
 fn capture_tab(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> egui::Response {
@@ -1039,7 +1045,7 @@ fn capture_tab(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> eg
         }
         pal.icon
     };
-    crate::icons::paint(ui.painter(), at.shrink(4.0), icon, color);
+    paint_icon(ui.painter(), at.shrink(4.0), icon, color);
     ui.painter().text(
         pos2(rect.center().x, rect.bottom() - 8.0),
         Align2::CENTER_CENTER,
@@ -1121,7 +1127,7 @@ fn icon_choice(
     }
     let r = Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(16.0, 16.0));
     if let Some(icon) = icon {
-        crate::icons::paint(ui.painter(), r, icon, pal.icon);
+        paint_icon(ui.painter(), r, icon, pal.icon);
     }
     ui.painter().text(
         pos2(rect.left() + 30.0, rect.center().y),
@@ -1251,7 +1257,7 @@ fn selection_options(ui: &mut egui::Ui, o: &mut CaptureOptions) {
     if gear.hovered() {
         ui.painter().rect_filled(r, 4, pal.hover);
     }
-    crate::icons::paint(ui.painter(), r.shrink(5.0), Icon::Gear, pal.icon);
+    paint_icon(ui.painter(), r.shrink(5.0), Icon::Gear, pal.icon);
     gear.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Selection options")
     });
@@ -1301,13 +1307,16 @@ fn capture_button(ui: &mut egui::Ui, hotkey: &str) -> bool {
     );
     ui.painter()
         .circle(rect.center(), 40.0, c, Stroke::new(1.5, ring));
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        "Capture",
-        FontId::proportional(14.0),
-        Color32::WHITE,
-    );
+    // Slightly bold: drawn twice, half a point apart.
+    for dx in [0.0, 0.5] {
+        ui.painter().text(
+            rect.center() + vec2(dx, 0.0),
+            Align2::CENTER_CENTER,
+            "Capture",
+            FontId::proportional(14.0),
+            Color32::WHITE,
+        );
+    }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Capture"));
     let clicked = resp.on_hover_text(format!("Capture ({hotkey})")).clicked();
     ui.add_space(2.0);
@@ -1349,7 +1358,7 @@ fn presets_list(ui: &mut egui::Ui, settings: &mut Settings, open: f32) -> Option
                     ui.set_min_height(30.0);
                     ui.add_space(26.0 + (1.0 - shown) * 14.0);
                     let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                    crate::icons::paint(ui.painter(), r, mode_icon(p.mode), pal.icon);
+                    paint_icon(ui.painter(), r, mode_icon(p.mode), pal.icon);
                     let name = ui
                         .add(egui::Button::new(&p.name).frame(false))
                         .on_hover_text(format!("Capture with this preset ({})", p.mode.name()));
@@ -1361,7 +1370,7 @@ fn presets_list(ui: &mut egui::Ui, settings: &mut Settings, open: f32) -> Option
                         if gear.hovered() {
                             ui.painter().rect_filled(gr, 4, pal.hover);
                         }
-                        crate::icons::paint(ui.painter(), gr.shrink(3.0), Icon::Gear, pal.icon);
+                        paint_icon(ui.painter(), gr.shrink(3.0), Icon::Gear, pal.icon);
                         gear.widget_info(|| {
                             egui::WidgetInfo::labeled(
                                 egui::WidgetType::Button,
