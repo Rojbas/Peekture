@@ -75,8 +75,23 @@ engine first, thin egui UI.
   after the change ("Delete under a dialog leaves the canvas alone").
 
 ## Build on this machine
-Windows, GNU toolchain, no admin. Put the portable mingw-w64 first on PATH:
+Windows, MSVC toolchain, no admin. Put the portable mingw-w64 first on PATH:
 `export PATH="$HOME/tools/mingw64/bin:$HOME/.cargo/bin:$PATH"` (Git Bash).
+
+Builds are slow only when cargo builds the ~300 dependencies again; avoid that:
+- Build the whole workspace, never `-p <crate>`: `cargo build-all` (every test, program and
+  example) and `cargo test-all [-- NAME_FILTER]`. These are the dependency builds the commit
+  hook uses. Each `-p` selection turns on other features of shared dependencies (serde, egui,
+  windows), so cargo builds them, and everything over them, once more: minutes, not seconds.
+  Start programs and examples from `<target>/debug/` (`snapshot.exe`, `peekture-cli.exe`)
+  instead of `cargo run -p`.
+- One target dir: the hook builds in `$CARGO_TARGET_DIR` (default `target/`). Building in
+  `target/alt`? Commit with `CARGO_TARGET_DIR=target/alt git commit …` too.
+- A git worktree shares the main checkout's dependency builds with
+  `CARGO_BUILD_BUILD_DIR=<main checkout>/<target dir>`; its programs still land in its own
+  `target/`. Builds then wait for each other (one lock), instead of a cold build of everything.
+- Don't change `RUSTFLAGS`, the linker or profiles casually: each change rebuilds everything
+  (rust-lld links a test binary in about 4.6 s, against 5.9 s for link.exe; not worth it).
 
 ## Checks
 `cargo xtask ci` (fmt, clippy with warnings as errors, layers, assets, deny, machete, tests).
@@ -94,8 +109,9 @@ Docs: `ROADMAP.md`, `docs/gaps.md` (update when a gap closes or appears), `docs/
 `docs/commands.md` is generated (`cargo xtask parity`, checked by a test).
 Widgets: use `theme::checkbox`/`radio`/`radio_value`/`toggle_switch`, not egui's (clippy denies them).
 Tests never open native windows: call `disable_native_ui()` on the app.
-Visual check of the renderer: `cargo run -p peekture-cli -- demo -o target/check/demo.png`.
-Visual check of the UI (offscreen, no window): `cargo run -p peekture-ui --example snapshot --
+Visual check of the renderer (after `cargo build-all`):
+`target/debug/peekture-cli demo -o target/check/demo.png`.
+Visual check of the UI (offscreen, no window): `target/debug/examples/snapshot
 --out target/check/ui.png` with `--theme`, `--scale`, `--tool`, `--click-label`, `--right-click X,Y`
 and `--rects TEXT` (measured widget rectangles); options are listed at the top of
 `crates/ui-egui/examples/snapshot.rs`. Look at the PNG before reporting a UI change as done,

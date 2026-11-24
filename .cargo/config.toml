@@ -1,2 +1,7 @@
 [alias]
 xtask = "run -p xtask --"
+# Build and test the whole workspace, as `cargo xtask ci` does. A `-p <crate>` build
+# turns on fewer features of shared dependencies (egui, serde, windows…), so cargo
+# builds them, and everything over them, a second time.
+build-all = "build --workspace --all-targets --locked"
+test-all = "test --workspace --locked"
