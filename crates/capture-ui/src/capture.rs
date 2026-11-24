@@ -434,10 +434,7 @@ impl CaptureController {
                     CaptureMode::Window | CaptureMode::Scrolling
                 );
                 let mut ov = Overlay::new(ctx, shot, self.options.magnifier, pick_windows);
-                ov.scroll_arrows = matches!(
-                    self.options.mode,
-                    CaptureMode::AllInOne | CaptureMode::Scrolling
-                );
+                ov.scroll_arrows = offers_scroll_arrows(self.options.mode);
                 self.state = State::Selecting(Box::new(ov));
             }
             Some(Err(e)) => {
@@ -1514,7 +1511,7 @@ struct Overlay {
     /// The eyedropper: no selection, a click picks the pixel's colour.
     pick_color: bool,
     /// Arrows at the edges of the window under the pointer start an
-    /// automatic scrolling capture of it (All-in-One and Scrolling).
+    /// automatic scrolling capture of it ([`offers_scroll_arrows`]).
     scroll_arrows: bool,
 }
 
@@ -1833,6 +1830,13 @@ impl Overlay {
     }
 }
 
+/// Whether the selection overlay of `mode` puts scroll arrows on the window
+/// under the pointer: in Region mode only, where a region is picked by hand
+/// (`only_region_selection_offers_scroll_arrows`).
+fn offers_scroll_arrows(mode: CaptureMode) -> bool {
+    matches!(mode, CaptureMode::Region)
+}
+
 /// Radius of a scroll arrow (points).
 const ARROW_RADIUS: f32 = 22.0;
 /// Room between a scroll arrow and the window's edge (points).
@@ -1987,6 +1991,21 @@ mod tests {
         c.start(&ctx, CaptureOptions::default());
         c.finish(&ctx);
         assert!(!c.window_open);
+    }
+
+    #[test]
+    fn only_region_selection_offers_scroll_arrows() {
+        use super::{CaptureMode, offers_scroll_arrows};
+        for (mode, arrows) in [
+            (CaptureMode::Region, true),
+            (CaptureMode::AllInOne, false),
+            (CaptureMode::Scrolling, false),
+            (CaptureMode::Window, false),
+            (CaptureMode::Fullscreen, false),
+            (CaptureMode::Panoramic, false),
+        ] {
+            assert_eq!(offers_scroll_arrows(mode), arrows, "{mode:?}");
+        }
     }
 
     #[test]

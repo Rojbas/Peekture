@@ -169,7 +169,7 @@ The layout, sizes and colours measured above still apply.
 | Capture Window stays open after a capture, ready for the next one | done |
 | Capture Window: presets hidden at first; Presets opens them like a drawer, the presets coming in one after another | done |
 | All-in-One: a 3 Second Delay switch; Time Delay, with its seconds, only in Image | done |
-| Selection: arrows at the edges of the window under the pointer start a horizontal, vertical or entire (both ways) scrolling capture | done |
+| Region selection: arrows at the edges of the window under the pointer start a horizontal, vertical or entire (both ways) scrolling capture | done |
 | Capture Cursor, effects on capture, preset hotkeys, Object/Menu/Freehand selection | M7 |
 | Step Capture | M4 |
 | Video, GIF, webcam, audio | out |
