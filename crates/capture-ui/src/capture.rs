@@ -215,11 +215,11 @@ impl CaptureController {
     /// Put the root window back the way it was before the capture.
     fn finish(&mut self, ctx: &Context) {
         self.state = State::Idle;
-        if std::mem::take(&mut self.picking) {
-            self.window_open = self.reopen_window;
-        } else {
-            self.window_open = self.reopen_window && !self.options.preview_in_editor;
-        }
+        // The Capture Window comes back after a capture (also when the
+        // capture opens in the Editor), ready for the next one
+        // (`the_capture_window_stays_open_after_a_capture`).
+        self.picking = false;
+        self.window_open = self.reopen_window;
         if self.excluded {
             peekture_capture::exclude_own_windows_from_capture(false);
             self.excluded = false;
@@ -1739,6 +1739,35 @@ mod tests {
             height: 0,
         };
         assert_eq!(clamp_to_bounds(empty, (0, 9), false), (5, 5));
+    }
+
+    #[test]
+    fn the_capture_window_stays_open_after_a_capture() {
+        use super::{CaptureController, CaptureOptions};
+        let ctx = egui::Context::default();
+        for preview_in_editor in [true, false] {
+            let mut c = CaptureController {
+                window_open: true,
+                root_is_window: true,
+                ..CaptureController::default()
+            };
+            let options = CaptureOptions {
+                preview_in_editor,
+                ..CaptureOptions::default()
+            };
+            c.start(&ctx, options);
+            assert!(!c.window_open, "hidden while capturing");
+            c.finish(&ctx);
+            assert!(
+                c.window_open,
+                "back after the capture (preview {preview_in_editor})"
+            );
+        }
+        // Closed before the capture: stays closed.
+        let mut c = CaptureController::default();
+        c.start(&ctx, CaptureOptions::default());
+        c.finish(&ctx);
+        assert!(!c.window_open);
     }
 
     #[test]
