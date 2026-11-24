@@ -66,6 +66,15 @@ impl Args {
             Request::ShowWindow
         }
     }
+
+    /// Whether the Capture Window shows at start: started by hand (Start Menu,
+    /// Explorer), as for a later launch ([`Request::ShowWindow`]); not when
+    /// the Editor's New Capture starts it for a capture (`--capture`).
+    /// Nothing else starts the program
+    /// (`a_start_by_hand_shows_the_capture_window`).
+    fn shows_window(&self) -> bool {
+        !self.capture
+    }
 }
 
 fn main() -> eframe::Result<()> {
@@ -125,7 +134,7 @@ fn main() -> eframe::Result<()> {
     };
     // The main window is the Capture Window; the capture flow borrows it for
     // the overlay. Hidden unless the Capture Window shows at start.
-    let show = settings.show_capture_window_on_start && !args.capture;
+    let show = args.shows_window();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(app::TITLE)
@@ -329,5 +338,15 @@ mod tests {
         assert_eq!(Args::parse(Vec::new()).request(), Request::ShowWindow);
         let bad = Args::parse(["--capture", "--mode", "Sideways"].map(String::from));
         assert_eq!(bad.request(), Request::Capture(None));
+    }
+
+    #[test]
+    fn a_start_by_hand_shows_the_capture_window() {
+        // Started from the Start Menu or Explorer, as a later launch does
+        // (`Request::ShowWindow`). Hidden, only a tray icon appeared and the
+        // program seemed not to start.
+        assert!(Args::parse(Vec::new()).shows_window());
+        // The Editor's New Capture starts it for a capture: no window.
+        assert!(!Args::parse(["--capture"].map(String::from)).shows_window());
     }
 }
