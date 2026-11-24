@@ -16,7 +16,11 @@ all-features = false
 # Known vulnerabilities, unmaintained and yanked crates (RustSec database).
 yanked = "deny"
 unmaintained = "workspace"
-ignore = []
+ignore = [
+    # chrono is unmaintained (no fixed release). The Library and the Editor use it
+    # for dates; replacing it is gap 43 in docs/gaps.md. Remove this entry then.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; replacement tracked as gap 43" },
+]
 
 [licenses]
 # Permissive licences only: the app is MIT OR Apache-2.0 and ships as one binary.
