@@ -9,7 +9,8 @@ use image::RgbaImage;
 use peekture_capture::PxRect;
 use peekture_engine::commands::{MAX_PIXELS, MAX_SIDE};
 use peekture_engine::stitch::{
-    AutoEnd, AutoScrollOptions, Control, Direction, Push, StitchOptions, Stitcher, auto_scroll,
+    AutoEnd, AutoProgress, AutoScrollOptions, BothOptions, Control, Direction, Push, StitchOptions,
+    Stitcher, auto_scroll, auto_scroll_both,
 };
 use std::cell::Cell;
 use std::sync::Arc;
@@ -110,62 +111,114 @@ impl Job {
     }
 }
 
+/// Which way an automatic scrolling capture goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollAxis {
+    Vertical,
+    Horizontal,
+    /// Both ways: the whole scrolling area.
+    Both,
+}
+
+impl ScrollAxis {
+    /// What the arrow for this way says when the pointer is on it.
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            ScrollAxis::Vertical => "Capture Vertical Scrolling Area",
+            ScrollAxis::Horizontal => "Capture Horizontal Scrolling Area",
+            ScrollAxis::Both => "Capture Entire Scrolling Area",
+        }
+    }
+}
+
 /// Where the wheel input for an automatic scroll goes: on the scrollbar
-/// strip at the right edge of `rect` (ignored while matching, see
-/// [`StitchOptions::ignore_trailing`]), so hover effects and tooltips of the
-/// content do not end up in the frames. Inset from the edge so a window's
-/// border never receives it.
-fn wheel_point(rect: PxRect) -> (i32, i32) {
-    let inset = 12.min(rect.width as i32 / 2);
-    (
-        rect.x + rect.width as i32 - inset,
-        rect.y + rect.height as i32 / 2,
-    )
+/// strip of `rect` (the right edge for vertical scrolling, the bottom edge
+/// for horizontal, the corner between them for both), which is ignored
+/// while matching (see [`StitchOptions::ignore_trailing`]), so hover effects
+/// and tooltips of the content do not end up in the frames. Inset from the
+/// edge so a window's border never receives it.
+fn wheel_point(rect: PxRect, axis: ScrollAxis) -> (i32, i32) {
+    let inset_x = 12.min(rect.width as i32 / 2);
+    let inset_y = 12.min(rect.height as i32 / 2);
+    let right = rect.x + rect.width as i32 - inset_x;
+    let bottom = rect.y + rect.height as i32 - inset_y;
+    match axis {
+        ScrollAxis::Vertical => (right, rect.y + rect.height as i32 / 2),
+        ScrollAxis::Horizontal => (rect.x + rect.width as i32 / 2, bottom),
+        ScrollAxis::Both => (right, bottom),
+    }
 }
 
 /// Automatic scrolling capture of `rect`: wheel-scroll the window under it
-/// until the end is reached, waiting for every scroll to finish before the
-/// frame is taken. Moving the mouse during the capture stops it early
-/// (keeping what was captured so far).
-pub fn start_scrolling(ctx: &Context, rect: PxRect) -> Job {
+/// along `axis` until the end is reached, waiting for every scroll to finish
+/// before the frame is taken. Moving the mouse during the capture stops it
+/// early (keeping what was captured so far).
+pub fn start_scrolling(ctx: &Context, rect: PxRect, axis: ScrollAxis) -> Job {
     let ctx2 = ctx.clone();
     Job::spawn(ctx, move |progress| {
         std::thread::sleep(HIDE_DELAY);
-        let (cx, cy) = wheel_point(rect);
+        let (cx, cy) = wheel_point(rect, axis);
         let restore = peekture_capture::cursor_position();
         let scrolled = Cell::new(false);
-        let result = auto_scroll(
-            || peekture_capture::capture_region(rect).map_err(|e| e.to_string()),
-            |n| {
-                if let Err(e) = peekture_capture::scroll_at(cx, cy, n, false) {
-                    log::warn!("scrolling failed: {e}");
-                }
-                scrolled.set(true);
-            },
-            std::thread::sleep,
-            |p| {
-                progress.set(p.frames, (p.width, p.height));
-                ctx2.request_repaint();
-                if progress.cancel.load(Ordering::Relaxed) {
-                    return Control::Cancel;
-                }
-                let user_moved = scrolled.get()
-                    && peekture_capture::cursor_position()
-                        .is_some_and(|(x, y)| (x - cx).abs() + (y - cy).abs() > 24);
-                if user_moved || progress.stop.load(Ordering::Relaxed) {
-                    return Control::Stop;
-                }
-                Control::Continue
-            },
-            AutoScrollOptions {
-                stitch: StitchOptions {
-                    max_length: max_length(rect),
-                    ..Default::default()
-                },
-                max_steps: MAX_SCROLL_STEPS,
+        let grab = || peekture_capture::capture_region(rect).map_err(|e| e.to_string());
+        let scroll = |n: i32, horizontal: bool| {
+            if let Err(e) = peekture_capture::scroll_at(cx, cy, n, horizontal) {
+                log::warn!("scrolling failed: {e}");
+            }
+            scrolled.set(true);
+        };
+        let report = |p: AutoProgress| {
+            progress.set(p.frames, (p.width, p.height));
+            ctx2.request_repaint();
+            if progress.cancel.load(Ordering::Relaxed) {
+                return Control::Cancel;
+            }
+            let user_moved = scrolled.get()
+                && peekture_capture::cursor_position()
+                    .is_some_and(|(x, y)| (x - cx).abs() + (y - cy).abs() > 24);
+            if user_moved || progress.stop.load(Ordering::Relaxed) {
+                return Control::Stop;
+            }
+            Control::Continue
+        };
+        let column = |direction| AutoScrollOptions {
+            stitch: StitchOptions {
+                direction,
+                max_length: max_length(rect),
                 ..Default::default()
             },
-        );
+            max_steps: MAX_SCROLL_STEPS,
+            ..Default::default()
+        };
+        let result = match axis {
+            ScrollAxis::Vertical | ScrollAxis::Horizontal => {
+                let horizontal = axis == ScrollAxis::Horizontal;
+                let direction = if horizontal {
+                    Direction::Horizontal
+                } else {
+                    Direction::Vertical
+                };
+                auto_scroll(
+                    grab,
+                    |n| scroll(n, horizontal),
+                    std::thread::sleep,
+                    report,
+                    column(direction),
+                )
+            }
+            ScrollAxis::Both => auto_scroll_both(
+                grab,
+                scroll,
+                std::thread::sleep,
+                report,
+                BothOptions {
+                    column: column(Direction::Vertical),
+                    max_width: MAX_SIDE,
+                    max_pixels: MAX_PIXELS,
+                    ..Default::default()
+                },
+            ),
+        };
         if let Some((x, y)) = restore {
             peekture_capture::set_cursor_position(x, y);
         }
@@ -173,7 +226,7 @@ pub fn start_scrolling(ctx: &Context, rect: PxRect) -> Job {
             None => Ok(None),
             Some((_, AutoEnd::NoMovement)) => Err(NOT_SCROLLING.into()),
             Some((image, end)) => {
-                log::info!("scrolling capture ended: {end:?}");
+                log::info!("scrolling capture ({axis:?}) ended: {end:?}");
                 Ok(Some(image))
             }
         }

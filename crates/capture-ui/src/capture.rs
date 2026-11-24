@@ -8,7 +8,7 @@
 //! [`CaptureController::overlay_ui`] instead of its normal UI whenever
 //! [`CaptureController::overlay_active`] is true.
 
-use crate::capture_stitch::{self, Job, PanelAction};
+use crate::capture_stitch::{self, Job, PanelAction, ScrollAxis};
 use crate::icons::Icon;
 use crate::settings::{CaptureMode, CaptureOptions, Preset, Settings, ShareTarget};
 use crate::theme::Palette;
@@ -429,7 +429,11 @@ impl CaptureController {
                     self.options.mode,
                     CaptureMode::Window | CaptureMode::Scrolling
                 );
-                let ov = Overlay::new(ctx, shot, self.options.magnifier, pick_windows);
+                let mut ov = Overlay::new(ctx, shot, self.options.magnifier, pick_windows);
+                ov.scroll_arrows = matches!(
+                    self.options.mode,
+                    CaptureMode::AllInOne | CaptureMode::Scrolling
+                );
                 self.state = State::Selecting(Box::new(ov));
             }
             Some(Err(e)) => {
@@ -461,6 +465,10 @@ impl CaptureController {
                 egui::CentralPanel::no_frame().show(ui, |ui| outcome = ov.ui(ui));
                 match outcome? {
                     OverlayOutcome::Done { rect, source } => self.selected(&ctx, rect, source),
+                    OverlayOutcome::Scroll { rect, source, axis } => {
+                        self.scroll(&ctx, rect, source, axis);
+                        None
+                    }
                     OverlayOutcome::Picked(c) => {
                         self.finish(&ctx);
                         crate::eyedropper::finish_eyedropper(&ctx, c);
@@ -552,6 +560,13 @@ impl CaptureController {
         ctx.request_repaint();
     }
 
+    /// Start an automatic scrolling capture of `rect`; the overlay hides.
+    fn scroll(&mut self, ctx: &Context, rect: PxRect, source: Option<String>, axis: ScrollAxis) {
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        let job = capture_stitch::start_scrolling(ctx, rect, axis);
+        self.state = State::Scrolling { job, source };
+    }
+
     /// A region / window was picked in the overlay.
     fn selected(
         &mut self,
@@ -564,9 +579,7 @@ impl CaptureController {
         };
         match self.options.mode {
             CaptureMode::Scrolling => {
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-                let job = capture_stitch::start_scrolling(ctx, rect);
-                self.state = State::Scrolling { job, source };
+                self.scroll(ctx, rect, source, ScrollAxis::Vertical);
                 None
             }
             CaptureMode::Panoramic => {
@@ -1411,6 +1424,12 @@ enum OverlayOutcome {
         rect: PxRect,
         source: Option<String>,
     },
+    /// One of the scroll arrows of the window under the pointer.
+    Scroll {
+        rect: PxRect,
+        source: Option<String>,
+        axis: ScrollAxis,
+    },
     /// The eyedropper's pick.
     Picked(peekture_doc::Color),
     Cancel,
@@ -1425,6 +1444,9 @@ struct Overlay {
     drag_start: Option<(i32, i32)>,
     /// The eyedropper: no selection, a click picks the pixel's colour.
     pick_color: bool,
+    /// Arrows at the edges of the window under the pointer start an
+    /// automatic scrolling capture of it (All-in-One and Scrolling).
+    scroll_arrows: bool,
 }
 
 impl Overlay {
@@ -1441,6 +1463,7 @@ impl Overlay {
             pick_windows,
             drag_start: None,
             pick_color: false,
+            scroll_arrows: false,
         }
     }
 
@@ -1526,6 +1549,27 @@ impl Overlay {
                 None
             };
 
+        // The scroll arrows of the window under the pointer; while the
+        // pointer is on one, that window is what gets captured.
+        let arrows = if self.scroll_arrows && self.drag_start.is_none() {
+            hover_pixel
+                .and_then(|(x, y)| self.window_under(x, y))
+                .map(|(r, source)| (r, source, scroll_arrows(px_rect_to_pt(r))))
+                .filter(|(_, _, a)| !a.is_empty())
+        } else {
+            None
+        };
+        let on_arrow = arrows.as_ref().and_then(|(r, source, a)| {
+            let h = hover?;
+            a.iter()
+                .find(|(_, c)| c.distance(h) <= ARROW_RADIUS)
+                .map(|(axis, _)| (*axis, *r, source.clone()))
+        });
+        let current = match &on_arrow {
+            Some((_, r, source)) => Some((*r, source.clone())),
+            None => current,
+        };
+
         // Dim everything except the selection.
         let dim = Color32::from_black_alpha(110);
         match &current {
@@ -1562,8 +1606,17 @@ impl Overlay {
             }
         }
 
-        // Crosshair + magnifier while choosing.
-        if let (Some(h), Some((px, py))) = (hover, hover_pixel) {
+        if let Some((_, _, a)) = &arrows {
+            let on = on_arrow.as_ref().map(|(axis, ..)| *axis);
+            for (axis, c) in a {
+                paint_scroll_arrow(painter, *c, *axis, on == Some(*axis));
+            }
+        }
+
+        // Crosshair + magnifier while choosing (a hand on a scroll arrow).
+        if on_arrow.is_some() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        } else if let (Some(h), Some((px, py))) = (hover, hover_pixel) {
             let cross = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 160, 0, 200));
             painter.line_segment([pos2(full.min.x, h.y), pos2(full.max.x, h.y)], cross);
             painter.line_segment([pos2(h.x, full.min.y), pos2(h.x, full.max.y)], cross);
@@ -1574,7 +1627,15 @@ impl Overlay {
         }
 
         // Pointer handling: capture right away on release / click.
+        let on_arrow_now = on_arrow.is_some();
+        if let Some((axis, rect, source)) = on_arrow
+            && (resp.clicked() || resp.drag_stopped())
+        {
+            self.drag_start = None;
+            return Some(OverlayOutcome::Scroll { rect, source, axis });
+        }
         if resp.drag_started()
+            && !on_arrow_now
             && let Some(pp) = ctx.input(|i| i.pointer.press_origin())
         {
             self.drag_start = Some(to_px(pp));
@@ -1630,11 +1691,17 @@ impl Overlay {
     }
 
     fn window_or_screen(&self, x: i32, y: i32) -> Option<(PxRect, Option<String>)> {
+        self.window_under(x, y).or_else(|| {
+            let monitor = self.shot.monitor_at(x, y).or(self.shot.primary_monitor());
+            monitor.map(|m| (m.rect, Some(m.name.clone())))
+        })
+    }
+
+    /// The window under a point, on the desktop; `None` over the desktop
+    /// itself or the taskbar.
+    fn window_under(&self, x: i32, y: i32) -> Option<(PxRect, Option<String>)> {
         let monitor = self.shot.monitor_at(x, y).or(self.shot.primary_monitor());
-        let screen = || monitor.map(|m| (m.rect, Some(m.name.clone())));
-        let Some(w) = self.shot.window_at(x, y) else {
-            return screen();
-        };
+        let w = self.shot.window_at(x, y)?;
         let title = w.title.to_lowercase();
         let looks_like_taskbar = title.contains("taskbar")
             || title.contains("taskleiste")
@@ -1646,7 +1713,7 @@ impl Overlay {
                 thin && spans
             });
         if looks_like_taskbar {
-            return screen();
+            return None;
         }
         w.rect
             .intersect(&self.shot.bounds)
@@ -1694,6 +1761,88 @@ impl Overlay {
             FontId::monospace(12.0),
             Color32::WHITE,
         );
+    }
+}
+
+/// Radius of a scroll arrow (points).
+const ARROW_RADIUS: f32 = 22.0;
+/// Room between a scroll arrow and the window's edge (points).
+const ARROW_MARGIN: f32 = 10.0;
+/// The arrows' orange.
+const ARROW_FILL: Color32 = Color32::from_rgb(255, 140, 0);
+
+/// The scroll arrows of a window whose rectangle is `r` (points): at the
+/// middle of the right edge (horizontal), the middle of the bottom edge
+/// (vertical) and the bottom-right corner (both), inside the window. None
+/// when the window is too small to hold them apart.
+fn scroll_arrows(r: Rect) -> Vec<(ScrollAxis, Pos2)> {
+    let room = 2.0 * (ARROW_RADIUS + ARROW_MARGIN);
+    if r.width() < 3.0 * room || r.height() < 3.0 * room {
+        return Vec::new();
+    }
+    let right = r.max.x - ARROW_MARGIN - ARROW_RADIUS;
+    let bottom = r.max.y - ARROW_MARGIN - ARROW_RADIUS;
+    vec![
+        (ScrollAxis::Horizontal, pos2(right, r.center().y)),
+        (ScrollAxis::Vertical, pos2(r.center().x, bottom)),
+        (ScrollAxis::Both, pos2(right, bottom)),
+    ]
+}
+
+/// An orange disc with a white arrow pointing the way the capture scrolls;
+/// `hot` (pointer on it): a white ring and what it does, beside it.
+fn paint_scroll_arrow(painter: &egui::Painter, c: Pos2, axis: ScrollAxis, hot: bool) {
+    painter.circle_filled(
+        c + vec2(0.0, 2.0),
+        ARROW_RADIUS,
+        Color32::from_black_alpha(70),
+    );
+    let fill = if hot {
+        Color32::from_rgb(255, 165, 40)
+    } else {
+        ARROW_FILL
+    };
+    painter.circle_filled(c, ARROW_RADIUS, fill);
+    if hot {
+        painter.circle_stroke(c, ARROW_RADIUS + 1.5, Stroke::new(2.0, Color32::WHITE));
+    }
+    let dir = match axis {
+        ScrollAxis::Horizontal => vec2(1.0, 0.0),
+        ScrollAxis::Vertical => vec2(0.0, 1.0),
+        ScrollAxis::Both => vec2(1.0, 1.0).normalized(),
+    };
+    let side = vec2(-dir.y, dir.x);
+    let len = ARROW_RADIUS * 0.55;
+    let tip = c + dir * len;
+    let tail = c - dir * len;
+    let head = ARROW_RADIUS * 0.42;
+    let ink = Stroke::new(4.5, Color32::WHITE);
+    painter.line_segment([tail, tip - dir * (head * 0.6)], ink);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            tip + dir * 1.5,
+            tip - dir * head + side * head,
+            tip - dir * head - side * head,
+        ],
+        Color32::WHITE,
+        Stroke::NONE,
+    ));
+    if hot {
+        let g = painter.layout_no_wrap(
+            axis.tooltip().to_owned(),
+            FontId::proportional(13.0),
+            Color32::WHITE,
+        );
+        let size = g.size() + vec2(14.0, 8.0);
+        // Left of the arrow (it sits at the window's right or bottom edge),
+        // above it for the bottom one.
+        let min = match axis {
+            ScrollAxis::Vertical => pos2(c.x - size.x / 2.0, c.y - ARROW_RADIUS - 8.0 - size.y),
+            _ => pos2(c.x - ARROW_RADIUS - 8.0 - size.x, c.y - size.y / 2.0),
+        };
+        let r = Rect::from_min_size(min, size);
+        painter.rect_filled(r, 4, Color32::from_black_alpha(210));
+        painter.galley(r.min + vec2(7.0, 4.0), g, Color32::WHITE);
     }
 }
 
@@ -1768,6 +1917,153 @@ mod tests {
         c.start(&ctx, CaptureOptions::default());
         c.finish(&ctx);
         assert!(!c.window_open);
+    }
+
+    #[test]
+    fn scroll_arrows_sit_inside_the_window_and_need_room() {
+        use super::{ARROW_RADIUS, ScrollAxis, scroll_arrows};
+        let r = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(600.0, 400.0));
+        let a = scroll_arrows(r);
+        let axes: Vec<ScrollAxis> = a.iter().map(|(axis, _)| *axis).collect();
+        assert_eq!(
+            axes,
+            [
+                ScrollAxis::Horizontal,
+                ScrollAxis::Vertical,
+                ScrollAxis::Both
+            ]
+        );
+        for (_, c) in &a {
+            assert!(r.shrink(ARROW_RADIUS).contains(*c), "{c:?} inside {r:?}");
+        }
+        // At the right edge's middle, the bottom edge's middle, the corner.
+        assert!((a[0].1.y - r.center().y).abs() < 0.5 && a[0].1.x > r.center().x);
+        assert!((a[1].1.x - r.center().x).abs() < 0.5 && a[1].1.y > r.center().y);
+        assert!(a[2].1.x == a[0].1.x && a[2].1.y == a[1].1.y);
+        // A small window gets none.
+        let small = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(150.0, 400.0));
+        assert!(scroll_arrows(small).is_empty());
+    }
+
+    /// The overlay over a made-up desktop with one window.
+    struct OverlayRig {
+        shot: Option<peekture_capture::DesktopShot>,
+        overlay: Option<super::Overlay>,
+        full: egui::Rect,
+        scroll: Option<(super::ScrollAxis, PxRect, Option<String>)>,
+    }
+
+    const WINDOW: PxRect = PxRect {
+        x: 100,
+        y: 100,
+        width: 800,
+        height: 500,
+    };
+
+    fn overlay_rig() -> egui_kittest::Harness<'static, OverlayRig> {
+        use peekture_capture::{DesktopShot, MonitorInfo, WindowInfo};
+        let bounds = PxRect {
+            x: 0,
+            y: 0,
+            width: 1200,
+            height: 800,
+        };
+        let shot = DesktopShot {
+            image: image::RgbaImage::from_pixel(1200, 800, image::Rgba([200, 200, 200, 255])),
+            bounds,
+            monitors: vec![MonitorInfo {
+                name: "Screen".into(),
+                rect: bounds,
+                scale: 1.0,
+                primary: true,
+            }],
+            windows: vec![WindowInfo {
+                title: "Notes".into(),
+                app: "notes".into(),
+                rect: WINDOW,
+            }],
+            cursor: None,
+        };
+        let rig = OverlayRig {
+            shot: Some(shot),
+            overlay: None,
+            full: egui::Rect::NOTHING,
+            scroll: None,
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui_state(
+                |ui, rig: &mut OverlayRig| {
+                    if let Some(shot) = rig.shot.take() {
+                        let mut ov = super::Overlay::new(ui.ctx(), shot, false, false);
+                        ov.scroll_arrows = true;
+                        rig.overlay = Some(ov);
+                    }
+                    rig.full = ui.max_rect();
+                    let outcome = rig.overlay.as_mut().and_then(|ov| ov.ui(ui));
+                    if let Some(super::OverlayOutcome::Scroll { rect, source, axis }) = outcome {
+                        rig.scroll = Some((axis, rect, source));
+                    }
+                },
+                rig,
+            );
+        h.run();
+        h
+    }
+
+    /// Where an arrow of [`WINDOW`] is on screen.
+    fn arrow_at(
+        h: &egui_kittest::Harness<'static, OverlayRig>,
+        axis: super::ScrollAxis,
+    ) -> egui::Pos2 {
+        let full = h.state().full;
+        let (sx, sy) = (full.width() / 1200.0, full.height() / 800.0);
+        let r = egui::Rect::from_min_size(
+            full.min + egui::vec2(WINDOW.x as f32 * sx, WINDOW.y as f32 * sy),
+            egui::vec2(WINDOW.width as f32 * sx, WINDOW.height as f32 * sy),
+        );
+        super::scroll_arrows(r)
+            .into_iter()
+            .find(|(a, _)| *a == axis)
+            .map(|(_, c)| c)
+            .unwrap_or(egui::Pos2::ZERO)
+    }
+
+    fn click(h: &mut egui_kittest::Harness<'static, OverlayRig>, at: egui::Pos2) {
+        h.hover_at(at);
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run();
+    }
+
+    #[test]
+    fn a_click_on_a_scroll_arrow_scrolls_the_window_under_it() {
+        use super::ScrollAxis;
+        for axis in [
+            ScrollAxis::Horizontal,
+            ScrollAxis::Vertical,
+            ScrollAxis::Both,
+        ] {
+            let mut h = overlay_rig();
+            let at = arrow_at(&h, axis);
+            click(&mut h, at);
+            assert_eq!(
+                h.state().scroll,
+                Some((axis, WINDOW, Some("Notes".to_owned()))),
+                "{axis:?}"
+            );
+        }
+        // Elsewhere in the window a click is not a scrolling capture.
+        let mut h = overlay_rig();
+        click(&mut h, egui::pos2(300.0, 300.0));
+        assert_eq!(h.state().scroll, None);
     }
 
     #[test]

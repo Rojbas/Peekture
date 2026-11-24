@@ -1281,25 +1281,37 @@ impl AutoScroller {
         grab: &mut impl FnMut() -> Result<RgbaImage, E>,
         sleep: &mut impl FnMut(Duration),
     ) -> Result<RgbaImage, E> {
-        sleep(self.opts.settle_poll);
-        let mut cur = grab()?;
-        let mut moved = !nearly_same(&cur, &self.last);
-        for i in 1..self.opts.settle_polls.max(1) {
-            // Wheel input shows within a few frames; if nothing has changed
-            // by now, nothing will (the end of the page).
-            if !moved && i >= self.opts.idle_polls {
-                return Ok(cur);
-            }
-            sleep(self.opts.settle_poll);
-            let next = grab()?;
-            moved |= !nearly_same(&next, &self.last);
-            if moved && nearly_same(&next, &cur) {
-                return Ok(next);
-            }
-            cur = next;
-        }
-        Ok(cur)
+        settle_after(&self.last, &self.opts, grab, sleep)
     }
+}
+
+/// Grab until the view has finished moving after a scroll from `last`:
+/// two identical grabs in a row that differ from `last`. A view that does
+/// not move at all (or keeps animating) is returned after `settle_polls`.
+fn settle_after<E>(
+    last: &RgbaImage,
+    opts: &AutoScrollOptions,
+    grab: &mut impl FnMut() -> Result<RgbaImage, E>,
+    sleep: &mut impl FnMut(Duration),
+) -> Result<RgbaImage, E> {
+    sleep(opts.settle_poll);
+    let mut cur = grab()?;
+    let mut moved = !nearly_same(&cur, last);
+    for i in 1..opts.settle_polls.max(1) {
+        // Wheel input shows within a few frames; if nothing has changed
+        // by now, nothing will (the end of the page).
+        if !moved && i >= opts.idle_polls {
+            return Ok(cur);
+        }
+        sleep(opts.settle_poll);
+        let next = grab()?;
+        moved |= !nearly_same(&next, last);
+        if moved && nearly_same(&next, &cur) {
+            return Ok(next);
+        }
+        cur = next;
+    }
+    Ok(cur)
 }
 
 /// Two grabs differ in no more than a few pixels: a blinking text cursor or
@@ -1373,6 +1385,174 @@ pub fn auto_scroll<E>(
         control = progress(report(&st));
     };
     Ok(Some((st.finish(), end)))
+}
+
+/// Limits of [`auto_scroll_both`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BothOptions {
+    /// Each column's vertical pass (its `stitch.max_length` caps the height).
+    pub column: AutoScrollOptions,
+    /// The result stops growing to the right at this width.
+    pub max_width: u32,
+    /// The result stops growing to the right before it has more pixels.
+    pub max_pixels: u64,
+    /// Each step to the right moves about this fraction of the view.
+    pub step_fraction: f32,
+}
+
+impl Default for BothOptions {
+    fn default() -> Self {
+        Self {
+            column: AutoScrollOptions::default(),
+            max_width: 30_000,
+            max_pixels: 200_000_000,
+            step_fraction: 0.5,
+        }
+    }
+}
+
+/// Wheel steps a return to the top may take before it gives up.
+const MAX_RETURN_STEPS: u32 = 400;
+/// Smaller steps to the right tried after one that went too far.
+const MAX_STEP_RETRIES: u32 = 4;
+
+/// Drive an automatic capture of a view that scrolls both ways (the whole
+/// scrolling area): the view goes to the top, each column is captured with a
+/// vertical pass ([`auto_scroll`]), the view goes back to the top and moves
+/// right by about [`BothOptions::step_fraction`] of its width, until it no
+/// longer moves right. Columns are placed side by side at the offsets
+/// measured between their top frames.
+///
+/// `scroll(n, horizontal)` sends `n` wheel notches (positive = down or
+/// right) and returns at once; the other closures are as for
+/// [`auto_scroll`]. `Ok(None)` means cancelled.
+pub fn auto_scroll_both<E>(
+    mut grab: impl FnMut() -> Result<RgbaImage, E>,
+    mut scroll: impl FnMut(i32, bool),
+    mut sleep: impl FnMut(Duration),
+    mut progress: impl FnMut(AutoProgress) -> Control,
+    opts: BothOptions,
+) -> Result<Option<(RgbaImage, AutoEnd)>, E> {
+    let settle = opts.column;
+    let mut view = to_top(&mut grab, &mut scroll, &mut sleep, &settle)?;
+    let view_width = view.width().max(1);
+    let mut columns: Vec<(u32, RgbaImage)> = Vec::new();
+    let mut frames = 0;
+    let mut x = 0u32;
+    let mut notches = settle.initial_notches.clamp(1, settle.max_notches.max(1));
+    let mut moved_any = false;
+    let end = loop {
+        let height_so_far = columns.iter().map(|(_, c)| c.height()).max().unwrap_or(0);
+        let column = auto_scroll(
+            &mut grab,
+            |n| scroll(n, false),
+            &mut sleep,
+            |p| {
+                progress(AutoProgress {
+                    frames: frames + p.frames,
+                    width: x + p.width,
+                    height: height_so_far.max(p.height),
+                })
+            },
+            settle,
+        )?;
+        let Some((image, column_end)) = column else {
+            return Ok(None);
+        };
+        frames += 1;
+        moved_any |= column_end != AutoEnd::NoMovement;
+        let height = height_so_far.max(image.height());
+        let width = x.saturating_add(image.width());
+        if !columns.is_empty()
+            && (width > opts.max_width || u64::from(width) * u64::from(height) > opts.max_pixels)
+        {
+            break AutoEnd::Full;
+        }
+        columns.push((x, image));
+        if column_end == AutoEnd::Stopped {
+            break AutoEnd::Stopped;
+        }
+        // Back to the top of this column, then one step to the right.
+        view = to_top(&mut grab, &mut scroll, &mut sleep, &settle)?;
+        let mut step = None;
+        for _ in 0..MAX_STEP_RETRIES {
+            scroll(notches, true);
+            let next = settle_after(&view, &settle, &mut grab, &mut sleep)?;
+            let mut measure = Stitcher::new(
+                view.clone(),
+                StitchOptions {
+                    direction: Direction::Horizontal,
+                    ..settle.stitch
+                },
+            );
+            match measure.push(&next) {
+                Push::Appended(n) => {
+                    let per_notch = n as f32 / notches as f32;
+                    if per_notch >= 1.0 {
+                        let want = view_width as f32 * opts.step_fraction / per_notch;
+                        notches = (want as i32).clamp(1, settle.max_notches.max(1));
+                    }
+                    step = Some(n);
+                    break;
+                }
+                // Too far for the frames to overlap: back, and smaller steps.
+                Push::NoMatch => {
+                    scroll(-notches, true);
+                    view = settle_after(&next, &settle, &mut grab, &mut sleep)?;
+                    notches = (notches / 2).max(1);
+                }
+                // It did not move right: the right end.
+                Push::Duplicate | Push::Known | Push::Prepended(_) | Push::Full => break,
+            }
+        }
+        let Some(n) = step else {
+            break if moved_any {
+                AutoEnd::Reached
+            } else {
+                AutoEnd::NoMovement
+            };
+        };
+        moved_any = true;
+        x = x.saturating_add(n);
+        if progress(AutoProgress {
+            frames,
+            width: x,
+            height,
+        }) == Control::Cancel
+        {
+            return Ok(None);
+        }
+    };
+    let width = columns
+        .iter()
+        .map(|(x, c)| x.saturating_add(c.width()))
+        .max()
+        .unwrap_or(0);
+    let height = columns.iter().map(|(_, c)| c.height()).max().unwrap_or(0);
+    let mut out = RgbaImage::new(width, height);
+    for (x, c) in &columns {
+        imageops::replace(&mut out, c, i64::from(*x), 0);
+    }
+    Ok(Some((out, end)))
+}
+
+/// Scroll up until the view stops moving; the view at the top.
+fn to_top<E>(
+    grab: &mut impl FnMut() -> Result<RgbaImage, E>,
+    scroll: &mut impl FnMut(i32, bool),
+    sleep: &mut impl FnMut(Duration),
+    opts: &AutoScrollOptions,
+) -> Result<RgbaImage, E> {
+    let mut view = grab()?;
+    for _ in 0..MAX_RETURN_STEPS {
+        scroll(-opts.max_notches.max(1), false);
+        let next = settle_after(&view, opts, grab, sleep)?;
+        if nearly_same(&next, &view) {
+            return Ok(next);
+        }
+        view = next;
+    }
+    Ok(view)
 }
 
 #[cfg(test)]
@@ -1791,6 +1971,80 @@ mod tests {
         .unwrap()
         .0;
         assert_eq!(out, doc);
+    }
+
+    /// A view onto `doc` that scrolls both ways, by whole notches.
+    struct Sim2 {
+        doc: RgbaImage,
+        view: (u32, u32),
+        at: (u32, u32),
+        px_per_notch: (i64, i64),
+    }
+
+    impl Sim2 {
+        fn grab(&self) -> RgbaImage {
+            crop(&self.doc, self.at.0, self.at.1, self.view.0, self.view.1)
+        }
+        fn scroll(&mut self, n: i32, horizontal: bool) {
+            let (pos, step, max) = if horizontal {
+                (
+                    self.at.0,
+                    self.px_per_notch.0,
+                    self.doc.width() - self.view.0,
+                )
+            } else {
+                (
+                    self.at.1,
+                    self.px_per_notch.1,
+                    self.doc.height() - self.view.1,
+                )
+            };
+            let p = (pos as i64 + n as i64 * step).clamp(0, max as i64) as u32;
+            if horizontal {
+                self.at.0 = p;
+            } else {
+                self.at.1 = p;
+            }
+        }
+    }
+
+    fn run_both(sim: &std::cell::RefCell<Sim2>) -> (RgbaImage, AutoEnd) {
+        auto_scroll_both::<()>(
+            || Ok(sim.borrow().grab()),
+            |n, h| sim.borrow_mut().scroll(n, h),
+            |_| {},
+            |_| Control::Continue,
+            BothOptions::default(),
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn scrolling_both_ways_captures_the_whole_area() {
+        // Starts scrolled down: the capture goes to the top first.
+        let doc = page(900, 1400, 21);
+        let sim = std::cell::RefCell::new(Sim2 {
+            doc: doc.clone(),
+            view: (300, 360),
+            at: (0, 250),
+            px_per_notch: (37, 53),
+        });
+        let (out, end) = run_both(&sim);
+        assert_eq!(end, AutoEnd::Reached);
+        assert_eq!(out, doc);
+
+        // A view that cannot scroll at all is reported as such.
+        let small = page(300, 360, 22);
+        let sim = std::cell::RefCell::new(Sim2 {
+            doc: small.clone(),
+            view: (300, 360),
+            at: (0, 0),
+            px_per_notch: (37, 53),
+        });
+        let (out, end) = run_both(&sim);
+        assert_eq!(end, AutoEnd::NoMovement);
+        assert_eq!(out, small);
     }
 
     #[test]
