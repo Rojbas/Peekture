@@ -167,6 +167,7 @@ The layout, sizes and colours measured above still apply.
 | Capture Window: modes, Preview in Editor, Copy to Clipboard, presets, Capture button | done |
 | Capture Window: Selection, Effects, Share lists; Time Delay popup; Reset tooltip; Presets show/hide | done |
 | Capture Window stays open after a capture, ready for the next one | done |
+| Capture Window: presets hidden at first; Presets opens them like a drawer, the presets coming in one after another | done |
 | Selection: arrows at the edges of the window under the pointer start a horizontal, vertical or entire (both ways) scrolling capture | done |
 | Capture Cursor, effects on capture, preset hotkeys, Object/Menu/Freehand selection | M7 |
 | Step Capture | M4 |

@@ -86,8 +86,11 @@ pub struct CaptureController {
     image_mode: CaptureMode,
     /// Seconds the Time Delay switch waits when turned on.
     last_delay: u32,
-    /// The presets list is shown under the card.
+    /// The presets list is shown under the card (hidden at first).
     presets_shown: bool,
+    /// How far the presets drawer was open last frame (0 shut, 1 open):
+    /// the window's height follows it while it moves.
+    drawer_open: f32,
     /// The Capture Window was open when the capture started.
     reopen_window: bool,
     saved: Option<SavedWindow>,
@@ -116,7 +119,8 @@ impl Default for CaptureController {
             tab: CaptureTab::default(),
             image_mode: CaptureMode::Region,
             last_delay: DEFAULT_DELAY,
-            presets_shown: true,
+            presets_shown: false,
+            drawer_open: 0.0,
             reopen_window: false,
             saved: None,
             reshaped: false,
@@ -615,13 +619,12 @@ impl CaptureController {
 
     // ------------------------------------------------------------ window
 
-    /// The Capture Window's size, with or without the presets list.
+    /// The Capture Window's size: taller as the presets drawer opens.
     pub fn window_size(&self) -> Vec2 {
-        if self.presets_shown {
-            WINDOW_SIZE
-        } else {
-            WINDOW_SIZE_NO_PRESETS
-        }
+        vec2(
+            WINDOW_SIZE.x,
+            egui::lerp(WINDOW_SIZE_NO_PRESETS.y..=WINDOW_SIZE.y, self.drawer_open),
+        )
     }
 
     /// The Capture Window as a window of the Editor (tests, snapshots and the
@@ -666,7 +669,7 @@ impl CaptureController {
     ) -> Option<CaptureOptions> {
         let ctx = ui.ctx().clone();
         let mut start: Option<CaptureOptions> = None;
-        let mut resize = None;
+        let mut open = self.drawer_open;
         let pal = Palette::get(&ctx);
         let hotkey = key_name(&settings.capture_hotkey);
         self.tab = if settings.capture.mode == CaptureMode::AllInOne {
@@ -714,20 +717,34 @@ impl CaptureController {
             ui.add_space(4.0);
             if let Some(show) = self.presets_bar(ui, settings) {
                 self.presets_shown = show;
-                resize = Some(if show {
-                    WINDOW_SIZE
-                } else {
-                    WINDOW_SIZE_NO_PRESETS
-                });
             }
-            if self.presets_shown
-                && let Some(o) = presets_list(ui, settings)
+            // The presets open and close like a drawer: the window grows or
+            // shrinks smoothly and the presets come in one after another.
+            open = ctx.animate_bool_with_time_and_easing(
+                egui::Id::new("cw-presets-drawer"),
+                self.presets_shown,
+                DRAWER_SECS,
+                egui::emath::easing::cubic_in_out,
+            );
+            if open > 0.0
+                && let Some(o) = presets_list(ui, settings, open)
             {
                 start = Some(o);
             }
         });
-        if let Some(size) = resize {
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        if (open - self.drawer_open).abs() > f32::EPSILON {
+            self.drawer_open = open;
+            // The Capture program's window is its main window: resize it
+            // (keeping the width the user gave it). The Editor's Capture
+            // Window (tests, snapshots) takes [`Self::window_size`] in
+            // [`Self::capture_window`] instead.
+            if self.root_is_window {
+                let width = ctx
+                    .input(|i| i.viewport().inner_rect.map(|r| r.width()))
+                    .unwrap_or(WINDOW_SIZE.x);
+                let height = self.window_size().y;
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(width, height)));
+            }
         }
         start
     }
@@ -1004,6 +1021,8 @@ const CARD_HEIGHT: f32 = 152.0;
 const SWITCH_LABEL_WIDTH: f32 = 155.0;
 /// Seconds the Time Delay switch waits until set otherwise.
 pub const DEFAULT_DELAY: u32 = 5;
+/// How long the presets drawer takes to open or close.
+const DRAWER_SECS: f32 = 0.28;
 
 /// A Capture Window tab: an icon over its name; the chosen one's icon sits
 /// on an accent square.
@@ -1312,7 +1331,9 @@ pub fn key_name(key: &str) -> String {
 }
 
 /// Presets: click one to capture with it; ⚙ renames or deletes it.
-fn presets_list(ui: &mut egui::Ui, settings: &mut Settings) -> Option<CaptureOptions> {
+/// `open` (0 to 1) is how far the drawer is open: the rows fade and slide in
+/// one after another as it opens, and out in reverse as it closes.
+fn presets_list(ui: &mut egui::Ui, settings: &mut Settings, open: f32) -> Option<CaptureOptions> {
     let pal = Palette::get(ui.ctx());
     let extras = crate::roadmap::CAPTURE_EXTRAS;
     let mut run = None;
@@ -1322,9 +1343,11 @@ fn presets_list(ui: &mut egui::Ui, settings: &mut Settings) -> Option<CaptureOpt
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (i, p) in settings.presets.iter_mut().enumerate() {
+                let shown = drawer_row(open, i);
                 ui.horizontal(|ui| {
+                    ui.set_opacity(shown);
                     ui.set_min_height(30.0);
-                    ui.add_space(26.0);
+                    ui.add_space(26.0 + (1.0 - shown) * 14.0);
                     let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                     crate::icons::paint(ui.painter(), r, mode_icon(p.mode), pal.icon);
                     let name = ui
@@ -1376,6 +1399,16 @@ fn presets_list(ui: &mut egui::Ui, settings: &mut Settings) -> Option<CaptureOpt
         copy_to_clipboard: p.copy_to_clipboard,
         ..settings.capture
     })
+}
+
+/// How far preset row `i` has come in when the drawer is `open` (0 to 1):
+/// the rows start one after another (the first few, which are the visible
+/// ones, spread over the first half of the movement) and each takes the rest.
+fn drawer_row(open: f32, i: usize) -> f32 {
+    const STAGGER: f32 = 0.12;
+    const RUN: f32 = 0.52;
+    let start = (i.min(4) as f32) * STAGGER;
+    ((open - start) / RUN).clamp(0.0, 1.0)
 }
 
 fn mode_icon(m: CaptureMode) -> Icon {
@@ -1860,6 +1893,7 @@ fn clamp_to_bounds(b: PxRect, (x, y): (i32, i32), past_end: bool) -> (i32, i32) 
 #[cfg(test)]
 mod tests {
     use super::{PxRect, clamp_to_bounds, key_name};
+    use egui_kittest::kittest::Queryable as _;
 
     #[test]
     fn edge_points_stay_on_the_desktop() {
@@ -2064,6 +2098,84 @@ mod tests {
         let mut h = overlay_rig();
         click(&mut h, egui::pos2(300.0, 300.0));
         assert_eq!(h.state().scroll, None);
+    }
+
+    #[test]
+    fn preset_rows_come_in_one_after_another() {
+        use super::drawer_row;
+        assert_eq!(drawer_row(0.0, 0), 0.0);
+        for i in 0..8 {
+            assert_eq!(drawer_row(1.0, i), 1.0, "row {i} fully in when open");
+        }
+        // Part-way, earlier rows are further in than later ones.
+        let mid: Vec<f32> = (0..5).map(|i| drawer_row(0.4, i)).collect();
+        assert!(mid.windows(2).all(|w| w[0] >= w[1]), "{mid:?}");
+        assert!(mid[0] > mid[4], "{mid:?}");
+    }
+
+    /// The Capture program's window, and the heights it asked for.
+    struct WindowRig {
+        capture: super::CaptureController,
+        settings: crate::settings::Settings,
+        heights: Vec<f32>,
+    }
+
+    fn window_rig() -> egui_kittest::Harness<'static, WindowRig> {
+        let rig = WindowRig {
+            capture: super::CaptureController {
+                root_is_window: true,
+                window_open: true,
+                ..super::CaptureController::default()
+            },
+            settings: crate::settings::Settings::default(),
+            heights: Vec::new(),
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(super::WINDOW_SIZE_NO_PRESETS)
+            .with_step_dt(1.0 / 60.0)
+            .with_max_steps(200)
+            .build_ui_state(
+                |ui, rig: &mut WindowRig| {
+                    let _ = rig.capture.window_ui(ui, &mut rig.settings);
+                    let asked: Vec<f32> = ui.ctx().viewport(|v| {
+                        v.commands
+                            .iter()
+                            .filter_map(|c| match c {
+                                egui::ViewportCommand::InnerSize(s) => Some(s.y),
+                                _ => None,
+                            })
+                            .collect()
+                    });
+                    rig.heights.extend(asked);
+                },
+                rig,
+            );
+        h.run();
+        h
+    }
+
+    #[test]
+    fn presets_are_hidden_at_first_and_open_like_a_drawer() {
+        use super::{WINDOW_SIZE, WINDOW_SIZE_NO_PRESETS};
+        let mut h = window_rig();
+        assert!(h.query_by_label("Region to Clipboard").is_none());
+        assert!(h.state().heights.is_empty(), "{:?}", h.state().heights);
+        // Open: the window grows in many small steps, the presets show.
+        h.get_by_label("Presets").click();
+        h.run();
+        let grow = std::mem::take(&mut h.state_mut().heights);
+        assert!(grow.len() >= 8, "smooth, not a jump: {grow:?}");
+        assert!(grow.windows(2).all(|w| w[0] <= w[1]), "{grow:?}");
+        assert_eq!(grow.last(), Some(&WINDOW_SIZE.y));
+        assert!(h.query_by_label("Region to Clipboard").is_some());
+        // Close: back down the same way, the presets go.
+        h.get_by_label("Presets").click();
+        h.run();
+        let shrink = std::mem::take(&mut h.state_mut().heights);
+        assert!(shrink.len() >= 8, "{shrink:?}");
+        assert!(shrink.windows(2).all(|w| w[0] >= w[1]), "{shrink:?}");
+        assert_eq!(shrink.last(), Some(&WINDOW_SIZE_NO_PRESETS.y));
+        assert!(h.query_by_label("Region to Clipboard").is_none());
     }
 
     #[test]
