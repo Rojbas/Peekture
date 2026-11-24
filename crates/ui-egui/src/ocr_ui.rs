@@ -12,6 +12,7 @@ use image::RgbaImage;
 use peekture_doc::{ObjectKind, Pt, Rect, Style};
 use peekture_engine::ops;
 use peekture_ocr::{OcrEngine, RedactOptions, TextLine};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -47,8 +48,11 @@ pub struct OcrUi {
     pub models_dir: PathBuf,
     pub redact: RedactOptions,
     worker: Option<Worker>,
-    /// Job waiting to be sent to the worker (queued from places without a `Context`).
-    pending: Option<Job>,
+    /// Jobs waiting to be sent to the worker (queued from places without a
+    /// `Context`), oldest first.
+    pending: VecDeque<Job>,
+    /// Jobs sent to the worker and not done yet.
+    in_flight: usize,
     /// Progress text while a job is running.
     busy: Option<String>,
     /// Recognized text shown in the Grab Text window.
@@ -67,7 +71,8 @@ impl Default for OcrUi {
                 ..Default::default()
             },
             worker: None,
-            pending: None,
+            pending: VecDeque::new(),
+            in_flight: 0,
             busy: None,
             result: None,
             focus_result: false,
@@ -77,7 +82,7 @@ impl Default for OcrUi {
 
 impl OcrUi {
     pub fn is_busy(&self) -> bool {
-        self.busy.is_some() || self.pending.is_some()
+        self.in_flight > 0 || !self.pending.is_empty()
     }
 
     /// Whether the Grab Text result window is showing.
@@ -104,10 +109,21 @@ pub fn grab_text(ed: &mut Editor, rect: Option<Rect>) {
     let Some((image, offset)) = region_image(ed, rect) else {
         return;
     };
-    ed.ocr.pending = Some(Job {
+    ed.ocr.pending.push_back(Job {
         kind: JobKind::GrabText,
         image,
         offset,
+    });
+}
+
+/// Grab Text on a captured image (the Capture program's Grab Text mode):
+/// queued behind any recognition already running, its text shown in the
+/// Grab Text window (added to what it shows, if open).
+pub fn grab_text_image(ed: &mut Editor, image: RgbaImage) {
+    ed.ocr.pending.push_back(Job {
+        kind: JobKind::GrabText,
+        image,
+        offset: Pt::new(0.0, 0.0),
     });
 }
 
@@ -123,7 +139,7 @@ fn smart_redact(ed: &mut Editor, style: &Style) {
         style: style.clone(),
         opts: ed.ocr.redact.clone(),
     };
-    ed.ocr.pending = Some(Job {
+    ed.ocr.pending.push_back(Job {
         kind,
         image,
         offset,
@@ -169,7 +185,7 @@ fn spawn_worker(ctx: &Context, models_dir: PathBuf) -> std::io::Result<Worker> {
 
 /// Per-frame: dispatch queued jobs, collect results, show the Grab Text window.
 pub fn show(ctx: &Context, ed: &mut Editor) {
-    if let Some(job) = ed.ocr.pending.take() {
+    while let Some(job) = ed.ocr.pending.pop_front() {
         let dir = ed.ocr.models_dir.clone();
         let w = match ed.ocr.worker.take() {
             Some(w) => w,
@@ -177,23 +193,30 @@ pub fn show(ctx: &Context, ed: &mut Editor) {
                 Ok(w) => w,
                 Err(e) => {
                     log::error!("OCR worker: {e}");
+                    ed.ocr.pending.clear();
                     ed.set_status("Text recognition could not be started");
                     return;
                 }
             },
         };
         let w = ed.ocr.worker.insert(w);
-        let first = !peekture_ocr::models_present(&ed.ocr.models_dir);
-        ed.ocr.busy = Some(if first {
-            "Preparing text recognition…".into()
-        } else {
-            "Recognizing text…".into()
-        });
+        if ed.ocr.busy.is_none() {
+            let first = !peekture_ocr::models_present(&ed.ocr.models_dir);
+            ed.ocr.busy = Some(if first {
+                "Preparing text recognition…".into()
+            } else {
+                "Recognizing text…".into()
+            });
+        }
         if w.tx.send(job).is_err() {
             ed.ocr.worker = None;
             ed.ocr.busy = None;
+            ed.ocr.in_flight = 0;
+            ed.ocr.pending.clear();
             ed.set_status("Text recognition stopped unexpectedly");
+            break;
         }
+        ed.ocr.in_flight += 1;
     }
     let msgs: Vec<Msg> = ed
         .ocr
@@ -205,7 +228,10 @@ pub fn show(ctx: &Context, ed: &mut Editor) {
         match m {
             Msg::Progress(p) => ed.ocr.busy = Some(p),
             Msg::Done(job, res) => {
-                ed.ocr.busy = None;
+                ed.ocr.in_flight = ed.ocr.in_flight.saturating_sub(1);
+                if ed.ocr.in_flight == 0 {
+                    ed.ocr.busy = None;
+                }
                 finish(ed, job, res);
             }
         }
@@ -223,7 +249,17 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
     };
     match job.kind {
         JobKind::GrabText => {
-            ed.ocr.result = Some(peekture_ocr::lines_to_text(&lines));
+            let text = peekture_ocr::lines_to_text(&lines);
+            // A second grab while the window is open adds to it.
+            match &mut ed.ocr.result {
+                Some(shown) if !shown.trim().is_empty() && !text.trim().is_empty() => {
+                    shown.push_str("\n\n");
+                    shown.push_str(&text);
+                }
+                Some(shown) if shown.trim().is_empty() => *shown = text,
+                Some(_) => {}
+                None => ed.ocr.result = Some(text),
+            }
             ed.ocr.focus_result = true;
         }
         JobKind::Redact { tab, style, opts } => {

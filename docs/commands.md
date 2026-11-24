@@ -33,7 +33,7 @@ Run them with `peekture-cli run` (document commands) or over the control channel
 | File | Exit Peekture | `file.exit` | Alt+F4 | `{"discard":bool=false}` |
 | File/Import | Import to Library… (dialog) | `file.importToLibrary` |  | `{"paths":["file"]}` |
 | File/New | New Image… (dialog) | `file.newImage` | Ctrl+N | `{"width":px=last,"height":px=last,"color":"#RRGGBBAA"=last}` |
-| File/New | New Capture | `file.newCapture` |  | `{"mode":"AllInOne\|Region\|Window\|Fullscreen\|Scrolling\|Panoramic"=settings}` |
+| File/New | New Capture | `file.newCapture` |  | `{"mode":"AllInOne\|Region\|Window\|Fullscreen\|Scrolling\|Panoramic\|GrabText"=settings}` |
 | File/New | New from Clipboard | `file.newFromClipboard` | Ctrl+Shift+N | `{}` |
 | Help | Keyboard Shortcuts… | `help.shortcuts` |  | `{}` |
 | Help | About Peekture | `help.about` |  | `{}` |

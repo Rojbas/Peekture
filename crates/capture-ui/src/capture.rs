@@ -1191,6 +1191,7 @@ fn capture_choices(ui: &mut egui::Ui, o: &mut CaptureOptions, tab: CaptureTab) {
                     ui.add_enabled_ui(tab == CaptureTab::Image, |ui| {
                         egui::ComboBox::from_id_salt("cw-sel")
                             .width(138.0)
+                            .height(400.0)
                             .selected_text(o.mode.name())
                             .show_ui(ui, |ui| {
                                 for m in [
@@ -1199,6 +1200,7 @@ fn capture_choices(ui: &mut egui::Ui, o: &mut CaptureOptions, tab: CaptureTab) {
                                     CaptureMode::Fullscreen,
                                     CaptureMode::Scrolling,
                                     CaptureMode::Panoramic,
+                                    CaptureMode::GrabText,
                                 ] {
                                     if icon_choice(ui, Some(mode_icon(m)), m.name(), o.mode == m)
                                         .clicked()
@@ -1305,6 +1307,10 @@ fn selection_options(ui: &mut egui::Ui, o: &mut CaptureOptions) {
                 CaptureMode::Panoramic => Some(
                     "Panoramic: pick a region, press Start, then scroll or pan it \
                      yourself. Press Stop when done.",
+                ),
+                CaptureMode::GrabText => Some(
+                    "Grab Text: pick a region, or click an arrow to scroll a window; \
+                     its text opens in the Editor, ready to copy.",
                 ),
                 _ => None,
             };
@@ -1452,6 +1458,8 @@ fn mode_icon(m: CaptureMode) -> Icon {
         CaptureMode::Fullscreen => Icon::Fullscreen,
         CaptureMode::Scrolling => Icon::Scrolling,
         CaptureMode::Panoramic => Icon::Panoramic,
+        // The Editor's Grab Text tool.
+        CaptureMode::GrabText => Icon::Tool(peekture_engine::Tool::GrabText),
     }
 }
 
@@ -1831,10 +1839,10 @@ impl Overlay {
 }
 
 /// Whether the selection overlay of `mode` puts scroll arrows on the window
-/// under the pointer: in Region mode only, where a region is picked by hand
-/// (`only_region_selection_offers_scroll_arrows`).
+/// under the pointer: in the modes where a region is picked by hand, Region
+/// and Grab Text (`only_region_selection_offers_scroll_arrows`).
 fn offers_scroll_arrows(mode: CaptureMode) -> bool {
-    matches!(mode, CaptureMode::Region)
+    matches!(mode, CaptureMode::Region | CaptureMode::GrabText)
 }
 
 /// Radius of a scroll arrow (points).
@@ -1998,6 +2006,7 @@ mod tests {
         use super::{CaptureMode, offers_scroll_arrows};
         for (mode, arrows) in [
             (CaptureMode::Region, true),
+            (CaptureMode::GrabText, true),
             (CaptureMode::AllInOne, false),
             (CaptureMode::Scrolling, false),
             (CaptureMode::Window, false),

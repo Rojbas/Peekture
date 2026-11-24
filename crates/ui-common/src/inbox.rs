@@ -40,6 +40,9 @@ pub struct Meta {
     /// Bring the Editor to the front with the capture.
     pub preview_in_editor: bool,
     pub share: ShareTarget,
+    /// Grab Text: the Editor shows the text recognised in the image instead
+    /// of opening it; the image is not kept.
+    pub grab_text: bool,
 }
 
 impl Default for Meta {
@@ -48,7 +51,32 @@ impl Default for Meta {
             source: None,
             preview_in_editor: true,
             share: ShareTarget::None,
+            grab_text: false,
         }
+    }
+}
+
+impl Meta {
+    /// What a finished capture with these options asks of the Editor.
+    pub fn of(options: &crate::settings::CaptureOptions, source: Option<String>) -> Self {
+        Self {
+            source,
+            preview_in_editor: options.preview_in_editor,
+            share: options.share,
+            grab_text: options.mode == crate::settings::CaptureMode::GrabText,
+        }
+    }
+
+    /// The capture should bring the Editor up (start it if needed): to show
+    /// it, export it, or show its text.
+    pub fn wants_editor(&self) -> bool {
+        self.preview_in_editor || self.share == ShareTarget::File || self.grab_text
+    }
+
+    /// The image itself goes to the clipboard when asked: not for Grab
+    /// Text, whose text is what is copied.
+    pub fn copies_image(&self, options: &crate::settings::CaptureOptions) -> bool {
+        !self.grab_text && (options.copy_to_clipboard || self.share == ShareTarget::Clipboard)
     }
 }
 
@@ -200,6 +228,7 @@ mod tests {
             source: Some("Notepad".into()),
             preview_in_editor: false,
             share: ShareTarget::File,
+            grab_text: false,
         };
         inbox.put(&img(3, 2), &Meta::default()).unwrap();
         inbox.put(&img(5, 4), &quiet).unwrap();
@@ -247,6 +276,40 @@ mod tests {
         let mut kept = png.into_os_string();
         kept.push(".unreadable");
         assert!(PathBuf::from(kept).exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn grab_text_captures_are_marked_and_bring_the_editor_up() {
+        use crate::settings::{CaptureMode, CaptureOptions};
+        let quiet = CaptureOptions {
+            mode: CaptureMode::GrabText,
+            preview_in_editor: false,
+            copy_to_clipboard: true,
+            ..CaptureOptions::default()
+        };
+        let m = Meta::of(&quiet, None);
+        assert!(m.grab_text);
+        assert!(m.wants_editor(), "the text shows in the Editor");
+        assert!(!m.copies_image(&quiet), "the text is copied, not the image");
+        let region = CaptureOptions {
+            mode: CaptureMode::Region,
+            ..quiet
+        };
+        let m = Meta::of(&region, None);
+        assert!(!m.grab_text && !m.wants_editor() && m.copies_image(&region));
+
+        // Through the inbox, and from a sidecar written before the flag.
+        let dir = temp("grab");
+        let inbox = Inbox::new(&dir);
+        let png = inbox.put(&img(2, 2), &Meta::of(&quiet, None)).unwrap();
+        assert!(inbox.pending()[0].read().unwrap().1.grab_text);
+        std::fs::write(
+            png.with_extension("json"),
+            r#"{"source":null,"preview_in_editor":true,"share":"None"}"#,
+        )
+        .unwrap();
+        assert!(!inbox.pending()[0].read().unwrap().1.grab_text);
         std::fs::remove_dir_all(&dir).ok();
     }
 

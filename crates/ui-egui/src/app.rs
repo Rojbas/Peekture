@@ -812,14 +812,10 @@ impl PeektureApp {
     /// through the inbox like one from the Capture program, then straight
     /// back out.
     fn on_captured(&mut self, ctx: &Context, c: Captured) {
-        if c.options.copy_to_clipboard || c.options.share == ShareTarget::Clipboard {
+        let meta = inbox::Meta::of(&c.options, c.source);
+        if meta.copies_image(&c.options) {
             self.copy_image(&c.image);
         }
-        let meta = inbox::Meta {
-            source: c.source,
-            preview_in_editor: c.options.preview_in_editor,
-            share: c.options.share,
-        };
         match self.inbox.put(&c.image, &meta) {
             Ok(_) => self.take_from_inbox(ctx, true),
             Err(e) => {
@@ -838,7 +834,7 @@ impl PeektureApp {
         for p in self.inbox.pending() {
             match p.read() {
                 Ok((image, meta)) => {
-                    if live {
+                    if live || meta.grab_text {
                         self.deliver(ctx, image, meta);
                     } else {
                         self.new_from_image(image, meta.source);
@@ -869,8 +865,16 @@ impl PeektureApp {
     }
 
     /// Open a capture the way its options ask: to the front, minimised, or
-    /// straight to Export.
+    /// straight to Export. A Grab Text capture is not opened (nor kept in the
+    /// Library): its text is recognised and shown in the Grab Text window
+    /// (`a_grab_text_capture_shows_its_text_instead_of_opening`).
     fn deliver(&mut self, ctx: &Context, image: RgbaImage, meta: inbox::Meta) {
+        if meta.grab_text {
+            crate::ocr_ui::grab_text_image(&mut self.editor, image);
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            return;
+        }
         self.new_from_image(image, meta.source);
         if !meta.preview_in_editor && meta.share != ShareTarget::File {
             // Still keep it in the library/tray, just don't pull focus.
@@ -2238,6 +2242,47 @@ mod tests {
                 .is_some_and(|m| m.contains("Toolbar failed (boom)")),
             "{status:?}"
         );
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_grab_text_capture_shows_its_text_instead_of_opening() {
+        let data = std::env::temp_dir().join(format!("peekture-grabtext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let paths = Paths {
+            root: data.clone(),
+            portable: true,
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths));
+        let ctx = harness.ctx.clone();
+        // No frame runs after this, so the recognition is queued, never
+        // started (it would download its models).
+        let app = harness.state_mut();
+        app.disable_native_ui();
+        let entries = |app: &PeektureApp| app.library.as_ref().map_or(0, |l| l.entries().len());
+        let (tabs, kept) = (app.editor.tabs.len(), entries(app));
+        let grab = inbox::Meta {
+            grab_text: true,
+            ..inbox::Meta::default()
+        };
+        app.inbox.put(&RgbaImage::new(8, 8), &grab).unwrap();
+        app.take_from_inbox(&ctx, true);
+        assert_eq!(app.editor.tabs.len(), tabs, "not opened");
+        assert_eq!(entries(app), kept, "not kept in the Library");
+        assert!(app.editor.ocr.is_busy(), "its text is being recognised");
+        assert!(app.inbox.pending().is_empty(), "taken out of the inbox");
+        // Also when it waited in the inbox from an earlier run.
+        app.inbox.put(&RgbaImage::new(8, 8), &grab).unwrap();
+        app.take_from_inbox(&ctx, false);
+        assert_eq!(app.editor.tabs.len(), tabs);
+        // Any other capture still opens.
+        app.inbox
+            .put(&RgbaImage::new(8, 8), &inbox::Meta::default())
+            .unwrap();
+        app.take_from_inbox(&ctx, true);
+        assert_eq!(app.editor.tabs.len(), tabs + 1);
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

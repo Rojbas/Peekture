@@ -164,12 +164,13 @@ The layout, sizes and colours measured above still apply.
 | The reference app | Status |
 |---|---|
 | All-in-One, Region, Window, Fullscreen, Scrolling, Panoramic | done |
+| Grab Text capture: pick a region (or scroll one); its text opens in the Editor's Grab Text window, ready to copy; the image is not kept | done |
 | Capture Window: modes, Preview in Editor, Copy to Clipboard, presets, Capture button | done |
 | Capture Window: Selection, Effects, Share lists; Time Delay popup; Reset tooltip; Presets show/hide | done |
 | Capture Window stays open after a capture, ready for the next one | done |
 | Capture Window: presets hidden at first; Presets opens them like a drawer, the presets coming in one after another | done |
 | All-in-One: a 3 Second Delay switch; Time Delay, with its seconds, only in Image | done |
-| Region selection: arrows at the edges of the window under the pointer start a horizontal, vertical or entire (both ways) scrolling capture | done |
+| Region and Grab Text selection: arrows at the edges of the window under the pointer start a horizontal, vertical or entire (both ways) scrolling capture | done |
 | Capture Cursor, effects on capture, preset hotkeys, Object/Menu/Freehand selection | M7 |
 | Step Capture | M4 |
 | Video, GIF, webcam, audio | out |

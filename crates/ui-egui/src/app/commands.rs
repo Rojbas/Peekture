@@ -813,7 +813,7 @@ const APP: &[AppCommand] = &[
         label: "New Capture",
         menu: "File/New",
         keys: &[],
-        params: r#"{"mode":"AllInOne|Region|Window|Fullscreen|Scrolling|Panoramic"=settings}"#,
+        params: r#"{"mode":"AllInOne|Region|Window|Fullscreen|Scrolling|Panoramic|GrabText"=settings}"#,
         enabled: always,
         run: new_capture,
         dialog: None,

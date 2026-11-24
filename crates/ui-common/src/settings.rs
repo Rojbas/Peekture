@@ -63,6 +63,9 @@ pub enum CaptureMode {
     Scrolling,
     /// Select a region, then stitch frames while the user scrolls or pans.
     Panoramic,
+    /// Select a region; its text is recognised and shown, ready to copy.
+    /// The image itself is not kept.
+    GrabText,
 }
 
 impl CaptureMode {
@@ -74,6 +77,7 @@ impl CaptureMode {
             CaptureMode::Fullscreen => "Fullscreen",
             CaptureMode::Scrolling => "Scrolling",
             CaptureMode::Panoramic => "Panoramic",
+            CaptureMode::GrabText => "Grab Text",
         }
     }
 }

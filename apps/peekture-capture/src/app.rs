@@ -5,7 +5,7 @@ use eframe::egui::{self, Context, ViewportCommand};
 use peekture_capture_ui::capture::{CaptureController, Captured};
 use peekture_ui_common::inbox::{self, Inbox};
 use peekture_ui_common::instance::{self, EDITOR, EDITOR_EXE, Request};
-use peekture_ui_common::settings::{Owner, ShareTarget};
+use peekture_ui_common::settings::Owner;
 use peekture_ui_common::{CaptureMode, Paths, Settings, theme};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime};
@@ -117,19 +117,15 @@ impl CaptureApp {
     /// Editor: tell a running one, start one when the capture should show,
     /// otherwise leave it for the Editor's next start.
     fn on_captured(&mut self, c: Captured) {
-        if c.options.copy_to_clipboard || c.options.share == ShareTarget::Clipboard {
+        let meta = inbox::Meta::of(&c.options, c.source);
+        if meta.copies_image(&c.options) {
             copy_image(&c.image);
         }
-        let meta = inbox::Meta {
-            source: c.source,
-            preview_in_editor: c.options.preview_in_editor,
-            share: c.options.share,
-        };
         if let Err(e) = self.inbox.put(&c.image, &meta) {
             message(&format!("The capture could not be saved: {e}"));
             return;
         }
-        let wants_editor = meta.preview_in_editor || meta.share == ShareTarget::File;
+        let wants_editor = meta.wants_editor();
         let root = self.paths.root.clone();
         // Off the UI thread: reaching the Editor may take a moment.
         std::thread::spawn(move || hand_to_editor(&root, wants_editor));
