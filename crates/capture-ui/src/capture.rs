@@ -701,12 +701,20 @@ impl CaptureController {
                                 CaptureTab::AllInOne if o.mode != CaptureMode::AllInOne => {
                                     self.image_mode = o.mode;
                                     o.mode = CaptureMode::AllInOne;
+                                    if o.delay_secs > 0 {
+                                        o.delay_secs = ALL_IN_ONE_DELAY;
+                                    }
                                 }
                                 CaptureTab::Image if o.mode == CaptureMode::AllInOne => {
                                     o.mode = self.image_mode;
+                                    if o.delay_secs > 0 {
+                                        o.delay_secs = self.last_delay.max(1);
+                                    }
                                 }
                                 _ => {}
                             }
+                            // The card below shows the new tab this frame.
+                            self.tab = t;
                         }
                     }
                 });
@@ -811,10 +819,14 @@ impl CaptureController {
         capture
     }
 
-    /// The on/off options; "›" opens the Time Delay settings.
+    /// The on/off options. The delay: All-in-One waits a fixed
+    /// [`ALL_IN_ONE_DELAY`]; Image has Time Delay, whose chevron sets the seconds.
     fn capture_switches(&mut self, ui: &mut egui::Ui, o: &mut CaptureOptions) {
         let extras = crate::roadmap::CAPTURE_EXTRAS;
-        if o.delay_secs > 0 {
+        let all_in_one = o.mode == CaptureMode::AllInOne;
+        if all_in_one && o.delay_secs > 0 {
+            o.delay_secs = ALL_IN_ONE_DELAY;
+        } else if o.delay_secs > 0 {
             self.last_delay = o.delay_secs;
         }
         egui::Grid::new("cw-switches")
@@ -838,6 +850,18 @@ impl CaptureController {
                 crate::theme::toggle_switch(ui, &mut o.capture_cursor, false)
                     .on_disabled_hover_text(extras.hover());
                 ui.end_row();
+                if all_in_one {
+                    label(ui, &format!("{ALL_IN_ONE_DELAY} Second Delay"), true);
+                    let mut on = o.delay_secs > 0;
+                    if crate::theme::toggle_switch(ui, &mut on, true)
+                        .on_hover_text(format!("Wait {ALL_IN_ONE_DELAY} s before capturing"))
+                        .changed()
+                    {
+                        o.delay_secs = if on { ALL_IN_ONE_DELAY } else { 0 };
+                    }
+                    ui.end_row();
+                    return;
+                }
                 label(ui, "Time Delay", true);
                 let mut on = o.delay_secs > 0;
                 if crate::theme::toggle_switch(ui, &mut on, true)
@@ -1019,8 +1043,10 @@ const WINDOW_SIZE_NO_PRESETS: Vec2 = vec2(730.0, 200.0);
 const TAB_WIDTH: f32 = 70.0;
 const CARD_HEIGHT: f32 = 152.0;
 const SWITCH_LABEL_WIDTH: f32 = 155.0;
-/// Seconds the Time Delay switch waits until set otherwise.
+/// Seconds the Time Delay switch (Image) waits until set otherwise.
 pub const DEFAULT_DELAY: u32 = 5;
+/// Seconds All-in-One's delay switch waits.
+pub const ALL_IN_ONE_DELAY: u32 = 3;
 /// How long the presets drawer takes to open or close.
 const DRAWER_SECS: f32 = 0.28;
 
@@ -1079,7 +1105,8 @@ fn planned_choice(ui: &mut egui::Ui, planned: crate::roadmap::Planned, name: &st
 /// A left-aligned option name in a fixed-width cell.
 fn option_label(ui: &mut egui::Ui, text: &str, (width, h): (f32, f32), enabled: bool) {
     let pal = Palette::get(ui.ctx());
-    let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+    let (r, resp) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, enabled, text));
     let color = if enabled { pal.text } else { pal.text_dim };
     ui.painter().text(
         r.left_center(),
@@ -2163,6 +2190,20 @@ mod tests {
         h
     }
 
+    fn click_at<T>(h: &mut egui_kittest::Harness<'_, T>, at: egui::Pos2) {
+        h.hover_at(at);
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run();
+    }
+
     #[test]
     fn presets_are_hidden_at_first_and_open_like_a_drawer() {
         use super::{WINDOW_SIZE, WINDOW_SIZE_NO_PRESETS};
@@ -2185,6 +2226,28 @@ mod tests {
         assert!(shrink.windows(2).all(|w| w[0] >= w[1]), "{shrink:?}");
         assert_eq!(shrink.last(), Some(&WINDOW_SIZE_NO_PRESETS.y));
         assert!(h.query_by_label("Region to Clipboard").is_none());
+    }
+
+    #[test]
+    fn all_in_one_waits_3_seconds_and_image_has_time_delay() {
+        use crate::settings::CaptureMode;
+        let mut h = window_rig();
+        assert_eq!(h.state().settings.capture.mode, CaptureMode::AllInOne);
+        assert!(h.query_by_label("Time Delay").is_none());
+        // The switch sits after its label, in the same row.
+        let label = h.get_by_label("3 Second Delay").rect();
+        click_at(&mut h, egui::pos2(label.right() + 19.0, label.center().y));
+        assert_eq!(h.state().settings.capture.delay_secs, 3);
+        // Image has Time Delay (5 s until set otherwise), not the fixed one.
+        h.get_by_label("Image").click();
+        h.run();
+        assert!(h.query_by_label("3 Second Delay").is_none());
+        assert!(h.query_by_label("Time Delay").is_some());
+        assert_eq!(h.state().settings.capture.delay_secs, super::DEFAULT_DELAY);
+        // Back in All-in-One the delay is 3 s again.
+        h.get_by_label("All-in-One").click();
+        h.run();
+        assert_eq!(h.state().settings.capture.delay_secs, 3);
     }
 
     #[test]
