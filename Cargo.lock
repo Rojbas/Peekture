@@ -3934,6 +3934,7 @@ dependencies = [
  "arboard",
  "eframe",
  "egui",
+ "egui_kittest",
  "env_logger",
  "global-hotkey",
  "image",

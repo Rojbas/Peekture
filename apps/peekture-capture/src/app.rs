@@ -55,6 +55,10 @@ pub struct CaptureApp {
     checked: Instant,
     /// The settings file's time when we last read the Editor's part.
     seen: Option<SystemTime>,
+    /// No frame drawn yet. eframe creates the window hidden and shows it
+    /// after its first painted frame, also when it should stay hidden (it
+    /// paints hidden windows too): the first frame hides it again.
+    first_frame: bool,
 }
 
 impl CaptureApp {
@@ -80,6 +84,7 @@ impl CaptureApp {
             applied_dark: None,
             quitting: false,
             checked: Instant::now(),
+            first_frame: true,
         }
     }
 
@@ -200,6 +205,14 @@ impl eframe::App for CaptureApp {
 
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
+        // Hidden at start stays hidden: shown, the closed Capture Window was
+        // an empty black window (`the_window_stays_hidden_after_the_first_frame`).
+        if std::mem::take(&mut self.first_frame)
+            && !self.capture.window_open
+            && !self.capture.overlay_active()
+        {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
         let dark = self.settings.theme.is_dark(&ctx);
         if self.applied_dark != Some(dark) {
             theme::apply(&ctx, dark);
@@ -285,5 +298,74 @@ fn copy_image(img: &image::RgbaImage) {
     });
     if let Err(e) = res {
         message(&format!("Copying the capture to the clipboard failed: {e}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// The Capture program, and the window's Visible commands of each frame.
+    struct Recorder {
+        app: CaptureApp,
+        frames: Vec<Vec<bool>>,
+    }
+
+    impl eframe::App for Recorder {
+        fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+            self.app.logic(ctx, frame);
+        }
+
+        fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+            self.app.ui(ui, frame);
+            let visible = ui.ctx().viewport(|v| {
+                v.commands
+                    .iter()
+                    .filter_map(|c| match c {
+                        ViewportCommand::Visible(v) => Some(*v),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            self.frames.push(visible);
+        }
+    }
+
+    /// The Capture program on a fresh data folder, its window shown at start or not.
+    fn run(tag: &str, show: bool) -> Vec<Vec<bool>> {
+        let root =
+            std::env::temp_dir().join(format!("peekture-capture-app-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = Paths {
+            root: root.clone(),
+            portable: true,
+        };
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(730.0, 350.0))
+            .build_eframe(move |cc| Recorder {
+                app: CaptureApp::new(cc, paths, Settings::default(), rx, show),
+                frames: Vec::new(),
+            });
+        h.run();
+        let frames = std::mem::take(&mut h.state_mut().frames);
+        drop(h);
+        let _ = std::fs::remove_dir_all(&root);
+        frames
+    }
+
+    #[test]
+    fn the_window_stays_hidden_after_the_first_frame() {
+        // eframe shows the main window after its first painted frame, also
+        // when it was created hidden: that frame hides it again, or the
+        // closed Capture Window showed as an empty black window at start.
+        let hidden = run("hidden", false);
+        assert_eq!(hidden.first(), Some(&vec![false]));
+        assert!(hidden.iter().skip(1).all(Vec::is_empty), "{hidden:?}");
+        // Shown at start, it is left alone.
+        let shown = run("shown", true);
+        assert!(shown.iter().all(Vec::is_empty), "{shown:?}");
     }
 }
