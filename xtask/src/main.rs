@@ -14,6 +14,7 @@
 //! * `deny` — `cargo deny check` (advisories, licences, bans, sources; see `deny.toml`).
 //! * `machete` — `cargo machete`: dependencies a crate lists but does not use.
 //! * `coverage` — test coverage with cargo-llvm-cov (`target/llvm-cov/html/`).
+//! * `test` — `cargo test --workspace`, the test programs run side by side.
 //! * `ci` — the full local gate: fmt, clippy (warnings are errors), layers, assets,
 //!   names, deny, machete, tests. Run it before committing; `.githooks/pre-commit` runs it
 //!   automatically once enabled with `git config core.hooksPath .githooks`.
@@ -43,9 +44,10 @@ fn main() -> Result<()> {
         "machete" => machete(),
         "coverage" => coverage(),
         "ci" => ci(),
+        "test" => test(),
         _ => {
             eprintln!(
-                "usage: cargo xtask <dist|icon|layers|parity|assets|names [--message FILE]|deny|machete|coverage|ci>"
+                "usage: cargo xtask <dist|icon|layers|parity|assets|names [--message FILE]|deny|machete|coverage|test|ci>"
             );
             std::process::exit(2)
         }
@@ -83,9 +85,144 @@ fn ci() -> Result<()> {
     names::check(&root())?;
     deny()?;
     machete()?;
-    run(cargo_in_root().args(["test", "--workspace", "--locked"]))?;
+    test()?;
     eprintln!("ci: all checks passed");
     Ok(())
+}
+
+/// `cargo test --workspace`, with the test programs run side by side: one after
+/// another they took ~30 s, most of it waiting on the slowest few. The tests
+/// keep their files apart (temporary folders carry the process id), so the
+/// programs do not disturb each other.
+fn test() -> Result<()> {
+    let start = std::time::Instant::now();
+    let mut build = cargo_in_root();
+    build.args([
+        "test",
+        "--workspace",
+        "--locked",
+        "--no-run",
+        "--message-format=json-render-diagnostics",
+    ]);
+    eprintln!("> {build:?}");
+    let out = build
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .with_context(|| format!("failed to run {build:?}"))?;
+    if !out.status.success() {
+        bail!("{build:?} failed with {}", out.status);
+    }
+    let programs = test_programs(&String::from_utf8_lossy(&out.stdout));
+    eprintln!("running {} test programs side by side", programs.len());
+    let running: Vec<_> = programs
+        .into_iter()
+        .map(|(exe, dir)| {
+            std::thread::spawn(move || {
+                let out = Command::new(&exe).current_dir(&dir).output();
+                (exe, out)
+            })
+        })
+        .collect();
+    let mut failed = Vec::new();
+    for job in running {
+        let Ok((exe, out)) = job.join() else {
+            bail!("a test runner thread panicked");
+        };
+        let name = exe
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        let out = out.with_context(|| format!("failed to run {}", exe.display()))?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let result = stdout.lines().rev().find(|l| l.starts_with("test result:"));
+        eprintln!("{name}: {}", result.unwrap_or("no test result"));
+        if !out.status.success() {
+            eprintln!("{stdout}{}", String::from_utf8_lossy(&out.stderr));
+            failed.push(name);
+        }
+    }
+    if !failed.is_empty() {
+        bail!("tests failed in {}", failed.join(", "));
+    }
+    // `cargo test --doc` on its own builds the libraries under another profile,
+    // and the next test build then rebuilds them (~10 s or more): only when
+    // there is a doc test to run.
+    if has_doc_tests(&root())? {
+        run(cargo_in_root().args(["test", "--workspace", "--locked", "--doc"]))?;
+    } else {
+        eprintln!("doc tests: none in the workspace");
+    }
+    eprintln!("tests: {:.1} s", start.elapsed().as_secs_f32());
+    Ok(())
+}
+
+/// Whether a tracked Rust file has a doc test.
+fn has_doc_tests(root: &Path) -> Result<bool> {
+    let out = Command::new("git")
+        .current_dir(root)
+        .args(["ls-files", "-z", "*.rs"])
+        .output()
+        .context("failed to run git ls-files")?;
+    if !out.status.success() {
+        bail!("git ls-files failed");
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| std::fs::read_to_string(root.join(p)).ok())
+        .any(|source| doc_test_in(&source)))
+}
+
+/// Whether `source` has a code block in a doc comment that rustdoc tests: one
+/// marked as Rust or not marked at all (```` ```text ````, `ignore`, `json` and
+/// the like are not tested).
+fn doc_test_in(source: &str) -> bool {
+    let mut in_block = false;
+    for line in source.lines() {
+        let line = line.trim_start();
+        let Some(doc) = line
+            .strip_prefix("///")
+            .or_else(|| line.strip_prefix("//!"))
+        else {
+            continue;
+        };
+        let Some(info) = doc.trim_start().strip_prefix("```") else {
+            continue;
+        };
+        in_block = !in_block;
+        if !in_block {
+            continue; // the block's end
+        }
+        let mut words = info
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|w| !w.is_empty());
+        if words.all(|w| {
+            matches!(w, "rust" | "should_panic" | "no_run" | "compile_fail")
+                || w.starts_with("edition")
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The test programs (and the folder each runs in, its package's, as under
+/// `cargo test`) in cargo's `--message-format=json` output.
+fn test_programs(json_lines: &str) -> Vec<(PathBuf, PathBuf)> {
+    json_lines
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|m| {
+            m.get("reason").and_then(|r| r.as_str()) == Some("compiler-artifact")
+                && m.pointer("/profile/test").and_then(|t| t.as_bool()) == Some(true)
+        })
+        .filter_map(|m| {
+            let exe = PathBuf::from(m.get("executable")?.as_str()?);
+            let dir = Path::new(m.get("manifest_path")?.as_str()?)
+                .parent()?
+                .to_path_buf();
+            Some((exe, dir))
+        })
+        .collect()
 }
 
 /// Whether cargo-`tool` is installed; prints how to install it when not, so a
@@ -137,12 +274,14 @@ fn parity() -> Result<()> {
 
 fn run(cmd: &mut Command) -> Result<()> {
     eprintln!("> {cmd:?}");
+    let start = std::time::Instant::now();
     let st = cmd
         .status()
         .with_context(|| format!("failed to run {cmd:?}"))?;
     if !st.success() {
         bail!("{cmd:?} failed with {st}");
     }
+    eprintln!("< {:.1} s", start.elapsed().as_secs_f32());
     Ok(())
 }
 
@@ -341,4 +480,57 @@ fn which(name: &str) -> Option<PathBuf> {
         .join("tools")
         .join(exe(name));
     p.is_file().then_some(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    #[test]
+    fn doc_tests_are_rust_code_blocks_in_doc_comments() {
+        use super::doc_test_in;
+        let src = |lines: &[&str]| lines.join("\n");
+        assert!(doc_test_in(&src(&["/// ```", "/// let a = 1;", "/// ```"])));
+        assert!(doc_test_in(&src(&[
+            "//! ```rust,no_run",
+            "//! x();",
+            "//! ```"
+        ])));
+        assert!(doc_test_in(&src(&[
+            "    /// ```should_panic",
+            "    /// ```"
+        ])));
+        // Not tested: text, ignored or another language; not a doc comment.
+        assert!(!doc_test_in(&src(&["//! ```text", "//! a b", "//! ```"])));
+        assert!(!doc_test_in(&src(&[
+            "/// ```ignore",
+            "/// ```",
+            "/// ```json",
+            "/// ```"
+        ])));
+        assert!(!doc_test_in(&src(&["// ```", "// let a = 1;", "// ```"])));
+        // The end of a text block does not start a tested one.
+        assert!(!doc_test_in(&src(&["/// ```text", "/// ```", "fn f() {}"])));
+    }
+
+    #[test]
+    fn test_programs_are_the_test_artifacts_run_in_their_package() {
+        let lines = [
+            // A test program: kept, run in its package's folder.
+            r#"{"reason":"compiler-artifact","manifest_path":"C:/ws/crates/geom/Cargo.toml","profile":{"test":true},"executable":"C:/t/deps/geom-1.exe"}"#,
+            // A library and an example: built, but not tests.
+            r#"{"reason":"compiler-artifact","manifest_path":"C:/ws/crates/geom/Cargo.toml","profile":{"test":false},"executable":null}"#,
+            r#"{"reason":"compiler-artifact","manifest_path":"C:/ws/crates/ui/Cargo.toml","profile":{"test":false},"executable":"C:/t/examples/snapshot.exe"}"#,
+            r#"{"reason":"build-finished","success":true}"#,
+            "not json",
+        ]
+        .join("\n");
+        assert_eq!(
+            super::test_programs(&lines),
+            vec![(
+                PathBuf::from("C:/t/deps/geom-1.exe"),
+                PathBuf::from("C:/ws/crates/geom")
+            )]
+        );
+    }
 }

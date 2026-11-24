@@ -95,6 +95,9 @@ Builds are slow only when cargo builds the ~300 dependencies again; avoid that:
 
 ## Checks
 `cargo xtask ci` (fmt, clippy with warnings as errors, layers, assets, deny, machete, tests).
+Its tests are `cargo xtask test`: `cargo test --workspace` with the test programs run side by
+side (about 15 s instead of 45 s), so tests keep their files apart (temporary folders carry the
+process id). Doc tests run only when there is one (`cargo test --doc` alone rebuilds the libraries).
 There is no CI server; enable the local gate once per clone with `git config core.hooksPath .githooks`.
 Indexing (`v[i]`, `&s[a..b]`) is denied outside tests like `unwrap`: use `get`/`get_mut`, iterators,
 `zip`, slice patterns, or `as_chunks::<4>()` for pixels (constant indices into arrays are fine).
