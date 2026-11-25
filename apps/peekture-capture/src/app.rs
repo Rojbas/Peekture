@@ -79,7 +79,14 @@ impl CaptureApp {
         // stretched to it: kept as tall as the open presets drawer, the
         // growing Capture Window uncovers what is already drawn there instead
         // of black (measured on screen, frame by frame).
-        let tall_surface = composition_swap_chain(cc).then(|| own_hwnd(cc)).flatten();
+        let hwnd = own_hwnd(cc);
+        let tall_surface = hwnd.filter(|_| composition_swap_chain(cc));
+        // Shown at a new shape only once drawn at it (`CaptureController::show_root`).
+        if let Some(hwnd) = hwnd {
+            capture.cloak = Some(Box::new(move |cloaked| {
+                peekture_capture::set_cloaked(hwnd, cloaked)
+            }));
+        }
         capture.window_open = show;
         Self {
             inbox: Inbox::new(paths.inbox_dir()),
@@ -110,9 +117,14 @@ impl CaptureApp {
         if self.capture.is_busy() {
             return;
         }
-        self.capture.window_open = true;
+        let was_open = std::mem::replace(&mut self.capture.window_open, true);
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.capture.window_size()));
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        if was_open {
+            // On the screen already: cloaked, it would blink.
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        } else {
+            self.capture.show_root(ctx);
+        }
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
     }

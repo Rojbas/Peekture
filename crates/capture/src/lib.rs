@@ -419,6 +419,21 @@ fn taller_size(lparam: isize, min_height: u32) -> isize {
     (lparam & !0xffff_0000) | (min << 16)
 }
 
+/// Cloaks this process's window `hwnd` (a raw `HWND`), or uncloaks it:
+/// Windows keeps composing a cloaked window, frames and all, but leaves it
+/// off the screen. Uncloaking first waits until the compositor has taken
+/// the frames presented so far (up to a screen refresh), so the window shows
+/// with them. False when Windows refused, or off Windows.
+pub fn set_cloaked(hwnd: isize, cloaked: bool) -> bool {
+    #[cfg(windows)]
+    return os::set_cloaked(hwnd, cloaked);
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, cloaked);
+        false
+    }
+}
+
 /// Undoes [`make_modal`]: the owner takes input again.
 pub fn end_modal(owner: isize) {
     #[cfg(windows)]
@@ -644,6 +659,25 @@ mod os {
         };
         // SAFETY: passes the message on to the window's own procedure.
         unsafe { CallWindowProcW(prev, hwnd, msg, wparam, lparam) }
+    }
+
+    pub fn set_cloaked(hwnd: isize, cloaked: bool) -> bool {
+        use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmFlush, DwmSetWindowAttribute};
+        if !cloaked {
+            // SAFETY: plain call without arguments; it only waits.
+            let _ = unsafe { DwmFlush() };
+        }
+        let value = BOOL::from(cloaked);
+        // SAFETY: `value` lives across the call and its size is passed with it.
+        unsafe {
+            DwmSetWindowAttribute(
+                HWND(hwnd as *mut std::ffi::c_void),
+                DWMWA_CLOAK,
+                (&raw const value).cast(),
+                std::mem::size_of::<BOOL>() as u32,
+            )
+        }
+        .is_ok()
     }
 
     pub fn make_modal(owner: isize, dialog_title: &str) -> bool {

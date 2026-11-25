@@ -104,6 +104,13 @@ pub struct CaptureController {
     saved: Option<SavedWindow>,
     /// The root window was made borderless / moved / resized.
     reshaped: bool,
+    /// Cloaks the root window (true) or uncloaks it: on the Capture program,
+    /// which sets it ([`Self::show_root`]). True when it was done.
+    pub cloak: Option<Box<dyn FnMut(bool) -> bool>>,
+    /// While the root window is cloaked by [`Self::show_root`]: the passes
+    /// completed then, and the time (a clock of its own: hidden, the window
+    /// runs no passes, and egui's time stands still).
+    cloaked: Option<(u64, Instant)>,
     /// Our windows are currently excluded from screen capture.
     excluded: bool,
     /// The flow is the colour popup's eyedropper, not a capture.
@@ -135,6 +142,8 @@ impl Default for CaptureController {
             reopen_window: false,
             saved: None,
             reshaped: false,
+            cloak: None,
+            cloaked: None,
             excluded: false,
             picking: false,
             root_is_window: false,
@@ -255,10 +264,49 @@ impl CaptureController {
                 }
             }
         }
-        ctx.send_viewport_cmd(ViewportCommand::Visible(
-            !self.root_is_window || self.window_open,
-        ));
+        if !self.root_is_window || self.window_open {
+            self.show_root(ctx);
+        } else {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
         ctx.request_repaint();
+    }
+
+    /// Show the root window once it has been drawn at its new shape: until
+    /// then it is cloaked (composed, but off the screen). Shown at once, the
+    /// screen showed it for a few frames before anything was drawn at that
+    /// shape: white, black or the last frame stretched, a flash before the
+    /// region picker (`the_window_shows_at_a_new_shape_only_once_drawn`).
+    pub fn show_root(&mut self, ctx: &Context) {
+        let now = (ctx.cumulative_pass_nr(), Instant::now());
+        if self.cloaked.is_some() {
+            // Shaped again: count again.
+            self.cloaked = Some(now);
+        } else if let Some(cloak) = &mut self.cloak
+            && cloak(true)
+        {
+            self.cloaked = Some(now);
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.request_repaint();
+    }
+
+    /// Uncloak the root window ([`Self::show_root`]) once [`DRAWN_BEFORE_SHOWN`]
+    /// frames have been drawn since, or after [`CLOAK_WAIT`]
+    /// when none are (the window was hidden again meanwhile).
+    fn reveal(&mut self, ctx: &Context) {
+        let Some((pass, since)) = self.cloaked else {
+            return;
+        };
+        let drawn = ctx.cumulative_pass_nr().saturating_sub(pass);
+        if drawn >= DRAWN_BEFORE_SHOWN || since.elapsed() > CLOAK_WAIT {
+            if let Some(cloak) = &mut self.cloak {
+                cloak(false);
+            }
+            self.cloaked = None;
+        } else {
+            ctx.request_repaint();
+        }
     }
 
     /// Turn the root window into a borderless, always-on-top window at
@@ -280,7 +328,7 @@ impl CaptureController {
         )));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        self.show_root(ctx);
         ctx.send_viewport_cmd(ViewportCommand::Focus);
         self.reshaped = true;
     }
@@ -344,6 +392,7 @@ impl CaptureController {
     /// Drive the parts of the flow that run while the window is hidden or
     /// waiting on a worker (called from `eframe::App::logic`).
     pub fn logic(&mut self, ctx: &Context) -> Option<Captured> {
+        self.reveal(ctx);
         match &mut self.state {
             State::Countdown { until } => {
                 if Instant::now() >= *until {
@@ -1104,6 +1153,13 @@ const DRAWER_SECS: f32 = 0.22;
 const HEIGHT_SECS: f32 = 0.22;
 /// A preset's row height.
 const PRESET_ROW: f32 = 30.0;
+/// Frames drawn before the cloaked root window shows
+/// ([`CaptureController::show_root`]): the first may be the frame that
+/// asked for the new shape, still at the old one, and the last may still
+/// be on its way to the screen.
+const DRAWN_BEFORE_SHOWN: u64 = 3;
+/// How long the root window stays cloaked when no frames are drawn.
+const CLOAK_WAIT: Duration = Duration::from_millis(500);
 
 /// An icon at the editor toolbar's line weight, so the Capture Window's
 /// icons look like the editor's.
@@ -2342,6 +2398,108 @@ mod tests {
             bottom - last.bottom() < super::PRESET_ROW,
             "{last:?}, {bottom}"
         );
+    }
+
+    /// A controller whose cloak calls go to `log` ("cloak" / "uncloak").
+    fn cloaking(log: &std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> super::CaptureController {
+        let log = log.clone();
+        super::CaptureController {
+            root_is_window: true,
+            cloak: Some(Box::new(move |cloaked| {
+                let call = if cloaked { "cloak" } else { "uncloak" };
+                log.lock().unwrap().push(call.into());
+                true
+            })),
+            ..super::CaptureController::default()
+        }
+    }
+
+    /// The root window shows at a new shape (here the region picker's) only
+    /// once frames have been drawn at it: cloaked until then. Shown at once,
+    /// the screen showed it for a few frames before anything was drawn at
+    /// that shape, a white or black flash before the region picker.
+    #[test]
+    fn the_window_shows_at_a_new_shape_only_once_drawn() {
+        use std::sync::{Arc, Mutex};
+        struct Rig {
+            capture: super::CaptureController,
+            reshape: bool,
+            log: Arc<Mutex<Vec<String>>>,
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let rig = Rig {
+            capture: cloaking(&log),
+            reshape: false,
+            log: log.clone(),
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(400.0, 300.0))
+            .build_ui_state(
+                |ui, rig: &mut Rig| {
+                    let ctx = ui.ctx().clone();
+                    let _ = rig.capture.logic(&ctx);
+                    if std::mem::take(&mut rig.reshape) {
+                        rig.capture
+                            .reshape(&ctx, (0, 0), egui::vec2(800.0, 600.0), 1.0);
+                    }
+                    let shown = ctx.viewport(|v| {
+                        v.commands
+                            .iter()
+                            .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))
+                    });
+                    let size = ctx.content_rect().size();
+                    let mut log = rig.log.lock().unwrap();
+                    if shown {
+                        log.push("show".into());
+                    }
+                    log.push(format!("drawn {}x{}", size.x, size.y));
+                },
+                rig,
+            );
+        h.run();
+        log.lock().unwrap().clear();
+        h.state_mut().reshape = true;
+        for _ in 0..8 {
+            h.step();
+        }
+        let log = log.lock().unwrap().clone();
+        let at = |call: &str| log.iter().position(|e| e == call);
+        let (cloak, show, uncloak) = (at("cloak"), at("show"), at("uncloak"));
+        assert!(
+            cloak.is_some() && cloak < show,
+            "cloaked before shown: {log:?}"
+        );
+        let (show, uncloak) = (show.unwrap(), uncloak.expect("shown in the end"));
+        let drawn = log[show..uncloak]
+            .iter()
+            .filter(|e| *e == "drawn 800x600")
+            .count();
+        assert!(drawn >= 2, "drawn at the new shape first: {log:?}");
+        assert_eq!(log.iter().filter(|e| *e == "uncloak").count(), 1);
+    }
+
+    /// A cloaked window that draws nothing (hidden again meanwhile) does not
+    /// stay cloaked: shown later, it would be invisible.
+    #[test]
+    fn a_cloaked_window_that_draws_nothing_is_uncloaked_after_a_while() {
+        use std::sync::{Arc, Mutex};
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut c = cloaking(&log);
+        let ctx = egui::Context::default();
+        c.show_root(&ctx);
+        let input = |t: f64| egui::RawInput {
+            time: Some(t),
+            ..Default::default()
+        };
+        let _ = ctx.run_logic(&input(0.2), |ctx| {
+            let _ = c.logic(ctx);
+        });
+        assert_eq!(*log.lock().unwrap(), ["cloak"]);
+        std::thread::sleep(super::CLOAK_WAIT + std::time::Duration::from_millis(50));
+        let _ = ctx.run_logic(&input(0.2), |ctx| {
+            let _ = c.logic(ctx);
+        });
+        assert_eq!(*log.lock().unwrap(), ["cloak", "uncloak"]);
     }
 
     #[test]
