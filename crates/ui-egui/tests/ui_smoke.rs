@@ -34,7 +34,6 @@ impl Rig {
         // No file pickers or Explorer windows on the desktop running the tests.
         harness.state_mut().disable_native_ui();
         let s = harness.state_mut().settings_mut();
-        s.show_capture_window_on_start = false;
         s.theme = if dark {
             ThemeChoice::Dark
         } else {

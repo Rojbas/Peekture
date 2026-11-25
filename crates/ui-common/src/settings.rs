@@ -154,7 +154,6 @@ pub struct Settings {
     pub auto_save_to_library: bool,
     pub recent_files: Vec<PathBuf>,
     pub last_export_dir: Option<PathBuf>,
-    pub show_capture_window_on_start: bool,
     /// Width and height last used in File > New.
     pub new_image_size: [u32; 2],
     /// Canvas colour last chosen in File > New (straight RGBA).
@@ -221,7 +220,6 @@ impl Default for Settings {
             auto_save_to_library: true,
             recent_files: Vec::new(),
             last_export_dir: None,
-            show_capture_window_on_start: false,
             new_image_size: [1280, 720],
             new_image_color: [255, 255, 255, 255],
             quick_styles_height: QUICK_STYLES_HEIGHT,

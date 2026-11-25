@@ -30,10 +30,6 @@ impl Rig {
             .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths));
         // No file pickers or Explorer windows on the desktop running the tests.
         harness.state_mut().disable_native_ui();
-        harness
-            .state_mut()
-            .settings_mut()
-            .show_capture_window_on_start = false;
         let (tx, rx) = channel();
         harness.state_mut().enable_control(rx, Vec::new());
         harness.run();

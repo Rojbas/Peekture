@@ -50,7 +50,6 @@ impl Tab {
 pub struct Prefs {
     pub tab: Tab,
     theme: ThemeChoice,
-    show_capture_window_on_start: bool,
     show_tool_labels: bool,
     show_tray: bool,
     tray_size: TraySize,
@@ -64,7 +63,6 @@ impl Prefs {
         Self {
             tab: Tab::default(),
             theme: s.theme,
-            show_capture_window_on_start: s.show_capture_window_on_start,
             show_tool_labels: s.show_tool_labels,
             show_tray: s.show_tray,
             tray_size: s.tray_size,
@@ -76,7 +74,6 @@ impl Prefs {
 
     pub fn apply(&self, s: &mut Settings) {
         s.theme = self.theme;
-        s.show_capture_window_on_start = self.show_capture_window_on_start;
         s.show_tool_labels = self.show_tool_labels;
         s.show_tray = self.show_tray;
         s.tray_size = self.tray_size;
@@ -241,11 +238,6 @@ fn general(ui: &mut Ui, prefs: &mut Prefs, facts: &Facts) {
             });
     });
     ui.add_space(4.0);
-    crate::theme::checkbox(
-        ui,
-        &mut prefs.show_capture_window_on_start,
-        "Show the Capture Window on start",
-    );
     crate::theme::checkbox(
         ui,
         &mut prefs.show_tool_labels,

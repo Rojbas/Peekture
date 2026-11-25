@@ -378,7 +378,6 @@ fn run(args: &Args) -> Result<()> {
         app.disable_native_ui();
         let settings = app.settings_mut();
         settings.theme = args.theme;
-        settings.show_capture_window_on_start = false;
         if args.capture_window {
             app.show_capture_window();
         }
