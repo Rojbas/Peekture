@@ -2500,8 +2500,8 @@ mod tests {
                 for y in vh - ftr - 4..vh - ftr {
                     for x in 0..f.width() {
                         let p = f.get_pixel_mut(x, y);
-                        for c in 0..3 {
-                            p.0[c] = p.0[c].saturating_sub(40);
+                        for c in p.0.iter_mut().take(3) {
+                            *c = c.saturating_sub(40);
                         }
                     }
                 }
