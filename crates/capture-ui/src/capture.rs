@@ -97,6 +97,8 @@ pub struct CaptureController {
     height_open: f32,
     /// The height last asked of the Capture program's window.
     sent_height: f32,
+    /// How many presets the open drawer makes room for.
+    preset_count: usize,
     /// The Capture Window was open when the capture started.
     reopen_window: bool,
     saved: Option<SavedWindow>,
@@ -129,6 +131,7 @@ impl Default for CaptureController {
             drawer_open: 0.0,
             height_open: 0.0,
             sent_height: WINDOW_SIZE_NO_PRESETS.y,
+            preset_count: 0,
             reopen_window: false,
             saved: None,
             reshaped: false,
@@ -627,14 +630,17 @@ impl CaptureController {
     /// The Capture Window's size: taller as the presets drawer opens.
     pub fn window_size(&self) -> Vec2 {
         vec2(
-            WINDOW_SIZE.x,
-            egui::lerp(WINDOW_SIZE_NO_PRESETS.y..=WINDOW_SIZE.y, self.height_open),
+            WINDOW_SIZE_NO_PRESETS.x,
+            egui::lerp(
+                WINDOW_SIZE_NO_PRESETS.y..=open_height(self.preset_count),
+                self.height_open,
+            ),
         )
     }
 
-    /// The Capture Window's height with the presets drawer open: the most
-    /// [`Self::window_size`] grows to.
-    pub const OPEN_HEIGHT: f32 = WINDOW_SIZE.y;
+    /// The tallest [`Self::window_size`] grows to: the presets drawer open
+    /// with as many presets as it makes room for.
+    pub const OPEN_HEIGHT: f32 = open_height(MAX_PRESET_ROWS);
 
     /// The Capture Window as a window of the Editor (tests, snapshots and the
     /// in-process capture flow; the Capture program draws [`Self::window_ui`]
@@ -679,6 +685,7 @@ impl CaptureController {
         let ctx = ui.ctx().clone();
         let mut start: Option<CaptureOptions> = None;
         let mut open = self.drawer_open;
+        self.preset_count = settings.presets.len();
         let pal = Palette::get(&ctx);
         let hotkey = key_name(&settings.capture_hotkey);
         self.tab = if settings.capture.mode == CaptureMode::AllInOne {
@@ -779,7 +786,7 @@ impl CaptureController {
         if moving && self.root_is_window {
             let width = ctx
                 .input(|i| i.viewport().inner_rect.map(|r| r.width()))
-                .unwrap_or(WINDOW_SIZE.x);
+                .unwrap_or(WINDOW_SIZE_NO_PRESETS.x);
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(width, to)));
         }
     }
@@ -1063,10 +1070,27 @@ impl CaptureController {
     }
 }
 
-/// Capture Window size (points): the reference app's, less its own title row.
-const WINDOW_SIZE: Vec2 = vec2(730.0, 350.0);
-/// The same with the presets hidden.
+/// Capture Window size (points) with the presets hidden: the reference app's
+/// width, less its own title row. The presets drawer adds [`open_height`].
 const WINDOW_SIZE_NO_PRESETS: Vec2 = vec2(730.0, 200.0);
+/// The most presets the open drawer makes room for; more scroll.
+const MAX_PRESET_ROWS: usize = 8;
+/// Room the open drawer adds besides its rows: above the list, under the
+/// Presets bar, and below its last row.
+const PRESETS_PAD: f32 = 16.0;
+
+/// The Capture Window's height with the presets drawer open for `presets`
+/// presets: every one shows, up to [`MAX_PRESET_ROWS`].
+const fn open_height(presets: usize) -> f32 {
+    let rows = if presets < 1 {
+        1
+    } else if presets > MAX_PRESET_ROWS {
+        MAX_PRESET_ROWS
+    } else {
+        presets
+    };
+    WINDOW_SIZE_NO_PRESETS.y + rows as f32 * PRESET_ROW + PRESETS_PAD
+}
 const TAB_WIDTH: f32 = 70.0;
 const CARD_HEIGHT: f32 = 152.0;
 const SWITCH_LABEL_WIDTH: f32 = 155.0;
@@ -2248,7 +2272,7 @@ mod tests {
 
     #[test]
     fn presets_are_hidden_at_first_and_open_like_a_drawer() {
-        use super::{WINDOW_SIZE, WINDOW_SIZE_NO_PRESETS};
+        use super::{WINDOW_SIZE_NO_PRESETS, open_height};
         let mut h = window_rig();
         assert!(h.query_by_label("Region to Clipboard").is_none());
         assert!(h.state().heights.is_empty(), "{:?}", h.state().heights);
@@ -2270,7 +2294,7 @@ mod tests {
         let grow = std::mem::take(&mut h.state_mut().heights);
         assert!(grow.len() >= 6, "smooth, not a jump: {grow:?}");
         assert!(grow.windows(2).all(|w| w[0] < w[1]), "{grow:?}");
-        assert_eq!(grow.last(), Some(&WINDOW_SIZE.y));
+        assert_eq!(grow.last(), Some(&open_height(6)));
         assert!(!rows_while_growing, "the window first, then the presets");
         assert!(tops.windows(2).all(|w| w[0] <= w[1]), "{tops:?}");
         let (first, last) = (tops[0], tops[tops.len() - 1]);
@@ -2292,6 +2316,32 @@ mod tests {
         assert_eq!(shrink.last(), Some(&WINDOW_SIZE_NO_PRESETS.y));
         assert!(!shrinking_with_rows, "the presets first, then the window");
         assert!(h.query_by_label("Region to Clipboard").is_none());
+    }
+
+    /// The window opens tall enough for every preset (the last of the six
+    /// default ones was cut off).
+    #[test]
+    fn the_open_drawer_shows_every_preset() {
+        let mut h = window_rig();
+        h.get_by_label("Presets").click();
+        h.run();
+        let bottom = h.ctx.content_rect().bottom();
+        let presets = crate::settings::Settings::default().presets;
+        assert_eq!(presets.len(), 6);
+        for p in &presets {
+            let row = h.get_by_label(&p.name).rect();
+            assert!(
+                row.bottom() <= bottom,
+                "{}: {row:?}, window bottom {bottom}",
+                p.name
+            );
+        }
+        // Not much more: the last one ends near the window's bottom.
+        let last = h.get_by_label(&presets[5].name).rect();
+        assert!(
+            bottom - last.bottom() < super::PRESET_ROW,
+            "{last:?}, {bottom}"
+        );
     }
 
     #[test]
