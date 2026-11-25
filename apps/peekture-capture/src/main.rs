@@ -350,6 +350,45 @@ fn install_crash_log(paths: &Paths) {
 mod tests {
     use super::*;
 
+    /// The Capture Window's tall swap chain (`peekture_capture::keep_surface_tall`)
+    /// relies on how these libraries read the window's size: winit hands
+    /// `WM_SIZE`'s size to the renderer (eframe, egui-wgpu), egui-winit lays
+    /// out from the window's real client area, and the composition swap chain
+    /// (wgpu-hal) is cut off at the window's edge. Checked on screen with
+    /// these versions; no test can open the window. After updating one, open
+    /// and close the presets drawer on screen (no wobble, no black edge,
+    /// nothing cut off), then update its version here.
+    #[test]
+    fn the_tall_swap_chain_was_checked_on_screen_with_these_libraries() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock");
+        let lock = std::fs::read_to_string(path).unwrap();
+        let versions: Vec<(&str, &str)> = lock
+            .lines()
+            .zip(lock.lines().skip(1))
+            .filter_map(|(name, version)| {
+                Some((
+                    name.strip_prefix("name = \"")?.strip_suffix('"')?,
+                    version.strip_prefix("version = \"")?.strip_suffix('"')?,
+                ))
+            })
+            .collect();
+        for checked in [
+            ("eframe", "0.36.2"),
+            ("egui-winit", "0.36.2"),
+            ("egui-wgpu", "0.36.2"),
+            ("winit", "0.30.13"),
+            ("wgpu-hal", "30.0.1"),
+        ] {
+            let (name, _) = checked;
+            let used: Vec<_> = versions.iter().filter(|(n, _)| *n == name).collect();
+            assert_eq!(
+                used,
+                [&checked],
+                "{name} changed: check the Capture Window's presets drawer on screen, then update this test"
+            );
+        }
+    }
+
     #[test]
     fn arguments() {
         let a = Args::parse(["--capture", "--mode", "Region"].map(String::from));

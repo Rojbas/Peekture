@@ -394,8 +394,9 @@ pub fn allow_set_foreground(pid: u32) {
 /// drawn there, instead of the black Windows shows until the next frame.
 /// With other swap chains, which are stretched to the window, don't use it.
 ///
-/// Call it again to change the height (the scale can change). Only the first
-/// window is hooked. False when the hook could not be set, or off Windows.
+/// Call it again to change the height (the scale can change); 0 reports the
+/// real size again. Only the first window is hooked. False when the hook
+/// could not be set, or off Windows.
 pub fn keep_surface_tall(hwnd: isize, min_height: u32) -> bool {
     #[cfg(windows)]
     return os::keep_surface_tall(hwnd, min_height);
@@ -431,6 +432,18 @@ pub fn set_cloaked(hwnd: isize, cloaked: bool) -> bool {
     {
         let _ = (hwnd, cloaked);
         false
+    }
+}
+
+/// The client area's height (pixels) of this process's window `hwnd` (a raw
+/// `HWND`), as Windows has it. None when it cannot be read, or off Windows.
+pub fn client_height(hwnd: isize) -> Option<u32> {
+    #[cfg(windows)]
+    return os::client_height(hwnd);
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        None
     }
 }
 
@@ -678,6 +691,15 @@ mod os {
             )
         }
         .is_ok()
+    }
+
+    pub fn client_height(hwnd: isize) -> Option<u32> {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+        let mut c = RECT::default();
+        // SAFETY: `c` is a valid, writable out pointer.
+        unsafe { GetClientRect(HWND(hwnd as *mut std::ffi::c_void), &mut c) }.ok()?;
+        u32::try_from(c.bottom - c.top).ok()
     }
 
     pub fn make_modal(owner: isize, dialog_title: &str) -> bool {

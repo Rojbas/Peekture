@@ -62,6 +62,8 @@ pub struct CaptureApp {
     /// The window, when its swap chain is kept as tall as the open presets
     /// drawer ([`peekture_capture::keep_surface_tall`]).
     tall_surface: Option<isize>,
+    /// Frames in a row egui laid the window out taller than it is.
+    laid_out_taller: u32,
 }
 
 impl CaptureApp {
@@ -101,6 +103,7 @@ impl CaptureApp {
             checked: Instant::now(),
             first_frame: true,
             tall_surface,
+            laid_out_taller: 0,
         }
     }
 
@@ -242,8 +245,24 @@ impl eframe::App for CaptureApp {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
         if let Some(hwnd) = self.tall_surface {
-            let px = (CaptureController::OPEN_HEIGHT * ctx.pixels_per_point()).round() as u32;
-            if !peekture_capture::keep_surface_tall(hwnd, px) {
+            // Only the swap chain is taller than the window: egui lays out at
+            // the window's own size. Should a library update change that, the
+            // window would be cut off; then it goes without the tall swap
+            // chain (`the_tall_swap_chain_was_checked_on_screen_with_these_libraries`).
+            let ppp = ctx.pixels_per_point();
+            let laid_out = (ctx.content_rect().height() * ppp).round() as u32;
+            let taller = peekture_capture::client_height(hwnd).is_some_and(|h| laid_out > h + 1);
+            self.laid_out_taller = if taller { self.laid_out_taller + 1 } else { 0 };
+            if self.laid_out_taller >= 3 {
+                log::warn!(
+                    "egui lays the Capture Window out taller than it is: its swap chain is no longer kept tall"
+                );
+                let _ = peekture_capture::keep_surface_tall(hwnd, 0);
+                self.tall_surface = None;
+            } else if !peekture_capture::keep_surface_tall(
+                hwnd,
+                (CaptureController::OPEN_HEIGHT * ppp).round() as u32,
+            ) {
                 log::warn!("the Capture Window's swap chain cannot be kept tall");
                 self.tall_surface = None;
             }
