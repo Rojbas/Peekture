@@ -384,6 +384,41 @@ pub fn allow_set_foreground(pid: u32) {
     let _ = pid;
 }
 
+/// Keeps the swap chain of this process's window `hwnd` (a raw `HWND`) at
+/// least `min_height` pixels tall. The window's size messages report its
+/// client area as at least that tall, and the renderer sizes its swap chain
+/// from them, so it draws past the window's bottom edge.
+///
+/// With a composition swap chain (DirectComposition), what lies past the
+/// edge is cut off. A window that grows then uncovers what is already
+/// drawn there, instead of the black Windows shows until the next frame.
+/// With other swap chains, which are stretched to the window, don't use it.
+///
+/// Call it again to change the height (the scale can change). Only the first
+/// window is hooked. False when the hook could not be set, or off Windows.
+pub fn keep_surface_tall(hwnd: isize, min_height: u32) -> bool {
+    #[cfg(windows)]
+    return os::keep_surface_tall(hwnd, min_height);
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, min_height);
+        false
+    }
+}
+
+/// A `WM_SIZE` `lparam` (client width in the low word, height in the high
+/// one) with the height raised to `min_height`. A zero size (a minimised
+/// window) stays as it is.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn taller_size(lparam: isize, min_height: u32) -> isize {
+    let (width, height) = (lparam & 0xffff, (lparam >> 16) & 0xffff);
+    let min = min_height.min(0xffff) as isize;
+    if width == 0 || height == 0 || height >= min {
+        return lparam;
+    }
+    (lparam & !0xffff_0000) | (min << 16)
+}
+
 /// Undoes [`make_modal`]: the owner takes input again.
 pub fn end_modal(owner: isize) {
     #[cfg(windows)]
@@ -394,7 +429,8 @@ pub fn end_modal(owner: isize) {
 
 #[cfg(windows)]
 mod os {
-    use windows::Win32::Foundation::{HWND, LPARAM, POINT};
+    use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
@@ -506,6 +542,110 @@ mod os {
         find.found
     }
 
+    /// The window [`keep_surface_tall`] hooked, the window procedure it
+    /// replaced, and the height its size messages report at least.
+    static TALL_WINDOW: AtomicIsize = AtomicIsize::new(0);
+    static TALL_PREV_PROC: AtomicIsize = AtomicIsize::new(0);
+    static TALL_MIN: AtomicU32 = AtomicU32::new(0);
+
+    pub fn keep_surface_tall(hwnd: isize, min_height: u32) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GWLP_WNDPROC, GetWindowLongPtrW, SetWindowLongPtrW,
+        };
+        let window = HWND(hwnd as *mut std::ffi::c_void);
+        let hooked = TALL_WINDOW.load(Ordering::Relaxed);
+        if hooked != 0 {
+            if hooked != hwnd {
+                return false;
+            }
+            let old = TALL_MIN.swap(min_height, Ordering::Relaxed);
+            if old != min_height {
+                send_size(window, old.max(min_height));
+            }
+            return true;
+        }
+        // SAFETY: reads the window procedure of a window of this process.
+        let prev = unsafe { GetWindowLongPtrW(window, GWLP_WNDPROC) };
+        if prev == 0 {
+            return false;
+        }
+        // Stored before the hook is set: it may run at once.
+        TALL_PREV_PROC.store(prev, Ordering::Relaxed);
+        TALL_MIN.store(min_height, Ordering::Relaxed);
+        let proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+            tall_surface_proc;
+        // SAFETY: `tall_surface_proc` is a window procedure that passes every
+        // message on to `prev`, the one it replaces.
+        if unsafe { SetWindowLongPtrW(window, GWLP_WNDPROC, proc as usize as isize) } == 0 {
+            return false;
+        }
+        TALL_WINDOW.store(hwnd, Ordering::Relaxed);
+        send_size(window, min_height);
+        true
+    }
+
+    /// Sends the window its size again (through the hook) when its client area
+    /// is less than `below` tall, so the renderer resizes its swap chain now.
+    fn send_size(window: HWND, below: u32) {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetClientRect, IsIconic, IsZoomed, SIZE_MAXIMIZED, SIZE_RESTORED, SendMessageW, WM_SIZE,
+        };
+        let mut c = RECT::default();
+        // SAFETY: `c` is a valid, writable out pointer.
+        if unsafe { GetClientRect(window, &mut c) }.is_err() {
+            return;
+        }
+        // SAFETY: plain Win32 calls on a window of this process.
+        let (minimised, maximised) =
+            unsafe { (IsIconic(window).as_bool(), IsZoomed(window).as_bool()) };
+        if minimised || c.bottom <= 0 || c.bottom as u32 >= below {
+            return;
+        }
+        let size = (c.right as isize & 0xffff) | ((c.bottom as isize & 0xffff) << 16);
+        let kind = if maximised {
+            SIZE_MAXIMIZED
+        } else {
+            SIZE_RESTORED
+        };
+        // SAFETY: WM_SIZE to a window of this thread; it carries no pointers.
+        unsafe {
+            SendMessageW(
+                window,
+                WM_SIZE,
+                Some(WPARAM(kind as usize)),
+                Some(LPARAM(size)),
+            )
+        };
+    }
+
+    /// [`keep_surface_tall`]'s window procedure: `WM_SIZE` reports the client
+    /// area at least `TALL_MIN` tall; everything goes on to the window's own.
+    unsafe extern "system" fn tall_surface_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, WM_SIZE, WNDPROC};
+        let lparam = if msg == WM_SIZE {
+            LPARAM(super::taller_size(
+                lparam.0,
+                TALL_MIN.load(Ordering::Relaxed),
+            ))
+        } else {
+            lparam
+        };
+        // SAFETY: TALL_PREV_PROC holds the window procedure this one replaced,
+        // stored before this one was set; a WNDPROC is a nullable function
+        // pointer, the size of an isize.
+        let prev = unsafe {
+            std::mem::transmute::<isize, WNDPROC>(TALL_PREV_PROC.load(Ordering::Relaxed))
+        };
+        // SAFETY: passes the message on to the window's own procedure.
+        unsafe { CallWindowProcW(prev, hwnd, msg, wparam, lparam) }
+    }
+
     pub fn make_modal(owner: isize, dialog_title: &str) -> bool {
         use windows::Win32::Foundation::RECT;
         use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
@@ -588,6 +728,20 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn size_messages_report_the_window_at_least_min_height_tall() {
+        let size = |w: isize, h: isize| w | (h << 16);
+        assert_eq!(taller_size(size(730, 200), 350), size(730, 350));
+        assert_eq!(taller_size(size(730, 349), 350), size(730, 350));
+        // Taller already, or nothing asked: as it is.
+        assert_eq!(taller_size(size(730, 500), 350), size(730, 500));
+        assert_eq!(taller_size(size(730, 200), 0), size(730, 200));
+        // Minimised (0 × 0) stays minimised.
+        assert_eq!(taller_size(0, 350), 0);
+        // The words never spill into each other.
+        assert_eq!(taller_size(size(0xffff, 1), 0x1_0000), size(0xffff, 0xffff));
+    }
 
     #[test]
     fn rect_intersection() {

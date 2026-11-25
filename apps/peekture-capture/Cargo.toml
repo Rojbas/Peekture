@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 peekture-ui-common.workspace = true
+peekture-capture.workspace = true
 peekture-capture-ui.workspace = true
 eframe.workspace = true
 egui.workspace = true
@@ -22,6 +23,7 @@ arboard.workspace = true
 rfd.workspace = true
 serde_json.workspace = true
 log.workspace = true
+raw-window-handle = "0.6"
 env_logger.workspace = true
 
 [dev-dependencies]

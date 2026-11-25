@@ -632,6 +632,10 @@ impl CaptureController {
         )
     }
 
+    /// The Capture Window's height with the presets drawer open: the most
+    /// [`Self::window_size`] grows to.
+    pub const OPEN_HEIGHT: f32 = WINDOW_SIZE.y;
+
     /// The Capture Window as a window of the Editor (tests, snapshots and the
     /// in-process capture flow; the Capture program draws [`Self::window_ui`]
     /// into its own main window).
@@ -753,6 +757,11 @@ impl CaptureController {
 
     /// Move the window's height toward the open drawer's (`tall`) or the
     /// closed one, a little every frame.
+    ///
+    /// The Capture program's window takes each height at once; how it shows
+    /// the frames in between is the Capture program's part (its swap chain
+    /// is kept as tall as the open drawer, so a growing window uncovers
+    /// what is already drawn instead of black).
     fn follow_height(&mut self, ctx: &Context, tall: bool) {
         self.height_open = ctx.animate_bool_with_time_and_easing(
             egui::Id::new("cw-window-height"),

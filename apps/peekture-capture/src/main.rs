@@ -166,16 +166,39 @@ fn main() -> eframe::Result<()> {
 /// Prefer DX12 (then OpenGL) on Windows: some Intel Vulkan drivers crash
 /// during surface setup (the Editor does the same). `WGPU_BACKEND` still
 /// overrides this.
+///
+/// On DX12, a composition swap chain ([`dx12_presentation`]). One frame
+/// queued, not two: each step of the Capture Window's height reaches the
+/// screen a frame sooner, and the steps are smaller (measured on screen: with
+/// two, some steps were three frames' worth, and a growing window showed its
+/// new edge black for a frame in half the runs).
 fn wgpu_config() -> eframe::egui_wgpu::WgpuConfiguration {
     use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, wgpu};
-    let mut cfg = WgpuConfiguration::default();
-    if cfg!(windows)
-        && std::env::var_os("WGPU_BACKEND").is_none()
-        && let WgpuSetup::CreateNew(c) = &mut cfg.wgpu_setup
-    {
-        c.instance_descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::GL;
+    let mut cfg = WgpuConfiguration {
+        surface: eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY,
+        ..Default::default()
+    };
+    if let WgpuSetup::CreateNew(c) = &mut cfg.wgpu_setup {
+        c.instance_descriptor
+            .backend_options
+            .dx12
+            .presentation_system = dx12_presentation();
+        if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+            c.instance_descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::GL;
+        }
     }
     cfg
+}
+
+/// The DX12 swap chain: a composition one (DirectComposition), unless
+/// `WGPU_DX12_PRESENTATION_SYSTEM` says otherwise. It is cut off at the
+/// window's edge instead of stretched to it: a window swap chain showed the
+/// growing or shrinking Capture Window stretched or squeezed for a frame each
+/// step (measured on screen), and the composition one, kept taller than the
+/// window, shows it steady (`CaptureApp`'s `tall_surface`).
+pub(crate) fn dx12_presentation() -> eframe::egui_wgpu::wgpu::Dx12SwapchainKind {
+    use eframe::egui_wgpu::wgpu::Dx12SwapchainKind;
+    Dx12SwapchainKind::from_env().unwrap_or(Dx12SwapchainKind::DxgiFromVisual)
 }
 
 /// The capture hotkey from the settings (Print Screen by default), Ctrl+Shift+C

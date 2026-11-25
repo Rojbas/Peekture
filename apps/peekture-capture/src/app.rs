@@ -59,6 +59,9 @@ pub struct CaptureApp {
     /// after its first painted frame, also when it should stay hidden (it
     /// paints hidden windows too): the first frame hides it again.
     first_frame: bool,
+    /// The window, when its swap chain is kept as tall as the open presets
+    /// drawer ([`peekture_capture::keep_surface_tall`]).
+    tall_surface: Option<isize>,
 }
 
 impl CaptureApp {
@@ -72,6 +75,11 @@ impl CaptureApp {
         theme::install_system_font(&cc.egui_ctx);
         let mut capture = CaptureController::default();
         capture.root_is_window = true;
+        // A composition swap chain is cut off at the window's edge, not
+        // stretched to it: kept as tall as the open presets drawer, the
+        // growing Capture Window uncovers what is already drawn there instead
+        // of black (measured on screen, frame by frame).
+        let tall_surface = composition_swap_chain(cc).then(|| own_hwnd(cc)).flatten();
         capture.window_open = show;
         Self {
             inbox: Inbox::new(paths.inbox_dir()),
@@ -85,6 +93,7 @@ impl CaptureApp {
             quitting: false,
             checked: Instant::now(),
             first_frame: true,
+            tall_surface,
         }
     }
 
@@ -179,6 +188,17 @@ impl CaptureApp {
 }
 
 impl eframe::App for CaptureApp {
+    /// The Capture Window's background: what shows below its content in the
+    /// swap chain kept taller than the window, as the window grows.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        let pal = if visuals.dark_mode {
+            theme::Palette::DARK
+        } else {
+            theme::Palette::LIGHT
+        };
+        pal.canvas_bg.to_normalized_gamma_f32()
+    }
+
     /// Runs every frame, also while the window is hidden.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
@@ -209,6 +229,13 @@ impl eframe::App for CaptureApp {
         {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
+        if let Some(hwnd) = self.tall_surface {
+            let px = (CaptureController::OPEN_HEIGHT * ctx.pixels_per_point()).round() as u32;
+            if !peekture_capture::keep_surface_tall(hwnd, px) {
+                log::warn!("the Capture Window's swap chain cannot be kept tall");
+                self.tall_surface = None;
+            }
+        }
         let dark = self.settings.theme.is_dark(&ctx);
         if self.applied_dark != Some(dark) {
             theme::apply(&ctx, dark);
@@ -237,12 +264,35 @@ pub struct WithTray {
 }
 
 impl eframe::App for WithTray {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        self.app.clear_color(visuals)
+    }
+
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.app.logic(ctx, frame);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(ui, frame);
+    }
+}
+
+/// Whether this window draws through a Direct3D 12 composition swap chain
+/// (DirectComposition; see `wgpu_config`).
+fn composition_swap_chain(cc: &eframe::CreationContext<'_>) -> bool {
+    use eframe::egui_wgpu::wgpu;
+    cc.wgpu_render_state
+        .as_ref()
+        .is_some_and(|r| r.adapter.get_info().backend == wgpu::Backend::Dx12)
+        && crate::dx12_presentation() == wgpu::Dx12SwapchainKind::DxgiFromVisual
+}
+
+/// This window's `HWND`.
+fn own_hwnd(cc: &eframe::CreationContext<'_>) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+        _ => None,
     }
 }
 
