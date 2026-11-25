@@ -164,7 +164,7 @@ The layout, sizes and colours measured above still apply.
 | The reference app | Status |
 |---|---|
 | All-in-One, Region, Window, Fullscreen, Scrolling, Panoramic | done |
-| Grab Text capture: pick a region (or scroll one); its text opens in the Editor's Grab Text window, ready to copy; the image is not kept | done |
+| Grab Text capture: pick a region (or scroll one); it opens in the Editor like any capture, and its text in the Grab Text window, ready to copy | done |
 | Capture Window: modes, Preview in Editor, Copy to Clipboard, presets, Capture button | done |
 | Capture Window: Selection, Effects, Share lists; Time Delay popup; Reset tooltip; Presets show/hide | done |
 | Capture Window stays open after a capture, ready for the next one | done |

@@ -865,12 +865,13 @@ impl PeektureApp {
     }
 
     /// Open a capture the way its options ask: to the front, minimised, or
-    /// straight to Export. A Grab Text capture is not opened (nor kept in the
-    /// Library): its text is recognised and shown in the Grab Text window
-    /// (`a_grab_text_capture_shows_its_text_instead_of_opening`).
+    /// straight to Export. A Grab Text capture opens like any other, to the
+    /// front, and its text is recognised and shown in the Grab Text window
+    /// (`a_grab_text_capture_opens_and_shows_its_text`).
     fn deliver(&mut self, ctx: &Context, image: RgbaImage, meta: inbox::Meta) {
         if meta.grab_text {
-            crate::ocr_ui::grab_text_image(&mut self.editor, image);
+            crate::ocr_ui::grab_text_image(&mut self.editor, image.clone());
+            self.new_from_image(image, meta.source);
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
             return;
@@ -2247,7 +2248,7 @@ mod tests {
     }
 
     #[test]
-    fn a_grab_text_capture_shows_its_text_instead_of_opening() {
+    fn a_grab_text_capture_opens_and_shows_its_text() {
         let data = std::env::temp_dir().join(format!("peekture-grabtext-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         let paths = Paths {
@@ -2267,22 +2268,21 @@ mod tests {
             grab_text: true,
             ..inbox::Meta::default()
         };
-        app.inbox.put(&RgbaImage::new(8, 8), &grab).unwrap();
+        app.inbox.put(&RgbaImage::new(8, 6), &grab).unwrap();
         app.take_from_inbox(&ctx, true);
-        assert_eq!(app.editor.tabs.len(), tabs, "not opened");
-        assert_eq!(entries(app), kept, "not kept in the Library");
+        assert_eq!(app.editor.tabs.len(), tabs + 1, "opened");
+        assert_eq!(
+            app.editor.doc().map(|d| (d.width(), d.height())),
+            Some((8, 6)),
+            "the capture is the active tab"
+        );
+        assert_eq!(entries(app), kept + 1, "kept in the Library");
         assert!(app.editor.ocr.is_busy(), "its text is being recognised");
         assert!(app.inbox.pending().is_empty(), "taken out of the inbox");
         // Also when it waited in the inbox from an earlier run.
         app.inbox.put(&RgbaImage::new(8, 8), &grab).unwrap();
         app.take_from_inbox(&ctx, false);
-        assert_eq!(app.editor.tabs.len(), tabs);
-        // Any other capture still opens.
-        app.inbox
-            .put(&RgbaImage::new(8, 8), &inbox::Meta::default())
-            .unwrap();
-        app.take_from_inbox(&ctx, true);
-        assert_eq!(app.editor.tabs.len(), tabs + 1);
+        assert_eq!(app.editor.tabs.len(), tabs + 2);
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

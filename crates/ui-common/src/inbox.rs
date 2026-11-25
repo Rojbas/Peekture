@@ -40,8 +40,8 @@ pub struct Meta {
     /// Bring the Editor to the front with the capture.
     pub preview_in_editor: bool,
     pub share: ShareTarget,
-    /// Grab Text: the Editor shows the text recognised in the image instead
-    /// of opening it; the image is not kept.
+    /// Grab Text: the Editor opens the image and shows the text recognised
+    /// in it.
     pub grab_text: bool,
 }
 
