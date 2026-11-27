@@ -983,6 +983,97 @@ fn a_property_changes_only_that_property_on_every_selected_object() {
     assert_eq!(widths, [4.0, 16.0], "the widths changed");
 }
 
+/// A drag inside an outlined shape draws a new shape there instead of
+/// grabbing the one around it (it once moved the outer shape).
+#[test]
+fn a_shape_is_drawn_inside_an_outlined_shape() {
+    let mut rig = Rig::new("shape-in-shape", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let outer = json!({
+        "kind": { "Shape": { "rect": { "min": { "x": 40, "y": 40 }, "max": { "x": 360, "y": 260 } } } },
+        "style": { "fill": { "r": 0, "g": 0, "b": 0, "a": 0 } },
+    });
+    rig.harness
+        .state_mut()
+        .run(&ctx, "object.add", &outer)
+        .unwrap();
+    rig.harness
+        .state_mut()
+        .run(&ctx, "edit.deselectAll", &json!({}))
+        .unwrap();
+    rig.harness.state_mut().editor_mut().tool = Tool::Shape;
+    rig.harness.state_mut().settings_mut().tool_styles.insert(
+        Tool::Shape,
+        peekture_doc::Style {
+            fill: peekture_doc::Color::TRANSPARENT,
+            ..Tool::Shape.default_style()
+        },
+    );
+    rig.frames("shape tool");
+    let canvas = rig
+        .harness
+        .query_all_by_label("Canvas")
+        .find_map(|n| n.accesskit_node().bounding_box())
+        .unwrap();
+    let ppp = rig.harness.ctx.pixels_per_point();
+    let view = rig
+        .harness
+        .state_mut()
+        .editor_mut()
+        .tab()
+        .unwrap()
+        .view
+        .visible
+        .unwrap();
+    // Document pixel → screen point.
+    let at = |x: f32, y: f32| {
+        let min = egui::pos2(canvas.x0 as f32, canvas.y0 as f32) / ppp;
+        let size = egui::vec2(
+            (canvas.x1 - canvas.x0) as f32,
+            (canvas.y1 - canvas.y0) as f32,
+        ) / ppp;
+        min + egui::vec2(
+            (x - view.min.x) / view.width() * size.x,
+            (y - view.min.y) / view.height() * size.y,
+        )
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    rig.harness.hover_at(at(120.0, 100.0));
+    rig.harness.step();
+    rig.harness.event(button(at(120.0, 100.0), true));
+    rig.harness.step();
+    for x in [160.0, 220.0, 260.0] {
+        rig.harness.hover_at(at(x, x - 20.0));
+        rig.harness.step();
+    }
+    rig.harness.event(button(at(260.0, 240.0), false));
+    rig.frames("drawn");
+    let ed = rig.harness.state_mut().editor_mut();
+    let rects: Vec<peekture_doc::Rect> = ed
+        .doc()
+        .unwrap()
+        .objects
+        .iter()
+        .map(|o| o.bounds())
+        .collect();
+    assert_eq!(rects.len(), 2, "no second shape: {rects:?}");
+    assert_eq!(
+        rects[0],
+        peekture_doc::Rect::from_xywh(40.0, 40.0, 320.0, 220.0),
+        "the outer shape moved"
+    );
+    let inner = rects[1];
+    assert!(
+        (inner.min.x - 120.0).abs() < 2.0 && (inner.max.y - 240.0).abs() < 2.0,
+        "{inner:?}"
+    );
+}
+
 /// Clicks the widget whose label contains `text`, holding `mods`.
 fn click_with(rig: &mut Rig, text: &str, mods: egui::Modifiers, button: egui::PointerButton) {
     rig.harness

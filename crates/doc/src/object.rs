@@ -137,6 +137,18 @@ impl Object {
         Self::step_radius(style) * 0.9
     }
 
+    /// Corner radius of a rounded-rectangle shape drawn in `r`: shared by
+    /// the renderer and the hit test, so the outline you click is the one
+    /// you see.
+    pub fn rounded_corner_radius(r: Rect) -> f32 {
+        let r = r.normalized();
+        (r.width().min(r.height()) * 0.15)
+            .clamp(4.0, 24.0)
+            .min(r.width() * 0.5)
+            .min(r.height() * 0.5)
+            .max(0.0)
+    }
+
     /// Put a box-shaped object's edges on whole pixels. Shapes and the
     /// blur, spotlight and magnify boxes never sit between pixels: their
     /// straight edges would otherwise blend with the image below.
@@ -232,6 +244,17 @@ impl Object {
             } => {
                 let tails = Self::callout_tails(rect, *tail, extra_tails, &self.style);
                 callout_hit(rect.normalized(), &tails, &self.style, p, tol)
+            }
+            ObjectKind::Shape { rect } => {
+                // A filled shape is picked anywhere on it; an outline only on
+                // its line, so another shape can be drawn inside it
+                // (`an_outline_is_picked_on_its_line_and_a_filled_shape_anywhere`).
+                let d = shape_distance(rect.normalized(), self.style.shape, p);
+                if self.style.fill.a > 0 {
+                    d <= half
+                } else {
+                    d.abs() <= half
+                }
             }
             _ => self.bounds().expand(tol).contains(p),
         }
@@ -521,6 +544,48 @@ fn arrow_bounds(a: Pt, b: Pt, s: &Style) -> Rect {
     r
 }
 
+/// Signed distance from `p` to the outline of a shape drawn in `r`: negative
+/// inside, positive outside. Mirrors the renderer's `shape_path`.
+fn shape_distance(r: Rect, kind: ShapeKind, p: Pt) -> f32 {
+    let c = r.center();
+    let (hx, hy) = (r.width() * 0.5, r.height() * 0.5);
+    let (dx, dy) = ((p.x - c.x).abs(), (p.y - c.y).abs());
+    // A box with half sides `hx`, `hy` and corners rounded by `rad`.
+    let rounded_box = |rad: f32| {
+        let qx = dx - (hx - rad);
+        let qy = dy - (hy - rad);
+        Pt::new(qx.max(0.0), qy.max(0.0)).length() + qx.max(qy).min(0.0) - rad
+    };
+    match kind {
+        ShapeKind::Rectangle => rounded_box(0.0),
+        ShapeKind::RoundedRectangle => rounded_box(Object::rounded_corner_radius(r)),
+        ShapeKind::Ellipse => {
+            // The usual first-order estimate (the implicit function over its
+            // gradient): exact on the outline and close within a few pixels
+            // of it, which is all a hit test asks.
+            let (a, b) = (hx.max(0.5), hy.max(0.5));
+            let k0 = Pt::new(dx / a, dy / b).length();
+            let k1 = Pt::new(dx / (a * a), dy / (b * b)).length();
+            if k1 <= f32::EPSILON {
+                -a.min(b)
+            } else {
+                k0 * (k0 - 1.0) / k1
+            }
+        }
+        ShapeKind::Triangle => {
+            let t = [
+                Pt::new(c.x, r.min.y),
+                Pt::new(r.max.x, r.max.y),
+                Pt::new(r.min.x, r.max.y),
+            ];
+            let edge = distance_to_segment(p, t[0], t[1])
+                .min(distance_to_segment(p, t[1], t[2]))
+                .min(distance_to_segment(p, t[2], t[0]));
+            if in_triangle(p, t, 0.0) { -edge } else { edge }
+        }
+    }
+}
+
 /// Whether `p` is inside the triangle, or within `tol` of its edges.
 fn in_triangle(p: Pt, t: [Pt; 3], tol: f32) -> bool {
     let side = |a: Pt, b: Pt| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
@@ -587,6 +652,66 @@ fn callout_hit(r: Rect, tails: &[Pt], s: &Style, p: Pt, tol: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_outline_is_picked_on_its_line_and_a_filled_shape_anywhere() {
+        use crate::style::Color;
+        let rect = Rect::from_xywh(100.0, 100.0, 200.0, 120.0);
+        let shape = |kind: ShapeKind, fill: Color| Object {
+            id: 1,
+            kind: ObjectKind::Shape { rect },
+            style: Style {
+                shape: kind,
+                fill,
+                width: 6.0,
+                ..Style::default()
+            },
+        };
+        let tol = 4.0;
+        let middle = Pt::new(200.0, 160.0);
+        for kind in [
+            ShapeKind::Rectangle,
+            ShapeKind::RoundedRectangle,
+            ShapeKind::Ellipse,
+            ShapeKind::Triangle,
+        ] {
+            let outline = shape(kind, Color::TRANSPARENT);
+            let filled = shape(kind, Color::BLUE);
+            assert!(!outline.hit_test(middle, tol), "{kind:?}: the middle");
+            assert!(filled.hit_test(middle, tol), "{kind:?}: filled middle");
+            // The bottom edge is on every shape's outline, the line's half
+            // width plus the tolerance either side of it.
+            for y in [220.0, 213.0, 226.0] {
+                assert!(outline.hit_test(Pt::new(200.0, y), tol), "{kind:?} at {y}");
+            }
+            assert!(
+                !outline.hit_test(Pt::new(200.0, 232.0), tol),
+                "{kind:?} below"
+            );
+            assert!(
+                !filled.hit_test(Pt::new(200.0, 232.0), tol),
+                "{kind:?} below"
+            );
+        }
+        // The corners of the box are outside an ellipse and a triangle.
+        let corner = Pt::new(103.0, 103.0);
+        assert!(shape(ShapeKind::Rectangle, Color::TRANSPARENT).hit_test(corner, tol));
+        for kind in [ShapeKind::Ellipse, ShapeKind::Triangle] {
+            assert!(!shape(kind, Color::BLUE).hit_test(corner, tol), "{kind:?}");
+        }
+        // The sides of an ellipse and the slopes of a triangle are on them.
+        assert!(shape(ShapeKind::Ellipse, Color::TRANSPARENT).hit_test(Pt::new(100.0, 160.0), tol));
+        let slope = Pt::new(250.0, 160.0); // halfway down the right side
+        assert!(shape(ShapeKind::Triangle, Color::TRANSPARENT).hit_test(slope, tol));
+        // A shape too small to have an inside is picked anywhere on it.
+        let tiny = Object {
+            kind: ObjectKind::Shape {
+                rect: Rect::from_xywh(10.0, 10.0, 6.0, 6.0),
+            },
+            ..shape(ShapeKind::Rectangle, Color::TRANSPARENT)
+        };
+        assert!(tiny.hit_test(Pt::new(13.0, 13.0), tol));
+    }
 
     #[test]
     fn boxes_go_to_whole_pixels_and_other_objects_stay() {

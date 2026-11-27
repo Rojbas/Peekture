@@ -321,9 +321,7 @@ fn shape_path(r: Rect, kind: ShapeKind) -> Option<Path> {
     let r = r.normalized();
     match kind {
         ShapeKind::Rectangle => rect_path(r),
-        ShapeKind::RoundedRectangle => {
-            rounded_rect_path(r, (r.width().min(r.height()) * 0.15).clamp(4.0, 24.0))
-        }
+        ShapeKind::RoundedRectangle => rounded_rect_path(r, Object::rounded_corner_radius(r)),
         ShapeKind::Ellipse => ellipse_path(r),
         ShapeKind::Triangle => polygon(&[
             Pt::new(r.center().x, r.min.y),
