@@ -1,6 +1,6 @@
 //! Rasterization of individual annotation objects.
 
-use crate::pixels::{box_blur_rgba, image_to_pixmap, pixelate_rgba};
+use crate::pixels::{box_blur, box_blur_rgba, image_to_pixmap, pixelate_rgba};
 use crate::text::{TextAlign, draw_text, draw_text_color};
 use peekture_doc::{
     ArrowCap, BlurMode, CalloutShape, Color, Object, ObjectKind, PointerStyle, Pt, Rect, ShapeKind,
@@ -51,34 +51,54 @@ pub(crate) fn rasterize_layer(local: &Object) -> Option<Pixmap> {
         lb.max.x.ceil().max(1.0) as u32,
         lb.max.y.ceil().max(1.0) as u32,
     );
-    rasterize_layer_sized(local, w, h)
+    rasterize_layer_sized(local, w, h, Transform::identity())
 }
 
-/// [`rasterize_layer`] on a layer of `w` × `h`: what lies outside is left
-/// out (drawn but clipped), so the cost is that of the layer, however
-/// large the object.
-pub(crate) fn rasterize_layer_sized(local: &Object, w: u32, h: u32) -> Option<Pixmap> {
+/// [`rasterize_layer`] on a layer of `w` × `h`, with `ts` (a scale and a
+/// move) from the object's coordinates to the layer's: what lies outside
+/// is left out (drawn but clipped), so the cost is that of the layer,
+/// however large the object. Everything is drawn as at scale 1, only
+/// smaller or larger: text wraps the same, and the drop shadow keeps its
+/// size relative to the object.
+pub(crate) fn rasterize_layer_sized(
+    local: &Object,
+    w: u32,
+    h: u32,
+    ts: Transform,
+) -> Option<Pixmap> {
     let mut layer = Pixmap::new(w, h)?;
-    draw_vector(&mut layer, local);
+    draw_vector(&mut layer, local, ts);
+    let (offset, blur) = shadow_at(ts.sx);
     let opacity = PixmapPaint {
         opacity: local.style.opacity.clamp(0.0, 1.0),
         ..Default::default()
     };
     let mut out = Pixmap::new(w, h)?;
     if local.style.shadow {
-        let mut shadow = layer.clone();
-        for p in shadow.data_mut().as_chunks_mut::<4>().0 {
-            p[0] = 0;
-            p[1] = 0;
-            p[2] = 0;
-            p[3] = (p[3] as u32 * 110 / 255) as u8;
+        // Black: only its alpha is blurred, a quarter of the work of the
+        // whole pixels (same sums, so the same shadow).
+        let mut alpha: Vec<[u8; 1]> = layer
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| [(p[3] as u32 * 110 / 255) as u8])
+            .collect();
+        box_blur(&mut alpha, w as usize, h as usize, blur);
+        let mut shadow = Pixmap::new(w, h)?;
+        for (p, [a]) in shadow
+            .data_mut()
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(alpha)
+        {
+            p[3] = a;
         }
-        let (sw, sh) = (shadow.width(), shadow.height());
-        box_blur_rgba(shadow.data_mut(), sw, (0, 0, sw, sh), SHADOW_BLUR);
         let [dx, dy] = local.style.shadow_dir;
         let (sx, sy) = (
-            dx.clamp(-1, 1) as i32 * SHADOW_OFFSET as i32,
-            dy.clamp(-1, 1) as i32 * SHADOW_OFFSET as i32,
+            dx.clamp(-1, 1) as i32 * offset,
+            dy.clamp(-1, 1) as i32 * offset,
         );
         out.draw_pixmap(
             sx,
@@ -91,6 +111,23 @@ pub(crate) fn rasterize_layer_sized(local: &Object, w: u32, h: u32) -> Option<Pi
     }
     out.draw_pixmap(0, 0, layer.as_ref(), &opacity, Transform::identity(), None);
     Some(out)
+}
+
+/// The drop shadow's offset and blur radius (pixels) at `scale` pixels per
+/// document pixel: the offset scaled and rounded; the radius whose
+/// three-pass blur spreads as far as the scaled blur (a box of radius r,
+/// three times, spreads by about √(r(r+1))). At scale 1 they are
+/// [`SHADOW_OFFSET`] and [`SHADOW_BLUR`].
+pub(crate) fn shadow_at(scale: f32) -> (i32, usize) {
+    let spread = |r: f32| (r * (r + 1.0)).sqrt();
+    let want = spread(SHADOW_BLUR as f32) * scale;
+    let blur = (0..=SHADOW_BLUR as usize * 8)
+        .min_by(|&a, &b| {
+            let d = |r: usize| (spread(r as f32) - want).abs();
+            d(a).total_cmp(&d(b))
+        })
+        .unwrap_or(SHADOW_BLUR as usize);
+    ((SHADOW_OFFSET * scale).round() as i32, blur)
 }
 
 /// Draw a vector object on its own layer so shadow and opacity apply to
@@ -112,18 +149,18 @@ fn draw_layered(pm: &mut Pixmap, obj: &Object) {
     }
 }
 
-fn draw_vector(pm: &mut Pixmap, obj: &Object) {
+fn draw_vector(pm: &mut Pixmap, obj: &Object, ts: Transform) {
     let s = &obj.style;
     match &obj.kind {
-        ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => draw_arrow(pm, *a, *b, s),
-        ObjectKind::Shape { rect } => draw_shape(pm, *rect, s),
+        ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => draw_arrow(pm, *a, *b, s, ts),
+        ObjectKind::Shape { rect } => draw_shape(pm, *rect, s, ts),
         ObjectKind::Text { rect, text } => {
             let r = rect.normalized();
             if let Some(path) = rect_path(r) {
-                fill_and_stroke(pm, &path, s);
+                fill_and_stroke(pm, &path, s, ts);
             }
             let pad = 4.0 + if s.stroke.a > 0 { s.width * 0.5 } else { 0.0 };
-            draw_text(pm, text, r.expand(-pad), s, TextAlign::TopLeft);
+            draw_text(pm, text, r.expand(-pad), s, TextAlign::TopLeft, ts);
         }
         ObjectKind::Callout {
             rect,
@@ -136,9 +173,10 @@ fn draw_vector(pm: &mut Pixmap, obj: &Object) {
             &Object::callout_tails(rect, *tail, extra_tails, s),
             text,
             s,
+            ts,
         ),
-        ObjectKind::Step { center, number } => draw_step(pm, *center, *number, s),
-        ObjectKind::Stamp { rect } => draw_stamp(pm, rect.normalized(), s),
+        ObjectKind::Step { center, number } => draw_step(pm, *center, *number, s, ts),
+        ObjectKind::Stamp { rect } => draw_stamp(pm, rect.normalized(), s, ts),
         ObjectKind::Pen { points } => {
             if let Some(path) = smooth_polyline(points) {
                 let st = Stroke {
@@ -147,10 +185,10 @@ fn draw_vector(pm: &mut Pixmap, obj: &Object) {
                     line_join: LineJoin::Round,
                     ..Default::default()
                 };
-                pm.stroke_path(&path, &paint(s.stroke), &st, Transform::identity(), None);
+                pm.stroke_path(&path, &paint(s.stroke), &st, ts, None);
             }
         }
-        ObjectKind::Image { rect, pixels } => draw_image(pm, *rect, pixels),
+        ObjectKind::Image { rect, pixels } => draw_image(pm, *rect, pixels, ts),
         // Raster-effect kinds are handled in `draw_object`.
         ObjectKind::Highlight { .. }
         | ObjectKind::Blur { .. }
@@ -188,24 +226,12 @@ fn stroke_for(s: &Style) -> Stroke {
     st
 }
 
-fn fill_and_stroke(pm: &mut Pixmap, path: &Path, s: &Style) {
+fn fill_and_stroke(pm: &mut Pixmap, path: &Path, s: &Style, ts: Transform) {
     if s.fill.a > 0 {
-        pm.fill_path(
-            path,
-            &paint(s.fill),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
+        pm.fill_path(path, &paint(s.fill), FillRule::Winding, ts, None);
     }
     if s.stroke.a > 0 && s.width > 0.0 {
-        pm.stroke_path(
-            path,
-            &paint(s.stroke),
-            &stroke_for(s),
-            Transform::identity(),
-            None,
-        );
+        pm.stroke_path(path, &paint(s.stroke), &stroke_for(s), ts, None);
     }
 }
 
@@ -230,18 +256,12 @@ fn pixel_aligned(r: Rect) -> Rect {
 /// Fill and outline a shape on the pixel grid. The outline is centred on the
 /// shape's edge; with an odd width that would put its two sides in the middle
 /// of a pixel, so the outline path moves inwards by the odd half pixel.
-fn draw_shape(pm: &mut Pixmap, rect: Rect, s: &Style) {
+fn draw_shape(pm: &mut Pixmap, rect: Rect, s: &Style, ts: Transform) {
     let r = pixel_aligned(rect);
     if s.fill.a > 0
         && let Some(path) = shape_path(r, s.shape)
     {
-        pm.fill_path(
-            &path,
-            &paint(s.fill),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
+        pm.fill_path(&path, &paint(s.fill), FillRule::Winding, ts, None);
     }
     if s.stroke.a > 0 && s.width > 0.0 {
         let stroke = stroke_for(s);
@@ -263,22 +283,10 @@ fn draw_shape(pm: &mut Pixmap, rect: Rect, s: &Style) {
                 pb.push_rect(i);
             }
             if let Some(ring) = pb.finish() {
-                pm.fill_path(
-                    &ring,
-                    &paint(s.stroke),
-                    FillRule::EvenOdd,
-                    Transform::identity(),
-                    None,
-                );
+                pm.fill_path(&ring, &paint(s.stroke), FillRule::EvenOdd, ts, None);
             }
         } else if let Some(path) = shape_path(r.expand(-inset), s.shape) {
-            pm.stroke_path(
-                &path,
-                &paint(s.stroke),
-                &stroke,
-                Transform::identity(),
-                None,
-            );
+            pm.stroke_path(&path, &paint(s.stroke), &stroke, ts, None);
         }
     }
 }
@@ -384,14 +392,14 @@ fn smooth_polyline(points: &[Pt]) -> Option<Path> {
 /// drawn opaque on their own and put down once with the colour's alpha, so
 /// a see-through arrow shows as one shape
 /// (`see_through_parts_of_one_object_show_once`).
-fn draw_arrow(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style) {
+fn draw_arrow(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style, ts: Transform) {
     if s.stroke.a == 0 {
         return;
     }
     let Some(mut part) = Pixmap::new(pm.width(), pm.height()) else {
         return;
     };
-    arrow_shape(&mut part, a, b, s);
+    arrow_shape(&mut part, a, b, s, ts);
     put_down(pm, &part, s.stroke.a);
 }
 
@@ -449,7 +457,7 @@ fn put_over(pm: &mut Pixmap, top: &Pixmap, top_alpha: u8, under: &Pixmap, under_
 }
 
 /// The arrow drawn opaque in its colour on `pm` (see [`draw_arrow`]).
-fn arrow_shape(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style) {
+fn arrow_shape(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style, ts: Transform) {
     let dir = (b - a).normalized();
     if dir == Pt::ZERO {
         return;
@@ -481,7 +489,7 @@ fn arrow_shape(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style) {
                 LineCap::Round
             };
         }
-        pm.stroke_path(&path, &fill, &st, Transform::identity(), None);
+        pm.stroke_path(&path, &fill, &st, ts, None);
     }
 
     let mut cap = |tip: Pt, d: Pt, kind: ArrowCap, size: f32| {
@@ -500,7 +508,7 @@ fn arrow_shape(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style) {
             }
         };
         if let Some(path) = path {
-            pm.fill_path(&path, &fill, FillRule::Winding, Transform::identity(), None);
+            pm.fill_path(&path, &fill, FillRule::Winding, ts, None);
         }
     };
     cap(b, dir, s.end_cap, s.end_size);
@@ -509,7 +517,7 @@ fn arrow_shape(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style) {
 
 // ---------------------------------------------------------------- callout
 
-fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style) {
+fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style, ts: Transform) {
     let r = rect.normalized();
     let tail = tails.first().copied().unwrap_or_else(|| r.center());
     let c = r.center();
@@ -581,13 +589,7 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
         Color::WHITE
     });
     for path in &parts {
-        body.fill_path(
-            path,
-            &body_paint,
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
+        body.fill_path(path, &body_paint, FillRule::Winding, ts, None);
     }
     let has_outline = s.stroke.a > 0 && s.width > 0.0;
     if has_outline {
@@ -596,13 +598,7 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
             ..stroke_for(s)
         };
         for path in &parts {
-            outline.stroke_path(
-                path,
-                &paint(opaque(s.stroke)),
-                &st,
-                Transform::identity(),
-                None,
-            );
+            outline.stroke_path(path, &paint(opaque(s.stroke)), &st, ts, None);
         }
     }
     if s.callout != CalloutShape::Arrow && s.pointer == PointerStyle::Arrow {
@@ -627,7 +623,7 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
         };
         for &t in tails {
             if !r.contains(t) {
-                arrow_shape(onto, box_edge_toward(r, t), t, &arrow);
+                arrow_shape(onto, box_edge_toward(r, t), t, &arrow, ts);
             }
         }
     }
@@ -638,12 +634,12 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
     } else {
         r.expand(-pad)
     };
-    draw_text(pm, text, inner, s, TextAlign::Center);
+    draw_text(pm, text, inner, s, TextAlign::Center, ts);
 }
 
 // ---------------------------------------------------------------- step
 
-fn draw_step(pm: &mut Pixmap, center: Pt, number: u32, s: &Style) {
+fn draw_step(pm: &mut Pixmap, center: Pt, number: u32, s: &Style, ts: Transform) {
     let r = Object::step_radius(s);
     let bg = if s.fill.a > 0 { s.fill } else { s.stroke };
     let half = Object::step_half_side(s);
@@ -654,55 +650,44 @@ fn draw_step(pm: &mut Pixmap, center: Pt, number: u32, s: &Style) {
         _ => (circle(center, r), 1.5 * r),
     };
     if let Some(path) = path {
-        pm.fill_path(
-            &path,
-            &paint(bg),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
+        pm.fill_path(&path, &paint(bg), FillRule::Winding, ts, None);
         if s.stroke.a > 0 && s.fill.a > 0 && s.width > 0.0 {
             let st = Stroke {
                 width: (s.width * 0.5).max(1.0),
                 ..Default::default()
             };
-            pm.stroke_path(&path, &paint(s.stroke), &st, Transform::identity(), None);
+            pm.stroke_path(&path, &paint(s.stroke), &st, ts, None);
         }
     }
     let label = s.step_label.format(number);
-    let mut ts = Style {
+    let mut label_style = Style {
         bold: true,
         opacity: 1.0,
         ..s.clone()
     };
     // Long labels ("XVIII", "AB", "100") shrink to fit across the badge.
-    let (w, _) = crate::text::measure_text(&label, &ts, None);
+    let (w, _) = crate::text::measure_text(&label, &label_style, None);
     if w > room && w > 0.0 {
-        ts.font_size *= room / w;
+        label_style.font_size *= room / w;
     }
     draw_text(
         pm,
         &label,
         Rect::from_center(center, r * 1.5, r),
-        &ts,
+        &label_style,
         TextAlign::Center,
+        ts,
     );
 }
 
 // ---------------------------------------------------------------- stamps
 
-fn draw_stamp(pm: &mut Pixmap, r: Rect, s: &Style) {
+fn draw_stamp(pm: &mut Pixmap, r: Rect, s: &Style, ts: Transform) {
     let c = r.center();
     let rad = r.width().min(r.height()) * 0.5;
     let fill = |pm: &mut Pixmap, path: Option<Path>, col: Color| {
         if let Some(p) = path {
-            pm.fill_path(
-                &p,
-                &paint(col),
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
+            pm.fill_path(&p, &paint(col), FillRule::Winding, ts, None);
         }
     };
     let line = |pm: &mut Pixmap, pts: &[Pt], w: f32, col: Color| {
@@ -718,12 +703,12 @@ fn draw_stamp(pm: &mut Pixmap, r: Rect, s: &Style) {
                 line_join: LineJoin::Round,
                 ..Default::default()
             };
-            pm.stroke_path(&path, &paint(col), &st, Transform::identity(), None);
+            pm.stroke_path(&path, &paint(col), &st, ts, None);
         }
     };
     let at = |x: f32, y: f32| Pt::new(c.x + x * rad, c.y + y * rad);
     let glyph = |pm: &mut Pixmap, g: &str, col: Color| {
-        let ts = Style {
+        let glyph_style = Style {
             font_size: rad * 1.3,
             bold: true,
             opacity: 1.0,
@@ -734,9 +719,10 @@ fn draw_stamp(pm: &mut Pixmap, r: Rect, s: &Style) {
             pm,
             g,
             Rect::from_center(c, rad, rad),
-            &ts,
+            &glyph_style,
             TextAlign::Center,
             col,
+            ts,
         );
     };
     match s.stamp {
@@ -779,25 +765,19 @@ fn draw_stamp(pm: &mut Pixmap, r: Rect, s: &Style) {
                     line_join: LineJoin::Round,
                     ..Default::default()
                 };
-                pm.stroke_path(&p, &paint(Color::ORANGE), &st, Transform::identity(), None);
+                pm.stroke_path(&p, &paint(Color::ORANGE), &st, ts, None);
             }
         }
         StampKind::Warning => {
             let tri = [at(0.0, -0.95), at(0.95, 0.8), at(-0.95, 0.8)];
             if let Some(p) = polygon(&tri) {
-                pm.fill_path(
-                    &p,
-                    &paint(Color::YELLOW),
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
+                pm.fill_path(&p, &paint(Color::YELLOW), FillRule::Winding, ts, None);
                 let st = Stroke {
                     width: rad * 0.12,
                     line_join: LineJoin::Round,
                     ..Default::default()
                 };
-                pm.stroke_path(&p, &paint(Color::YELLOW), &st, Transform::identity(), None);
+                pm.stroke_path(&p, &paint(Color::YELLOW), &st, ts, None);
             }
             line(
                 pm,
@@ -864,7 +844,7 @@ fn draw_stamp(pm: &mut Pixmap, r: Rect, s: &Style) {
 
 // ---------------------------------------------------------------- images
 
-fn draw_image(pm: &mut Pixmap, rect: Rect, pixels: &image::RgbaImage) {
+fn draw_image(pm: &mut Pixmap, rect: Rect, pixels: &image::RgbaImage, ts: Transform) {
     if pixels.width() == 0 || pixels.height() == 0 {
         return;
     }
@@ -880,7 +860,7 @@ fn draw_image(pm: &mut Pixmap, rect: Rect, pixels: &image::RgbaImage) {
             quality: FilterQuality::Bilinear,
             ..Default::default()
         },
-        Transform::from_row(sx, 0.0, 0.0, sy, r.min.x, r.min.y),
+        ts.pre_concat(Transform::from_row(sx, 0.0, 0.0, sy, r.min.x, r.min.y)),
         None,
     );
 }

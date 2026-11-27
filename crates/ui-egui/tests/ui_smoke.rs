@@ -1282,6 +1282,125 @@ fn drag_doc(rig: &mut Rig, from: (f32, f32), to: (f32, f32)) {
     rig.frames("dragged");
 }
 
+/// A dragged object is drawn only as large as it shows: zoomed out, at
+/// screen resolution, inside the image as far past it. It was drawn at
+/// full resolution inside the third past the image, so dragging back in
+/// while zoomed out lagged, and an arrow across a 9000 px image was a
+/// picture wider than the graphics card's texture limit.
+#[test]
+fn a_dragged_object_costs_only_its_part_on_screen() {
+    let held = |rig: &mut Rig, from: (f32, f32), to: (f32, f32)| {
+        let start = screen_at(rig, from.0, from.1);
+        rig.harness.hover_at(start);
+        rig.harness.step();
+        rig.harness.event(egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        rig.harness.step();
+        for i in 1..=4 {
+            let at = screen_at(rig, from.0 + (to.0 - from.0) * i as f32 / 4.0, to.1);
+            rig.harness.hover_at(at);
+            rig.harness.step();
+        }
+        rig.harness.step();
+        let size = rig
+            .harness
+            .state_mut()
+            .editor_mut()
+            .cache
+            .overlay
+            .as_ref()
+            .map(|(tex, _)| tex.size());
+        rig.escape();
+        size
+    };
+    let zoom = |rig: &mut Rig, z: f32| {
+        rig.harness
+            .state_mut()
+            .editor_mut()
+            .tab_mut()
+            .unwrap()
+            .view
+            .zoom = z;
+        rig.frames("zoomed");
+    };
+    let mut rig = Rig::new("on-screen", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Arrow;
+    zoom(&mut rig, 0.25);
+    // 450 image pixels at 25 %: about 115 on screen, with head and shadow
+    // room. At full resolution: about 530.
+    let near = held(&mut rig, (50.0, 150.0), (500.0, 150.0));
+    assert!(near.is_some_and(|[w, _]| w > 100 && w < 200), "{near:?}");
+
+    let ctx = rig.harness.ctx.clone();
+    rig.harness
+        .state_mut()
+        .run(
+            &ctx,
+            "file.newImage",
+            &json!({ "width": 9000, "height": 300 }),
+        )
+        .unwrap();
+    rig.frames("wide image");
+    zoom(&mut rig, 0.1);
+    let max = ctx.input(|i| i.max_texture_side);
+    let across = held(&mut rig, (100.0, 150.0), (8900.0, 150.0));
+    assert!(
+        across.is_some_and(|[w, h]| w <= max && h <= max && w < 1200),
+        "{across:?}, texture limit {max}"
+    );
+}
+
+/// An object only moved is drawn once when the move starts; after that
+/// its picture just follows the pointer. A large one was drawn and sent to
+/// the graphics card again every frame of the move.
+#[test]
+fn a_moved_object_is_not_drawn_again() {
+    let mut rig = Rig::new("move-once", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Arrow;
+    rig.frames("arrow tool");
+    drag_doc(&mut rig, (50.0, 50.0), (350.0, 250.0));
+    rig.harness.state_mut().editor_mut().tool = Tool::Move;
+    rig.frames("move tool");
+    let start = screen_at(&mut rig, 200.0, 150.0);
+    rig.harness.hover_at(start);
+    rig.harness.step();
+    rig.harness.event(egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    rig.harness.step();
+    let state = |rig: &mut Rig| {
+        let c = &rig.harness.state_mut().editor_mut().cache;
+        (c.overlay_renders, c.overlay.as_ref().map(|(_, r)| r.min))
+    };
+    let mut seen = Vec::new();
+    for i in 1..=5 {
+        let at = screen_at(&mut rig, 200.0 + 10.0 * i as f32, 150.0);
+        rig.harness.hover_at(at);
+        rig.harness.step();
+        seen.push(state(&mut rig));
+    }
+    // The move starts once the pointer has gone a few pixels.
+    let moving: Vec<_> = seen.iter().filter(|(_, at)| at.is_some()).collect();
+    assert!(moving.len() >= 3, "{seen:?}");
+    assert!(
+        moving.iter().all(|(n, _)| *n == moving[0].0),
+        "drawn again: {seen:?}"
+    );
+    let xs: Vec<f32> = moving.iter().map(|(_, at)| at.unwrap().x).collect();
+    assert!(
+        xs.windows(2).all(|w| w[1] - w[0] > 5.0),
+        "picture stays: {xs:?}"
+    );
+    rig.escape();
+}
+
 /// An arrow let go reaching more than a third of the image (at least
 /// 100 px) past its edge is not placed; one within that is, and the canvas
 /// grows to hold it, so the next may reach a third of the grown image

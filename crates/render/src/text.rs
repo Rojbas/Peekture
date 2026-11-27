@@ -4,7 +4,7 @@ use crate::pixels::blend_premul;
 use cosmic_text::{Align, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
 use peekture_doc::{Color, Rect, Style};
 use std::sync::{Mutex, OnceLock};
-use tiny_skia::Pixmap;
+use tiny_skia::{Pixmap, Transform};
 
 /// Process-wide font database + glyph cache. Loading system fonts is slow,
 /// so it happens once, lazily.
@@ -111,11 +111,24 @@ pub(crate) enum TextAlign {
     Center,
 }
 
-/// Draw `text` inside `rect` (wrapping to its width) with the style's text color.
-pub(crate) fn draw_text(pm: &mut Pixmap, text: &str, rect: Rect, style: &Style, align: TextAlign) {
-    draw_text_color(pm, text, rect, style, align, style.text_color);
+/// Draw `text` inside `rect` (wrapping to its width) with the style's text
+/// color. `ts` maps document coordinates to the pixmap (a scale and a
+/// move, see [`crate::objects`]).
+pub(crate) fn draw_text(
+    pm: &mut Pixmap,
+    text: &str,
+    rect: Rect,
+    style: &Style,
+    align: TextAlign,
+    ts: Transform,
+) {
+    draw_text_color(pm, text, rect, style, align, style.text_color, ts);
 }
 
+/// [`draw_text`] in `color`. The text is laid out at its document size, so
+/// it wraps the same at any scale, and its glyphs are drawn at the size
+/// `ts` gives them. At scale 1 this is what cosmic-text's `Buffer::draw`
+/// does, glyph for glyph.
 pub(crate) fn draw_text_color(
     pm: &mut Pixmap,
     text: &str,
@@ -123,6 +136,7 @@ pub(crate) fn draw_text_color(
     style: &Style,
     align: TextAlign,
     color: Color,
+    ts: Transform,
 ) {
     if text.is_empty() || color.a == 0 {
         return;
@@ -130,7 +144,6 @@ pub(crate) fn draw_text_color(
     let mut guard = TextEngine::global()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let eng = &mut *guard;
     let r = rect.normalized();
     let width = r.width().max(1.0);
     let h_align = if align == TextAlign::Center {
@@ -138,7 +151,7 @@ pub(crate) fn draw_text_color(
     } else {
         Align::Left
     };
-    let mut buffer = eng.layout(text, style, Some(width), h_align);
+    let buffer = guard.layout(text, style, Some(width), h_align);
     let (_, th) = buffer_size(&buffer);
     // Centered text that does not fit starts at the top, so its beginning
     // stays visible and the overflow is clipped at the bottom.
@@ -147,36 +160,41 @@ pub(crate) fn draw_text_color(
         TextAlign::Center if th > r.height() => r.min.y,
         TextAlign::Center => r.min.y + (r.height() - th) * 0.5,
     };
+    let s = ts.sx;
+    let map = |x: f32, y: f32| (x.mul_add(s, ts.tx), y.mul_add(s, ts.ty));
     // Clip glyphs to the text box (overflowing text is hidden, not spilled).
-    let (cx0, cy0) = (r.min.x.floor() as i32, r.min.y.floor() as i32);
-    let (cx1, cy1) = (r.max.x.ceil() as i32, r.max.y.ceil() as i32);
-    let ox = r.min.x;
+    let (x0, y0) = map(r.min.x, r.min.y);
+    let (x1, y1) = map(r.max.x, r.max.y);
+    let (cx0, cy0) = (x0.floor() as i32, y0.floor() as i32);
+    let (cx1, cy1) = (x1.ceil() as i32, y1.ceil() as i32);
+    let (ox, oy) = map(r.min.x, oy);
+    let (bx, by) = (ox.round() as i32, oy.round() as i32);
     // The colour's own alpha only: the object's opacity is applied to its
     // whole layer, text included (`text_takes_the_object_opacity_once`).
     let alpha = color.a;
     let text_color = cosmic_text::Color::rgba(color.r, color.g, color.b, 255);
     let (pw, ph) = (pm.width() as i32, pm.height() as i32);
     let data = pm.data_mut();
-    buffer.draw(
-        &mut eng.fonts,
-        &mut eng.cache,
-        text_color,
-        |x, y, w, h, c| {
-            let cov = c.a();
-            if cov == 0 {
-                return;
-            }
-            let rgba = [c.r(), c.g(), c.b(), alpha];
-            let bx = ox.round() as i32 + x;
-            let by = oy.round() as i32 + y;
-            for yy in by.max(0).max(cy0)..(by + h as i32).min(ph).min(cy1) {
-                for xx in bx.max(0).max(cx0)..(bx + w as i32).min(pw).min(cx1) {
-                    let i = (yy * pw + xx) as usize * 4;
-                    if let Some(px) = data.get_mut(i..i + 4).and_then(|p| p.first_chunk_mut()) {
-                        blend_premul(px, rgba, cov);
-                    }
-                }
-            }
-        },
-    );
+    let mut put = |x: i32, y: i32, c: cosmic_text::Color| {
+        let cov = c.a();
+        let (xx, yy) = (bx + x, by + y);
+        if cov == 0 || xx < cx0.max(0) || xx >= cx1.min(pw) || yy < cy0.max(0) || yy >= cy1.min(ph)
+        {
+            return;
+        }
+        let i = (yy * pw + xx) as usize * 4;
+        if let Some(px) = data.get_mut(i..i + 4).and_then(|p| p.first_chunk_mut()) {
+            blend_premul(px, [c.r(), c.g(), c.b(), alpha], cov);
+        }
+    };
+    let TextEngine { fonts, cache } = &mut *guard;
+    for run in buffer.layout_runs() {
+        for glyph in run.glyphs {
+            let g = glyph.physical((0., run.line_y * s), s);
+            let color = glyph.color_opt.unwrap_or(text_color);
+            cache.with_pixels(fonts, g.cache_key, color, |x, y, c| {
+                put(g.x + x, g.y + y, c)
+            });
+        }
+    }
 }

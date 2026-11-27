@@ -78,50 +78,97 @@ pub fn box_blur_rgba(data: &mut [u8], stride_w: u32, region: (u32, u32, u32, u32
         };
         buf.extend_from_slice(row);
     }
-    let (w, h, r) = (w as usize, h as usize, radius as usize);
-    for _ in 0..3 {
-        blur_pass(&mut buf, w, h, r, true);
-        blur_pass(&mut buf, w, h, r, false);
-    }
-    for (row, src) in region_rows(stride_w, region).zip(buf.chunks_exact(w)) {
+    box_blur(&mut buf, w as usize, h as usize, radius as usize);
+    for (row, src) in region_rows(stride_w, region).zip(buf.chunks_exact(w as usize)) {
         if let Some(dst) = pixels.get_mut(row) {
             dst.copy_from_slice(src);
         }
     }
 }
 
-fn blur_pass(buf: &mut [[u8; 4]], w: usize, h: usize, r: usize, horizontal: bool) {
-    let (lines, len) = if horizontal { (h, w) } else { (w, h) };
-    let idx = |line: usize, i: usize| {
-        if horizontal {
-            line * w + i
-        } else {
-            i * w + line
-        }
-    };
-    let src = buf.to_vec();
-    let at = |line: usize, i: usize| src.get(idx(line, i)).copied().unwrap_or_default();
-    let window = (2 * r + 1) as u32;
-    for line in 0..lines {
-        let mut sum = [0u32; 4];
-        // Prime the window with clamped edge samples.
-        for k in 0..=2 * r {
-            let i = (k as isize - r as isize).clamp(0, len as isize - 1) as usize;
-            for (s, v) in sum.iter_mut().zip(at(line, i)) {
-                *s += v as u32;
-            }
-        }
-        for i in 0..len {
-            if let Some(out) = buf.get_mut(idx(line, i)) {
-                *out = sum.map(|s| (s / window) as u8);
-            }
-            let add = (i + r + 1).min(len - 1);
-            let sub = (i as isize - r as isize).max(0) as usize;
-            for ((s, a), b) in sum.iter_mut().zip(at(line, add)).zip(at(line, sub)) {
-                *s = *s + a as u32 - b as u32;
-            }
-        }
+/// [`box_blur_rgba`] of a `w` × `h` buffer of `C`-channel pixels, in place.
+/// Each pass reads a copy and writes rows (in parallel) from running sums
+/// over contiguous memory, so it is cheap however tall the buffer; the sums
+/// are those of a pass along a line, so the result is the same.
+pub(crate) fn box_blur<const C: usize>(buf: &mut [[u8; C]], w: usize, h: usize, r: usize) {
+    if r == 0 || w == 0 || h == 0 || buf.len() != w * h {
+        return;
     }
+    let mut src = buf.to_vec();
+    for _ in 0..3 {
+        src.copy_from_slice(buf);
+        blur_rows(&src, buf, w, r);
+        src.copy_from_slice(buf);
+        blur_columns(&src, buf, w, h, r);
+    }
+}
+
+/// One horizontal pass: each row of `out` is the box average of the same
+/// row of `src`, edges clamped.
+fn blur_rows<const C: usize>(src: &[[u8; C]], out: &mut [[u8; C]], w: usize, r: usize) {
+    let window = (2 * r + 1) as u32;
+    out.par_chunks_mut(w)
+        .zip(src.par_chunks(w))
+        .for_each(|(out, line)| {
+            let at = |i: usize| line.get(i).copied().unwrap_or([0; C]);
+            let mut sum = [0u32; C];
+            for k in 0..=2 * r {
+                let i = (k as isize - r as isize).clamp(0, w as isize - 1) as usize;
+                for (s, v) in sum.iter_mut().zip(at(i)) {
+                    *s += v as u32;
+                }
+            }
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = sum.map(|s| (s / window) as u8);
+                let (add, sub) = (at((i + r + 1).min(w - 1)), at(i.saturating_sub(r)));
+                for ((s, a), b) in sum.iter_mut().zip(add).zip(sub) {
+                    *s = *s + a as u32 - b as u32;
+                }
+            }
+        });
+}
+
+/// Rows per band of a vertical pass: each band primes its own column sums.
+const BAND: usize = 64;
+
+/// One vertical pass: each column of `out` is the box average of the same
+/// column of `src`, edges clamped. Bands of rows run in parallel, each
+/// sliding one sum per column down its rows.
+fn blur_columns<const C: usize>(
+    src: &[[u8; C]],
+    out: &mut [[u8; C]],
+    w: usize,
+    h: usize,
+    r: usize,
+) {
+    let window = (2 * r + 1) as u32;
+    let row = |y: usize| src.get(y * w..(y + 1) * w).unwrap_or(&[]);
+    out.par_chunks_mut(w * BAND)
+        .enumerate()
+        .for_each(|(band, out)| {
+            let y0 = band * BAND;
+            let mut sums = vec![[0u32; C]; w];
+            for k in 0..=2 * r {
+                let y = (y0 as isize + k as isize - r as isize).clamp(0, h as isize - 1) as usize;
+                for (s, p) in sums.iter_mut().zip(row(y)) {
+                    for (s, v) in s.iter_mut().zip(p) {
+                        *s += *v as u32;
+                    }
+                }
+            }
+            for (dy, out) in out.chunks_mut(w).enumerate() {
+                let y = y0 + dy;
+                for (o, s) in out.iter_mut().zip(&sums) {
+                    *o = s.map(|s| (s / window) as u8);
+                }
+                let (add, sub) = (row((y + r + 1).min(h - 1)), row(y.saturating_sub(r)));
+                for ((s, a), b) in sums.iter_mut().zip(add).zip(sub) {
+                    for ((s, a), b) in s.iter_mut().zip(a).zip(b) {
+                        *s = *s + *a as u32 - *b as u32;
+                    }
+                }
+            }
+        });
 }
 
 /// Replace each `block`×`block` cell of the region with its average color.
@@ -193,6 +240,102 @@ mod tests {
     fn premultiply_round_trip_opaque() {
         let img = RgbaImage::from_pixel(3, 2, image::Rgba([10, 200, 30, 255]));
         assert_eq!(pixmap_to_image(&image_to_pixmap(&img)), img);
+    }
+
+    /// The blur as it was first written (one line at a time, columns read
+    /// down the buffer), kept to check that the fast one matches it.
+    fn reference_blur(buf: &mut [[u8; 4]], w: usize, h: usize, r: usize) {
+        for _ in 0..3 {
+            for horizontal in [true, false] {
+                let (lines, len) = if horizontal { (h, w) } else { (w, h) };
+                let idx = |line: usize, i: usize| {
+                    if horizontal {
+                        line * w + i
+                    } else {
+                        i * w + line
+                    }
+                };
+                let src = buf.to_vec();
+                let window = (2 * r + 1) as u32;
+                for line in 0..lines {
+                    let mut sum = [0u32; 4];
+                    for k in 0..=2 * r {
+                        let i = (k as isize - r as isize).clamp(0, len as isize - 1) as usize;
+                        for (s, v) in sum.iter_mut().zip(src[idx(line, i)]) {
+                            *s += v as u32;
+                        }
+                    }
+                    for i in 0..len {
+                        buf[idx(line, i)] = sum.map(|s| (s / window) as u8);
+                        let add = src[idx(line, (i + r + 1).min(len - 1))];
+                        let sub = src[idx(line, (i as isize - r as isize).max(0) as usize)];
+                        for ((s, a), b) in sum.iter_mut().zip(add).zip(sub) {
+                            *s = *s + a as u32 - b as u32;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_blur_matches_the_line_by_line_one_exactly() {
+        let mut seed = 0x2545_f491_u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        };
+        for (w, h) in [
+            (1, 1),
+            (1, 9),
+            (9, 1),
+            (3, 200),
+            (200, 3),
+            (70, 150),
+            (257, 131),
+        ] {
+            for r in [1, 2, 4, 6] {
+                let px: Vec<[u8; 4]> = (0..w * h)
+                    .map(|_| [next(), next(), next(), next()])
+                    .collect();
+                let mut want = px.clone();
+                reference_blur(&mut want, w, h, r);
+                let mut got = px.clone();
+                box_blur(&mut got, w, h, r);
+                assert_eq!(got, want, "{w}×{h}, radius {r}");
+                // One channel alone (the drop shadow) blurs as that channel.
+                let mut alpha: Vec<[u8; 1]> = px.iter().map(|p| [p[3]]).collect();
+                box_blur(&mut alpha, w, h, r);
+                assert!(
+                    alpha.iter().zip(&want).all(|(a, p)| a[0] == p[3]),
+                    "{w}×{h}, radius {r}, alpha"
+                );
+                // A region of a larger buffer.
+                let mut data: Vec<u8> = (0..(w + 5) * (h + 2) * 4).map(|_| next()).collect();
+                let mut region: Vec<[u8; 4]> = (0..h)
+                    .flat_map(|y| {
+                        let at = ((y + 1) * (w + 5) + 2) * 4;
+                        data[at..at + w * 4].as_chunks::<4>().0.to_vec()
+                    })
+                    .collect();
+                reference_blur(&mut region, w, h, r);
+                box_blur_rgba(
+                    &mut data,
+                    (w + 5) as u32,
+                    (2, 1, w as u32, h as u32),
+                    r as u32,
+                );
+                for y in 0..h {
+                    let at = ((y + 1) * (w + 5) + 2) * 4;
+                    assert_eq!(
+                        data[at..at + w * 4].as_chunks::<4>().0,
+                        &region[y * w..(y + 1) * w]
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -158,6 +158,7 @@ fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
         return;
     }
     ed.cache.overlay = None;
+    ed.cache.overlay_key = None;
     let Some(tab) = ed.tabs.get(i) else {
         return;
     };
@@ -176,6 +177,8 @@ fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
     } else {
         renderer.render_display(&tab.doc, &RenderOptions::default())
     };
+    // Layers of deleted objects go; a drag keeps the dragged ones (`prune`).
+    ed.cache.renderer.prune(&tab.doc);
     store_render(ed, out);
     ed.cache.key = Some(key);
     ed.cache.live = None;
@@ -184,8 +187,11 @@ fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
 /// While objects are dragged, the rest of the document is rendered once and
 /// the dragged objects alone each frame, shown above it and not clipped to
 /// the canvas: one drawn past the edge shows before the canvas grows on
-/// release. False when they cannot be drawn on their own (blur and the
-/// like are drawn from the pixels below them).
+/// release. Only their part on screen is drawn, and zoomed out at screen
+/// resolution, so a frame costs about the same however large they are or
+/// far they reach (`a_dragged_object_costs_only_its_part_on_screen`). False
+/// when they cannot be drawn on their own (blur and the like are drawn from
+/// the pixels below them).
 fn render_live(ctx: &egui::Context, ed: &mut Editor, i: usize, live: Vec<u64>) -> bool {
     let Some(tab) = ed.tabs.get(i) else {
         return false;
@@ -196,39 +202,34 @@ fn render_live(ctx: &egui::Context, ed: &mut Editor, i: usize, live: Vec<u64>) -
         .iter()
         .filter(|o| live.contains(&o.id))
         .collect();
-    // Too far past the image to be placed (`placed_too_far`): still drawn as
-    // it is, but at screen resolution and only the part on screen. At full
-    // resolution the picture grew with the distance (a diagonal arrow
-    // thousands of pixels out was a picture that size every frame) and the
-    // drag lagged.
-    let area = ops::placement_area(&tab.doc);
-    let beyond = objs.iter().any(|o| {
-        let b = o.bounds();
-        !(area.contains(b.min) && area.contains(b.max))
-    });
-    let over = if beyond {
-        if objs.iter().any(|o| !peekture_render::is_layered(o)) {
-            return false;
-        }
-        let view = tab.view.visible.map(|v| v.expand(2.0));
-        view.and_then(|v| {
-            ed.cache
-                .renderer
-                .render_overlay_in_view(&objs, tab.view.zoom, v)
-        })
-    } else {
-        let Some(over) = ed.cache.renderer.render_overlay(&objs) else {
-            return false;
-        };
-        let at = Rect::from_xywh(
-            -over.origin.x,
-            -over.origin.y,
-            over.width as f32,
-            over.height as f32,
-        );
-        Some((over, at))
+    if objs.iter().any(|o| !peekture_render::is_layered(o)) {
+        return false;
+    }
+    // Set by every frame the canvas shows, so there by the time of a drag.
+    let Some(view) = tab.view.visible else {
+        return false;
     };
+    let scale = tab.view.zoom.min(1.0);
     let live = Some((i, live));
+    // Only moved since they were last drawn whole: the same picture, moved
+    // (`a_moved_object_is_not_drawn_again`).
+    let key = peekture_render::RenderCache::overlay_key(&objs, scale);
+    if ed.cache.live == live
+        && let (Some((k, (x, y))), Some((was, (wx, wy))), Some((_, at))) =
+            (key, ed.cache.overlay_key, &mut ed.cache.overlay)
+        && k == was
+    {
+        let d = Pt::new((x - wx) as f32, (y - wy) as f32);
+        *at = Rect::new(at.min + d, at.max + d);
+        ed.cache.overlay_key = key;
+        return true;
+    }
+    let max_side = ctx.input(|i| i.max_texture_side).clamp(256, 8192) as u32;
+    let over = ed
+        .cache
+        .renderer
+        .render_overlay_in_view(&objs, scale, view, max_side);
+    ed.cache.overlay_renders += 1;
     if ed.cache.live != live {
         let mut rest = tab.doc.clone();
         rest.objects.retain(|o| !objs.iter().any(|l| l.id == o.id));
@@ -240,19 +241,23 @@ fn render_live(ctx: &egui::Context, ed: &mut Editor, i: usize, live: Vec<u64>) -
         ed.cache.key = None;
         ed.cache.live = live;
     }
-    let Some((over, at)) = over else {
+    let Some((over, at, whole)) = over else {
         ed.cache.overlay = None;
+        ed.cache.overlay_key = None;
         return true;
     };
+    ed.cache.overlay_key = if whole { key } else { None };
     let (w, h) = (over.width as usize, over.height as usize);
     let image = egui::ColorImage::from_rgba_premultiplied([w, h], &over.data);
+    // Drawn smaller than the image: shown at more than its size, so filtered.
+    let level = u32::from(scale < 1.0);
     match &mut ed.cache.overlay {
         Some((tex, r)) => {
-            tex.set(image, canvas_texture_options(0));
+            tex.set(image, canvas_texture_options(level));
             *r = at;
         }
         None => {
-            let tex = ctx.load_texture("canvas-live", image, canvas_texture_options(0));
+            let tex = ctx.load_texture("canvas-live", image, canvas_texture_options(level));
             ed.cache.overlay = Some((tex, at));
         }
     }

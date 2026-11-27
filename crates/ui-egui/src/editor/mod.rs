@@ -197,6 +197,12 @@ pub struct CanvasCache {
     pub live: Option<(usize, Vec<u64>)>,
     /// The dragged objects and the document rectangle they cover.
     pub overlay: Option<(TextureHandle, Rect)>,
+    /// What `overlay` shows them as (`RenderCache::overlay_key`) and where
+    /// the first one was, when it shows them whole: objects only moved since
+    /// are the same picture moved, not drawn again.
+    pub overlay_key: Option<(u64, (i32, i32))>,
+    /// How many times the dragged objects were drawn (for tests).
+    pub overlay_renders: u64,
     /// Per-object layer cache so unchanged annotations are not re-rasterized.
     pub renderer: peekture_render::RenderCache,
 }
@@ -271,6 +277,8 @@ impl Default for Editor {
                 size: [0, 0],
                 live: None,
                 overlay: None,
+                overlay_key: None,
+                overlay_renders: 0,
                 renderer: Default::default(),
             },
             style_edit_before: None,

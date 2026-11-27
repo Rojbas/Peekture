@@ -297,6 +297,7 @@ fn capture_info(img: RgbaImage, text: &str) -> RgbaImage {
         &style,
         TextAlign::Center,
         Color::rgb(60, 60, 60),
+        Transform::identity(),
     );
     pixmap_to_image(&out)
 }
@@ -319,6 +320,7 @@ fn watermark(img: RgbaImage, text: &str, opacity: f32) -> RgbaImage {
         &style,
         TextAlign::Center,
         Color::rgba(128, 128, 128, alpha),
+        Transform::identity(),
     );
     pixmap_to_image(&pm)
 }
