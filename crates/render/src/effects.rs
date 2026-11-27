@@ -307,17 +307,18 @@ fn watermark(img: RgbaImage, text: &str, opacity: f32) -> RgbaImage {
     let style = Style {
         font_size: (w.min(h) as f32 / 7.0).max(12.0),
         bold: true,
-        opacity: opacity.clamp(0.0, 1.0),
         ..Style::default()
     };
     let r = Rect::from_xywh(0.0, 0.0, w as f32, h as f32);
+    // Text takes only its colour's alpha: the watermark's opacity goes there.
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
     draw_text_color(
         &mut pm,
         text,
         r,
         &style,
         TextAlign::Center,
-        Color::rgb(128, 128, 128),
+        Color::rgba(128, 128, 128, alpha),
     );
     pixmap_to_image(&pm)
 }

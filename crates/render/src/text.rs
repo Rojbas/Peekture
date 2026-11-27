@@ -151,7 +151,9 @@ pub(crate) fn draw_text_color(
     let (cx0, cy0) = (r.min.x.floor() as i32, r.min.y.floor() as i32);
     let (cx1, cy1) = (r.max.x.ceil() as i32, r.max.y.ceil() as i32);
     let ox = r.min.x;
-    let alpha = (color.a as f32 * style.opacity.clamp(0.0, 1.0)) as u8;
+    // The colour's own alpha only: the object's opacity is applied to its
+    // whole layer, text included (`text_takes_the_object_opacity_once`).
+    let alpha = color.a;
     let text_color = cosmic_text::Color::rgba(color.r, color.g, color.b, 255);
     let (pw, ph) = (pm.width() as i32, pm.height() as i32);
     let data = pm.data_mut();

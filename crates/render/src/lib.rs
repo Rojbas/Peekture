@@ -190,6 +190,34 @@ mod tests {
         }
     }
 
+    /// Black text in a text box at half opacity is half black on white,
+    /// like the rest of the object (it was faded twice: a pale grey).
+    #[test]
+    fn text_takes_the_object_opacity_once() {
+        let mut doc = white(400, 160);
+        doc.add(
+            ObjectKind::Text {
+                rect: Rect::new(Pt::new(10.0, 10.0), Pt::new(390.0, 150.0)),
+                text: "HIM".into(),
+            },
+            Style {
+                text_color: Color::BLACK,
+                font_size: 90.0,
+                bold: true,
+                fill: Color::TRANSPARENT,
+                stroke: Color::TRANSPARENT,
+                width: 0.0,
+                shadow: false,
+                opacity: 0.5,
+                ..Style::default()
+            },
+        );
+        let img = flatten(&doc);
+        // The middle of a thick stroke is fully covered: 255 × (1 − 0.5).
+        let darkest = img.pixels().map(|p| p.0[0]).min().unwrap_or(255);
+        assert!((126..=129).contains(&darkest), "darkest {darkest}");
+    }
+
     #[test]
     fn rectangle_edges_cover_whole_pixels() {
         // Between pixels on every side, with odd and even outline widths.
