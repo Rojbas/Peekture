@@ -1074,6 +1074,98 @@ fn a_shape_is_drawn_inside_an_outlined_shape() {
     );
 }
 
+/// The wheel and the middle button move the image only along an axis where
+/// it is larger than the canvas, and only until its edge shows (an image
+/// that fitted could be pushed anywhere, even off screen).
+#[test]
+fn the_image_moves_only_along_an_axis_it_overflows() {
+    let mut rig = Rig::new("pan", false, 1.0);
+    rig.frames("opened");
+    let canvas = rig
+        .harness
+        .query_all_by_label("Canvas")
+        .find_map(|n| n.accesskit_node().bounding_box())
+        .unwrap();
+    let size = egui::vec2(
+        (canvas.x1 - canvas.x0) as f32,
+        (canvas.y1 - canvas.y0) as f32,
+    );
+    let middle = egui::pos2(
+        (canvas.x0 + canvas.x1) as f32 / 2.0,
+        (canvas.y0 + canvas.y1) as f32 / 2.0,
+    );
+    let pan = |rig: &mut Rig| rig.harness.state_mut().editor_mut().tab().unwrap().view.pan;
+    let wheel = |rig: &mut Rig, delta: egui::Vec2| {
+        rig.harness.hover_at(middle);
+        rig.harness.step();
+        for _ in 0..4 {
+            rig.harness.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            });
+            rig.harness.step();
+        }
+        rig.frames("wheel");
+        // The wheel's smoothing runs out over a few more frames.
+        for _ in 0..30 {
+            rig.harness.step();
+        }
+    };
+    let middle_drag = |rig: &mut Rig, by: egui::Vec2| {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Middle,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        rig.harness.hover_at(middle);
+        rig.harness.step();
+        rig.harness.event(button(middle, true));
+        rig.harness.step();
+        for i in 1..=5 {
+            rig.harness.hover_at(middle + by * (i as f32 / 5.0));
+            rig.harness.step();
+        }
+        rig.harness.event(button(middle + by, false));
+        rig.frames("middle drag");
+    };
+
+    // 400 × 300 at 100 %: the whole image is in view, nothing moves it.
+    assert_eq!(pan(&mut rig), egui::Vec2::ZERO);
+    wheel(&mut rig, egui::vec2(300.0, -300.0));
+    assert_eq!(pan(&mut rig), egui::Vec2::ZERO, "the wheel moved it");
+    middle_drag(&mut rig, egui::vec2(150.0, 120.0));
+    assert_eq!(
+        pan(&mut rig),
+        egui::Vec2::ZERO,
+        "the middle button moved it"
+    );
+
+    // Zoomed until it is taller than the canvas but still narrower: up and
+    // down only, and only until its edge (plus the margin) shows.
+    let zoom = (size.y + 100.0) / 300.0;
+    assert!(400.0 * zoom + 48.0 < size.x, "canvas {size:?} too narrow");
+    rig.harness
+        .state_mut()
+        .editor_mut()
+        .tab_mut()
+        .unwrap()
+        .view
+        .zoom = zoom;
+    rig.frames("zoomed");
+    let room_y = (300.0 * zoom + 48.0 - size.y) / 2.0;
+    wheel(&mut rig, egui::vec2(400.0, -400.0));
+    let p = pan(&mut rig);
+    assert_eq!(p.x, 0.0, "moved sideways: {p:?}");
+    assert!((p.y + room_y).abs() < 0.5, "{p:?}, room {room_y}");
+    middle_drag(&mut rig, egui::vec2(-200.0, 2.0 * room_y + 300.0));
+    let p = pan(&mut rig);
+    assert_eq!(p.x, 0.0, "moved sideways: {p:?}");
+    assert!((p.y - room_y).abs() < 0.5, "{p:?}, room {room_y}");
+}
+
 /// Clicks the widget whose label contains `text`, holding `mods`.
 fn click_with(rig: &mut Rig, text: &str, mods: egui::Modifiers, button: egui::PointerButton) {
     rig.harness

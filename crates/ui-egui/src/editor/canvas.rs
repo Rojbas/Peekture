@@ -245,6 +245,24 @@ fn store_render(ed: &mut Editor, out: peekture_render::DisplayImage) {
     ed.cache.size = size;
 }
 
+/// Room (points) kept around an image shown whole, and how far past its
+/// edge a larger image can be moved.
+const VIEW_MARGIN: f32 = 24.0;
+
+/// How far the image may sit off centre along each axis: not at all along
+/// an axis where it fits in the canvas with the margin either side;
+/// otherwise until its edge, plus the margin, meets the canvas edge.
+fn pan_room(image: Vec2, canvas: Vec2) -> Vec2 {
+    let room = (image + Vec2::splat(2.0 * VIEW_MARGIN) - canvas) * 0.5;
+    vec2(room.x.max(0.0), room.y.max(0.0))
+}
+
+/// `pan` kept within [`pan_room`].
+fn clamp_pan(pan: Vec2, image: Vec2, canvas: Vec2) -> Vec2 {
+    let room = pan_room(image, canvas);
+    vec2(pan.x.clamp(-room.x, room.x), pan.y.clamp(-room.y, room.y))
+}
+
 /// Side of one transparency check in image pixels when one image pixel is
 /// `scale` points on screen: the power of two (at least 1) nearest to 8 points.
 fn checker_size(scale: f32) -> f32 {
@@ -285,7 +303,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         let Some(tab) = ed.tab_mut() else { return };
         // The zoom that shows the whole image in a canvas of `size` (never above 100 %).
         let fit_in = |size: Vec2| {
-            let avail = (size - vec2(48.0, 48.0)).max(vec2(32.0, 32.0));
+            let avail = (size - Vec2::splat(2.0 * VIEW_MARGIN)).max(vec2(32.0, 32.0));
             (avail.x * ppp / w).min(avail.y * ppp / h).min(1.0)
         };
         if tab.view.opened {
@@ -338,6 +356,10 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
                 tab.view.pan += scroll;
             }
         }
+        // Only an image larger than the canvas moves, and only as far as
+        // its edge (`the_image_moves_only_along_an_axis_it_overflows`).
+        let shown = vec2(w, h) * (tab.view.zoom / ppp);
+        tab.view.pan = clamp_pan(tab.view.pan, shown, rect.size());
     }
     let Some(view) = ed.tab().map(|t| t.view) else {
         return;
@@ -418,7 +440,8 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         // The crop buttons sit over the canvas, which also senses drags: a
         // press on them must not start a new crop box.
         let buttons = crop_button_rects(ed, xf, rect);
-        handle_pointer(ui, &resp, ed, settings, xf, &buttons, keys.space_down);
+        let room = pan_room(vec2(w, h) * scale, rect.size());
+        handle_pointer(ui, &resp, ed, settings, xf, &buttons, keys.space_down, room);
         context_menu(&resp, ed, xf);
     }
 
@@ -632,6 +655,7 @@ fn handle_pointer(
     xf: Xf,
     buttons: &[ERect],
     space_down: bool,
+    pan_room: Vec2,
 ) {
     let ctx = ui.ctx();
     // Must be queried outside `ctx.input(..)`: calling back into the context
@@ -657,6 +681,10 @@ fn handle_pointer(
     // Middle mouse or Space+drag pans.
     if (middle_down || (space && down)) && resp.hovered() || matches!(ed.drag, Drag::Pan) {
         if middle_down || (space && down) {
+            if pan_room == Vec2::ZERO {
+                // The whole image is in view: there is nowhere to pan to.
+                return;
+            }
             ed.drag = Drag::Pan;
             let delta = ctx.input(|i| i.pointer.delta());
             if let Some(t) = ed.tab_mut() {
