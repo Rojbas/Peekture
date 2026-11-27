@@ -373,14 +373,83 @@ fn smooth_polyline(points: &[Pt]) -> Option<Path> {
 
 // ---------------------------------------------------------------- arrows
 
+/// An arrow or line in its colour. The line and its ends overlap; they are
+/// drawn opaque on their own and put down once with the colour's alpha, so
+/// a see-through arrow shows as one shape
+/// (`see_through_parts_of_one_object_show_once`).
 fn draw_arrow(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style) {
+    if s.stroke.a == 0 {
+        return;
+    }
+    let Some(mut part) = Pixmap::new(pm.width(), pm.height()) else {
+        return;
+    };
+    arrow_shape(&mut part, a, b, s);
+    put_down(pm, &part, s.stroke.a);
+}
+
+/// The colour with full alpha: parts drawn with it merge where they overlap.
+fn opaque(c: Color) -> Color {
+    Color { a: 255, ..c }
+}
+
+/// Puts a part drawn opaque on `pm` with `alpha`.
+fn put_down(pm: &mut Pixmap, part: &Pixmap, alpha: u8) {
+    pm.draw_pixmap(
+        0,
+        0,
+        part.as_ref(),
+        &PixmapPaint {
+            opacity: f32::from(alpha) / 255.0,
+            ..Default::default()
+        },
+        Transform::identity(),
+        None,
+    );
+}
+
+/// Puts `top` (drawn opaque, shown with `top_alpha`) over `under` (drawn
+/// opaque, shown with `under_alpha`) on `pm`. Where `top` covers a pixel,
+/// `under` gives way by as much, so the two never add up, and their
+/// anti-aliased edges meet without a seam. `top` covers with its shape even
+/// when `top_alpha` is 0 (a callout without a fill still hides the inner
+/// halves of its outline).
+fn put_over(pm: &mut Pixmap, top: &Pixmap, top_alpha: u8, under: &Pixmap, under_alpha: u8) {
+    let Some(mut out) = Pixmap::new(pm.width(), pm.height()) else {
+        return;
+    };
+    let ta = u32::from(top_alpha);
+    let ua = u32::from(under_alpha);
+    let (top_px, _) = top.data().as_chunks::<4>();
+    let (under_px, _) = under.data().as_chunks::<4>();
+    let (out_px, _) = out.data_mut().as_chunks_mut::<4>();
+    for ((o, t), u) in out_px.iter_mut().zip(top_px).zip(under_px) {
+        // Premultiplied: each channel is scaled the same way as alpha.
+        let gives_way = 255 - u32::from(t[3]);
+        for ((oc, tc), uc) in o.iter_mut().zip(t).zip(u) {
+            let v = u32::from(*tc) * ta * 255 + u32::from(*uc) * gives_way * ua;
+            *oc = ((v + 255 * 255 / 2) / (255 * 255)).min(255) as u8;
+        }
+    }
+    pm.draw_pixmap(
+        0,
+        0,
+        out.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+}
+
+/// The arrow drawn opaque in its colour on `pm` (see [`draw_arrow`]).
+fn arrow_shape(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style) {
     let dir = (b - a).normalized();
     if dir == Pt::ZERO {
         return;
     }
     let w = s.width.max(1.0);
     let len = a.distance(b);
-    let fill = paint(s.stroke);
+    let fill = paint(opaque(s.stroke));
     // Head geometry scales with the line width and the per-end size setting
     // (size 3 ≈ the classic proportions).
     let head_len = |size: f32| (w * size.max(0.5) * 1.07).max(8.0);
@@ -487,32 +556,51 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
             }
         }
     }
-    // Stroke every part first, then fill on top: the fill hides the inner
-    // halves of the strokes so the outline traces the merged silhouette.
-    let opaque_fill = s.fill.a == 255;
-    let stroke_w = if opaque_fill { s.width * 2.0 } else { s.width };
-    let st = Stroke {
-        width: stroke_w.max(0.5),
-        ..stroke_for(s)
+    // The body (every part, merged) and the outline around it are each
+    // drawn opaque, then put down with their colours' alphas: a see-through
+    // callout shows its box and pointers as one shape, outlined once
+    // (`see_through_parts_of_one_object_show_once`). The outline is every
+    // part's stroke at twice the width with the body taken out of it: only
+    // the outer half shows, tracing the merged silhouette.
+    let (Some(mut body), Some(mut outline)) = (
+        Pixmap::new(pm.width(), pm.height()),
+        Pixmap::new(pm.width(), pm.height()),
+    ) else {
+        return;
     };
-    if s.stroke.a > 0 && s.width > 0.0 {
-        for path in &parts {
-            pm.stroke_path(path, &paint(s.stroke), &st, Transform::identity(), None);
-        }
+    let body_paint = paint(if s.fill.a > 0 {
+        opaque(s.fill)
+    } else {
+        Color::WHITE
+    });
+    for path in &parts {
+        body.fill_path(
+            path,
+            &body_paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
-    if s.fill.a > 0 {
+    let has_outline = s.stroke.a > 0 && s.width > 0.0;
+    if has_outline {
+        let st = Stroke {
+            width: (s.width * 2.0).max(0.5),
+            ..stroke_for(s)
+        };
         for path in &parts {
-            pm.fill_path(
+            outline.stroke_path(
                 path,
-                &paint(s.fill),
-                FillRule::Winding,
+                &paint(opaque(s.stroke)),
+                &st,
                 Transform::identity(),
                 None,
             );
         }
     }
     if s.callout != CalloutShape::Arrow && s.pointer == PointerStyle::Arrow {
-        // Arrow pointers: from the box edge to each tip, in the bubble color.
+        // Arrow pointers: from the box edge to each tip, in the bubble
+        // colour (part of the body), or the outline's when it has none.
         let color = if s.fill.a > 0 { s.fill } else { s.stroke };
         let width = (r.width().min(r.height()) * 0.07).clamp(3.0, 12.0);
         let arrow = Style {
@@ -525,13 +613,18 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
             dotted: false,
             ..s.clone()
         };
+        let onto = if s.fill.a > 0 {
+            &mut body
+        } else {
+            &mut outline
+        };
         for &t in tails {
-            if r.contains(t) {
-                continue;
+            if !r.contains(t) {
+                arrow_shape(onto, box_edge_toward(r, t), t, &arrow);
             }
-            draw_arrow(pm, box_edge_toward(r, t), t, &arrow);
         }
     }
+    put_over(pm, &body, s.fill.a, &outline, s.stroke.a);
     let pad = 8.0 + s.width * 0.5;
     let inner = if s.callout == CalloutShape::Oval {
         Rect::from_center(c, r.width() * 0.35, r.height() * 0.35)

@@ -118,6 +118,78 @@ mod tests {
         }
     }
 
+    /// A see-through arrow or callout is one shape: where its parts overlap
+    /// (line and head, line and round end, box and pointer, a pointer's
+    /// outline inside the box) it looks the same as anywhere else on it.
+    #[test]
+    fn see_through_parts_of_one_object_show_once() {
+        let half_red = Color {
+            a: 128,
+            ..Color::RED
+        };
+        let mut doc = white(560, 300);
+        doc.add(
+            ObjectKind::Arrow {
+                a: Pt::new(30.0, 50.0),
+                b: Pt::new(230.0, 50.0),
+            },
+            Style {
+                stroke: half_red,
+                width: 16.0,
+                shadow: false,
+                start_cap: peekture_doc::ArrowCap::Circle,
+                end_cap: peekture_doc::ArrowCap::Arrow,
+                ..Style::default()
+            },
+        );
+        doc.add(
+            ObjectKind::Callout {
+                rect: Rect::new(Pt::new(300.0, 40.0), Pt::new(500.0, 140.0)),
+                tail: Pt::new(330.0, 250.0),
+                text: String::new(),
+                extra_tails: Vec::new(),
+            },
+            Style {
+                fill: half_red,
+                stroke: Color {
+                    a: 200,
+                    ..Color::BLUE
+                },
+                width: 6.0,
+                shadow: false,
+                callout: peekture_doc::CalloutShape::Rectangle,
+                pointer: peekture_doc::PointerStyle::Wedge,
+                ..Style::default()
+            },
+        );
+        let img = flatten(&doc);
+        let px = |x, y| img.get_pixel(x, y).0;
+        // Arrow: the middle of the line; where it runs into the head; the
+        // head alone; where it starts inside the round end; the end alone.
+        let line = px(130, 50);
+        assert_ne!(line, [255, 255, 255, 255]);
+        for (x, what) in [
+            (193, "line into head"),
+            (215, "head"),
+            (40, "line into end"),
+            (12, "end"),
+        ] {
+            assert_eq!(px(x, 50), line, "{what} at ({x}, 50)");
+        }
+        // Callout: the box away from the pointer; the box over the
+        // pointer; on the pointer's outline inside the box; just inside
+        // the box's own edge.
+        let body = px(470, 60);
+        assert_ne!(body, [255, 255, 255, 255]);
+        for (x, y, what) in [
+            (390, 120, "box over the pointer"),
+            (404, 120, "pointer outline inside the box"),
+            (450, 138, "inside the bottom edge"),
+        ] {
+            assert_eq!(px(x, y), body, "{what} at ({x}, {y})");
+        }
+    }
+
     #[test]
     fn rectangle_edges_cover_whole_pixels() {
         // Between pixels on every side, with odd and even outline widths.
