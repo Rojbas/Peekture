@@ -936,6 +936,53 @@ fn the_colour_popup_sets_saves_and_picks_from_the_image() {
     }
 }
 
+/// Several arrows selected, a new colour picked in the panel: each arrow
+/// takes the colour and keeps its own width (it once took the first arrow's
+/// whole style).
+#[test]
+fn a_property_changes_only_that_property_on_every_selected_object() {
+    use peekture_doc::Color;
+    let mut rig = Rig::new("multi-style", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    for (y, width) in [(40, 4), (120, 16)] {
+        let arrow = json!({
+            "kind": { "Arrow": { "a": { "x": 20, "y": y }, "b": { "x": 200, "y": y } } },
+            "style": { "width": width },
+        });
+        rig.harness
+            .state_mut()
+            .run(&ctx, "object.add", &arrow)
+            .unwrap();
+    }
+    rig.harness
+        .state_mut()
+        .run(&ctx, "edit.selectAll", &json!({}))
+        .unwrap();
+    rig.harness.state_mut().editor_mut().tool = Tool::Arrow;
+    rig.frames("two arrows selected");
+    let arrows = |rig: &mut Rig| -> Vec<(Color, f32)> {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.doc()
+            .unwrap()
+            .objects
+            .iter()
+            .map(|o| (o.style.stroke, o.style.width))
+            .collect()
+    };
+    assert_eq!(arrows(&mut rig).len(), 2);
+    assert_ne!(arrows(&mut rig)[0].0.with_alpha(255), Color::BLUE);
+
+    click_lowest(&mut rig, "Color");
+    click_lowest(&mut rig, &Color::BLUE.to_hex());
+    let got = arrows(&mut rig);
+    assert!(
+        got.iter().all(|(c, _)| c.with_alpha(255) == Color::BLUE),
+        "not all blue: {got:?}"
+    );
+    let widths: Vec<f32> = got.iter().map(|(_, w)| *w).collect();
+    assert_eq!(widths, [4.0, 16.0], "the widths changed");
+}
+
 /// Clicks the widget whose label contains `text`, holding `mods`.
 fn click_with(rig: &mut Rig, text: &str, mods: egui::Modifiers, button: egui::PointerButton) {
     rig.harness

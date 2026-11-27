@@ -242,7 +242,11 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
                 if ed.style_edit_before.is_none() {
                     ed.style_edit_before = Some(t.doc.clone());
                 }
-                // Apply to every selected object of the same kind.
+                // Apply to every selected object of the same kind. A Quick
+                // Style is a whole style and replaces each one's; a property
+                // changes only that property, each object keeping its other
+                // settings (`a_property_changes_only_that_property_on_every_selected_object`).
+                let quick = (before_props != orig).then_some(&before_props);
                 let ids: Vec<u64> = std::iter::once(id)
                     .chain(ed.extra.iter().copied())
                     .collect();
@@ -250,7 +254,8 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
                     if let Some(o) = t.doc.get_mut(oid)
                         && (oid == id || super::tool_for_kind(&o.kind) == Some(tool))
                     {
-                        o.style = style.clone();
+                        let own = quick.unwrap_or(&o.style);
+                        o.style = own.with_changes(&before_props, &style);
                     }
                 }
                 t.version += 1;

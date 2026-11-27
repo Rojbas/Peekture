@@ -335,11 +335,133 @@ impl Style {
             ..Self::default()
         }
     }
+
+    /// `self` with the changes from `before` to `after`: each field that
+    /// differs between them takes its value from `after`, every other field
+    /// keeps its own. A change made in the properties panel for several
+    /// selected objects thus changes only that property on each of them
+    /// (`a_property_changes_only_that_property_on_every_selected_object`).
+    pub fn with_changes(&self, before: &Style, after: &Style) -> Style {
+        // Destructured, so a new field cannot be forgotten here.
+        let Style {
+            stroke,
+            fill,
+            width,
+            opacity,
+            shadow,
+            shadow_dir,
+            dashed,
+            dotted,
+            text_color,
+            font_family,
+            font_size,
+            bold,
+            italic,
+            start_cap,
+            end_cap,
+            start_size,
+            end_size,
+            shape,
+            callout,
+            callout_tails,
+            pointer,
+            blur,
+            intensity,
+            dim,
+            zoom,
+            stamp,
+            step_label,
+            step_shape,
+            antialias,
+        } = after;
+        let mut out = self.clone();
+        macro_rules! take {
+            ($($f:ident),*) => {
+                $(if before.$f != *$f {
+                    out.$f = $f.clone();
+                })*
+            };
+        }
+        take!(
+            stroke,
+            fill,
+            width,
+            opacity,
+            shadow,
+            shadow_dir,
+            text_color,
+            font_family,
+            font_size,
+            bold,
+            italic,
+            start_cap,
+            end_cap,
+            start_size,
+            end_size,
+            shape,
+            callout,
+            callout_tails,
+            pointer,
+            blur,
+            intensity,
+            dim,
+            zoom,
+            stamp,
+            step_label,
+            step_shape,
+            antialias
+        );
+        // Dashed and dotted are one choice (the line style): solid, dashed
+        // or dotted. Changing it takes both, or a dashed line picked as
+        // dotted would end up both.
+        if (before.dashed, before.dotted) != (*dashed, *dotted) {
+            out.dashed = *dashed;
+            out.dotted = *dotted;
+        }
+        out
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_carry_only_what_changed() {
+        let before = Style::default();
+        let thick_blue_dotted = Style {
+            width: 20.0,
+            stroke: Color::BLUE,
+            dotted: true,
+            ..Style::default()
+        };
+        // Only the colour changed: the other object keeps its width.
+        let recoloured = Style {
+            stroke: Color::GREEN,
+            ..before.clone()
+        };
+        let got = thick_blue_dotted.with_changes(&before, &recoloured);
+        assert_eq!(
+            got,
+            Style {
+                stroke: Color::GREEN,
+                ..thick_blue_dotted.clone()
+            }
+        );
+        // Nothing changed: nothing moves.
+        assert_eq!(
+            thick_blue_dotted.with_changes(&before, &before),
+            thick_blue_dotted
+        );
+        // A dashed line picked: the dotted one becomes dashed, not both.
+        let dashed = Style {
+            dashed: true,
+            ..before.clone()
+        };
+        let got = thick_blue_dotted.with_changes(&before, &dashed);
+        assert!(got.dashed && !got.dotted, "{got:?}");
+        assert_eq!(got.width, 20.0);
+    }
 
     #[test]
     fn step_labels_count_in_every_style() {
