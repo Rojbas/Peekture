@@ -1233,6 +1233,180 @@ fn undo_keeps_the_zoom_when_the_image_changes_size() {
     );
 }
 
+/// Screen point of document pixel (`x`, `y`) in the current view.
+fn screen_at(rig: &mut Rig, x: f32, y: f32) -> egui::Pos2 {
+    let canvas = rig
+        .harness
+        .query_all_by_label("Canvas")
+        .find_map(|n| n.accesskit_node().bounding_box())
+        .unwrap();
+    let ppp = rig.harness.ctx.pixels_per_point();
+    let view = rig
+        .harness
+        .state_mut()
+        .editor_mut()
+        .tab()
+        .unwrap()
+        .view
+        .visible
+        .unwrap();
+    let min = egui::pos2(canvas.x0 as f32, canvas.y0 as f32) / ppp;
+    let size = egui::vec2(
+        (canvas.x1 - canvas.x0) as f32,
+        (canvas.y1 - canvas.y0) as f32,
+    ) / ppp;
+    min + egui::vec2(
+        (x - view.min.x) / view.width() * size.x,
+        (y - view.min.y) / view.height() * size.y,
+    )
+}
+
+/// Presses at document point `from`, drags to `to` and lets go.
+fn drag_doc(rig: &mut Rig, from: (f32, f32), to: (f32, f32)) {
+    let (a, b) = (screen_at(rig, from.0, from.1), screen_at(rig, to.0, to.1));
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    rig.harness.hover_at(a);
+    rig.harness.step();
+    rig.harness.event(button(a, true));
+    rig.harness.step();
+    for i in 1..=6 {
+        rig.harness.hover_at(a + (b - a) * (i as f32 / 6.0));
+        rig.harness.step();
+    }
+    rig.harness.event(button(b, false));
+    rig.frames("dragged");
+}
+
+/// An arrow let go reaching more than a third of the image (at least
+/// 100 px) past its edge is not placed; one within that is, and the canvas
+/// grows to hold it, so the next may reach a third of the grown image
+/// further. Moving an object that far is undone the same way. One drag
+/// once grew the canvas by thousands of pixels.
+#[test]
+fn objects_reach_only_so_far_past_the_image() {
+    let mut rig = Rig::new("reach", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Arrow;
+    rig.harness
+        .state_mut()
+        .editor_mut()
+        .tab_mut()
+        .unwrap()
+        .view
+        .zoom = 0.1;
+    rig.frames("zoomed out");
+    let width = |rig: &mut Rig| rig.harness.state_mut().editor_mut().doc().unwrap().width() as f32;
+    let objects = |rig: &mut Rig| {
+        rig.harness
+            .state_mut()
+            .editor_mut()
+            .doc()
+            .unwrap()
+            .objects
+            .len()
+    };
+    let status = |rig: &mut Rig| {
+        rig.harness
+            .state_mut()
+            .editor_mut()
+            .status
+            .as_ref()
+            .map(|(s, _)| s.clone())
+            .unwrap_or_default()
+    };
+    // The arrow's head, outline and shadow reach a little past its tip.
+    let slack = 40.0;
+
+    // Held, the arrow is drawn as it would be placed, near or far. Far out
+    // its picture is made at screen resolution, the part on screen only: at
+    // full resolution it grew with the distance and dragging lagged.
+    let held = |rig: &mut Rig, x: f32| {
+        let at = screen_at(rig, x, 150.0);
+        rig.harness.hover_at(at);
+        rig.harness.step();
+        rig.harness.step();
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.cache.overlay.as_ref().map(|(tex, _)| tex.size())
+    };
+    let start = screen_at(&mut rig, 200.0, 150.0);
+    rig.harness.hover_at(start);
+    rig.harness.step();
+    rig.harness.event(egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    rig.harness.step();
+    assert!(held(&mut rig, 450.0).is_some(), "near: not drawn");
+    // 3800 image pixels at 10 %: about 380 on screen.
+    let far = held(&mut rig, 4000.0);
+    assert!(far.is_some_and(|[w, _]| w > 300 && w < 600), "far: {far:?}");
+    assert!(held(&mut rig, 450.0).is_some(), "near again: not drawn");
+    rig.escape();
+    assert_eq!(objects(&mut rig), 0);
+    let release = screen_at(&mut rig, 450.0, 150.0);
+    rig.harness.event(egui::Event::PointerButton {
+        pos: release,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    rig.frames("let go");
+    assert_eq!(objects(&mut rig), 0, "Escape cancelled the arrow");
+
+    // 400 wide: a third is 133 px. Far past it: nothing is placed.
+    drag_doc(&mut rig, (200.0, 150.0), (4000.0, 150.0));
+    assert_eq!((objects(&mut rig), width(&mut rig)), (0, 400.0));
+    assert!(
+        status(&mut rig).contains("not placed"),
+        "{}",
+        status(&mut rig)
+    );
+    // Within it: placed, and the canvas grows to hold it.
+    drag_doc(&mut rig, (200.0, 150.0), (520.0, 150.0));
+    let first = width(&mut rig);
+    assert_eq!(objects(&mut rig), 1);
+    assert!(first >= 520.0 && first <= 520.0 + slack, "first: {first}");
+    // The band grew with the canvas: a third of the new width further.
+    let tip = first + first / 3.0 - 10.0;
+    drag_doc(&mut rig, (200.0, 250.0), (tip, 250.0));
+    assert_eq!(objects(&mut rig), 2);
+    let second = width(&mut rig);
+    assert!(second >= tip && second <= tip + slack, "second: {second}");
+
+    // Moving the last arrow far out is undone; it stays where it was.
+    rig.harness.state_mut().editor_mut().tool = Tool::Move;
+    rig.frames("move tool");
+    let arrow = |rig: &mut Rig| {
+        rig.harness
+            .state_mut()
+            .editor_mut()
+            .doc()
+            .unwrap()
+            .objects
+            .last()
+            .unwrap()
+            .bounds()
+    };
+    let start = arrow(&mut rig);
+    // A short move is kept (and shows the drag grabs the arrow)…
+    drag_doc(&mut rig, (300.0, 250.0), (300.0, 280.0));
+    let was = arrow(&mut rig);
+    assert!(
+        (was.min.y - start.min.y - 30.0).abs() < 1.0,
+        "{start:?} -> {was:?}"
+    );
+    // … one far out is not.
+    drag_doc(&mut rig, (300.0, 280.0), (300.0, 5000.0));
+    assert_eq!(arrow(&mut rig), was, "moved too far");
+    assert_eq!(width(&mut rig), second);
+}
+
 /// Clicks the widget whose label contains `text`, holding `mods`.
 fn click_with(rig: &mut Rig, text: &str, mods: egui::Modifiers, button: egui::PointerButton) {
     rig.harness

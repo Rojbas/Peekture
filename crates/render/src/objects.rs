@@ -28,7 +28,7 @@ pub(crate) fn draw_object(pm: &mut Pixmap, obj: &Object) {
 
 /// Objects drawn on their own layer (vector annotations). The others are
 /// raster effects that read the pixels beneath them.
-pub(crate) fn is_layered(obj: &Object) -> bool {
+pub fn is_layered(obj: &Object) -> bool {
     !matches!(
         obj.kind,
         ObjectKind::Blur { .. }
@@ -51,6 +51,13 @@ pub(crate) fn rasterize_layer(local: &Object) -> Option<Pixmap> {
         lb.max.x.ceil().max(1.0) as u32,
         lb.max.y.ceil().max(1.0) as u32,
     );
+    rasterize_layer_sized(local, w, h)
+}
+
+/// [`rasterize_layer`] on a layer of `w` × `h`: what lies outside is left
+/// out (drawn but clipped), so the cost is that of the layer, however
+/// large the object.
+pub(crate) fn rasterize_layer_sized(local: &Object, w: u32, h: u32) -> Option<Pixmap> {
     let mut layer = Pixmap::new(w, h)?;
     draw_vector(&mut layer, local);
     let opacity = PixmapPaint {

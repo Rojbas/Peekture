@@ -196,8 +196,37 @@ fn render_live(ctx: &egui::Context, ed: &mut Editor, i: usize, live: Vec<u64>) -
         .iter()
         .filter(|o| live.contains(&o.id))
         .collect();
-    let Some(over) = ed.cache.renderer.render_overlay(&objs) else {
-        return false;
+    // Too far past the image to be placed (`placed_too_far`): still drawn as
+    // it is, but at screen resolution and only the part on screen. At full
+    // resolution the picture grew with the distance (a diagonal arrow
+    // thousands of pixels out was a picture that size every frame) and the
+    // drag lagged.
+    let area = ops::placement_area(&tab.doc);
+    let beyond = objs.iter().any(|o| {
+        let b = o.bounds();
+        !(area.contains(b.min) && area.contains(b.max))
+    });
+    let over = if beyond {
+        if objs.iter().any(|o| !peekture_render::is_layered(o)) {
+            return false;
+        }
+        let view = tab.view.visible.map(|v| v.expand(2.0));
+        view.and_then(|v| {
+            ed.cache
+                .renderer
+                .render_overlay_in_view(&objs, tab.view.zoom, v)
+        })
+    } else {
+        let Some(over) = ed.cache.renderer.render_overlay(&objs) else {
+            return false;
+        };
+        let at = Rect::from_xywh(
+            -over.origin.x,
+            -over.origin.y,
+            over.width as f32,
+            over.height as f32,
+        );
+        Some((over, at))
     };
     let live = Some((i, live));
     if ed.cache.live != live {
@@ -211,8 +240,11 @@ fn render_live(ctx: &egui::Context, ed: &mut Editor, i: usize, live: Vec<u64>) -
         ed.cache.key = None;
         ed.cache.live = live;
     }
+    let Some((over, at)) = over else {
+        ed.cache.overlay = None;
+        return true;
+    };
     let (w, h) = (over.width as usize, over.height as usize);
-    let at = Rect::from_xywh(-over.origin.x, -over.origin.y, w as f32, h as f32);
     let image = egui::ColorImage::from_rgba_premultiplied([w, h], &over.data);
     match &mut ed.cache.overlay {
         Some((tex, r)) => {
@@ -636,6 +668,27 @@ pub fn apply_crop(ed: &mut Editor) {
     }
 }
 
+/// Whether the drag being let go left an object it drew, moved or resized
+/// reaching past [`ops::placement_area`] of the image as it was before
+/// (`objects_reach_only_so_far_past_the_image`).
+fn placed_too_far(ed: &Editor) -> bool {
+    let before = match &ed.drag {
+        Drag::Create { before, .. }
+        | Drag::Move { before, .. }
+        | Drag::Handle { before, .. }
+        | Drag::BoxMove { before, .. }
+        | Drag::Stroke { before, .. } => before,
+        _ => return false,
+    };
+    let Some(doc) = ed.doc() else { return false };
+    let area = ops::placement_area(before);
+    doc.objects.iter().any(|o| {
+        let b = o.bounds();
+        let touched = before.get(o.id).is_none_or(|was| was.bounds() != b);
+        touched && !(area.contains(b.min) && area.contains(b.max))
+    })
+}
+
 fn cancel_drag(ed: &mut Editor) {
     match std::mem::replace(&mut ed.drag, Drag::None) {
         Drag::Create { before, .. }
@@ -729,7 +782,14 @@ fn handle_pointer(
         on_drag(ed, p, mods, snap_tolerance(xf, mods));
     }
     if released && !matches!(ed.drag, Drag::None) {
-        on_release(ed);
+        // An object drawn, moved or resized too far past the image
+        // (`ops::placement_area`) is not placed: the drag is undone.
+        if placed_too_far(ed) {
+            cancel_drag(ed);
+            ed.set_status("Too far outside the image: not placed");
+        } else {
+            on_release(ed);
+        }
     }
 }
 

@@ -10,7 +10,7 @@
 //! Raster-effect objects (blur, spotlight, magnify, highlight) depend on the
 //! pixels below them and are always drawn live.
 
-use crate::objects::{draw_object, is_layered, rasterize_layer};
+use crate::objects::{draw_object, is_layered, rasterize_layer, rasterize_layer_sized};
 use crate::pixels::{image_to_pixmap, pixmap_to_image};
 use crate::{RenderOptions, apply_effects};
 use image::RgbaImage;
@@ -158,6 +158,65 @@ impl RenderCache {
         let l = self.layers.get_mut(&obj.id)?;
         l.used = true;
         Some((ox, oy, &l.pm))
+    }
+
+    /// `objs` as [`Self::render_overlay`] draws them, but at `scale` image
+    /// pixels per document pixel and only the part inside `view` (document
+    /// coordinates): for the screen, while they are dragged far past the
+    /// image. The cost is that of the part on screen at screen resolution,
+    /// however far they reach. Returns the image and the document rectangle
+    /// it covers; `None` as for [`Self::render_overlay`], or when nothing of
+    /// them is in view.
+    pub fn render_overlay_in_view(
+        &self,
+        objs: &[&Object],
+        scale: f32,
+        view: peekture_doc::Rect,
+    ) -> Option<(DisplayImage, peekture_doc::Rect)> {
+        if objs.iter().any(|o| !is_layered(o)) || !(scale.is_finite() && scale > 0.0) {
+            return None;
+        }
+        let reach = objs
+            .iter()
+            .map(|o| o.bounds().expand(crate::objects::layer_margin(o)))
+            .reduce(|a, b| a.union(&b))?;
+        let area = reach.intersect(&view.normalized());
+        if area.width() < 1.0 || area.height() < 1.0 {
+            return None;
+        }
+        // Whole document pixels, so the picture lines up with the canvas.
+        let area = peekture_doc::Rect::new(
+            Pt::new(area.min.x.floor(), area.min.y.floor()),
+            Pt::new(area.max.x.ceil(), area.max.y.ceil()),
+        );
+        let w = (area.width() * scale).ceil().max(1.0) as u32;
+        let h = (area.height() * scale).ceil().max(1.0) as u32;
+        let mut pm = Pixmap::new(w, h)?;
+        for obj in objs {
+            let mut local = (*obj).clone();
+            local.translate(Pt::new(-area.min.x, -area.min.y));
+            local.scale(scale, scale);
+            if let Some(l) = rasterize_layer_sized(&local, w, h) {
+                pm.draw_pixmap(
+                    0,
+                    0,
+                    l.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+        Some((
+            DisplayImage {
+                width: pm.width(),
+                height: pm.height(),
+                data: pm.take(),
+                premultiplied: true,
+                origin: Pt::new(-area.min.x, -area.min.y),
+            },
+            area,
+        ))
     }
 
     /// `objs` drawn on their own and not clipped to the canvas, for the

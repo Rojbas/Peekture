@@ -68,6 +68,30 @@ pub fn expand_canvas(doc: &mut Document, left: i32, top: i32, right: i32, bottom
     }
 }
 
+/// Share of the image's side that a new or moved object may reach past its
+/// edge (see [`placement_area`]).
+pub const PLACE_SHARE: f32 = 1.0 / 3.0;
+/// The least it may reach past the edge, in pixels, so small captures keep
+/// room for a callout beside them.
+pub const PLACE_MIN: f32 = 100.0;
+
+/// Where objects may be placed, drawn or moved to: the image and a band
+/// around it, [`PLACE_SHARE`] of its width to the sides and of its height
+/// above and below (at least [`PLACE_MIN`]). An object let go reaching past
+/// it is not placed, so one drag cannot blow a screenshot up to a huge
+/// canvas; the canvas grows to fit what is placed, and the band grows with
+/// it, so it can still grow step by step
+/// (`objects_reach_only_so_far_past_the_image`).
+pub fn placement_area(doc: &Document) -> Rect {
+    let b = doc.bounds();
+    let dx = (b.width() * PLACE_SHARE).max(PLACE_MIN);
+    let dy = (b.height() * PLACE_SHARE).max(PLACE_MIN);
+    Rect::new(
+        Pt::new(b.min.x - dx, b.min.y - dy),
+        Pt::new(b.max.x + dx, b.max.y + dy),
+    )
+}
+
 /// Reference-style auto-fit: the canvas grows (with transparent pixels) so every
 /// annotation fits, and shrinks back when they move inwards again — but never
 /// below the original capture area. Returns the (left, top, right, bottom)
