@@ -301,11 +301,13 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         let shrink = ed.shrink_to_fit;
         let before = ed.canvas_size.replace(rect.size());
         let Some(tab) = ed.tab_mut() else { return };
-        // The zoom that shows the whole image in a canvas of `size` (never above 100 %).
-        let fit_in = |size: Vec2| {
+        // The largest zoom that shows the whole image in a canvas of `size`.
+        let largest_whole = |size: Vec2| {
             let avail = (size - Vec2::splat(2.0 * VIEW_MARGIN)).max(vec2(32.0, 32.0));
-            (avail.x * ppp / w).min(avail.y * ppp / h).min(1.0)
+            (avail.x * ppp / w).min(avail.y * ppp / h)
         };
+        // The zoom that fits the image to the window (never above 100 %).
+        let fit_in = |size: Vec2| largest_whole(size).min(1.0);
         if tab.view.opened {
             tab.view.opened = false;
             // Always shrink to fit off: new images open at 100 %.
@@ -317,6 +319,13 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             tab.view.zoom = fit_in(rect.size());
             tab.view.pan = Vec2::ZERO;
             tab.view.fit_pending = false;
+            tab.view.keep_whole = false;
+        } else if std::mem::take(&mut tab.view.keep_whole) {
+            // Zoom out only as far as needed to show it whole again.
+            let whole = largest_whole(rect.size());
+            if tab.view.zoom > whole {
+                tab.view.zoom = whole;
+            }
         } else if shrink
             && let Some(prev) = before
             && prev != rect.size()

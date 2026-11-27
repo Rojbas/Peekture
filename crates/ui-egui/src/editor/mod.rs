@@ -25,6 +25,11 @@ pub struct ViewState {
     pub pan: Vec2,
     /// Re-fit to the window on next frame.
     pub fit_pending: bool,
+    /// Undo or redo changed the image size while all of it was in view: on
+    /// the next frame, zoom out just enough (if at all) to keep it in view.
+    /// The zoom otherwise stays as it was
+    /// (`undo_keeps_the_zoom_when_the_image_changes_size`).
+    pub keep_whole: bool,
     /// Not shown yet: its first frame applies Always shrink to fit.
     pub opened: bool,
     /// The part of the document the canvas showed last frame (document
@@ -38,6 +43,7 @@ impl Default for ViewState {
             zoom: 1.0,
             pan: Vec2::ZERO,
             fit_pending: true,
+            keep_whole: false,
             opened: true,
             visible: None,
         }
@@ -347,6 +353,11 @@ impl Editor {
         let Some(t) = self.tab_mut() else {
             return Err(CommandError::new("No image is open."));
         };
+        let bounds = t.doc.bounds();
+        let was_whole = t
+            .view
+            .visible
+            .is_some_and(|v| v.contains(bounds.min) && v.contains(bounds.max));
         let mut s = Session::new(&mut t.doc, &mut t.history, before.clone());
         let out = commands::execute(&mut s, c, params);
         let (changed, resized, selection, status) = (s.changed, s.resized, s.selection, s.status);
@@ -355,7 +366,15 @@ impl Editor {
             t.dirty = true;
         }
         if resized {
-            t.view.fit_pending = true;
+            // Undo and redo step through edits made at the zoom the user
+            // chose (a Cut Out keeps it): they keep it too, only making
+            // room for an image that was all in view. A command that
+            // changes the size (crop, resize, …) shows the result whole.
+            if matches!(id, "edit.undo" | "edit.redo" | "edit.revert") {
+                t.view.keep_whole |= was_whole;
+            } else {
+                t.view.fit_pending = true;
+            }
         }
         self.selected = selection.first().copied();
         self.extra = selection.iter().skip(1).copied().collect();

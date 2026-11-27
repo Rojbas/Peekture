@@ -1166,6 +1166,73 @@ fn the_image_moves_only_along_an_axis_it_overflows() {
     assert!((p.y - room_y).abs() < 0.5, "{p:?}, room {room_y}");
 }
 
+/// Undoing a Cut Out (or any edit that changed the image size) keeps the
+/// zoom the user chose; an image that was all in view stays all in view.
+/// Undo once re-fitted the image to the window every time.
+#[test]
+fn undo_keeps_the_zoom_when_the_image_changes_size() {
+    use peekture_engine::ops;
+    let mut rig = Rig::new("undo-zoom", false, 1.0);
+    rig.frames("opened");
+    let canvas = rig
+        .harness
+        .query_all_by_label("Canvas")
+        .find_map(|n| n.accesskit_node().bounding_box())
+        .unwrap();
+    let height = (canvas.y1 - canvas.y0) as f32;
+    let ctx = rig.harness.ctx.clone();
+    let zoom = |rig: &mut Rig| {
+        rig.harness
+            .state_mut()
+            .editor_mut()
+            .tab()
+            .unwrap()
+            .view
+            .zoom
+    };
+    // Zoom to `z`, take 100 rows out of the 300 as the Cut Out tool does,
+    // then undo it.
+    let cut_and_undo = |rig: &mut Rig, z: f32| {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.tab_mut().unwrap().view.zoom = z;
+        rig.frames("zoomed");
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.edit("Cut Out", |d| {
+            ops::cut_out(d, false, 100.0, 200.0, ops::Seam::Straight, 1);
+        });
+        rig.frames("cut");
+        assert_eq!(
+            rig.harness.state_mut().editor_mut().doc().unwrap().height(),
+            200
+        );
+        assert_eq!(zoom(rig), z, "the cut changed the zoom");
+        rig.harness
+            .state_mut()
+            .run(&ctx, "edit.undo", &json!({}))
+            .unwrap();
+        rig.frames("undone");
+        assert_eq!(
+            rig.harness.state_mut().editor_mut().doc().unwrap().height(),
+            300
+        );
+        zoom(rig)
+    };
+
+    // Zoomed in past the window: undo keeps the zoom.
+    assert_eq!(cut_and_undo(&mut rig, 3.0), 3.0, "zoomed in");
+    // All in view before and after: undo keeps the zoom.
+    assert_eq!(cut_and_undo(&mut rig, 1.0), 1.0, "all in view");
+    // All in view only while cut: undo zooms out just enough to show it
+    // whole (the fitted zoom), not back to some other zoom.
+    let z = (height - 48.0) / 250.0;
+    let got = cut_and_undo(&mut rig, z);
+    let fit = (height - 48.0) / 300.0;
+    assert!(
+        got < z && (got - fit).abs() < 0.01,
+        "{got} (fit {fit}, was {z})"
+    );
+}
+
 /// Clicks the widget whose label contains `text`, holding `mods`.
 fn click_with(rig: &mut Rig, text: &str, mods: egui::Modifiers, button: egui::PointerButton) {
     rig.harness
