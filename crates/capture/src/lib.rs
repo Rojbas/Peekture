@@ -447,6 +447,63 @@ pub fn client_height(hwnd: isize) -> Option<u32> {
     }
 }
 
+/// Runs `ending` when the session ends (shut down, restart, sign out) and
+/// the system ends the program without its own exit. On Windows, on the
+/// thread of this process's window `hwnd` (a raw `HWND`) while Windows
+/// waits: it ends the program as soon as `ending` returns; a cancelled
+/// shutdown runs nothing. On Linux and macOS, on a thread of its own when
+/// the program is told to end (SIGTERM, or SIGHUP when its session goes),
+/// and the program then ends. The session is never held up or asked about.
+/// Only the first call counts. False when the hook could not be set.
+pub fn on_session_end(hwnd: isize, ending: Box<dyn Fn() + Send + Sync>) -> bool {
+    #[cfg(windows)]
+    return os::on_session_end(hwnd, ending);
+    #[cfg(unix)]
+    {
+        let _ = hwnd;
+        unix_session_end(ending)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (hwnd, ending);
+        false
+    }
+}
+
+/// [`on_session_end`] on Linux and macOS: a thread waits for SIGTERM or
+/// SIGHUP, runs `ending` and ends the program as the signal would have.
+#[cfg(unix)]
+fn unix_session_end(ending: Box<dyn Fn() + Send + Sync>) -> bool {
+    use signal_hook::consts::{SIGHUP, SIGTERM};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+    if WATCHING.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP]) else {
+        return false;
+    };
+    std::thread::Builder::new()
+        .name("session-end".into())
+        .spawn(move || {
+            if let Some(signal) = signals.forever().next() {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&ending));
+                std::process::exit(128 + signal);
+            }
+        })
+        .is_ok()
+}
+
+/// `WM_ENDSESSION`.
+const WM_ENDSESSION: u32 = 0x0016;
+
+/// Whether a window message says the session is ending for sure:
+/// `WM_ENDSESSION` with a non-zero `wparam` (zero: the shutdown was cancelled).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn session_ends(msg: u32, wparam: usize) -> bool {
+    msg == WM_ENDSESSION && wparam != 0
+}
+
 /// Undoes [`make_modal`]: the owner takes input again.
 pub fn end_modal(owner: isize) {
     #[cfg(windows)]
@@ -457,6 +514,7 @@ pub fn end_modal(owner: isize) {
 
 #[cfg(windows)]
 mod os {
+    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -568,6 +626,57 @@ mod os {
         // `find` through the pointer, which lives until EnumWindows returns.
         let _ = unsafe { EnumWindows(Some(find_titled), LPARAM(&mut find as *mut Find as isize)) };
         find.found
+    }
+
+    /// What [`on_session_end`] runs, and the window procedure its hook replaced.
+    static ENDING: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+    static ENDING_PREV_PROC: AtomicIsize = AtomicIsize::new(0);
+
+    pub fn on_session_end(hwnd: isize, ending: Box<dyn Fn() + Send + Sync>) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GWLP_WNDPROC, GetWindowLongPtrW, SetWindowLongPtrW,
+        };
+        if ENDING.set(ending).is_err() {
+            return false;
+        }
+        let window = HWND(hwnd as *mut std::ffi::c_void);
+        // SAFETY: reads the window procedure of a window of this process.
+        let prev = unsafe { GetWindowLongPtrW(window, GWLP_WNDPROC) };
+        if prev == 0 {
+            return false;
+        }
+        // Stored before the hook is set: it may run at once.
+        ENDING_PREV_PROC.store(prev, Ordering::Relaxed);
+        let proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+            session_end_proc;
+        // SAFETY: `session_end_proc` is a window procedure that passes every
+        // message on to `prev`, the one it replaces.
+        unsafe { SetWindowLongPtrW(window, GWLP_WNDPROC, proc as usize as isize) != 0 }
+    }
+
+    /// [`on_session_end`]'s window procedure: runs `ENDING` when the session
+    /// ends; everything goes on to the window's own.
+    unsafe extern "system" fn session_end_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, WNDPROC};
+        if super::session_ends(msg, wparam.0)
+            && let Some(ending) = ENDING.get()
+        {
+            // A panic must not unwind into Windows; the session ends anyway.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(ending));
+        }
+        // SAFETY: ENDING_PREV_PROC holds the window procedure this one
+        // replaced, stored before this one was set; a WNDPROC is a nullable
+        // function pointer, the size of an isize.
+        let prev = unsafe {
+            std::mem::transmute::<isize, WNDPROC>(ENDING_PREV_PROC.load(Ordering::Relaxed))
+        };
+        // SAFETY: passes the message on to the window's own procedure.
+        unsafe { CallWindowProcW(prev, hwnd, msg, wparam, lparam) }
     }
 
     /// The window [`keep_surface_tall`] hooked, the window procedure it
@@ -784,6 +893,72 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Linux and macOS end a session's programs with SIGTERM (SIGHUP when
+    /// the terminal goes): what [`on_session_end`] was given runs first, then
+    /// the program ends as the signal would have ended it. Runs itself as the
+    /// program to end.
+    #[cfg(unix)]
+    #[test]
+    fn the_session_end_runs_before_a_terminated_program_ends() {
+        use std::time::{Duration, Instant};
+        if let Some(out) = std::env::var_os("PEEKTURE_SESSION_END_CHILD") {
+            let out = std::path::PathBuf::from(out);
+            let written = out.clone();
+            let hooked = on_session_end(
+                0,
+                Box::new(move || {
+                    std::fs::write(&written, b"written").ok();
+                }),
+            );
+            std::fs::write(out.with_extension("ready"), [u8::from(hooked)]).ok();
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        let out = std::env::temp_dir().join(format!("peekture-session-end-{}", std::process::id()));
+        std::fs::remove_file(&out).ok();
+        std::fs::remove_file(out.with_extension("ready")).ok();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::the_session_end_runs_before_a_terminated_program_ends",
+            ])
+            .env("PEEKTURE_SESSION_END_CHILD", &out)
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !out.with_extension("ready").exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "the child never got ready"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            std::fs::read(out.with_extension("ready")).unwrap(),
+            [1],
+            "not hooked"
+        );
+        let kill = std::process::Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(kill.success());
+        let status = child.wait().unwrap();
+        assert_eq!(status.code(), Some(128 + 15), "{status:?}");
+        assert_eq!(std::fs::read(&out).unwrap(), b"written");
+        std::fs::remove_file(&out).ok();
+        std::fs::remove_file(out.with_extension("ready")).ok();
+    }
+
+    #[test]
+    fn only_a_session_that_ends_for_sure_runs_the_session_end() {
+        assert!(session_ends(WM_ENDSESSION, 1));
+        // The shutdown was cancelled: the program goes on.
+        assert!(!session_ends(WM_ENDSESSION, 0));
+        // Asked whether it may end (`WM_QUERYENDSESSION`): not yet.
+        assert!(!session_ends(0x0011, 1));
+    }
 
     #[test]
     fn size_messages_report_the_window_at_least_min_height_tall() {

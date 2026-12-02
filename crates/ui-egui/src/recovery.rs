@@ -6,6 +6,11 @@
 //! A worker thread does the writing (encoding a large capture takes a while)
 //! and touches `alive` regularly, so a second Peekture running at the same
 //! time never takes this session's files for a crashed one.
+//!
+//! When Windows ends the session (shut down, restart, sign out) it ends the
+//! program without the clean exit: [`Recovery::at_session_end`] then writes
+//! the newest state of every unsaved capture at once and marks the session
+//! ended, so the next start offers them straight away.
 
 use crate::editor::Tab;
 use peekture_doc::Document;
@@ -13,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -23,6 +29,10 @@ const HEARTBEAT: Duration = Duration::from_secs(20);
 /// A session not marked alive for this long ended without cleaning up.
 const STALE: Duration = Duration::from_secs(120);
 const ALIVE: &str = "alive";
+/// Written when Windows ended the session: the program ends right after,
+/// so its captures are offered at the next start, however recently it was
+/// marked alive.
+const ENDED: &str = "ended";
 
 /// What a recovery file was.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -46,6 +56,7 @@ pub struct Recovered {
 enum Job {
     Write {
         id: u64,
+        version: u64,
         doc: Box<Document>,
         meta: Meta,
     },
@@ -56,14 +67,40 @@ enum Job {
     RemoveDir(PathBuf),
 }
 
+/// A capture with unsaved changes as it is now: version, document, title
+/// and the file it belongs to.
+type Unsaved = (u64, Box<Document>, String, Option<PathBuf>);
+
+/// What the end of the session needs, shared with the worker.
+#[derive(Default)]
+struct Shared {
+    /// Tab id → the newest state of each capture with unsaved changes.
+    unsaved: Mutex<HashMap<u64, Unsaved>>,
+    /// Tab id → the version whose recovery file is on disk.
+    on_disk: Mutex<HashMap<u64, u64>>,
+    /// Held while recovery files are written or removed, so the worker and
+    /// the end of the session never write the same file at once.
+    io: Mutex<()>,
+    /// Set once the end of the session wrote its files: the worker writes
+    /// nothing more, so no older copy still queued replaces a newer one.
+    ended: std::sync::atomic::AtomicBool,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub struct Recovery {
     root: PathBuf,
     session: PathBuf,
+    shared: Arc<Shared>,
     /// Tab id → document version on disk.
     written: HashMap<u64, u64>,
     last: Option<Instant>,
     jobs: Option<Sender<Job>>,
     worker: Option<JoinHandle<()>>,
+    /// Leave the session's files on dropping (see [`Recovery::end_unconfirmed`]).
+    keep: bool,
 }
 
 impl Recovery {
@@ -76,18 +113,22 @@ impl Recovery {
         let session = root.join(format!("{}-{stamp}", std::process::id()));
         let (tx, rx) = channel();
         let dir = session.clone();
+        let shared = Arc::new(Shared::default());
+        let for_worker = shared.clone();
         let worker = std::thread::Builder::new()
             .name("recovery".into())
-            .spawn(move || work(&dir, &rx))
+            .spawn(move || work(&dir, &rx, &for_worker))
             .map_err(|e| log::warn!("crash recovery is off: {e}"))
             .ok();
         Self {
             root,
             session,
+            shared,
             written: HashMap::new(),
             last: None,
             jobs: worker.is_some().then_some(tx),
             worker,
+            keep: false,
         }
     }
 
@@ -136,6 +177,9 @@ impl Recovery {
             .map(|e| e.path())
             .filter(|d| d.is_dir() && *d != self.session)
             .filter(|d| {
+                if d.join(ENDED).exists() {
+                    return true;
+                }
                 std::fs::metadata(d.join(ALIVE))
                     .and_then(|m| m.modified())
                     .ok()
@@ -148,6 +192,22 @@ impl Recovery {
     /// Write changed captures and drop the files of saved or closed ones;
     /// at most every [`INTERVAL`] unless `now`.
     pub fn tick(&mut self, tabs: &[Tab], now: bool) {
+        // Every frame: the newest state, for the end of the session.
+        {
+            let mut unsaved = lock(&self.shared.unsaved);
+            for t in tabs.iter().filter(|t| t.dirty) {
+                if unsaved.get(&t.id).is_none_or(|u| u.0 != t.version) {
+                    let u = (
+                        t.version,
+                        Box::new(t.doc.clone()),
+                        t.title(),
+                        t.path.clone(),
+                    );
+                    unsaved.insert(t.id, u);
+                }
+            }
+            unsaved.retain(|id, _| tabs.iter().any(|t| t.dirty && t.id == *id));
+        }
         if !now && self.last.is_some_and(|t| t.elapsed() < INTERVAL) {
             return;
         }
@@ -167,6 +227,7 @@ impl Recovery {
             if jobs
                 .send(Job::Write {
                     id: t.id,
+                    version: t.version,
                     doc: Box::new(t.doc.clone()),
                     meta,
                 })
@@ -207,6 +268,67 @@ impl Recovery {
             }
         }
     }
+
+    /// The program ends without the Editor's own exit (macOS ends it so at
+    /// log-out and shutdown): write what is queued, then what is newer
+    /// ([`Self::at_session_end`]), and keep the files for the next start.
+    pub fn end_unconfirmed(mut self, tabs: &[Tab]) {
+        self.tick(tabs, false);
+        self.jobs = None;
+        if let Some(w) = self.worker.take() {
+            w.join().ok();
+        }
+        (self.at_session_end())();
+        self.keep = true;
+    }
+
+    /// What to do when Windows ends the session (shut down, restart, sign
+    /// out), which ends this program as soon as it returns, without a clean
+    /// exit: write every capture with unsaved changes whose newest state is
+    /// not on disk yet, drop the files of the ones saved since, and mark the
+    /// session ended, so the next start offers them (File ▸ Recover) at once.
+    /// Runs on the window's thread; it never asks anything.
+    pub fn at_session_end(&self) -> impl Fn() + Send + Sync + 'static {
+        let (shared, session) = (self.shared.clone(), self.session.clone());
+        move || {
+            let _io = lock(&shared.io);
+            shared
+                .ended
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let unsaved: Vec<(u64, Unsaved)> = {
+                let on_disk = lock(&shared.on_disk);
+                lock(&shared.unsaved)
+                    .iter()
+                    .filter(|(id, u)| on_disk.get(id) != Some(&u.0))
+                    .map(|(id, u)| (*id, u.clone()))
+                    .collect()
+            };
+            for (id, (version, doc, title, path)) in unsaved {
+                let meta = Meta {
+                    title,
+                    path,
+                    saved: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+                };
+                if write(&session, id, &doc, &meta) {
+                    lock(&shared.on_disk).insert(id, version);
+                }
+            }
+            let saved: Vec<u64> = {
+                let unsaved = lock(&shared.unsaved);
+                lock(&shared.on_disk)
+                    .keys()
+                    .filter(|id| !unsaved.contains_key(id))
+                    .copied()
+                    .collect()
+            };
+            for id in saved {
+                remove(&session, id);
+            }
+            if std::fs::create_dir_all(&session).is_ok() {
+                std::fs::write(session.join(ENDED), b"").ok();
+            }
+        }
+    }
 }
 
 impl Drop for Recovery {
@@ -216,11 +338,13 @@ impl Drop for Recovery {
         if let Some(w) = self.worker.take() {
             w.join().ok();
         }
-        std::fs::remove_dir_all(&self.session).ok();
+        if !self.keep {
+            std::fs::remove_dir_all(&self.session).ok();
+        }
     }
 }
 
-fn work(session: &Path, jobs: &Receiver<Job>) {
+fn work(session: &Path, jobs: &Receiver<Job>, shared: &Shared) {
     let alive = || {
         if std::fs::create_dir_all(session).is_ok() {
             std::fs::write(session.join(ALIVE), b"").ok();
@@ -230,7 +354,7 @@ fn work(session: &Path, jobs: &Receiver<Job>) {
     let mut beat = Instant::now();
     loop {
         match jobs.recv_timeout(HEARTBEAT) {
-            Ok(job) => run(session, job),
+            Ok(job) => run(session, job, shared),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -241,30 +365,50 @@ fn work(session: &Path, jobs: &Receiver<Job>) {
     }
 }
 
-fn run(session: &Path, job: Job) {
+fn run(session: &Path, job: Job, shared: &Shared) {
+    let _io = lock(&shared.io);
+    if shared.ended.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     match job {
-        Job::Write { id, doc, meta } => {
-            let file = session.join(format!("{id}.{}", peekture_io::EXTENSION));
-            let written = std::fs::create_dir_all(session)
-                .map_err(peekture_io::IoError::from)
-                .and_then(|()| peekture_io::save(&doc, &file))
-                .and_then(|()| {
-                    let json = serde_json::to_vec(&meta)?;
-                    peekture_io::write_atomic(&file.with_extension("json"), &json)
-                });
-            if let Err(e) = written {
-                log::warn!("writing recovery file {} failed: {e}", file.display());
+        Job::Write {
+            id,
+            version,
+            doc,
+            meta,
+        } => {
+            if write(session, id, &doc, &meta) {
+                lock(&shared.on_disk).insert(id, version);
             }
         }
-        Job::Remove { id } => {
-            let file = session.join(format!("{id}.{}", peekture_io::EXTENSION));
-            std::fs::remove_file(&file).ok();
-            std::fs::remove_file(file.with_extension("json")).ok();
-        }
+        Job::Remove { id } => remove(session, id),
         Job::RemoveDir(dir) => {
             std::fs::remove_dir_all(dir).ok();
         }
     }
+}
+
+/// Write capture `id`'s recovery file and its description; false (logged)
+/// when that failed.
+fn write(session: &Path, id: u64, doc: &Document, meta: &Meta) -> bool {
+    let file = session.join(format!("{id}.{}", peekture_io::EXTENSION));
+    let written = std::fs::create_dir_all(session)
+        .map_err(peekture_io::IoError::from)
+        .and_then(|()| peekture_io::save(doc, &file))
+        .and_then(|()| {
+            let json = serde_json::to_vec(meta)?;
+            peekture_io::write_atomic(&file.with_extension("json"), &json)
+        });
+    if let Err(e) = &written {
+        log::warn!("writing recovery file {} failed: {e}", file.display());
+    }
+    written.is_ok()
+}
+
+fn remove(session: &Path, id: u64) {
+    let file = session.join(format!("{id}.{}", peekture_io::EXTENSION));
+    std::fs::remove_file(&file).ok();
+    std::fs::remove_file(file.with_extension("json")).ok();
 }
 
 #[cfg(test)]
@@ -331,6 +475,64 @@ mod tests {
         let session = next.session.clone();
         drop(next);
         assert!(!session.exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Windows ends the program right after the end of the session: what
+    /// was unsaved then, newer than the last recovery copy (written every
+    /// 20 s), is written at once, and the next start offers it although the
+    /// session was marked alive a moment ago. Unsaved work was lost back to
+    /// the last copy, and offered only once the session looked stale.
+    #[test]
+    fn the_end_of_the_session_keeps_the_newest_unsaved_captures() {
+        let root = std::env::temp_dir().join(format!("peekture-ending-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let mut rec = Recovery::start(root.clone());
+        let mut tabs = vec![tab(5)];
+        rec.tick(&tabs, true);
+        let dir = rec.session.clone();
+        let file = |t: &Tab| dir.join(format!("{}.peekture", t.id));
+        wait_for("first copy", || {
+            file(&tabs[0]).with_extension("json").exists()
+        });
+        // Edited since, and a new capture: within 20 s, so not written yet.
+        tabs[0].doc = Document::new(image::RgbaImage::new(9, 4));
+        tabs[0].version += 1;
+        tabs.push(tab(7));
+        rec.tick(&tabs, false);
+        (rec.at_session_end())();
+        let width = |t: &Tab| peekture_io::load(&file(t)).map(|d| d.width()).ok();
+        assert_eq!((width(&tabs[0]), width(&tabs[1])), (Some(9), Some(7)));
+        // The program is ended here, without its exit.
+        std::mem::forget(rec);
+        let next = Recovery::start(root.clone());
+        let mut found: Vec<u32> = next
+            .find()
+            .iter()
+            .map(|r| peekture_io::load(&r.file).unwrap().width())
+            .collect();
+        found.sort();
+        assert_eq!(found, [7, 9]);
+        drop(next);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Ended without the Editor's own exit (macOS at log-out): the unsaved
+    /// captures stay for the next start instead of going with the session.
+    #[test]
+    fn an_exit_nobody_confirmed_keeps_the_unsaved_captures() {
+        let root =
+            std::env::temp_dir().join(format!("peekture-unconfirmed-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let mut rec = Recovery::start(root.clone());
+        let tabs = vec![tab(6)];
+        rec.tick(&tabs, false);
+        rec.end_unconfirmed(&tabs);
+        let next = Recovery::start(root.clone());
+        let found = next.find();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(peekture_io::load(&found[0].file).unwrap().width(), 6);
+        drop(next);
         std::fs::remove_dir_all(&root).ok();
     }
 }

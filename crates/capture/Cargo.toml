@@ -12,6 +12,10 @@ thiserror.workspace = true
 log.workspace = true
 xcap.workspace = true
 
+# Session end (log-out, shutdown) arrives as SIGTERM or SIGHUP.
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.4"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",

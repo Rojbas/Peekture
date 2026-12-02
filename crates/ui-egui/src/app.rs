@@ -133,6 +133,9 @@ pub struct PeektureApp {
     control: Option<control::ControlState>,
     /// Writes unsaved captures for crash recovery (`None` once closed cleanly).
     recovery: Option<Recovery>,
+    /// Whether the end of the session writes the unsaved captures at once
+    /// ([`Recovery::at_session_end`]).
+    session_end_hooked: bool,
     /// Captures a crashed session left behind, not yet recovered or discarded.
     recovered: Vec<Recovered>,
     /// Finished captures wait here until the Editor opens them (`inbox.rs`).
@@ -204,6 +207,7 @@ impl PeektureApp {
             control_roots: Vec::new(),
             control: None,
             recovery: None,
+            session_end_hooked: false,
             recovered: Vec::new(),
             inbox: Inbox::new(inbox_dir),
             inbox_swept: false,
@@ -1724,6 +1728,15 @@ impl PeektureApp {
 }
 
 impl eframe::App for PeektureApp {
+    /// The program ends without the Editor's own exit, the one that asks
+    /// about unsaved files (macOS ends it so at log-out and shutdown):
+    /// unsaved captures are kept for File ▸ Recover.
+    fn on_exit(&mut self) {
+        if let Some(r) = self.recovery.take() {
+            r.end_unconfirmed(&self.editor.tabs);
+        }
+    }
+
     fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
         self.control_input_hook(ctx, raw_input);
     }
@@ -1755,6 +1768,20 @@ impl eframe::App for PeektureApp {
                 && let RawWindowHandle::Win32(w) = h.as_raw()
             {
                 self.main_window = Some(w.hwnd.get());
+            }
+        }
+        // Shut down or signed out with unsaved captures: they are written at
+        // once and offered at the next start (File ▸ Recover), as after a crash.
+        // Never in tests: it hooks the window and, off Windows, the signals.
+        if !self.session_end_hooked
+            && self.native_ui
+            && (self.main_window.is_some() || !cfg!(windows))
+            && let Some(r) = &self.recovery
+        {
+            self.session_end_hooked = true;
+            let hwnd = self.main_window.unwrap_or(0);
+            if !peekture_capture::on_session_end(hwnd, Box::new(r.at_session_end())) {
+                log::warn!("unsaved captures are not written when the session ends");
             }
         }
         // My Colors live in the settings; the colour popups edit a copy.
