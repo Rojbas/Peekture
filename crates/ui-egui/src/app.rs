@@ -145,6 +145,12 @@ pub struct PeektureApp {
     /// Started by the Capture program: what waits in the inbox at start is
     /// new (shown as its capture asked), not left over.
     inbox_live_at_start: bool,
+    /// Saved maximised, built without it: maximised on the first pass
+    /// ([`Self::show_at_start`]).
+    maximize_at_start: bool,
+    /// The window cloaked at start until it is drawn maximised: its handle,
+    /// the pass it was cloaked on and when.
+    start_cloak: Option<(isize, u64, std::time::Instant)>,
     /// How New Capture reaches the Capture program (`None`: capture here).
     capture_link: Option<CaptureLink>,
 }
@@ -212,6 +218,8 @@ impl PeektureApp {
             inbox: Inbox::new(inbox_dir),
             inbox_swept: false,
             inbox_live_at_start: false,
+            maximize_at_start: false,
+            start_cloak: None,
             capture_link: None,
         };
         let recovery = Recovery::start(app.paths.root.join("recovery"));
@@ -271,6 +279,49 @@ impl PeektureApp {
     /// start as just captured.
     pub fn take_captures_at_start(&mut self) {
         self.inbox_live_at_start = true;
+    }
+
+    /// The window was saved maximised and built without it
+    /// ([`hold_back_maximize`]): maximise it on the first pass, unseen.
+    pub fn maximize_at_start(&mut self) {
+        self.maximize_at_start = true;
+    }
+
+    /// On the first pass of a window saved maximised: cloak it (Windows keeps
+    /// composing it, off the screen) and maximise it, before anything else
+    /// sends the window a command (a capture taken quietly minimises it).
+    /// Then, every pass: uncloak it once it has been drawn at its size
+    /// ([`reveal_now`]). Runs in `logic`, which runs on every pass, hidden or
+    /// not, so the window cannot stay unseen.
+    fn show_at_start(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        if std::mem::take(&mut self.maximize_at_start) {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let hwnd = match frame.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Win32(w)) => Some(w.hwnd.get()),
+                _ => None,
+            };
+            if self.native_ui
+                && let Some(hwnd) = hwnd
+                && peekture_capture::set_cloaked(hwnd, true)
+            {
+                self.start_cloak =
+                    Some((hwnd, ctx.cumulative_pass_nr(), std::time::Instant::now()));
+            }
+            // Uncloaked, the window only shows un-maximised for a frame.
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+        }
+        if let Some((hwnd, pass, since)) = self.start_cloak {
+            let minimized = ctx.input(|i| i.viewport().minimized) == Some(true);
+            let passes = ctx.cumulative_pass_nr().saturating_sub(pass);
+            if reveal_now(passes, since.elapsed(), minimized) {
+                if !peekture_capture::set_cloaked(hwnd, false) {
+                    log::warn!("the Editor window could not be uncloaked");
+                }
+                self.start_cloak = None;
+            } else {
+                ctx.request_repaint();
+            }
+        }
     }
 
     // ------------------------------------------------------------- files
@@ -1727,6 +1778,29 @@ impl PeektureApp {
     }
 }
 
+/// The Editor's window as eframe builds it from the saved state, without
+/// being maximised, and whether it was saved maximised (then
+/// [`PeektureApp::maximize_at_start`]). On Windows, winit maximises a new
+/// window by showing it, and egui-winit then moves and maximises it again,
+/// each time shown and hidden: a blank white window flashed before the
+/// Editor appeared. Built un-maximised, it stays hidden until drawn.
+pub fn hold_back_maximize(builder: egui::ViewportBuilder) -> (egui::ViewportBuilder, bool) {
+    if builder.maximized == Some(true) {
+        (builder.with_maximized(false), true)
+    } else {
+        (builder, false)
+    }
+}
+
+/// Whether the window cloaked at start is shown: once drawn three more
+/// times (the frame asked for the maximised size, then one at it, then one
+/// more on its way to the screen, as for the Capture Window), after half a
+/// second when no frames come, or at once when it starts minimised (a
+/// capture taken quietly), so its taskbar button is there.
+fn reveal_now(passes: u64, waited: std::time::Duration, minimized: bool) -> bool {
+    passes >= 3 || waited > std::time::Duration::from_millis(500) || minimized
+}
+
 impl eframe::App for PeektureApp {
     /// The program ends without the Editor's own exit, the one that asks
     /// about unsaved files (macOS ends it so at log-out and shutdown):
@@ -1742,7 +1816,8 @@ impl eframe::App for PeektureApp {
     }
 
     /// Runs every frame, including while the window is hidden for a capture.
-    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        self.show_at_start(ctx, frame);
         if !self.inbox_swept {
             self.inbox_swept = true;
             self.take_from_inbox(ctx, self.inbox_live_at_start);
@@ -2396,6 +2471,78 @@ mod tests {
             inbox_files(&paths),
             Vec::<String>::new(),
             "taken out of the inbox"
+        );
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A window saved maximised is built without it, so it is not shown
+    /// (blank, white) before it is drawn; any other is built as saved.
+    #[test]
+    fn a_window_saved_maximised_is_built_without_it() {
+        let saved = egui::ViewportBuilder::default()
+            .with_inner_size([800.0, 600.0])
+            .with_maximized(true);
+        let (built, was) = hold_back_maximize(saved);
+        assert!(was);
+        assert_eq!(built.maximized, Some(false));
+        assert_eq!(built.inner_size, Some(vec2(800.0, 600.0)));
+        for saved in [
+            egui::ViewportBuilder::default(),
+            egui::ViewportBuilder::default().with_maximized(false),
+        ] {
+            let (built, was) = hold_back_maximize(saved.clone());
+            assert!(!was);
+            assert_eq!(built, saved);
+        }
+    }
+
+    /// The window cloaked at start shows once drawn at its size, after half a
+    /// second without frames, or at once when it starts minimised.
+    #[test]
+    fn the_window_cloaked_at_start_is_shown_once_drawn() {
+        use std::time::Duration;
+        let soon = Duration::from_millis(10);
+        assert!(!reveal_now(0, soon, false));
+        assert!(!reveal_now(2, soon, false));
+        assert!(reveal_now(3, soon, false));
+        assert!(reveal_now(0, Duration::from_millis(600), false));
+        assert!(reveal_now(0, soon, true));
+    }
+
+    /// Saved maximised, the window is maximised on the first frame before
+    /// anything else: a capture taken quietly (no preview) then still leaves
+    /// it minimised, not maximised back up.
+    #[test]
+    fn a_window_saved_maximised_is_maximised_first_and_a_quiet_capture_still_minimises_it() {
+        let (data, paths) = inbox_rig("maximised");
+        let quiet = inbox::Meta {
+            preview_in_editor: false,
+            ..inbox::Meta::default()
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        // A start as the Capture program makes it, on the next frame (the
+        // harness has drawn the first ones already).
+        Inbox::new(paths.inbox_dir())
+            .put(&RgbaImage::new(4, 3), &quiet)
+            .unwrap();
+        let app = harness.state_mut();
+        app.maximize_at_start();
+        app.take_captures_at_start();
+        app.inbox_swept = false;
+        harness.step();
+        let commands = &harness.output().viewport_output[&egui::ViewportId::ROOT].commands;
+        let at = |c: ViewportCommand| commands.iter().position(|x| *x == c);
+        let (max, min) = (
+            at(ViewportCommand::Maximized(true)),
+            at(ViewportCommand::Minimized(true)),
+        );
+        assert!(
+            max.zip(min).is_some_and(|(max, min)| max < min),
+            "{commands:?}"
         );
         drop(harness);
         std::fs::remove_dir_all(&data).ok();

@@ -13,7 +13,7 @@ mod recovery;
 
 pub use app::{
     AppEvent, Caller, CaptureLink, CommandEntry, ControlReply, ControlRequest, PeektureApp,
-    catalogue,
+    catalogue, hold_back_maximize,
 };
 pub use peekture_capture_ui::capture;
 pub use peekture_ui_common::{

@@ -11,6 +11,7 @@ mod control_server;
 use peekture_ui::{AppEvent, PeektureApp};
 use peekture_ui_common::instance::{self, CAPTURE, CAPTURE_EXE, Claim, HandOverError, Request};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -90,7 +91,8 @@ fn main() -> eframe::Result<()> {
         height: ih,
     };
 
-    let options = eframe::NativeOptions {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Peekture Editor")
             .with_app_id("peekture")
@@ -102,6 +104,18 @@ fn main() -> eframe::Result<()> {
         event_loop_builder: key_trace_hook(),
         ..Default::default()
     };
+    // Saved maximised: built un-maximised and maximised unseen on the first
+    // frame; maximised at creation, the window flashed white (`hold_back_maximize`).
+    let maximize = Arc::new(AtomicBool::new(false));
+    #[cfg(windows)]
+    {
+        let maximize = maximize.clone();
+        options.window_builder = Some(Box::new(move |b| {
+            let (b, was) = peekture_ui::hold_back_maximize(b);
+            maximize.store(was, Ordering::SeqCst);
+            b
+        }));
+    }
 
     let result = eframe::run_native(
         "Peekture",
@@ -127,6 +141,9 @@ fn main() -> eframe::Result<()> {
                     &launch,
                 )
             }));
+            if maximize.load(Ordering::SeqCst) {
+                app.maximize_at_start();
+            }
             if take_captures {
                 app.take_captures_at_start();
             }
