@@ -16,6 +16,20 @@ pub use style::{
 pub use image::RgbaImage;
 pub use peekture_geom::{Handle, Pt, Rect};
 
+/// Longest image side Peekture makes or shows, in pixels: room for a
+/// scrolling capture of a very long page.
+pub const MAX_SIDE: u32 = 1_000_000;
+/// Most pixels an image Peekture makes or shows may have: 1.6 GB as RGBA, the
+/// same bound as 20 000 × 20 000 had. Memory, not shape, is what needs a cap:
+/// a 1920 px wide capture may be about 208 000 px long.
+pub const MAX_PIXELS: u64 = 400_000_000;
+
+/// Whether a `w` × `h` image is within [`MAX_SIDE`] and [`MAX_PIXELS`].
+pub fn size_allowed(w: u64, h: u64) -> bool {
+    let side = 1..=u64::from(MAX_SIDE);
+    side.contains(&w) && side.contains(&h) && w.saturating_mul(h) <= MAX_PIXELS
+}
+
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 

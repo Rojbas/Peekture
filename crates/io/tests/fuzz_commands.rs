@@ -64,10 +64,10 @@ fn kind(r: &mut Rng) -> Value {
 fn effect(r: &mut Rng) -> Value {
     match r.below(6) {
         0 => {
-            json!({ "Border": { "width": r.num(0, 30), "color": { "r": 255, "g": 0, "b": 0, "a": 255 } } })
+            json!({ "Border": { "width": if r.below(8) == 0 { 1_000_000 } else { r.num(0, 30) }, "color": { "r": 255, "g": 0, "b": 0, "a": 255 } } })
         }
         1 => {
-            json!({ "Shadow": { "offset": r.num(0, 20), "blur": r.num(0, 20), "color": { "r": 0, "g": 0, "b": 0, "a": 128 } } })
+            json!({ "Shadow": { "offset": if r.below(8) == 0 { 1_000_000 } else { r.num(0, 20) }, "blur": r.num(0, 20), "color": { "r": 0, "g": 0, "b": 0, "a": 128 } } })
         }
         2 => {
             json!({ "TornEdge": { "size": r.num(0, 30), "top": true, "right": false, "bottom": true, "left": false } })

@@ -52,17 +52,67 @@ fn ensure_thumb(ctx: &egui::Context, ed: &mut Editor, i: usize) {
         }
     }
     tab.thumb_updated = Some(std::time::Instant::now());
-    let img = peekture_render::render(&tab.doc, &Default::default()).image;
-    let (w, h) = img.dimensions();
     // Twice the shown size, for sharp thumbnails on high-DPI screens.
-    let s = (2.0 * (THUMB_W / w as f32).min(THUMB_H / h as f32)).min(1.0);
-    let small = image::imageops::thumbnail(
-        &img,
-        ((w as f32 * s) as u32).max(1),
-        ((h as f32 * s) as u32).max(1),
-    );
-    let tex = to_texture(ctx, &format!("thumb-{i}"), &small, TextureOptions::LINEAR);
-    tab.thumb = Some((tab.version, tex));
+    let shrink = |img: &image::ImageBuffer<image::Rgba<u8>, &[u8]>| {
+        let (w, h) = img.dimensions();
+        let s = (2.0 * (THUMB_W / w as f32).min(THUMB_H / h as f32)).min(1.0);
+        let (tw, th) = (
+            ((w as f32 * s) as u32).max(1),
+            ((h as f32 * s) as u32).max(1),
+        );
+        image::imageops::thumbnail(img, tw, th)
+    };
+    // Without a full render where the picture exists already: a render of a
+    // large capture held two more full copies, after every change.
+    let doc = &tab.doc;
+    let canvas = &ed.cache;
+    let tex = if doc.objects.is_empty() && doc.effects.is_empty() && doc.corner_radius < 0.5 {
+        // Nothing drawn on it: the image itself.
+        let base = &*doc.base;
+        let view =
+            image::ImageBuffer::from_raw(base.width(), base.height(), base.as_raw().as_slice());
+        view.map(|v| {
+            to_texture(
+                ctx,
+                &format!("thumb-{i}"),
+                &shrink(&v),
+                TextureOptions::LINEAR,
+            )
+        })
+    } else if Some(i) == ed.active && (ed.text_edit.is_some() || canvas.live.is_some()) {
+        // Text being typed or objects dragged: the old thumbnail stays.
+        None
+    } else if Some(i) == ed.active && canvas.key != Some((i, tab.version, None)) {
+        // The open capture, its canvas not yet drawn this frame (the tray
+        // comes first): wait for it rather than render it in full.
+        ctx.request_repaint();
+        tab.thumb_updated = None;
+        None
+    } else if canvas.key == Some((i, tab.version, None)) && canvas.live.is_none() {
+        // The open capture: the canvas picture (premultiplied).
+        let [w, h] = canvas.size;
+        let view = image::ImageBuffer::from_raw(w as u32, h as u32, canvas.pixels.bytes());
+        view.map(|v| {
+            let small = shrink(&v);
+            let size = [small.width() as usize, small.height() as usize];
+            let ci = egui::ColorImage::from_rgba_premultiplied(size, small.as_raw());
+            ctx.load_texture(format!("thumb-{i}"), ci, TextureOptions::LINEAR)
+        })
+    } else {
+        let img = peekture_render::render(doc, &Default::default()).image;
+        let view = image::ImageBuffer::from_raw(img.width(), img.height(), img.as_raw().as_slice());
+        view.map(|v| {
+            to_texture(
+                ctx,
+                &format!("thumb-{i}"),
+                &shrink(&v),
+                TextureOptions::LINEAR,
+            )
+        })
+    };
+    if let Some(tex) = tex {
+        tab.thumb = Some((tab.version, tex));
+    }
 }
 
 /// "PNG", "JPG", "PEEK" (editable) … from the file type; none for

@@ -4,6 +4,7 @@
 
 pub mod commands;
 pub mod history;
+pub mod memory;
 pub mod ops;
 pub mod stitch;
 pub mod tools;

@@ -1620,7 +1620,10 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
         }
     }
 
+    // The first effect or rounding on a capture with nothing drawn on it
+    // needs a rendered copy of it.
     if (fx != fx0 || radius != r0 || canvas != c0)
+        && super::canvas::room_for_first_object(ed)
         && let Some(t) = ed.active.and_then(|i| ed.tabs.get_mut(i))
     {
         if ed.style_edit_before.is_none() {

@@ -13,19 +13,8 @@ use crate::{History, ops};
 use peekture_doc::{Document, Effect, Object, ObjectKind, Pt, Rect, Style};
 use serde_json::{Map, Value, json};
 
-/// Longest image side a command may produce, in pixels: room for a scrolling
-/// capture of a very long page.
-pub const MAX_SIDE: u32 = 1_000_000;
-/// Most pixels an image a command produces may have: 1.6 GB as RGBA, the same
-/// bound as 20 000 × 20 000 had. Memory, not shape, is what needs a cap: a
-/// 1920 px wide capture may be about 208 000 px long.
-pub const MAX_PIXELS: u64 = 400_000_000;
-
-/// Whether commands may produce a `w` × `h` image.
-pub fn size_allowed(w: u64, h: u64) -> bool {
-    let side = 1..=u64::from(MAX_SIDE);
-    side.contains(&w) && side.contains(&h) && w.saturating_mul(h) <= MAX_PIXELS
-}
+// The limits live in `peekture-doc`, so the renderer keeps to them too.
+pub use peekture_doc::{MAX_PIXELS, MAX_SIDE, size_allowed};
 
 /// Why `w` × `h` is refused, for error messages.
 pub fn size_problem(w: u64, h: u64) -> String {
@@ -70,9 +59,54 @@ pub struct Session<'a> {
     pub resized: bool,
     /// A short message for the status bar.
     pub status: Option<String>,
+    /// The memory free for large work; `None` (unknown) allows all, as in
+    /// tests and the command line.
+    pub memory: Option<crate::memory::MemoryStatus>,
+    /// Work that fits but may slow the computer down stops (before changing
+    /// anything) instead of going ahead with a warning, so the user can be
+    /// asked: set for what the user starts in the Editor.
+    pub ask_if_slow: bool,
+    /// Why the command stopped to ask, and the memory it needs.
+    pub slow: Option<(String, u64)>,
+    /// Work up to this size was already confirmed for this capture: it goes
+    /// ahead with a warning, not asked about again.
+    pub slow_approved: u64,
 }
 
 impl<'a> Session<'a> {
+    /// Refuse work needing `need` bytes when that much memory is not free:
+    /// an allocation that fails ends the program.
+    pub fn room_for(&mut self, need: u64) -> Result<()> {
+        use crate::memory::Verdict;
+        match crate::memory::check(need, self.memory) {
+            Verdict::Fits => Ok(()),
+            Verdict::Refused(why) => Err(CommandError::new(why)),
+            Verdict::Slow(why) if self.ask_if_slow && need > self.slow_approved => {
+                self.slow = Some((why.clone(), need));
+                Err(CommandError::new(why))
+            }
+            Verdict::Slow(why) => {
+                self.status = Some(why);
+                Ok(())
+            }
+        }
+    }
+
+    /// Bytes of the image now.
+    fn image_bytes(&self) -> u64 {
+        crate::memory::image_bytes(u64::from(self.doc.width()), u64::from(self.doc.height()))
+    }
+
+    /// Room for the first object on a capture with nothing drawn on it: it
+    /// is then shown from a rendered copy, not from its own pixels.
+    fn room_for_first_object(&mut self) -> Result<()> {
+        let d = &*self.doc;
+        if d.objects.is_empty() && d.effects.is_empty() && d.corner_radius < 0.5 {
+            self.room_for(self.image_bytes())?;
+        }
+        Ok(())
+    }
+
     pub fn new(doc: &'a mut Document, history: &'a mut History, selection: Vec<u64>) -> Self {
         Self {
             doc,
@@ -81,6 +115,10 @@ impl<'a> Session<'a> {
             changed: false,
             resized: false,
             status: None,
+            memory: None,
+            ask_if_slow: false,
+            slow: None,
+            slow_approved: 0,
         }
     }
 
@@ -98,7 +136,7 @@ impl<'a> Session<'a> {
         match out {
             Ok(v) => {
                 self.doc.align_to_pixels();
-                self.history.push(label, before);
+                self.history.push(label, before, self.doc);
                 self.changed = true;
                 self.resized |= size != (self.doc.width(), self.doc.height());
                 Ok(v)
@@ -247,6 +285,9 @@ fn check_extent(doc: &Document) -> Result<()> {
         content.width().ceil().max(1.0) as u64,
         content.height().ceil().max(1.0) as u64,
     );
+    // As exported: a border or shadow grows the image (a border a million
+    // pixels wide asked for terabytes and ended the program).
+    let (w, h) = peekture_render::effects_size(w, h, &doc.effects);
     if !size_allowed(w, h) {
         return Err(CommandError::new(size_problem(w, h)));
     }
@@ -498,6 +539,8 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn flatten(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = target_ids(s, p)?;
+    // A render (two copies while converted) and the new image.
+    s.room_for(3 * s.image_bytes())?;
     s.selection.clear();
     s.edit("Flatten", |d| {
         ops::flatten_objects(d, &ids);
@@ -507,6 +550,7 @@ fn flatten(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn flatten_all(s: &mut Session, _: &Value) -> Result<Value> {
+    s.room_for(3 * s.image_bytes())?;
     s.selection.clear();
     let n = s.doc.objects.len();
     s.edit("Flatten All", |d| {
@@ -539,6 +583,7 @@ fn size_json(d: &Document) -> Value {
 }
 
 fn trim(s: &mut Session, _: &Value) -> Result<Value> {
+    s.room_for(2 * s.image_bytes())?;
     s.selection.clear();
     s.edit("Trim", |d| {
         ops::trim(d);
@@ -555,6 +600,8 @@ fn crop(s: &mut Session, p: &Value) -> Result<Value> {
         req_num(p, "height")? as f32,
     )
     .normalized();
+    let part = crate::memory::image_bytes(r.width().max(0.0) as u64, r.height().max(0.0) as u64);
+    s.room_for(2 * part.min(s.image_bytes()))?;
     s.selection.clear();
     s.edit("Crop", |d| {
         if ops::crop(d, r) {
@@ -584,6 +631,19 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
     if !size_allowed(u64::from(w), u64::from(h)) {
         return Err(bad(size_problem(u64::from(w), u64::from(h))));
     }
+    // Resizing first scales the height into a buffer of 16 bytes a pixel
+    // (the old width × the new height): bounded too, or a very wide image
+    // made very tall asked for terabytes, whatever the result's size.
+    if !size_allowed(w0 as u64, u64::from(h)) {
+        return Err(bad(format!(
+            "resizing would pass through {} × {h} pixels; resize in two steps",
+            w0 as u64
+        )));
+    }
+    // Resizing first scales the height into a buffer of 16 bytes a pixel
+    // (the old width × the new height), then the new image and its render.
+    let between = (w0 as u64).saturating_mul(u64::from(h)).saturating_mul(16);
+    s.room_for(between.saturating_add(2 * crate::memory::image_bytes(u64::from(w), u64::from(h))))?;
     s.edit("Resize Image", |d| {
         ops::resize(d, w, h);
         Ok(())
@@ -607,6 +667,8 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
             MAX_PIXELS / 1_000_000
         )));
     }
+    // The new image and its render.
+    s.room_for(2 * crate::memory::image_bytes(w as u64, h as u64))?;
     s.edit("Canvas Size", |d| {
         ops::expand_canvas(d, l as i32, t as i32, r as i32, b as i32);
         Ok(())
@@ -621,6 +683,7 @@ fn rotate(s: &mut Session, p: &Value) -> Result<Value> {
         "180" => ("Rotate 180°", ops::Rotation::Half),
         other => return Err(bad(format!("unknown direction “{other}” (right|left|180)"))),
     };
+    s.room_for(2 * s.image_bytes())?;
     s.selection.clear();
     s.edit(label, |d| {
         ops::rotate(d, r);
@@ -630,6 +693,8 @@ fn rotate(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn flip_horizontal(s: &mut Session, _: &Value) -> Result<Value> {
+    // The flipped image and its render.
+    s.room_for(2 * s.image_bytes())?;
     s.selection.clear();
     s.edit("Flip Horizontal", |d| {
         ops::flip(d, true);
@@ -639,6 +704,7 @@ fn flip_horizontal(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 fn flip_vertical(s: &mut Session, _: &Value) -> Result<Value> {
+    s.room_for(2 * s.image_bytes())?;
     s.selection.clear();
     s.edit("Flip Vertical", |d| {
         ops::flip(d, false);
@@ -662,6 +728,8 @@ fn cut_out(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v as u32,
         None => ops::random_seed(),
     };
+    // Both parts and the joined image.
+    s.room_for(2 * s.image_bytes())?;
     s.selection.clear();
     s.edit("Cut Out", |d| {
         if ops::cut_out(d, vertical, from, to, seam, seed) {
@@ -685,6 +753,7 @@ fn add_object(s: &mut Session, p: &Value) -> Result<Value> {
     {
         return Err(bad("“points” must hold 1 to 100000 points"));
     }
+    s.room_for_first_object()?;
     let tool = crate::tools::tool_for_kind(&kind).unwrap_or(crate::Tool::Move);
     let style = style_param(p, &tool.default_style())?.unwrap_or_else(|| tool.default_style());
     let label = format!("Add {}", kind.name());
@@ -739,6 +808,15 @@ fn add_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let v = field(p, "effect").ok_or_else(|| bad("missing “effect”"))?;
     let e: Effect =
         serde_json::from_value(v.clone()).map_err(|e| bad(format!("bad “effect”: {e}")))?;
+    // The render with every effect, two copies while converted.
+    let mut effects = s.doc.effects.clone();
+    effects.push(e.clone());
+    let (ew, eh) = peekture_render::effects_size(
+        u64::from(s.doc.width()),
+        u64::from(s.doc.height()),
+        &effects,
+    );
+    s.room_for(2 * crate::memory::image_bytes(ew, eh))?;
     let label = format!("Add {}", e.name());
     s.edit(&label, |d| {
         d.effects.push(e);
@@ -1165,6 +1243,125 @@ mod tests {
         assert_eq!((d.width(), d.height()), (120_000, 20));
     }
 
+    /// With too little memory free, every command that makes a new image (or
+    /// the first object, which needs a rendered copy) is refused, and neither
+    /// the image nor the undo history changes: running out of memory part way
+    /// ended the program. Unknown memory (tests, the command line) allows it.
+    /// Resizing first scales the height into a buffer of the old width × the
+    /// new height, 16 bytes a pixel: a wide image made very tall asked for
+    /// terabytes, however small the result, and ended the program.
+    /// Work that fits but not in the memory free (RAM) goes ahead with a
+    /// warning, or, when the session asks (the user started it in the
+    /// Editor), stops before changing anything; once confirmed for this
+    /// size, it goes ahead.
+    #[test]
+    fn work_that_may_slow_the_computer_down_is_asked_about_or_said() {
+        let slow = crate::memory::MemoryStatus {
+            available: 32 << 30,
+            physical: 512 << 20,
+            total: 8 << 30,
+        };
+        let large = || Document::new(peekture_doc::RgbaImage::new(5000, 4000));
+        let flip = |d: &mut Document, h: &mut History, ask: bool, approved: u64| {
+            let mut s = Session::new(d, h, Vec::new());
+            s.memory = Some(slow);
+            s.ask_if_slow = ask;
+            s.slow_approved = approved;
+            let out = execute_id(&mut s, "image.flipHorizontal", &json!({}));
+            (out.is_ok(), s.slow.clone(), s.status.clone())
+        };
+        let (mut d, mut h) = (large(), History::default());
+        let (ok, asked, said) = flip(&mut d, &mut h, false, 0);
+        assert!(ok && asked.is_none() && h.can_undo());
+        assert!(said.is_some_and(|s| s.contains("slow down")));
+        let (mut d, mut h) = (large(), History::default());
+        let base = std::sync::Arc::as_ptr(&d.base);
+        let (ok, asked, _) = flip(&mut d, &mut h, true, 0);
+        let (_, need) = asked.unwrap();
+        assert!(!ok && !h.can_undo() && std::sync::Arc::as_ptr(&d.base) == base);
+        let (ok, asked, _) = flip(&mut d, &mut h, true, need);
+        assert!(ok && asked.is_none() && h.can_undo());
+    }
+
+    #[test]
+    fn a_resize_through_too_many_pixels_is_refused() {
+        let mut d = Document::new(peekture_doc::RgbaImage::new(1000, 10));
+        let mut h = History::default();
+        let err = run(
+            &mut d,
+            &mut h,
+            "image.resize",
+            json!({ "width": 1, "height": 1_000_000 }),
+        )
+        .unwrap_err();
+        assert!(err.0.contains("two steps"), "{err}");
+        assert_eq!((d.width(), d.height()), (1000, 10));
+    }
+
+    #[test]
+    fn work_needing_more_memory_than_is_free_is_refused() {
+        let low = crate::memory::MemoryStatus {
+            available: 1 << 20,
+            physical: 1 << 20,
+            total: 8 << 30,
+        };
+        let border = json!({ "effect": { "Border": { "width": 4, "color": { "r": 0, "g": 0, "b": 0, "a": 255 } } } });
+        let cases = [
+            ("image.canvasSize", json!({ "right": 10 })),
+            (
+                "image.crop",
+                json!({ "x": 0, "y": 0, "width": 4000, "height": 4000 }),
+            ),
+            ("image.cutOut", json!({ "from": 10, "to": 20 })),
+            ("image.flatten", json!({})),
+            ("image.flattenAll", json!({})),
+            ("image.flipHorizontal", json!({})),
+            ("image.flipVertical", json!({})),
+            ("image.resize", json!({ "width": 4000 })),
+            ("image.rotate", json!({})),
+            ("image.trim", json!({})),
+            ("effects.add", border),
+            (
+                "object.add",
+                json!({ "kind": { "Step": { "center": { "x": 5, "y": 5 }, "number": 1 } } }),
+            ),
+        ];
+        // Flattening needs an object to flatten. Large enough (80 MB) that
+        // the work is not small enough to always go ahead.
+        let fresh = |id: &str, large: bool| {
+            let mut d = if large {
+                Document::new(peekture_doc::RgbaImage::new(5000, 4000))
+            } else {
+                doc()
+            };
+            if id.starts_with("image.flatten") {
+                let step = ObjectKind::Step {
+                    center: Pt::new(5.0, 5.0),
+                    number: 1,
+                };
+                d.add(step, Style::default());
+            }
+            d
+        };
+        for (id, p) in cases {
+            let (mut d, mut h) = (fresh(id, true), History::default());
+            let objects = d.objects.len();
+            let base = std::sync::Arc::as_ptr(&d.base);
+            let all: Vec<u64> = d.objects.iter().map(|o| o.id).collect();
+            let mut s = Session::new(&mut d, &mut h, all.clone());
+            s.memory = Some(low);
+            let err = execute_id(&mut s, id, &p).unwrap_err();
+            assert!(err.0.contains("memory"), "{id}: {err}");
+            assert!(!h.can_undo(), "{id}: recorded");
+            assert_eq!(std::sync::Arc::as_ptr(&d.base), base, "{id}: image changed");
+            assert!(d.objects.len() == objects && d.effects.is_empty(), "{id}");
+            let (mut d, mut h) = (fresh(id, false), History::default());
+            let all: Vec<u64> = d.objects.iter().map(|o| o.id).collect();
+            let mut s = Session::new(&mut d, &mut h, all);
+            assert!(execute_id(&mut s, id, &p).is_ok(), "{id} without a status");
+        }
+    }
+
     #[test]
     fn hostile_params_are_errors() {
         let (mut d, mut h) = (doc(), History::default());
@@ -1204,6 +1401,15 @@ mod tests {
             ("object.move", json!({ "ids": [42], "dx": 1 })),
             ("object.setStyle", json!({ "style": { "width": 5 } })),
             ("effects.add", json!({ "effect": "Sparkle" })),
+            // Larger than any image may be: it ended the program on render.
+            (
+                "effects.add",
+                json!({ "effect": { "Border": { "width": 1e6, "color": { "r": 0, "g": 0, "b": 0, "a": 255 } } } }),
+            ),
+            (
+                "effects.add",
+                json!({ "effect": { "Shadow": { "offset": 1e6, "blur": 4, "color": { "r": 0, "g": 0, "b": 0, "a": 255 } } } }),
+            ),
             ("effects.remove", json!({ "index": 0 })),
             ("nope", json!({})),
         ] {
@@ -1231,6 +1437,7 @@ mod tests {
             s.history.push(
                 "half done",
                 Document::new(peekture_doc::RgbaImage::new(1, 1)),
+                &Document::default(),
             );
             s.changed = true;
             panic!("boom");

@@ -226,7 +226,15 @@ impl PeektureApp {
         caller: Caller,
     ) -> Result<Value> {
         let Some(c) = find(id) else {
-            return self.editor.run(id, params);
+            // What the user starts stops to ask before work that may slow the
+            // computer down; the control channel goes ahead with a warning.
+            self.editor.ask_if_slow = matches!(caller, Caller::User);
+            let out = self.editor.run(id, params);
+            self.editor.ask_if_slow = false;
+            if let Some(work) = self.editor.pending_slow.take() {
+                self.dialog = Some(super::Dialog::SlowWork(work));
+            }
+            return out;
         };
         doc_commands::check_params(params)?;
         (c.enabled)(self).map_err(CommandError::new)?;
@@ -485,6 +493,12 @@ fn new_capture(app: &mut PeektureApp, ctx: &Context, p: &Value) -> Result<Value>
 fn new_from_clipboard(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     match PeektureApp::clipboard_image() {
         Some(img) => {
+            PeektureApp::image_allowed(&img).map_err(bad)?;
+            app.memory_problem(peekture_engine::memory::image_bytes(
+                img.width().into(),
+                img.height().into(),
+            ))
+            .map_err(bad)?;
             app.new_from_image(img, Some("Clipboard".into()));
             ok()
         }

@@ -22,7 +22,7 @@ pub use commands::{Caller, Entry as CommandEntry, catalogue};
 pub use control::{ControlReply, ControlRequest};
 use egui::{Context, Key, RichText, ViewportCommand, vec2};
 use peekture_doc::{Document, RgbaImage};
-use peekture_engine::{Tool, ops};
+use peekture_engine::{Tool, memory, ops};
 use peekture_library::Library;
 use peekture_ui_common::inbox::{self, Inbox};
 use std::path::{Path, PathBuf};
@@ -83,6 +83,8 @@ enum Dialog {
     ConfirmExit,
     /// Deleting several Library captures at once.
     ConfirmDelete(Vec<PathBuf>),
+    /// Work that fits in memory but may slow the computer down: go ahead?
+    SlowWork(crate::editor::SlowWork),
 }
 
 impl Dialog {
@@ -239,6 +241,14 @@ impl PeektureApp {
                 .map(|e| lib.path_of(e))
                 .collect();
             for p in recent.into_iter().rev() {
+                // One that does not fit the memory free stays in the Library.
+                if let Some((w, h)) = peekture_io::file_dimensions(&p)
+                    && app
+                        .memory_problem(2 * memory::image_bytes(w.into(), h.into()))
+                        .is_err()
+                {
+                    continue;
+                }
                 if let Ok(doc) = peekture_io::load(&p) {
                     app.editor.open(doc, Some(p));
                 }
@@ -337,6 +347,10 @@ impl PeektureApp {
 
     fn open_file(&mut self, p: &Path) -> Result<(), String> {
         self.guard_path(p)?;
+        // From its header, before decoding: the decoder's buffer and the image.
+        if let Some((w, h)) = peekture_io::file_dimensions(p) {
+            self.memory_problem(2 * memory::image_bytes(w.into(), h.into()))?;
+        }
         let doc = peekture_io::open(p).map_err(|e| e.to_string())?;
         self.editor.open(doc, Some(p.to_path_buf()));
         self.settings.push_recent(p.to_path_buf());
@@ -478,6 +492,8 @@ impl PeektureApp {
     /// Write the active document's flattened image to `path`.
     fn export_to(&mut self, path: &Path) -> Result<(), String> {
         self.guard_path(path)?;
+        // The render, its conversion and the encoded file.
+        self.memory_problem(3 * self.rendered_bytes())?;
         let doc = self.editor.doc().ok_or("No image is open.")?;
         peekture_io::export(doc, path).map_err(|e| e.to_string())?;
         self.editor
@@ -546,6 +562,17 @@ impl PeektureApp {
             for r in &self.recovered {
                 self.guard_path(&r.file)?;
             }
+        }
+        // All of them or none: their files go once reopened, so one left out
+        // for want of memory would be lost. They stay for another try.
+        if !discard {
+            let need: u64 = self
+                .recovered
+                .iter()
+                .filter_map(|r| peekture_io::file_dimensions(&r.file))
+                .map(|(w, h)| 2 * memory::image_bytes(w.into(), h.into()))
+                .sum();
+            self.memory_problem(need)?;
         }
         let found = std::mem::take(&mut self.recovered);
         let (mut done, mut failed) = (0, 0);
@@ -783,6 +810,9 @@ impl PeektureApp {
     }
 
     fn copy_all(&mut self) {
+        if !self.editor.room_for(3 * self.rendered_bytes()) {
+            return;
+        }
         if let Some(doc) = self.editor.doc() {
             let img = peekture_render::render(doc, &Default::default()).image;
             if self.copy_image(&img) {
@@ -802,18 +832,62 @@ impl PeektureApp {
             self.editor.paste_object();
             return;
         }
-        if let Some(img) = Self::clipboard_image() {
-            if self.editor.active.is_some() {
-                let mut id = 0;
-                let at = self.editor.view_center();
-                self.editor
-                    .edit("Paste Image", |d| id = ops::paste_image(d, img, at));
-                self.editor.select_only(id);
-                self.editor.tool = Tool::Move;
-            } else {
-                self.new_from_image(img, Some("Clipboard".into()));
-            }
+        if let Some(img) = Self::clipboard_image()
+            && let Err(e) = self.paste_image_data(img)
+        {
+            self.dialog = Some(Dialog::Message(e));
         }
+    }
+
+    /// Paste `img` into the open capture as an object, or as a new capture
+    /// when none is open; refused when larger than Peekture allows.
+    pub(crate) fn paste_image_data(&mut self, img: RgbaImage) -> Result<(), String> {
+        Self::image_allowed(&img)?;
+        // Pasted into a capture: its layer, and a rendered canvas.
+        self.memory_problem(2 * memory::image_bytes(img.width().into(), img.height().into()))?;
+        if self.editor.active.is_some() {
+            let mut id = 0;
+            let at = self.editor.view_center();
+            self.editor
+                .edit("Paste Image", |d| id = ops::paste_image(d, img, at));
+            self.editor.select_only(id);
+            self.editor.tool = Tool::Move;
+        } else {
+            self.new_from_image(img, Some("Clipboard".into()));
+        }
+        Ok(())
+    }
+
+    /// An image from outside (the clipboard) within the size Peekture allows
+    /// (`size_allowed`): a larger one went in unchecked, and every render of
+    /// it could run out of memory (`a_clipboard_image_too_large_is_refused`).
+    pub(crate) fn image_allowed(img: &RgbaImage) -> Result<(), String> {
+        let (w, h) = (u64::from(img.width()), u64::from(img.height()));
+        if peekture_engine::commands::size_allowed(w, h) {
+            Ok(())
+        } else {
+            Err(format!(
+                "The image on the clipboard is too large: {}",
+                peekture_engine::commands::size_problem(w, h)
+            ))
+        }
+    }
+
+    /// Why work needing `need` bytes cannot be done with the memory free.
+    fn memory_problem(&self, need: u64) -> Result<(), String> {
+        match memory::problem(need, (self.editor.memory)()) {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+
+    /// Bytes of the open image as exported (with its effects).
+    fn rendered_bytes(&self) -> u64 {
+        self.editor.doc().map_or(0, |d| {
+            let (w, h) =
+                peekture_render::effects_size(d.width().into(), d.height().into(), &d.effects);
+            memory::image_bytes(w, h)
+        })
     }
 
     /// A new image of one colour; refused, before allocating, beyond what
@@ -823,6 +897,7 @@ impl PeektureApp {
         if !peekture_engine::commands::size_allowed(w.into(), h.into()) {
             return Err(peekture_engine::commands::size_problem(w.into(), h.into()));
         }
+        self.memory_problem(memory::image_bytes(w.into(), h.into()))?;
         let [r, g, b, a] = c.to_srgba_unmultiplied();
         let img = RgbaImage::from_pixel(w, h, image::Rgba([r, g, b, a]));
         self.new_from_image(img, Some("New Image".into()));
@@ -886,7 +961,16 @@ impl PeektureApp {
     /// asked for; otherwise left over from an earlier run (opened as tabs).
     fn take_from_inbox(&mut self, ctx: &Context, live: bool) {
         let (mut left_over, mut unreadable) = (0, 0);
+        let mut too_large = None;
         for p in self.inbox.pending() {
+            // Not decoded when it does not fit the memory free: it stays in the
+            // inbox (not set aside as unreadable) for when there is room.
+            if let Some((w, h)) = peekture_io::file_dimensions(p.image_path())
+                && let Err(why) = self.memory_problem(2 * memory::image_bytes(w.into(), h.into()))
+            {
+                too_large = Some(why);
+                continue;
+            }
             match p.read() {
                 Ok((image, meta)) => {
                     if live || meta.grab_text {
@@ -905,17 +989,35 @@ impl PeektureApp {
             }
         }
         let plural = |n: usize| if n == 1 { "capture" } else { "captures" };
+        let mut said = Vec::new();
         if unreadable > 0 {
-            self.editor.set_status(format!(
+            said.push(format!(
                 "{unreadable} {} could not be read; kept in {}",
                 plural(unreadable),
                 self.inbox.dir().display()
             ));
         } else if left_over > 0 {
-            self.editor.set_status(format!(
+            said.push(format!(
                 "Opened {left_over} {} waiting in the inbox",
                 plural(left_over)
             ));
+        }
+        if let Some(why) = too_large {
+            let waits = format!(
+                "A capture waits in {} until there is room for it. {why}",
+                self.inbox.dir().display()
+            );
+            // Just taken: the Editor comes forward and says so, not only a
+            // line in a status bar that may be behind other windows.
+            if live {
+                self.dialog = Some(Dialog::Message(waits.clone()));
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+            said.push(waits);
+        }
+        if !said.is_empty() {
+            self.editor.set_status(said.join(" · "));
         }
     }
 
@@ -1586,6 +1688,20 @@ impl PeektureApp {
                         close = true;
                     }
                 }
+                Dialog::SlowWork(work) => {
+                    ui.label(work.message.as_str());
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Continue").clicked() {
+                            let work = work.clone();
+                            apply = Some(Box::new(move |app| app.run_slow_work(&work)));
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                }
             }
         }));
         if modal.is_some_and(|m| m.should_close()) {
@@ -1596,6 +1712,17 @@ impl PeektureApp {
         }
         if let Some(f) = apply {
             f(self);
+        }
+    }
+
+    /// Run work the user confirmed though it may slow the computer down; work
+    /// up to its size is not asked about again for this capture.
+    fn run_slow_work(&mut self, work: &crate::editor::SlowWork) {
+        if let Some(t) = self.editor.tab_mut() {
+            t.slow_approved = t.slow_approved.max(work.need);
+        }
+        if let Err(e) = self.editor.run(&work.command, &work.params) {
+            self.editor.set_status(e.to_string());
         }
     }
 
@@ -2090,10 +2217,19 @@ impl eframe::App for PeektureApp {
                                     TrayAction::Size(s) => self.settings.tray_size = s,
                                     TrayAction::Library => self.invoke(ctx, "view.library"),
                                     TrayAction::Combine(src) => {
-                                        if let Some(img) = self.editor.tabs.get(src).map(|t| {
-                                            peekture_render::render(&t.doc, &Default::default())
-                                                .image
-                                        }) {
+                                        // A full render of it, pasted as a layer.
+                                        let need = self.editor.tabs.get(src).map_or(0, |t| {
+                                            4 * memory::image_bytes(
+                                                t.doc.width().into(),
+                                                t.doc.height().into(),
+                                            )
+                                        });
+                                        if self.editor.room_for(need)
+                                            && let Some(img) = self.editor.tabs.get(src).map(|t| {
+                                                peekture_render::render(&t.doc, &Default::default())
+                                                    .image
+                                            })
+                                        {
                                             let mut id = 0;
                                             self.editor.edit("Combine Images", |d| {
                                                 id = ops::paste_image(d, img, None)
@@ -2544,6 +2680,131 @@ mod tests {
             max.zip(min).is_some_and(|(max, min)| max < min),
             "{commands:?}"
         );
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// An image on the clipboard larger than Peekture allows is refused,
+    /// pasted into a capture or as a new one; it went in unchecked.
+    #[test]
+    fn a_clipboard_image_too_large_is_refused() {
+        let (data, paths) = inbox_rig("too-large");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let app = harness.state_mut();
+        let tabs = app.editor.tabs.len();
+        let long = RgbaImage::new(1, 1_000_001);
+        let err = app.paste_image_data(long.clone()).unwrap_err();
+        assert!(err.contains("megapixels"), "{err}");
+        assert_eq!(app.editor.tabs.len(), tabs);
+        assert!(PeektureApp::image_allowed(&RgbaImage::new(1, 1_000_000)).is_ok());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// With too little memory free, a new image, opening a file and export are
+    /// refused with a message, and a capture waiting in the inbox stays there
+    /// (not set aside as unreadable) for when there is room: running out of
+    /// memory part way ended the program.
+    #[test]
+    fn work_needing_more_memory_than_is_free_is_refused_and_captures_wait() {
+        fn low() -> Option<peekture_engine::memory::MemoryStatus> {
+            Some(peekture_engine::memory::MemoryStatus {
+                available: 1 << 20,
+                physical: 1 << 20,
+                total: 8 << 30,
+            })
+        }
+        let (data, paths) = inbox_rig("low-memory");
+        // Large enough (48 MB) not to be small enough to always go ahead.
+        let large = RgbaImage::new(4000, 3000);
+        Inbox::new(paths.inbox_dir())
+            .put(&large, &inbox::Meta::default())
+            .unwrap();
+        let png = data.join("picture.png");
+        large.save(&png).unwrap();
+        let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| {
+            let mut app = PeektureApp::with_paths(cc, None, Vec::new(), paths.clone());
+            app.disable_native_ui();
+            app.editor.memory = low;
+            app
+        });
+        harness.run();
+        let app = harness.state_mut();
+        let left = inbox_files(&paths);
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(left.iter().all(|f| !f.ends_with(".unreadable")), "{left:?}");
+        let status = app
+            .editor
+            .status
+            .as_ref()
+            .map(|(m, _)| m.clone())
+            .unwrap_or_default();
+        assert!(status.contains("memory"), "{status}");
+        let tabs = app.editor.tabs.len();
+        let why = app.new_blank(5000, 4000, egui::Color32::WHITE).unwrap_err();
+        assert!(why.contains("memory"), "{why}");
+        assert!(app.open_file(&png).unwrap_err().contains("memory"));
+        assert_eq!(app.editor.tabs.len(), tabs);
+        // An object placed far past a small capture: the canvas would grow to
+        // 6000 × 5000 (twice 120 MB with its render): it stays as it is.
+        app.editor
+            .open(Document::new(RgbaImage::new(100, 100)), None);
+        app.editor.edit("Add", |d| {
+            let rect = peekture_doc::Rect::from_xywh(5900.0, 4900.0, 10.0, 10.0);
+            d.add(
+                peekture_doc::ObjectKind::Shape { rect },
+                peekture_doc::Style::default(),
+            );
+        });
+        let d = app.editor.doc().unwrap();
+        assert_eq!((d.width(), d.height()), (100, 100));
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A command the user starts on a large image that fits but not in the
+    /// memory free asks first; Continue runs it, and the same work on that
+    /// capture is not asked about again.
+    #[test]
+    fn work_that_may_slow_the_computer_down_is_asked_about_once() {
+        fn slow() -> Option<peekture_engine::memory::MemoryStatus> {
+            Some(peekture_engine::memory::MemoryStatus {
+                available: 32 << 30,
+                physical: 512 << 20,
+                total: 8 << 30,
+            })
+        }
+        let (data, paths) = inbox_rig("slow-work");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        app.editor
+            .open(Document::new(RgbaImage::new(5000, 4000)), None);
+        app.editor.memory = slow;
+        let version = |app: &PeektureApp| app.editor.tab().map(|t| t.version);
+        let before = version(app);
+        assert!(
+            app.run(&ctx, "image.flipHorizontal", &serde_json::Value::Null)
+                .is_err()
+        );
+        assert_eq!(version(app), before, "flipped before asking");
+        let Some(Dialog::SlowWork(work)) = app.dialog.take() else {
+            panic!("not asked");
+        };
+        assert!(work.message.contains("slow down"), "{}", work.message);
+        app.run_slow_work(&work);
+        assert_ne!(version(app), before, "not flipped once confirmed");
+        let flipped = version(app);
+        app.run(&ctx, "image.flipHorizontal", &serde_json::Value::Null)
+            .unwrap();
+        assert!(app.dialog.is_none(), "asked again");
+        assert_ne!(version(app), flipped);
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

@@ -62,6 +62,9 @@ pub struct Tab {
     pub version: u64,
     pub thumb: Option<(u64, TextureHandle)>,
     pub thumb_updated: Option<Instant>,
+    /// Work up to this many bytes that may slow the computer down was
+    /// confirmed for this capture: not asked about again.
+    pub slow_approved: u64,
     pub view: ViewState,
     /// Name given with File ▸ Rename to a document without a file.
     pub name: Option<String>,
@@ -79,6 +82,7 @@ impl Tab {
             version: 1,
             thumb: None,
             thumb_updated: None,
+            slow_approved: 0,
             view: ViewState::default(),
             name: None,
         }
@@ -178,15 +182,83 @@ pub struct CanvasTile {
     pub tex: TextureHandle,
     /// Where it goes, in full-resolution image pixels: min x, min y, max x, max y.
     pub rect: [f32; 4],
+    /// The part of the texture that is the tile (the rest is its apron).
+    pub uv: egui::Rect,
+}
+
+/// The canvas image at full resolution (premultiplied RGBA): rendered, or
+/// the document's own pixels when that is what it shows (opaque, nothing
+/// drawn on them): a large capture then is in memory once, not twice.
+pub enum CanvasPixels {
+    Owned(Vec<u8>),
+    Shared(std::sync::Arc<image::RgbaImage>),
+}
+
+impl Default for CanvasPixels {
+    fn default() -> Self {
+        Self::Owned(Vec::new())
+    }
+}
+
+impl CanvasCache {
+    /// Forget the shown picture and everything made from it.
+    pub fn drop_picture(&mut self) {
+        self.key = None;
+        self.pixels = CanvasPixels::default();
+        self.tiles.clear();
+        self.level_image = None;
+        self.level = None;
+        self.live = None;
+        self.overlay = None;
+        self.overlay_key = None;
+        self.renderer = peekture_render::RenderCache::new();
+    }
+}
+
+impl CanvasPixels {
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Owned(v) => v,
+            Self::Shared(img) => img.as_raw(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bytes().is_empty()
+    }
+}
+
+/// A command that stopped before work that may slow the computer down,
+/// to ask first; run again once confirmed.
+#[derive(Clone, Debug)]
+pub struct SlowWork {
+    pub command: String,
+    pub params: Value,
+    pub message: String,
+    pub need: u64,
+}
+
+/// The memory this program can still get, from the system.
+pub fn system_memory() -> Option<peekture_engine::memory::MemoryStatus> {
+    peekture_capture::memory_status().map(|(available, physical, total)| {
+        peekture_engine::memory::MemoryStatus {
+            available,
+            physical,
+            total,
+        }
+    })
 }
 
 /// Rendered canvas image, its textures and the key it was rendered for.
 pub struct CanvasCache {
     /// The rendered image at full resolution (premultiplied RGBA, `size`).
-    pub pixels: Vec<u8>,
+    pub pixels: CanvasPixels,
     /// The image at mip `level` (halved `level` times), split into tiles
     /// that fit the GPU's texture size limit.
-    pub tiles: Vec<CanvasTile>,
+    pub tiles: std::collections::HashMap<(usize, usize), CanvasTile>,
+    /// The image halved `level` times, when `level` > 0: its tiles are cut
+    /// from it as they come into view.
+    pub level_image: Option<(Vec<u8>, usize, usize)>,
     pub level: Option<u32>,
     pub key: Option<(usize, u64, Option<u64>)>,
     /// Document origin inside the rendered image (effects can add margins).
@@ -209,6 +281,13 @@ pub struct CanvasCache {
 
 pub struct Editor {
     pub tabs: Vec<Tab>,
+    /// Commands stop to ask before work that may slow the computer down
+    /// (set while running what the user started; see [`SlowWork`]).
+    pub ask_if_slow: bool,
+    /// A command that stopped to ask.
+    pub pending_slow: Option<SlowWork>,
+    /// The memory free for large work ([`system_memory`]); tests set their own.
+    pub memory: fn() -> Option<peekture_engine::memory::MemoryStatus>,
     pub active: Option<usize>,
     pub tool: Tool,
     pub selected: Option<u64>,
@@ -256,6 +335,9 @@ impl Default for Editor {
     fn default() -> Self {
         Self {
             tabs: Vec::new(),
+            memory: system_memory,
+            ask_if_slow: false,
+            pending_slow: None,
             active: None,
             tool: Tool::Arrow,
             selected: None,
@@ -269,8 +351,9 @@ impl Default for Editor {
             clipboard_objects: Vec::new(),
             clipboard_from: None,
             cache: CanvasCache {
-                pixels: Vec::new(),
-                tiles: Vec::new(),
+                pixels: CanvasPixels::default(),
+                tiles: Default::default(),
+                level_image: None,
                 level: None,
                 key: None,
                 origin: Pt::ZERO,
@@ -313,6 +396,32 @@ impl Editor {
         self.status = Some((s.into(), Instant::now()));
     }
 
+    /// Whether work needing `need` bytes fits the memory free; when not, the
+    /// status bar says why and the work is not done. Running out of memory
+    /// part way ends the program.
+    pub fn room_for(&mut self, need: u64) -> bool {
+        use peekture_engine::memory::Verdict;
+        match peekture_engine::memory::check(need, (self.memory)()) {
+            Verdict::Fits => true,
+            // In the middle of a gesture, or not a command: said, and done.
+            Verdict::Slow(why) => {
+                self.set_status(why);
+                true
+            }
+            Verdict::Refused(why) => {
+                self.set_status(why);
+                false
+            }
+        }
+    }
+
+    /// Bytes of the open image (0 when none is open).
+    pub fn image_bytes(&self) -> u64 {
+        self.doc().map_or(0, |d| {
+            peekture_engine::memory::image_bytes(u64::from(d.width()), u64::from(d.height()))
+        })
+    }
+
     /// Open a document in a new tab and make it active.
     pub fn open(&mut self, mut doc: Document, path: Option<PathBuf>) -> usize {
         self.finish_interactions();
@@ -347,13 +456,18 @@ impl Editor {
             Some(self.active.unwrap_or(0).min(self.tabs.len() - 1))
         };
         self.clear_selection();
-        self.cache.key = None;
+        // Its picture goes with it: the canvas kept it (and its tiles, its
+        // cached base) until another was shown, and with no capture left,
+        // for good (`closing_a_capture_frees_its_picture`).
+        self.cache.drop_picture();
         Some(tab)
     }
 
     /// Run a document command (see [`peekture_engine::commands`]) on the
     /// active document. The result is the command's JSON reply.
     pub fn run(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
+        let memory = (self.memory)();
+        let ask_if_slow = self.ask_if_slow;
         let c = commands::find(id)
             .ok_or_else(|| CommandError::new(format!("unknown command “{id}”")))?;
         self.finish_interactions();
@@ -366,9 +480,14 @@ impl Editor {
             .view
             .visible
             .is_some_and(|v| v.contains(bounds.min) && v.contains(bounds.max));
+        let approved = t.slow_approved;
         let mut s = Session::new(&mut t.doc, &mut t.history, before.clone());
+        s.memory = memory;
+        s.ask_if_slow = ask_if_slow;
+        s.slow_approved = approved;
         let out = commands::execute(&mut s, c, params);
         let (changed, resized, selection, status) = (s.changed, s.resized, s.selection, s.status);
+        let slow = s.slow;
         if changed {
             t.version += 1;
             t.dirty = true;
@@ -391,6 +510,14 @@ impl Editor {
         }
         if changed {
             self.auto_fit_canvas();
+        }
+        if let Some((message, need)) = slow {
+            self.pending_slow = Some(SlowWork {
+                command: id.to_owned(),
+                params: params.clone(),
+                message,
+                need,
+            });
         }
         if let Some(m) = status {
             self.set_status(m);
@@ -478,7 +605,7 @@ impl Editor {
             let before = t.doc.clone();
             f(&mut t.doc);
             t.doc.align_to_pixels();
-            t.history.push(label, before);
+            t.history.push(label, before, &t.doc);
             t.version += 1;
             t.dirty = true;
         }
@@ -489,7 +616,7 @@ impl Editor {
     pub fn commit(&mut self, label: &str, before: Document) {
         if let Some(t) = self.tab_mut() {
             t.doc.align_to_pixels();
-            t.history.push(label, before);
+            t.history.push(label, before, &t.doc);
             t.version += 1;
             t.dirty = true;
         }
@@ -499,6 +626,17 @@ impl Editor {
     /// Grow the canvas when annotations stick out of it, keeping the view steady.
     fn auto_fit_canvas(&mut self) {
         let ppp = self.ppp.max(0.1);
+        // The grown canvas and its render, before they are made: an object
+        // moved far past the edge grew it unchecked.
+        if let Some(d) = self.doc()
+            && let Some((l, t, r, b)) = peekture_engine::ops::fit_canvas_growth(d)
+        {
+            let w = (i64::from(d.width()) + i64::from(l) + i64::from(r)).max(0) as u64;
+            let h = (i64::from(d.height()) + i64::from(t) + i64::from(b)).max(0) as u64;
+            if !self.room_for(2 * peekture_engine::memory::image_bytes(w, h)) {
+                return;
+            }
+        }
         let Some(t) = self.tab_mut() else { return };
         if let Some((l, top, r, b)) = peekture_engine::ops::fit_canvas_to_objects(&mut t.doc) {
             let s = t.view.zoom / ppp;
@@ -707,6 +845,9 @@ impl Editor {
     pub fn paste_object(&mut self) -> bool {
         if self.clipboard_objects.is_empty() {
             return false;
+        }
+        if !canvas::room_for_first_object(self) {
+            return true;
         }
         let here = self.tab().map(|t| t.id);
         let visible = self.tab().and_then(|t| t.view.visible);

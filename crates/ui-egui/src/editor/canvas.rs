@@ -10,7 +10,7 @@ use egui::{
     Shape, Stroke, StrokeKind, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use peekture_doc::{Handle, HandleId, ObjectKind, Pt, Rect, Style};
-use peekture_engine::{Tool, ops};
+use peekture_engine::{Tool, memory, ops};
 use peekture_render::RenderOptions;
 
 /// Screen ↔ document transform for the current frame.
@@ -94,59 +94,120 @@ pub(crate) fn halve(data: &[u8], w: usize, h: usize) -> (Vec<u8>, usize, usize) 
     (out, w2, h2)
 }
 
-/// Split `len` into consecutive spans of at most `max`.
-pub(crate) fn spans(len: usize, max: usize) -> Vec<(usize, usize)> {
-    let max = max.max(1);
-    (0..len.div_ceil(max))
-        .map(|i| (i * max, ((i + 1) * max).min(len)))
-        .collect()
-}
+/// Side of a canvas tile, in pixels of its mip level.
+const TILE: usize = 1024;
 
-/// Upload the rendered image at the mip level for `zoom`, tiled to the GPU's
-/// texture size limit, unless that is what is uploaded already.
-fn ensure_tiles(ctx: &egui::Context, ed: &mut Editor, zoom: f32) {
+/// Upload the tiles of the image at the mip level for `zoom` that show in
+/// `visible` (full-resolution image pixels: min x, min y, max x, max y), and
+/// those around them a few a frame; tiles two away go. The whole level was
+/// uploaded at once: at 100 % a large capture took about three more copies
+/// of itself on its way to the graphics card
+/// (`only_the_tiles_on_screen_are_uploaded`).
+fn ensure_tiles(ctx: &egui::Context, ed: &mut Editor, zoom: f32, visible: [f32; 4]) {
     let cache = &mut ed.cache;
-    let level = mip_level(zoom);
-    if cache.level == Some(level) || cache.pixels.is_empty() {
+    if cache.pixels.is_empty() {
         return;
     }
+    let level = mip_level(zoom);
     let [w, h] = cache.size;
-    let (mut data, mut lw, mut lh) = (std::borrow::Cow::Borrowed(&cache.pixels[..]), w, h);
-    for _ in 0..level {
-        if lw <= 1 && lh <= 1 {
-            break;
+    // A new picture (`level` reset to None) or another level: start over.
+    if cache.level != Some(level) {
+        cache.tiles.clear();
+        cache.level_image = None;
+        cache.level = Some(level);
+        if level > 0 {
+            let (mut data, mut lw, mut lh) =
+                (std::borrow::Cow::Borrowed(cache.pixels.bytes()), w, h);
+            for _ in 0..level {
+                if lw <= 1 && lh <= 1 {
+                    break;
+                }
+                let (d, w2, h2) = halve(&data, lw, lh);
+                (data, lw, lh) = (std::borrow::Cow::Owned(d), w2, h2);
+            }
+            cache.level_image = Some((data.into_owned(), lw, lh));
         }
-        let (d, w2, h2) = halve(&data, lw, lh);
-        (data, lw, lh) = (std::borrow::Cow::Owned(d), w2, h2);
     }
+    let (src, lw, lh): (&[u8], usize, usize) = match &cache.level_image {
+        Some((d, lw, lh)) => (d, *lw, *lh),
+        None => (cache.pixels.bytes(), w, h),
+    };
     // Level pixels to full-resolution pixels.
     let (sx, sy) = (w as f32 / lw as f32, h as f32 / lh as f32);
-    let max_side = ctx.input(|i| i.max_texture_side).clamp(256, 8192);
-    let mut tiles = Vec::new();
-    for (y0, y1) in spans(lh, max_side) {
-        for (x0, x1) in spans(lw, max_side) {
-            let tw = x1 - x0;
-            let rows: Option<Vec<&[u8]>> = (y0..y1)
-                .map(|y| data.get((y * lw + x0) * 4..(y * lw + x1) * 4))
-                .collect();
-            let Some(px) = rows.map(|r| r.concat()) else {
+    let side = TILE.min(ctx.input(|i| i.max_texture_side).clamp(256, 8192) - 2);
+    let (cols, rows) = (lw.div_ceil(side), lh.div_ceil(side));
+    let tile = |v: f32, s: f32| (v / s).max(0.0) as usize / side;
+    let (c0, c1) = (tile(visible[0], sx), tile(visible[2], sx).min(cols - 1));
+    let (r0, r1) = (tile(visible[1], sy), tile(visible[3], sy).min(rows - 1));
+    cache
+        .tiles
+        .retain(|&(c, r), _| c + 2 >= c0 && c <= c1 + 2 && r + 2 >= r0 && r <= r1 + 2);
+    // Tiles just off screen, a few a frame: panning finds them ready.
+    let mut spare = 2;
+    for r in r0.saturating_sub(1)..=(r1 + 1).min(rows - 1) {
+        for c in c0.saturating_sub(1)..=(c1 + 1).min(cols - 1) {
+            if cache.tiles.contains_key(&(c, r)) {
                 continue;
-            };
-            let ci = egui::ColorImage::from_rgba_premultiplied([tw, y1 - y0], &px);
-            let name = format!("canvas-{}-{}", x0, y0);
-            tiles.push(CanvasTile {
-                tex: ctx.load_texture(name, ci, canvas_texture_options(level)),
-                rect: [
-                    x0 as f32 * sx,
-                    y0 as f32 * sy,
-                    x1 as f32 * sx,
-                    y1 as f32 * sy,
-                ],
-            });
+            }
+            let shown = (c0..=c1).contains(&c) && (r0..=r1).contains(&r);
+            if !shown {
+                if spare == 0 {
+                    ctx.request_repaint();
+                    continue;
+                }
+                spare -= 1;
+            }
+            let (x0, y0) = (c * side, r * side);
+            let (x1, y1) = ((x0 + side).min(lw), (y0 + side).min(lh));
+            let (image, uv) = cut_tile(src, lw, lh, [x0, y0, x1, y1]);
+            let tex = ctx.load_texture(
+                format!("canvas-{level}-{c}-{r}"),
+                image,
+                canvas_texture_options(level),
+            );
+            let rect = [
+                x0 as f32 * sx,
+                y0 as f32 * sy,
+                x1 as f32 * sx,
+                y1 as f32 * sy,
+            ];
+            cache.tiles.insert((c, r), CanvasTile { tex, rect, uv });
         }
     }
-    cache.tiles = tiles;
-    cache.level = Some(level);
+}
+
+/// The part `[x0, y0, x1, y1]` of premultiplied RGBA `src` (`w`×`h`) as a
+/// texture image, with a one-pixel apron of its neighbours where it has
+/// them, and the part of the texture that is the tile itself. Filtered at
+/// its edge, a tile then blends with its neighbour's pixels as one image
+/// would, not with its own edge again (a seam every tile).
+pub(crate) fn cut_tile(
+    src: &[u8],
+    w: usize,
+    h: usize,
+    [x0, y0, x1, y1]: [usize; 4],
+) -> (egui::ColorImage, ERect) {
+    let (l, t) = (usize::from(x0 > 0), usize::from(y0 > 0));
+    let (r, b) = (usize::from(x1 < w), usize::from(y1 < h));
+    let (ax0, ay0, ax1, ay1) = (x0 - l, y0 - t, x1 + r, y1 + b);
+    let (tw, th) = (ax1 - ax0, ay1 - ay0);
+    let mut pixels = Vec::with_capacity(tw * th);
+    for y in ay0..ay1 {
+        let row = src.get((y * w + ax0) * 4..(y * w + ax1) * 4).unwrap_or(&[]);
+        pixels.extend(
+            row.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&[r, g, b, a]| Color32::from_rgba_premultiplied(r, g, b, a)),
+        );
+    }
+    // A short read (it cannot happen) leaves the rest transparent.
+    pixels.resize(tw * th, Color32::TRANSPARENT);
+    let uv = ERect::from_min_max(
+        pos2(l as f32 / tw as f32, t as f32 / th as f32),
+        pos2(1.0 - r as f32 / tw as f32, 1.0 - b as f32 / th as f32),
+    );
+    (egui::ColorImage::new([tw, th], pixels), uv)
 }
 
 /// Re-render the active document if it changed since the last frame.
@@ -166,6 +227,28 @@ fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
     if ed.cache.key == Some(key) && ed.cache.live.is_none() && !ed.cache.pixels.is_empty() {
         return;
     }
+    // Nothing drawn on an opaque image: the canvas shows the document's own
+    // pixels, not a copy (`a_plain_capture_is_shown_without_a_copy`). Not
+    // during a drag: the eraser edits the pixels in place, and a second
+    // holder would make it copy them at every dab.
+    let doc = &tab.doc;
+    let plain = editing.is_none()
+        && matches!(ed.drag, Drag::None)
+        && doc.objects.is_empty()
+        && doc.effects.is_empty()
+        && doc.corner_radius < 0.5;
+    if plain && ed.cache.renderer.base_is_opaque(&doc.base) {
+        ed.cache.pixels = super::CanvasPixels::Shared(doc.base.clone());
+        ed.cache.level = None;
+        ed.cache.origin = Pt::ZERO;
+        ed.cache.size = [doc.width() as usize, doc.height() as usize];
+        ed.cache.renderer.prune(doc);
+        ed.cache.key = Some(key);
+        ed.cache.live = None;
+        return;
+    }
+    // The old picture goes before the new one is made: both were alive.
+    ed.cache.pixels = super::CanvasPixels::default();
     let renderer = &mut ed.cache.renderer;
     let out = if let Some(id) = editing {
         // Hide the text being edited; the live TextEdit shows it instead.
@@ -276,7 +359,7 @@ fn store_render(ed: &mut Editor, out: peekture_render::DisplayImage) {
             }
         }
     }
-    ed.cache.pixels = pixels;
+    ed.cache.pixels = super::CanvasPixels::Owned(pixels);
     ed.cache.level = None;
     ed.cache.origin = out.origin;
     ed.cache.size = size;
@@ -452,8 +535,16 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         }
         painter.add(mesh);
     }
-    ensure_tiles(&ctx, ed, view.zoom);
-    for t in &ed.cache.tiles {
+    // The part of the image on the canvas, in full-resolution image pixels.
+    let seen = rect.intersect(img_rect);
+    let visible = [
+        (seen.min.x - img_rect.min.x) / scale,
+        (seen.min.y - img_rect.min.y) / scale,
+        (seen.max.x - img_rect.min.x) / scale,
+        (seen.max.y - img_rect.min.y) / scale,
+    ];
+    ensure_tiles(&ctx, ed, view.zoom, visible);
+    for t in ed.cache.tiles.values() {
         let [x0, y0, x1, y1] = t.rect;
         painter.image(
             t.tex.id(),
@@ -461,7 +552,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
                 img_rect.min + vec2(x0, y0) * scale,
                 img_rect.min + vec2(x1, y1) * scale,
             ),
-            ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            t.uv,
             Color32::WHITE,
         );
     }
@@ -553,7 +644,7 @@ fn sample(ed: &Editor, xf: Xf, pos: Pos2) -> Option<Color32> {
         return None;
     }
     let i = (y as usize * w + x as usize) * 4;
-    match ed.cache.pixels.get(i..i + 4)? {
+    match ed.cache.pixels.bytes().get(i..i + 4)? {
         &[r, g, b, a] => Some(Color32::from_rgba_premultiplied(r, g, b, a)),
         _ => None,
     }
@@ -663,6 +754,11 @@ pub fn select_tool(ed: &mut Editor, t: Tool) {
 pub fn apply_crop(ed: &mut Editor) {
     let whole = ed.doc().map(|d| d.bounds());
     if let Some(r) = ed.crop.take().filter(|r| Some(*r) != whole) {
+        // The cropped image and its render.
+        let part = memory::image_bytes(r.width().max(0.0) as u64, r.height().max(0.0) as u64);
+        if !ed.room_for(2 * part) {
+            return;
+        }
         ed.clear_selection();
         ed.edit("Crop", |d| {
             ops::crop(d, r);
@@ -987,6 +1083,27 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
         return;
     }
 
+    // The first object on a capture with nothing drawn on it: the canvas then
+    // shows a rendered copy instead of the image itself. Checked here for every
+    // tool that draws one (Fill and the eraser check their own work).
+    let draws = matches!(
+        ed.tool,
+        Tool::Arrow
+            | Tool::Line
+            | Tool::Text
+            | Tool::Callout
+            | Tool::Shape
+            | Tool::Stamp
+            | Tool::Step
+            | Tool::Pen
+            | Tool::Highlight
+            | Tool::Blur
+            | Tool::Magnify
+            | Tool::Spotlight
+    );
+    if draws && !room_for_first_object(ed) {
+        return;
+    }
     let tool = ed.tool;
     let style = settings.style_for(tool);
     match tool {
@@ -1074,6 +1191,10 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             ed.drag = Drag::Stroke { before, id: new_id };
         }
         Tool::Fill => {
+            // A copy of the image to fill, a map of the pixels reached, a render.
+            if !ed.room_for(ed.image_bytes() * 9 / 4) {
+                return;
+            }
             let color = style.fill;
             let tol = style.intensity as i32;
             ed.edit("Fill", |d| {
@@ -1081,6 +1202,10 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             });
         }
         Tool::Eraser => {
+            // A copy of the image, a map of what was erased, a render a frame.
+            if !ed.room_for(ed.image_bytes() * 9 / 4) {
+                return;
+            }
             if let Some(t) = ed.active.and_then(|i| ed.tabs.get_mut(i)) {
                 // The first dab copies the pixels (undo keeps the old ones),
                 // so the display picks it up as a new image by itself.
@@ -1224,6 +1349,17 @@ fn create(
         return;
     }
     add_created(ed, before, kind, style, start);
+}
+
+/// Room for the first object, effect or rounded corner on a capture with
+/// nothing drawn on it: the canvas then shows a rendered copy of the image
+/// instead of the image itself. True when there is room or it is not the
+/// first.
+pub(crate) fn room_for_first_object(ed: &mut Editor) -> bool {
+    let plain = ed
+        .doc()
+        .is_some_and(|d| d.objects.is_empty() && d.effects.is_empty() && d.corner_radius < 0.5);
+    !plain || ed.room_for(ed.image_bytes())
 }
 
 fn add_created(
@@ -1550,6 +1686,9 @@ fn on_release(ed: &mut Editor) {
             } else {
                 (a, b)
             };
+            if !ed.room_for(2 * ed.image_bytes()) {
+                return;
+            }
             ed.clear_selection();
             ed.edit("Cut Out", |d| {
                 ops::cut_out(d, vertical, a, b, seam, ops::random_seed());
@@ -1563,7 +1702,7 @@ fn on_release(ed: &mut Editor) {
         }
         Drag::Marquee { start, cur } => {
             let r = Rect::from_points(start, cur);
-            if r.width() >= 2.0 && r.height() >= 2.0 {
+            if r.width() >= 2.0 && r.height() >= 2.0 && ed.room_for(2 * ed.image_bytes()) {
                 let mut new_id = None;
                 ed.edit("Selection", |d| new_id = ops::lift_selection(d, r));
                 ed.extra.clear();
@@ -2084,6 +2223,7 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, img_rect: ERect, scale: f32) {
         ed.style_edit_before = ed.doc().cloned();
     }
     if resp.dragged()
+        && room_for_first_object(ed)
         && let (Some(p), Some(i)) = (resp.interact_pointer_pos(), ed.active)
     {
         let r = ((img_rect.right() - p.x) / scale).clamp(0.0, max).round();
@@ -2249,14 +2389,37 @@ mod tests {
         assert_eq!(&out[4..], &[100, 100, 100, 255]);
     }
 
+    /// A tile is its part of the image with a one-pixel apron of its
+    /// neighbours (none at the image edge), and its UV picks the tile itself.
     #[test]
-    fn tall_images_are_split_into_texture_sized_tiles() {
+    fn a_tile_is_cut_with_an_apron_of_its_neighbours() {
+        let (w, h) = (5usize, 4usize);
+        let src: Vec<u8> = (0..h)
+            .flat_map(|y| (0..w).flat_map(move |x| [x as u8 * 10, y as u8 * 10, 0, 255]))
+            .collect();
+        let at = |img: &egui::ColorImage, x: usize, y: usize| img.pixels[y * img.size[0] + x];
+        let (inner, uv) = cut_tile(&src, w, h, [2, 1, 4, 3]);
+        assert_eq!(inner.size, [4, 4]);
         assert_eq!(
-            spans(30_000, 8192),
-            [(0, 8192), (8192, 16384), (16384, 24576), (24576, 30000)]
+            at(&inner, 0, 0),
+            Color32::from_rgba_premultiplied(10, 0, 0, 255)
         );
-        assert_eq!(spans(100, 8192), [(0, 100)]);
-        assert!(spans(0, 8192).is_empty());
+        assert_eq!(
+            at(&inner, 3, 3),
+            Color32::from_rgba_premultiplied(40, 30, 0, 255)
+        );
+        assert_eq!(uv, ERect::from_min_max(pos2(0.25, 0.25), pos2(0.75, 0.75)));
+        let (corner, uv) = cut_tile(&src, w, h, [0, 0, 2, 2]);
+        assert_eq!(corner.size, [3, 3]);
+        assert_eq!(
+            at(&corner, 0, 0),
+            Color32::from_rgba_premultiplied(0, 0, 0, 255)
+        );
+        assert!(
+            (uv.max - pos2(2.0 / 3.0, 2.0 / 3.0)).length() < 1e-6,
+            "{uv:?}"
+        );
+        assert_eq!(uv.min, pos2(0.0, 0.0));
     }
 
     /// A capture of 800×600 that sits 2 px inside an enlarged canvas.

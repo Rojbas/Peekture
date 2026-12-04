@@ -447,6 +447,37 @@ pub fn client_height(hwnd: isize) -> Option<u32> {
     }
 }
 
+/// The memory this program can still get (bytes): what can still be
+/// committed, what is free in memory itself, and the total memory. On
+/// Windows the first is memory plus page file (an allocation past it fails
+/// and ends the program); on Linux the available memory plus free swap.
+/// `None` when unknown (macOS).
+pub fn memory_status() -> Option<(u64, u64, u64)> {
+    #[cfg(windows)]
+    return os::memory_status();
+    #[cfg(target_os = "linux")]
+    {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kb = |key: &str| {
+            info.lines()
+                .find_map(|l| {
+                    l.strip_prefix(key)?
+                        .trim()
+                        .strip_suffix("kB")?
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                })
+                .map(|v| v.saturating_mul(1024))
+        };
+        let free = kb("MemAvailable:")?;
+        let available = free.saturating_add(kb("SwapFree:").unwrap_or(0));
+        Some((available, free, kb("MemTotal:")?))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    None
+}
+
 /// Runs `ending` when the session ends (shut down, restart, sign out) and
 /// the system ends the program without its own exit. On Windows, on the
 /// thread of this process's window `hwnd` (a raw `HWND`) while Windows
@@ -626,6 +657,47 @@ mod os {
         // `find` through the pointer, which lives until EnumWindows returns.
         let _ = unsafe { EnumWindows(Some(find_titled), LPARAM(&mut find as *mut Find as isize)) };
         find.found
+    }
+
+    /// `MEMORYSTATUSEX`, declared here: the windows crate's feature for it
+    /// would rebuild much of the dependency tree.
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+    }
+
+    pub fn memory_status() -> Option<(u64, u64, u64)> {
+        let mut s = MemoryStatusEx {
+            length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            memory_load: 0,
+            total_phys: 0,
+            avail_phys: 0,
+            total_page_file: 0,
+            avail_page_file: 0,
+            total_virtual: 0,
+            avail_virtual: 0,
+            avail_extended_virtual: 0,
+        };
+        // SAFETY: `s` is a valid, writable MEMORYSTATUSEX with its length set.
+        if unsafe { GlobalMemoryStatusEx(&mut s) } == 0 {
+            return None;
+        }
+        let _ = (s.memory_load, s.total_page_file);
+        let _ = (s.total_virtual, s.avail_virtual, s.avail_extended_virtual);
+        Some((s.avail_page_file, s.avail_phys, s.total_phys))
     }
 
     /// What [`on_session_end`] runs, and the window procedure its hook replaced.
@@ -949,6 +1021,16 @@ mod tests {
         assert_eq!(std::fs::read(&out).unwrap(), b"written");
         std::fs::remove_file(&out).ok();
         std::fs::remove_file(out.with_extension("ready")).ok();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn the_memory_free_is_known() {
+        let (available, physical, total) = memory_status().unwrap();
+        assert!(
+            available > 0 && physical > 0 && physical <= total,
+            "{available} {physical} {total}"
+        );
     }
 
     #[test]

@@ -13,7 +13,7 @@
 use crate::objects::{
     draw_object, is_layered, layer_margin, rasterize_layer, rasterize_layer_sized, shadow_at,
 };
-use crate::pixels::{image_to_pixmap, pixmap_to_image};
+use crate::pixels::{image_to_pixmap, pixmap_into_image};
 use crate::{RenderOptions, apply_effects};
 use image::RgbaImage;
 use peekture_doc::{Document, Object, ObjectKind, Pt};
@@ -27,9 +27,22 @@ struct CachedLayer {
     pm: Pixmap,
 }
 
+/// What the cache keeps of the base image (by its allocation).
+enum CachedBase {
+    /// Fully opaque: premultiplied it is the same bytes, so each render
+    /// copies the document's own pixels and nothing more is kept. A large
+    /// screenshot (always opaque) held a second full copy here
+    /// (`an_opaque_base_is_not_copied_into_the_cache`).
+    Opaque,
+    /// With transparency: the base premultiplied, as tiny-skia draws on it.
+    Premultiplied(Pixmap),
+}
+
 #[derive(Default)]
 pub struct RenderCache {
-    base: Option<(usize, Pixmap)>,
+    /// Keyed by the base's allocation, held weakly: a freed base's address
+    /// cannot then be taken by a new one and its result reused for it.
+    base: Option<(std::sync::Weak<RgbaImage>, CachedBase)>,
     layers: HashMap<u64, CachedLayer>,
 }
 
@@ -68,14 +81,27 @@ impl RenderCache {
     /// its allocation, which such an edit does not change, so without this the
     /// canvas would keep showing the old pixels. Only the region is converted.
     pub fn base_edited(&mut self, base: &Arc<RgbaImage>, region: (u32, u32, u32, u32)) {
-        let Some((ptr, pm)) = &mut self.base else {
+        let Some((ptr, cached)) = &mut self.base else {
             return;
+        };
+        let pm = match cached {
+            CachedBase::Premultiplied(pm) => pm,
+            // Still opaque: renders copy the edited pixels as they are. Made
+            // see-through (the eraser): look at the whole base again.
+            CachedBase::Opaque => {
+                if !region_opaque(base, region) {
+                    self.base = None;
+                } else {
+                    *ptr = Arc::downgrade(base);
+                }
+                return;
+            }
         };
         if (pm.width(), pm.height()) != base.dimensions() {
             self.base = None;
             return;
         }
-        *ptr = Arc::as_ptr(base) as usize;
+        *ptr = Arc::downgrade(base);
         let (x, y, w, h) = region;
         let stride = base.width() as usize * 4;
         let (x0, x1) = (
@@ -102,16 +128,32 @@ impl RenderCache {
         }
     }
 
+    /// Whether `base` is fully opaque (kept for its allocation, as renders do).
+    pub fn base_is_opaque(&mut self, base: &Arc<RgbaImage>) -> bool {
+        if self
+            .base
+            .as_ref()
+            .is_none_or(|(p, _)| p.as_ptr() != Arc::as_ptr(base))
+        {
+            self.base = None;
+            let cached = if is_opaque(base) {
+                CachedBase::Opaque
+            } else {
+                CachedBase::Premultiplied(image_to_pixmap(base))
+            };
+            self.base = Some((Arc::downgrade(base), cached));
+        }
+        matches!(self.base, Some((_, CachedBase::Opaque)))
+    }
+
     /// Composite base + annotations, reusing cached work where possible.
     pub fn render_canvas(&mut self, doc: &Document, opts: &RenderOptions) -> Pixmap {
-        let ptr = Arc::as_ptr(&doc.base) as usize;
+        // A new base: the old one goes first (with it, three full copies were
+        // alive), and an opaque one is not copied at all.
+        self.base_is_opaque(&doc.base);
         let mut pm = match &self.base {
-            Some((p, b)) if *p == ptr => b.clone(),
-            _ => {
-                let b = image_to_pixmap(&doc.base);
-                self.base = Some((ptr, b.clone()));
-                b
-            }
+            Some((_, CachedBase::Premultiplied(b))) => b.clone(),
+            _ => opaque_pixmap(&doc.base),
         };
         for obj in &doc.objects {
             if Some(obj.id) == opts.skip_object {
@@ -285,7 +327,7 @@ impl RenderCache {
                 origin: Pt::ZERO,
             };
         }
-        let (img, origin) = apply_effects(pixmap_to_image(&pm), doc.corner_radius, &doc.effects);
+        let (img, origin) = apply_effects(pixmap_into_image(pm), doc.corner_radius, &doc.effects);
         DisplayImage {
             width: img.width(),
             height: img.height(),
@@ -310,6 +352,27 @@ fn snap(r: peekture_doc::Rect, s: f32) -> Option<peekture_doc::Rect> {
 fn sides(r: peekture_doc::Rect, s: f32) -> (u32, u32) {
     let side = |v: f32| (v * s).round().max(1.0) as u32;
     (side(r.width()), side(r.height()))
+}
+
+/// Whether every pixel of `img` is opaque.
+fn is_opaque(img: &RgbaImage) -> bool {
+    use rayon::prelude::*;
+    img.as_raw()
+        .par_chunks(4 * 4096)
+        .all(|c| c.as_chunks::<4>().0.iter().all(|p| p[3] == 255))
+}
+
+/// Whether every pixel of `img` inside `region` (x, y, width, height) is opaque.
+fn region_opaque(img: &RgbaImage, (x, y, w, h): (u32, u32, u32, u32)) -> bool {
+    let (x1, y1) = ((x + w).min(img.width()), (y + h).min(img.height()));
+    (y.min(y1)..y1).all(|yy| (x.min(x1)..x1).all(|xx| img.get_pixel(xx, yy).0[3] == 255))
+}
+
+/// An opaque image as a pixmap: premultiplied it is the same bytes.
+fn opaque_pixmap(img: &RgbaImage) -> Pixmap {
+    tiny_skia::IntSize::from_wh(img.width(), img.height())
+        .and_then(|size| Pixmap::from_vec(img.as_raw().clone(), size))
+        .unwrap_or_else(|| crate::pixels::new_pixmap(img.width(), img.height()))
 }
 
 /// The object moved so its layer starts at the origin; returns the integer
@@ -534,6 +597,34 @@ mod tests {
         }
     }
 
+    /// A large screenshot is opaque: the cache keeps no premultiplied copy
+    /// of it (the same bytes), and renders it the same. One with
+    /// transparency keeps its copy.
+    #[test]
+    fn an_opaque_base_is_not_copied_into_the_cache() {
+        let opaque = Document::new(image::RgbaImage::from_pixel(
+            30,
+            20,
+            image::Rgba([9, 99, 199, 255]),
+        ));
+        let mut clear = opaque.clone();
+        clear
+            .base_mut()
+            .put_pixel(3, 4, image::Rgba([200, 100, 50, 77]));
+        for (doc, copied) in [(opaque, false), (clear, true)] {
+            let mut cache = RenderCache::new();
+            let out = cache.render_canvas(&doc, &RenderOptions::default());
+            assert_eq!(
+                matches!(cache.base, Some((_, CachedBase::Premultiplied(_)))),
+                copied
+            );
+            assert_eq!(
+                out.data(),
+                crate::render_canvas(&doc, &RenderOptions::default()).data()
+            );
+        }
+    }
+
     #[test]
     fn an_in_place_edit_shows_after_base_edited() {
         let mut doc = Document::new(image::RgbaImage::from_pixel(
@@ -543,19 +634,15 @@ mod tests {
         ));
         let mut cache = RenderCache::new();
         cache.render_canvas(&doc, &RenderOptions::default());
-        // Edit in place, as the eraser does after its first dab: the
-        // allocation stays the same, so the cache cannot notice by itself.
-        let before = Arc::as_ptr(&doc.base);
+        // Edit in place, as the eraser does after its first dab: the pixels
+        // are not copied (the cache holds the base only weakly, so the
+        // edit moves just its small handle).
+        let before = doc.base.as_raw().as_ptr();
         for (x, y) in [(10, 10), (11, 10), (59, 39)] {
             doc.base_mut()
                 .put_pixel(x, y, image::Rgba([200, 0, 0, 128]));
         }
-        assert_eq!(Arc::as_ptr(&doc.base), before);
-        let stale = cache.render_canvas(&doc, &RenderOptions::default());
-        assert_ne!(
-            stale.data(),
-            crate::render_canvas(&doc, &RenderOptions::default()).data()
-        );
+        assert_eq!(doc.base.as_raw().as_ptr(), before);
 
         cache.base_edited(&doc.base, (10, 10, 2, 1));
         // A region reaching past the image is clipped, not a crash.

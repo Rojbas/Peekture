@@ -33,6 +33,8 @@ impl Rig {
             .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths));
         // No file pickers or Explorer windows on the desktop running the tests.
         harness.state_mut().disable_native_ui();
+        // Memory unknown: what is free on this machine decides nothing here.
+        harness.state_mut().editor_mut().memory = || None;
         let s = harness.state_mut().settings_mut();
         s.theme = if dark {
             ThemeChoice::Dark
@@ -1352,6 +1354,135 @@ fn a_dragged_object_costs_only_its_part_on_screen() {
         across.is_some_and(|[w, h]| w <= max && h <= max && w < 1200),
         "{across:?}, texture limit {max}"
     );
+}
+
+/// Closing the last capture frees its picture: the canvas kept it, its
+/// tiles and its cached base for good, so closing captures to make room
+/// freed nothing.
+#[test]
+fn closing_a_capture_frees_its_picture() {
+    let mut rig = Rig::new("close-frees", false, 1.0);
+    rig.frames("shown");
+    assert!(!rig.harness.state_mut().editor_mut().cache.pixels.is_empty());
+    let ctx = rig.harness.ctx.clone();
+    while !rig.harness.state_mut().editor_mut().tabs.is_empty() {
+        rig.harness
+            .state_mut()
+            .run(&ctx, "file.close", &json!({ "discard": true }))
+            .unwrap();
+    }
+    rig.frames("closed");
+    let ed = rig.harness.state_mut().editor_mut();
+    assert!(ed.cache.pixels.is_empty(), "the picture is kept");
+    assert!(ed.cache.tiles.is_empty() && ed.cache.level_image.is_none());
+}
+
+/// With too little memory free, the first arrow on a large capture with
+/// nothing drawn on it is not drawn: it needs a rendered copy of the image.
+#[test]
+fn the_first_object_on_a_large_capture_needs_room() {
+    fn low() -> Option<peekture_engine::memory::MemoryStatus> {
+        Some(peekture_engine::memory::MemoryStatus {
+            available: 1 << 20,
+            physical: 1 << 20,
+            total: 8 << 30,
+        })
+    }
+    let mut rig = Rig::new("first-object", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.harness
+        .state_mut()
+        .run(
+            &ctx,
+            "file.newImage",
+            &json!({ "width": 5000, "height": 4000 }),
+        )
+        .unwrap();
+    rig.frames("large image");
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.memory = low;
+    ed.tool = Tool::Arrow;
+    rig.frames("arrow tool");
+    drag_doc(&mut rig, (500.0, 500.0), (2000.0, 1500.0));
+    let ed = rig.harness.state_mut().editor_mut();
+    assert!(ed.doc().unwrap().objects.is_empty(), "drawn anyway");
+    let status = ed
+        .status
+        .as_ref()
+        .map(|(s, _)| s.clone())
+        .unwrap_or_default();
+    assert!(status.contains("memory"), "{status}");
+}
+
+/// At 100 % only the part of a long capture on screen (and a ring around
+/// it) is on the graphics card, wherever it is scrolled to. The whole image
+/// was uploaded at once: a large capture then took about three more copies
+/// of itself.
+#[test]
+fn only_the_tiles_on_screen_are_uploaded() {
+    let mut rig = Rig::new("tiles", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.harness
+        .state_mut()
+        .run(
+            &ctx,
+            "file.newImage",
+            &json!({ "width": 2000, "height": 20000 }),
+        )
+        .unwrap();
+    rig.frames("long image");
+    let canvas_texels = |rig: &mut Rig| -> usize {
+        let ctx = rig.harness.ctx.clone();
+        let tm = ctx.tex_manager();
+        let tm = tm.read();
+        tm.allocated()
+            .filter(|(_, m)| m.name.starts_with("canvas-") && m.name != "canvas-live")
+            .map(|(_, m)| m.size[0] * m.size[1])
+            .sum()
+    };
+    let at = |rig: &mut Rig, y: f32| {
+        let t = rig.harness.state_mut().editor_mut().tab_mut().unwrap();
+        t.view.zoom = 1.0;
+        t.view.pan = egui::vec2(0.0, y);
+        for _ in 0..10 {
+            rig.harness.step();
+        }
+    };
+    // The image is 40 M pixels. The canvas (about 1360 × 860) shows up to 2
+    // rows of the 2 columns of 1024 px tiles; one more row is loaded on each
+    // side and two are kept: at most 6 × 2 tiles, about 12.6 M.
+    for y in [10_000.0, 0.0, -10_000.0] {
+        at(&mut rig, y);
+        let texels = canvas_texels(&mut rig);
+        assert!(
+            texels > 0 && texels <= 13_000_000,
+            "at {y}: {texels} texels"
+        );
+    }
+}
+
+/// A capture with nothing drawn on it (opaque, no objects or effects) is
+/// shown from the document's own pixels: a large one was in memory three
+/// times (the document, the renderer's copy, the canvas picture). With an
+/// object on it the canvas shows a rendered picture again.
+#[test]
+fn a_plain_capture_is_shown_without_a_copy() {
+    use peekture_ui::editor::CanvasPixels;
+    let mut rig = Rig::new("plain", false, 1.0);
+    rig.frames("shown");
+    let shared = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        let base = std::sync::Arc::as_ptr(&ed.doc().unwrap().base);
+        match &ed.cache.pixels {
+            CanvasPixels::Shared(img) => std::sync::Arc::as_ptr(img) == base,
+            CanvasPixels::Owned(_) => false,
+        }
+    };
+    assert!(shared(&mut rig), "the plain capture is copied");
+    rig.harness.state_mut().editor_mut().tool = Tool::Arrow;
+    rig.frames("arrow tool");
+    drag_doc(&mut rig, (50.0, 50.0), (200.0, 150.0));
+    assert!(!shared(&mut rig), "the arrow is not drawn");
 }
 
 /// An object only moved is drawn once when the move starts; after that

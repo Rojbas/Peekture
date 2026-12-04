@@ -2,12 +2,56 @@
 //! capture info, watermark, border and drop shadow.
 
 use crate::objects::{paint, rounded_rect_path};
-use crate::pixels::{as_pixels, box_blur_rgba, image_to_pixmap, pixmap_to_image};
+use crate::pixels::{as_pixels, box_blur_rgba, image_to_pixmap, pixmap_into_image};
 use crate::text::{TextAlign, draw_text_color};
 use image::RgbaImage;
 use peekture_doc::{Color, Effect, Pt, Rect, Style};
 use rayon::prelude::*;
 use tiny_skia::{FillRule, Mask, Pixmap, PixmapPaint, Transform};
+
+/// How much `e` adds to the width and the height of a `w` × `h` image, as
+/// [`apply_effects`] makes it (saturating: a huge setting is a huge size).
+fn growth(e: &Effect, w: u64, h: u64) -> (u64, u64) {
+    match *e {
+        Effect::Border { width, .. } => {
+            let b = width.max(0.0).round() as u64;
+            (b.saturating_mul(2), b.saturating_mul(2))
+        }
+        Effect::Shadow { offset, blur, .. } => {
+            let pad = (blur.clamp(0.0, 200.0) * 2.0).ceil() as u64;
+            let off = offset.max(0.0).round() as u64;
+            let d = pad.saturating_mul(2).saturating_add(off);
+            (d, d)
+        }
+        Effect::CaptureInfo { .. } => (0, capture_info_strip(w, h) as u64),
+        _ => (0, 0),
+    }
+}
+
+/// The size of a `w` × `h` canvas once `effects` are applied.
+pub fn effects_size(w: u64, h: u64, effects: &[Effect]) -> (u64, u64) {
+    let grow = |(w, h): (u64, u64), e: &Effect| {
+        let (dw, dh) = growth(e, w, h);
+        (w.saturating_add(dw), h.saturating_add(dh))
+    };
+    let info = effects
+        .iter()
+        .filter(|e| matches!(e, Effect::CaptureInfo { .. }));
+    let frame = effects
+        .iter()
+        .filter(|e| matches!(e, Effect::Border { .. } | Effect::Shadow { .. }));
+    frame.fold(info.fold((w, h), grow), grow)
+}
+
+/// Whether `img` with `e` applied stays within the size Peekture allows. One
+/// that would not is left out: a border a million pixels wide (in a file, or
+/// before commands checked it) asked for terabytes, and running out of
+/// memory ends the program (`an_effect_too_large_is_left_out_not_drawn`).
+fn fits(img: &RgbaImage, e: &Effect) -> bool {
+    let (w, h) = (u64::from(img.width()), u64::from(img.height()));
+    let (dw, dh) = growth(e, w, h);
+    peekture_doc::size_allowed(w.saturating_add(dw), h.saturating_add(dh))
+}
 
 /// Apply `effects` to a flattened canvas. Returns the new image and where
 /// the original canvas origin ended up.
@@ -36,13 +80,13 @@ pub fn apply_effects(
                 torn_edge(&mut img, *size, [*top, *right, *bottom, *left]);
             }
             Effect::Watermark { text, opacity } => img = watermark(img, text, *opacity),
-            Effect::CaptureInfo { text } => img = capture_info(img, text),
+            Effect::CaptureInfo { text } if fits(&img, e) => img = capture_info(img, text),
             _ => {}
         }
     }
     for e in effects {
         match e {
-            Effect::Border { width, color } => {
+            Effect::Border { width, color } if fits(&img, e) => {
                 let b = width.max(0.0).round();
                 img = border(img, b, *color, corner_radius);
                 origin = origin + Pt::new(b, b);
@@ -51,7 +95,7 @@ pub fn apply_effects(
                 offset,
                 blur,
                 color,
-            } => {
+            } if fits(&img, e) => {
                 let (out, d) = shadow(img, *offset, *blur, *color);
                 img = out;
                 origin = origin + d;
@@ -121,7 +165,7 @@ fn round_corners(img: RgbaImage, radius: f32) -> RgbaImage {
         Transform::identity(),
         Some(&mask),
     );
-    pixmap_to_image(&out)
+    pixmap_into_image(out)
 }
 
 /// Deterministic pseudo-random sequence so edges don't flicker between renders.
@@ -230,7 +274,7 @@ fn border(img: RgbaImage, b: f32, color: Color, radius: f32) -> RgbaImage {
         Transform::identity(),
         None,
     );
-    pixmap_to_image(&out)
+    pixmap_into_image(out)
 }
 
 fn shadow(img: RgbaImage, offset: f32, blur: f32, color: Color) -> (RgbaImage, Pt) {
@@ -264,13 +308,23 @@ fn shadow(img: RgbaImage, offset: f32, blur: f32, color: Color) -> (RgbaImage, P
         Transform::identity(),
         None,
     );
-    (pixmap_to_image(&out), Pt::new(pad as f32, pad as f32))
+    (pixmap_into_image(out), Pt::new(pad as f32, pad as f32))
+}
+
+/// The font size of the Capture Info strip under a `w` × `h` image.
+fn capture_info_font(w: u64, h: u64) -> f32 {
+    14.0_f32.max(w.min(h) as f32 / 60.0)
+}
+
+/// The height of the Capture Info strip under a `w` × `h` image.
+fn capture_info_strip(w: u64, h: u64) -> u32 {
+    (capture_info_font(w, h) * 2.2).ceil() as u32
 }
 
 fn capture_info(img: RgbaImage, text: &str) -> RgbaImage {
     let (w, h) = img.dimensions();
-    let fs = 14.0_f32.max(w.min(h) as f32 / 60.0);
-    let strip = (fs * 2.2).ceil() as u32;
+    let fs = capture_info_font(u64::from(w), u64::from(h));
+    let strip = capture_info_strip(u64::from(w), u64::from(h));
     let Some(mut out) = Pixmap::new(w, h + strip) else {
         return img;
     };
@@ -299,7 +353,7 @@ fn capture_info(img: RgbaImage, text: &str) -> RgbaImage {
         Color::rgb(60, 60, 60),
         Transform::identity(),
     );
-    pixmap_to_image(&out)
+    pixmap_into_image(out)
 }
 
 fn watermark(img: RgbaImage, text: &str, opacity: f32) -> RgbaImage {
@@ -322,5 +376,5 @@ fn watermark(img: RgbaImage, text: &str, opacity: f32) -> RgbaImage {
         Color::rgba(128, 128, 128, alpha),
         Transform::identity(),
     );
-    pixmap_to_image(&pm)
+    pixmap_into_image(pm)
 }

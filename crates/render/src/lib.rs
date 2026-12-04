@@ -12,10 +12,10 @@ mod pixels;
 mod text;
 
 pub use cache::{DisplayImage, RenderCache};
-pub use effects::apply_effects;
+pub use effects::{apply_effects, effects_size};
 pub use icon::{app_icon, app_icon_ico};
 pub use objects::{SHADOW_REACH, is_layered};
-pub use pixels::{box_blur_rgba, image_to_pixmap, pixmap_to_image};
+pub use pixels::{box_blur_rgba, image_to_pixmap, pixmap_into_image, pixmap_to_image};
 pub use text::{LINE_HEIGHT, TextEngine, font_data, measure_text};
 
 use peekture_doc::{Document, Pt, RgbaImage};
@@ -55,11 +55,11 @@ pub fn render(doc: &Document, opts: &RenderOptions) -> Rendered {
     let pm = render_canvas(doc, opts);
     if opts.canvas_only {
         return Rendered {
-            image: pixmap_to_image(&pm),
+            image: pixmap_into_image(pm),
             origin: Pt::ZERO,
         };
     }
-    let (image, origin) = apply_effects(pixmap_to_image(&pm), doc.corner_radius, &doc.effects);
+    let (image, origin) = apply_effects(pixmap_into_image(pm), doc.corner_radius, &doc.effects);
     Rendered { image, origin }
 }
 
@@ -80,14 +80,14 @@ pub fn flatten(doc: &Document) -> RgbaImage {
 pub fn render_style_swatch_on(obj: &peekture_doc::Object, backdrop: &RgbaImage) -> RgbaImage {
     let mut pm = image_to_pixmap(backdrop);
     objects::draw_object(&mut pm, obj);
-    pixmap_to_image(&pm)
+    pixmap_into_image(pm)
 }
 
 /// Render a small preview of a single style for Quick Styles thumbnails.
 pub fn render_style_swatch(obj: &peekture_doc::Object, w: u32, h: u32) -> RgbaImage {
     let mut pm = pixels::new_pixmap(w, h);
     objects::draw_object(&mut pm, obj);
-    pixmap_to_image(&pm)
+    pixmap_into_image(pm)
 }
 
 #[cfg(test)]
@@ -192,6 +192,36 @@ mod tests {
 
     /// Black text in a text box at half opacity is half black on white,
     /// like the rest of the object (it was faded twice: a pale grey).
+    /// A border or shadow larger than any image may be (from a file, or set
+    /// before commands checked it) is left out: it asked for terabytes, and
+    /// running out of memory ends the program. One that fits is drawn.
+    #[test]
+    fn an_effect_too_large_is_left_out_not_drawn() {
+        let black = Color::rgb(0, 0, 0);
+        let mut doc = Document::new(RgbaImage::new(10, 8));
+        doc.effects = vec![
+            Effect::Border {
+                width: 1e6,
+                color: black,
+            },
+            Effect::Shadow {
+                offset: 1e6,
+                blur: 4.0,
+                color: black,
+            },
+            Effect::Border {
+                width: 2.0,
+                color: black,
+            },
+        ];
+        let out = render(&doc, &RenderOptions::default()).image;
+        assert_eq!(out.dimensions(), (14, 12));
+        assert_eq!(
+            effects_size(10, 8, &doc.effects).0,
+            10 + 2_000_000 + 1_000_016 + 4
+        );
+    }
+
     #[test]
     fn text_takes_the_object_opacity_once() {
         let mut doc = white(400, 160);

@@ -34,6 +34,8 @@ pub enum IoError {
     Missing(String),
     #[error("unsupported export format: {0}")]
     Format(String),
+    #[error("too large: {0}")]
+    TooLarge(String),
 }
 
 pub type Result<T> = std::result::Result<T, IoError>;
@@ -51,18 +53,37 @@ fn limits() -> image::Limits {
     l
 }
 
-/// Decode an image (format from its bytes) within [`MAX_DECODE`].
+/// Decode an image (format from its bytes) within [`MAX_DECODE`] and the
+/// size Peekture allows ([`decode_within`]).
 pub fn decode(bytes: &[u8]) -> Result<RgbaImage> {
-    let mut r = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-    r.limits(limits());
-    Ok(r.decode()?.to_rgba8())
+    decode_within(image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?)
 }
 
-/// Decode an image file (format from its contents) within [`MAX_DECODE`].
+/// Decode an image file (format from its contents) as [`decode`] does.
 pub fn decode_file(path: &Path) -> Result<RgbaImage> {
-    let mut r = image::ImageReader::open(path)?.with_guessed_format()?;
+    decode_within(image::ImageReader::open(path)?.with_guessed_format()?)
+}
+
+/// Decode as RGBA: refused from its header when it has more pixels than
+/// Peekture allows ([`size_allowed`](peekture_engine::commands::size_allowed)).
+/// [`MAX_DECODE`] counts the decoder's bytes, so a grey image (one byte a
+/// pixel) of four times the pixels passed it, and its RGBA copy then took
+/// four times the memory unchecked. Converted in place when it is RGBA
+/// already, not copied (`a_grey_image_too_large_as_rgba_is_refused_from_its_header`).
+fn decode_within<R: std::io::BufRead + std::io::Seek>(
+    mut r: image::ImageReader<R>,
+) -> Result<RgbaImage> {
+    use image::ImageDecoder;
     r.limits(limits());
-    Ok(r.decode()?.to_rgba8())
+    let decoder = r.into_decoder()?;
+    let (w, h) = decoder.dimensions();
+    if !peekture_engine::commands::size_allowed(u64::from(w), u64::from(h)) {
+        return Err(IoError::TooLarge(peekture_engine::commands::size_problem(
+            u64::from(w),
+            u64::from(h),
+        )));
+    }
+    Ok(image::DynamicImage::from_decoder(decoder)?.into_rgba8())
 }
 
 fn png_bytes(img: &RgbaImage) -> Result<Vec<u8>> {
@@ -71,32 +92,67 @@ fn png_bytes(img: &RgbaImage) -> Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
+/// Most pixels all the images of one `.peekture` file may have together:
+/// twice the largest one image may have.
+const MAX_FILE_PIXELS: u64 = 2 * peekture_engine::commands::MAX_PIXELS;
+
+/// An image file's width and height from its header, without decoding it;
+/// for a `.peekture` file its image's (its entries are read, not decoded).
+/// `None` when it is neither.
+pub fn file_dimensions(path: &Path) -> Option<(u32, u32)> {
+    if is_peekture(path) {
+        let bytes = std::fs::read(path).ok()?;
+        return dimensions(entries(&bytes).ok()?.get("base.png")?).ok();
+    }
+    image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
+/// An image's width and height from its header, without decoding it.
+fn dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
+    Ok(image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_dimensions()?)
+}
+
 /// Serialize a document to `.peekture` bytes.
 pub fn to_bytes(doc: &Document) -> Result<Vec<u8>> {
-    let mut entries: Vec<(String, Vec<u8>)> = vec![
-        ("doc.json".into(), serde_json::to_vec_pretty(doc)?),
-        ("base.png".into(), png_bytes(&doc.base)?),
-    ];
-    for o in &doc.objects {
-        if let ObjectKind::Image { pixels, .. } = &o.kind {
-            entries.push((format!("img/{}.png", o.id), png_bytes(pixels)?));
-        }
-    }
+    let images: Vec<_> = doc
+        .objects
+        .iter()
+        .filter_map(|o| match &o.kind {
+            ObjectKind::Image { pixels, .. } => Some((format!("img/{}.png", o.id), pixels)),
+            _ => None,
+        })
+        .collect();
     let mut out = Vec::new();
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
-    out.write_all(&(entries.len() as u32).to_le_bytes())?;
-    for (name, data) in entries {
+    out.write_all(&((2 + images.len()) as u32).to_le_bytes())?;
+    // Each entry is encoded and appended in turn: all of them encoded first
+    // and then copied out held the file twice.
+    let mut entry = |name: &str, data: Vec<u8>| -> Result<()> {
         out.write_all(&(name.len() as u32).to_le_bytes())?;
         out.write_all(name.as_bytes())?;
         out.write_all(&(data.len() as u64).to_le_bytes())?;
         out.write_all(&data)?;
+        Ok(())
+    };
+    entry("doc.json", serde_json::to_vec_pretty(doc)?)?;
+    entry("base.png", png_bytes(&doc.base)?)?;
+    for (name, pixels) in &images {
+        entry(name, png_bytes(pixels)?)?;
     }
     Ok(out)
 }
 
 /// Parse `.peekture` bytes.
-pub fn from_bytes(bytes: &[u8]) -> Result<Document> {
+/// The entries of `.peekture` bytes by name, as views of the bytes.
+fn entries(bytes: &[u8]) -> Result<std::collections::HashMap<String, &[u8]>> {
     let mut r = Cursor::new(bytes);
     let mut magic = [0u8; 8];
     r.read_exact(&mut magic)?;
@@ -123,15 +179,45 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Document> {
         r.read_exact(&mut name)?;
         r.read_exact(&mut u64b)?;
         let len = u64::from_le_bytes(u64b) as usize;
-        if len > bytes.len() {
-            return Err(IoError::Io(std::io::ErrorKind::UnexpectedEof.into()));
-        }
-        let mut data = vec![0u8; len];
-        r.read_exact(&mut data)?;
+        // A view of the file's bytes, not a copy: each entry was held twice.
+        let at = r.position() as usize;
+        let data = at
+            .checked_add(len)
+            .and_then(|end| bytes.get(at..end))
+            .ok_or_else(|| IoError::Io(std::io::ErrorKind::UnexpectedEof.into()))?;
+        r.set_position((at + len) as u64);
         entries.insert(String::from_utf8_lossy(&name).into_owned(), data);
     }
-    let get = |n: &str| entries.get(n).ok_or_else(|| IoError::Missing(n.to_owned()));
+    Ok(entries)
+}
+
+pub fn from_bytes(bytes: &[u8]) -> Result<Document> {
+    let entries = entries(bytes)?;
+    let get = |n: &str| {
+        entries
+            .get(n)
+            .copied()
+            .ok_or_else(|| IoError::Missing(n.to_owned()))
+    };
     let mut doc: Document = serde_json::from_slice(get("doc.json")?)?;
+    // All its images together, from their headers before any is decoded:
+    // each one alone may be as large as allowed, but many such would add up
+    // to many gigabytes (`a_file_whose_images_add_up_too_large_is_refused`).
+    let (bw, bh) = dimensions(get("base.png")?)?;
+    let mut total = u64::from(bw) * u64::from(bh);
+    for o in &doc.objects {
+        if matches!(o.kind, ObjectKind::Image { .. }) {
+            let (w, h) = dimensions(get(&format!("img/{}.png", o.id))?)?;
+            total = total.saturating_add(u64::from(w) * u64::from(h));
+        }
+    }
+    if total > MAX_FILE_PIXELS {
+        return Err(IoError::TooLarge(format!(
+            "its images add up to {} megapixels; at most {} in one file",
+            total / 1_000_000,
+            MAX_FILE_PIXELS / 1_000_000
+        )));
+    }
     doc.base = Arc::new(decode(get("base.png")?)?);
     for o in &mut doc.objects {
         let id = o.id;
@@ -337,7 +423,63 @@ mod tests {
         let crc = crc32(&png[12..29]);
         png[29..33].copy_from_slice(&crc.to_be_bytes());
         let err = decode(&png).unwrap_err().to_string();
-        assert!(err.to_lowercase().contains("limit"), "{err}");
+        assert!(err.contains("megapixels"), "{err}");
+    }
+
+    /// A grey image (one byte a pixel) of 30 000 × 30 000 fits the decoder's
+    /// byte limit, but as RGBA it would take 3.6 GB, more than Peekture allows:
+    /// it is refused from its header, before any pixel is read.
+    #[test]
+    fn a_grey_image_too_large_as_rgba_is_refused_from_its_header() {
+        let mut png = Vec::new();
+        image::GrayImage::new(1, 1)
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        png[16..20].copy_from_slice(&30_000u32.to_be_bytes());
+        png[20..24].copy_from_slice(&30_000u32.to_be_bytes());
+        let crc = crc32(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+        let err = decode(&png).unwrap_err().to_string();
+        assert!(err.contains("megapixels"), "{err}");
+    }
+
+    /// Three images each as large as one may be (400 MP, from their headers)
+    /// add up to 1.2 G pixels: the file is refused before any is decoded.
+    #[test]
+    fn a_file_whose_images_add_up_too_large_is_refused() {
+        let mut big = png_bytes(&RgbaImage::new(1, 1)).unwrap();
+        big[16..20].copy_from_slice(&20_000u32.to_be_bytes());
+        big[20..24].copy_from_slice(&20_000u32.to_be_bytes());
+        let crc = crc32(&big[12..29]);
+        big[29..33].copy_from_slice(&crc.to_be_bytes());
+        let mut doc = Document::new(RgbaImage::new(1, 1));
+        let ids: Vec<u64> = (0..3)
+            .map(|_| {
+                let pixels = Arc::new(RgbaImage::new(1, 1));
+                let rect = Rect::from_xywh(0.0, 0.0, 1.0, 1.0);
+                doc.add(ObjectKind::Image { rect, pixels }, Style::default())
+            })
+            .collect();
+        let mut entries = vec![
+            ("doc.json".to_owned(), serde_json::to_vec(&doc).unwrap()),
+            (
+                "base.png".to_owned(),
+                png_bytes(&RgbaImage::new(1, 1)).unwrap(),
+            ),
+        ];
+        entries.extend(ids.iter().map(|id| (format!("img/{id}.png"), big.clone())));
+        let mut file = Vec::new();
+        file.extend_from_slice(MAGIC);
+        file.extend_from_slice(&VERSION.to_le_bytes());
+        file.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for (name, data) in &entries {
+            file.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            file.extend_from_slice(name.as_bytes());
+            file.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            file.extend_from_slice(data);
+        }
+        let err = from_bytes(&file).unwrap_err().to_string();
+        assert!(err.contains("add up"), "{err}");
     }
 
     #[test]

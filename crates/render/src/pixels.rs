@@ -35,10 +35,18 @@ pub(crate) fn new_pixmap(w: u32, h: u32) -> Pixmap {
         .expect("1x1 pixmap")
 }
 
-/// Premultiplied pixmap → straight RGBA image.
-pub fn pixmap_to_image(pm: &Pixmap) -> RgbaImage {
-    let mut data = pm.data().to_vec();
-    as_pixels(&mut data).par_iter_mut().for_each(|p| {
+/// [`pixmap_to_image`] taking the pixmap: converted in place, so the pixels
+/// are never held twice (an export of a large image held two full copies).
+pub fn pixmap_into_image(pm: Pixmap) -> RgbaImage {
+    let (w, h) = (pm.width(), pm.height());
+    let mut data = pm.take();
+    unpremultiply(&mut data);
+    RgbaImage::from_raw(w, h, data).unwrap_or_default()
+}
+
+/// Premultiplied RGBA bytes → straight, in place.
+fn unpremultiply(data: &mut [u8]) {
+    as_pixels(data).par_iter_mut().for_each(|p| {
         let [r, g, b, alpha] = *p;
         if alpha != 0 && alpha != 255 {
             let a = alpha as u32;
@@ -46,6 +54,12 @@ pub fn pixmap_to_image(pm: &Pixmap) -> RgbaImage {
             *p = [div(r), div(g), div(b), alpha];
         }
     });
+}
+
+/// Premultiplied pixmap → straight RGBA image.
+pub fn pixmap_to_image(pm: &Pixmap) -> RgbaImage {
+    let mut data = pm.data().to_vec();
+    unpremultiply(&mut data);
     RgbaImage::from_raw(pm.width(), pm.height(), data).unwrap_or_default()
 }
 

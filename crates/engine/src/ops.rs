@@ -47,9 +47,12 @@ fn resize_canvas(
     bottom: i32,
     fill: Color,
 ) -> bool {
-    let nw = doc.width() as i32 + left + right;
-    let nh = doc.height() as i32 + top + bottom;
-    if nw <= 0 || nh <= 0 {
+    let nw = i64::from(doc.width()) + i64::from(left) + i64::from(right);
+    let nh = i64::from(doc.height()) + i64::from(top) + i64::from(bottom);
+    // Never past the size Peekture allows: placing objects at the edge again
+    // and again grew the canvas a third at a time without limit
+    // (`the_canvas_never_grows_past_the_size_allowed`).
+    if nw <= 0 || nh <= 0 || !peekture_doc::size_allowed(nw as u64, nh as u64) {
         return false;
     }
     let mut img = RgbaImage::from_pixel(nw as u32, nh as u32, rgba(fill));
@@ -92,11 +95,9 @@ pub fn placement_area(doc: &Document) -> Rect {
     )
 }
 
-/// Reference-style auto-fit: the canvas grows (with transparent pixels) so every
-/// annotation fits, and shrinks back when they move inwards again — but never
-/// below the original capture area. Returns the (left, top, right, bottom)
-/// change in pixels (negative = shrunk) if anything changed.
-pub fn fit_canvas_to_objects(doc: &mut Document) -> Option<(i32, i32, i32, i32)> {
+/// How much [`fit_canvas_to_objects`] would grow each side (left, top, right,
+/// bottom), without doing it: `None` when it would leave the canvas alone.
+pub fn fit_canvas_growth(doc: &Document) -> Option<(i32, i32, i32, i32)> {
     let original = doc.original.unwrap_or_else(|| doc.bounds());
     let content = doc
         .objects
@@ -128,9 +129,16 @@ pub fn fit_canvas_to_objects(doc: &mut Document) -> Option<(i32, i32, i32, i32)>
     let top = (b.min.y - content.min.y.floor()) as i32;
     let right = (content.max.x.ceil() - b.max.x) as i32;
     let bottom = (content.max.y.ceil() - b.max.y) as i32;
-    if (left, top, right, bottom) == (0, 0, 0, 0) {
-        return None;
-    }
+    ((left, top, right, bottom) != (0, 0, 0, 0)).then_some((left, top, right, bottom))
+}
+
+/// Reference-style auto-fit: the canvas grows (with transparent pixels) so every
+/// annotation fits, and shrinks back when they move inwards again — but never
+/// below the original capture area. Returns the (left, top, right, bottom)
+/// change in pixels (negative = shrunk) if anything changed.
+pub fn fit_canvas_to_objects(doc: &mut Document) -> Option<(i32, i32, i32, i32)> {
+    let (left, top, right, bottom) = fit_canvas_growth(doc)?;
+    let original = doc.original.unwrap_or_else(|| doc.bounds());
     if !resize_canvas(doc, left, top, right, bottom, Color::TRANSPARENT) {
         return None;
     }
@@ -824,6 +832,24 @@ pub fn paste_image(doc: &mut Document, img: RgbaImage, at: Option<Pt>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Objects placed past the edge grow the canvas, but never past the size
+    /// Peekture allows: placing them again and again at the edge grew it a
+    /// third at a time without limit. Canvas Size is held to it the same way.
+    #[test]
+    fn the_canvas_never_grows_past_the_size_allowed() {
+        let mut d = doc(100, 1);
+        d.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(1_500_000.0, 0.0, 10.0, 1.0),
+            },
+            Style::default(),
+        );
+        assert_eq!(fit_canvas_to_objects(&mut d), None);
+        assert_eq!((d.width(), d.height()), (100, 1));
+        expand_canvas(&mut d, 0, 0, i32::MAX, 0);
+        assert_eq!((d.width(), d.height()), (100, 1));
+    }
 
     fn doc(w: u32, h: u32) -> Document {
         Document::new(RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 255])))

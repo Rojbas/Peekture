@@ -106,6 +106,10 @@ pub fn grab_text(ed: &mut Editor, rect: Option<Rect>) {
         ed.set_status("Text recognition is already running");
         return;
     }
+    // The whole image is flattened first (two copies while converted).
+    if !ed.room_for(3 * ed.image_bytes()) {
+        return;
+    }
     let Some((image, offset)) = region_image(ed, rect) else {
         return;
     };
@@ -129,6 +133,9 @@ pub fn grab_text_image(ed: &mut Editor, image: RgbaImage) {
 
 fn smart_redact(ed: &mut Editor, style: &Style) {
     if ed.ocr.is_busy() {
+        return;
+    }
+    if !ed.room_for(3 * ed.image_bytes()) {
         return;
     }
     let (Some(tab), Some((image, offset))) = (ed.active, region_image(ed, None)) else {

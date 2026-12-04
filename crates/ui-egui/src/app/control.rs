@@ -268,9 +268,11 @@ impl PeektureApp {
             Dialog::Recover => "recover",
             Dialog::ConfirmExit => "confirmExit",
             Dialog::ConfirmDelete(_) => "confirmDelete",
+            Dialog::SlowWork(_) => "slowWork",
         });
         let message = match &self.dialog {
             Some(Dialog::Message(m)) => Some(m.as_str()),
+            Some(Dialog::SlowWork(w)) => Some(w.message.as_str()),
             _ => None,
         };
         let status = ed
