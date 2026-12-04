@@ -150,6 +150,8 @@ pub fn save(doc: &Document, path: &Path) -> Result<()> {
 /// Write `bytes` to `path` so that a crash or power cut leaves either the old
 /// file or the complete new one: write a temporary file next to it, flush it
 /// to disk, rename it over `path`, then flush the folder so the rename sticks.
+/// On Windows it may wait up to [`HELD_FOR_AT_MOST`] for a file another
+/// program holds ([`rename_when_free`]).
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let name = path
         .file_name()
@@ -162,7 +164,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, path)
+        rename_when_free(&tmp, path)
     })();
     if let Err(e) = written {
         std::fs::remove_file(&tmp).ok();
@@ -172,6 +174,48 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         sync_dir(dir).ok();
     }
     Ok(())
+}
+
+/// How long [`rename_when_free`] waits for a file another program holds.
+const HELD_FOR_AT_MOST: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Rename `from` over `to`, waiting a little while another program holds
+/// `to`. On Windows a sync client (OneDrive, Dropbox), a virus scanner or
+/// the search indexer opens a file it has just seen change without letting
+/// it be replaced, for a moment; renaming over it then fails with access
+/// denied or a sharing violation, and saving failed
+/// (`a_file_held_for_a_moment_is_still_saved`).
+fn rename_when_free(from: &Path, to: &Path) -> std::io::Result<()> {
+    // `std::fs::rename` already replaces with POSIX semantics where Windows
+    // has them; that does not help against a holder that did not share
+    // delete, so waiting is the way.
+    let start = std::time::Instant::now();
+    let mut pause = std::time::Duration::from_millis(10);
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e)
+                if held_by_another(&e) && !never_free(to) && start.elapsed() < HELD_FOR_AT_MOST =>
+            {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(std::time::Duration::from_millis(200));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Whether `to` refuses to be replaced for good: a folder or a read-only
+/// file gives the same "access denied" as a file another program holds,
+/// and waiting for it only delays the error.
+fn never_free(to: &Path) -> bool {
+    std::fs::symlink_metadata(to).is_ok_and(|m| m.is_dir() || m.permissions().readonly())
+}
+
+/// Whether `e` says another program has the file open (Windows: access
+/// denied, sharing or lock violation). Elsewhere a rename never waits on
+/// open files.
+fn held_by_another(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
 
 /// Flush a folder's entries (the rename) to disk. Best effort: not every file
@@ -305,6 +349,64 @@ mod tests {
         let doc = Document::new(long);
         let back = from_bytes(&to_bytes(&doc).unwrap()).unwrap();
         assert_eq!((back.width(), back.height()), (3, 70_000));
+    }
+
+    /// A sync client or virus scanner holds the file for a moment, open
+    /// without letting it be replaced: the save waits for it instead of
+    /// failing ("Failed to save" in a OneDrive or Dropbox folder). One held
+    /// for good still fails, and leaves no temporary file.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_is_still_saved() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("peekture-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.png");
+        std::fs::write(&path, b"old").unwrap();
+        // Shared for reading only, as a sync client opens it.
+        let hold = || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&path)
+                .unwrap()
+        };
+        let held = hold();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        let start = Instant::now();
+        write_atomic(&path, b"new").unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(250), "never held?");
+        holder.join().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(!dir.join("a.png.tmp").exists());
+
+        let held = hold();
+        assert!(write_atomic(&path, b"newer").is_err());
+        drop(held);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(!dir.join("a.png.tmp").exists());
+
+        // A read-only file or a folder never frees up: the error comes at once.
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms.clone()).unwrap();
+        std::fs::create_dir_all(dir.join("folder.png")).unwrap();
+        for target in [path.clone(), dir.join("folder.png")] {
+            let start = Instant::now();
+            assert!(write_atomic(&target, b"x").is_err());
+            assert!(
+                start.elapsed() < Duration::from_millis(500),
+                "{target:?} waited"
+            );
+        }
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&path, perms).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
