@@ -642,6 +642,9 @@ impl Editor {
             let s = t.view.zoom / ppp;
             t.view.pan += Vec2::new((r - l) as f32, (b - top) as f32) * 0.5 * s;
             t.version += 1;
+            // The base the last step left is no longer shown: the history
+            // packs it now, not at the next edit.
+            t.history.settle(&t.doc);
         }
     }
 

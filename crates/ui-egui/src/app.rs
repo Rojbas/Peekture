@@ -2809,6 +2809,58 @@ mod tests {
         std::fs::remove_dir_all(&data).ok();
     }
 
+    /// Undo unpacks a step's old pixels into a new image: when that may slow
+    /// the computer down, the user is asked first, and Continue undoes it,
+    /// pixel for pixel.
+    #[test]
+    fn an_undo_that_may_slow_the_computer_down_is_asked_about() {
+        fn slow() -> Option<peekture_engine::memory::MemoryStatus> {
+            Some(peekture_engine::memory::MemoryStatus {
+                available: 32 << 30,
+                physical: 512 << 20,
+                total: 8 << 30,
+            })
+        }
+        let (data, paths) = inbox_rig("slow-undo");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let first = RgbaImage::from_fn(5000, 4000, |x, y| {
+            image::Rgba([(x % 251) as u8, (y % 13) as u8, 0, 255])
+        });
+        app.editor.open(Document::new(first.clone()), None);
+        if let Some(t) = app.editor.tab_mut() {
+            t.history = peekture_engine::History::with_budgets(
+                200,
+                peekture_engine::history::PIXEL_BUDGET,
+                0,
+            );
+        }
+        app.run(&ctx, "image.flipHorizontal", &serde_json::Value::Null)
+            .unwrap();
+        app.editor.memory = slow;
+        let version = |app: &PeektureApp| app.editor.tab().map(|t| t.version);
+        let flipped = version(app);
+        assert!(
+            app.run(&ctx, "edit.undo", &serde_json::Value::Null)
+                .is_err()
+        );
+        assert_eq!(version(app), flipped, "undone before asking");
+        let Some(Dialog::SlowWork(work)) = app.dialog.take() else {
+            panic!("not asked");
+        };
+        assert_eq!(work.command, "edit.undo");
+        app.run_slow_work(&work);
+        let t = app.editor.tab().unwrap();
+        assert!(!t.history.can_undo(), "not undone once confirmed");
+        assert!(t.doc.base.as_raw() == first.as_raw());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
     #[test]
     fn captures_left_in_the_inbox_open_at_the_next_start() {
         let (data, paths) = inbox_rig("left");

@@ -14,7 +14,7 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 | # | Problem | Hours |
 |---|---|---|
 | 26 | A hostile `.peekture` file can break ids, allocate without limit, or save a file that never opens again | 5 |
-| 27 | Undo history has a step limit but no memory limit; every command deep-clones it | 3 |
+| 27 | Every command deep-clones the undo history for its panic guard | 2 |
 | 28 | Log messages are lost in release builds; `crash.log` grows without limit | 2 |
 | 29 | Edits that change nothing count as edits; undoing back to the saved state still shows unsaved; unknown parameter keys are ignored | 4 |
 | 30 | `write_atomic`: fixed temporary name, no retry when Windows holds the file | 1 |
@@ -96,34 +96,22 @@ several days of work. Their menu entries and toolbar buttons are already in plac
     `doc.json`.
   - Its filter `size_allowed(d.width(), d.height())` becomes an assertion.
 
-### 27 Undo history without a memory limit
+### 27 Every command deep-clones the undo history
 
-- **Where.**
-  - `crates/engine/src/history.rs`: `History { undo: Vec<Entry { label, doc: Document }>, redo, limit }`.
-    `Default` is 200 steps, and `push` drops the oldest with `Vec::remove(0)`.
-  - `crates/doc/src/lib.rs`: `Document::base_mut` is `Arc::make_mut(&mut self.base)`.
-    Callers in `crates/engine/src/ops.rs`: `flood_fill`, `erase_segment`, `lift_selection`.
-  - `crates/engine/src/commands.rs`: `guarded()` clones `s.history` before every command,
-    read-only ones like `doc.info` included, so it can restore after a panic.
-- **What goes wrong.**
-  - A `Document` clone shares the base image through its `Arc`, but the first `base_mut`
-    after a snapshot copies it. So every eraser stroke, fill or lift keeps a full RGBA
-    copy of the base in history: 200 strokes on a 3840 × 2160 capture is
-    33 MB × 200 ≈ 6.6 GB.
-  - Every command also deep-clones up to 200 documents (object vectors, pen point lists)
-    just for the panic guard.
+- **Closed part.** The history has a pixel budget (`PIXEL_BUDGET`, 1 GB, oldest steps
+  dropped first) and keeps the old pixels of states not shown packed with lz4
+  (`crates/engine/src/history.rs`): a screenshot's pixel step costs about a thirtieth
+  of a copy (`pixel_steps_on_a_screenshot_stay_undoable_far_past_the_budget`).
+- **Where.** `crates/engine/src/commands.rs`: `guarded()` clones `s.history` before every
+  command, read-only ones like `doc.info` included, so it can restore after a panic.
+- **What goes wrong.** The pixels are shared (`Arc`), but every command copies up to 200
+  documents' object vectors and pen point lists just for the panic guard.
 - **Fix.**
-  - Keep entries behind `Arc` (`VecDeque<Arc<Entry>>`), so cloning the history copies
+  - Keep entries behind `Arc` (`Vec<Arc<Entry>>`), so cloning the history copies
     pointers.
-  - Add a byte budget (e.g. 1 GB). A document's size is its base plus the pixels of its
-    image objects, counting each `Arc` allocation once across all entries (key by
-    `Arc::as_ptr`). Evict the oldest entries while over budget, always keeping one step.
   - Optional: a flag on `CommandSpec` for commands that never touch the history, so the
     guard can skip the clone.
-- **Test.**
-  - 50 pushes of documents, each with its own 1000 × 1000 base, under a 100 MB budget keep
-    at most 25 entries, and undo still works.
-  - 100 snapshots sharing one base all stay.
+- **Test.** Cloning a history of 200 steps with 1000 objects each copies no object.
 
 ### 28 Log messages lost in release builds
 

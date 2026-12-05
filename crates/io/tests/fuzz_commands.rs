@@ -168,48 +168,120 @@ fn check(doc: &Document, seed: u64, step: usize, render_it: bool) {
     }
 }
 
+/// A starting image: flat (packs well), a photo-like noise (does not pack),
+/// or both, so the history keeps old pixels packed and as they are.
+fn start_image(r: &mut Rng) -> RgbaImage {
+    let (w, h) = (r.num(1, 160) as u32, r.num(1, 120) as u32);
+    let kind = r.below(3);
+    let mut x = r.next() | 1;
+    RgbaImage::from_fn(w, h, |_, y| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let noisy = kind == 1 || (kind == 2 && y % 3 == 0);
+        if noisy {
+            let [a, b, c, ..] = x.to_le_bytes();
+            image::Rgba([a, b, c, 255])
+        } else {
+            image::Rgba([200, 220, (y % 7) as u8 * 30, 255])
+        }
+    })
+}
+
+/// Random command sequences, the old pixels of every step packed (no live
+/// budget), with a budget that keeps everything or one that drops old steps.
+/// Each state is remembered: every undo, redo and revert, then undoing and
+/// redoing step by step at the end, must give back exactly the state it
+/// names.
 #[test]
 fn random_command_sequences_keep_their_invariants() {
     let specs = commands::specs();
     for seed in 1..=12u64 {
-        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let mut doc = Document::new(RgbaImage::from_pixel(
-            r.num(1, 160) as u32,
-            r.num(1, 120) as u32,
-            image::Rgba([200, 220, 240, 255]),
-        ));
-        let initial = fingerprint(&doc);
-        let mut history = History::new(10_000);
-        let mut selection = Vec::new();
-        for step in 0..150 {
-            let c = r.pick(specs);
-            let p = params(&mut r, c.id, &doc);
-            let mut s = Session::new(&mut doc, &mut history, selection.clone());
-            let before = r.below(4) == 0;
-            let out = commands::execute(&mut s, c, &p);
-            if let Err(e) = &out {
+        for budget in [peekture_engine::history::PIXEL_BUDGET, 40_000] {
+            let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let mut doc = Document::new(start_image(&mut r));
+            let mut history = History::with_budgets(10_000, budget, 0);
+            let at = |step: &dyn std::fmt::Display| format!("seed {seed} budget {budget} {step}");
+            // Every state the history can reach, and the one shown.
+            let mut states = vec![fingerprint(&doc)];
+            let mut pos = 0usize;
+            let mut selection = Vec::new();
+            for step in 0..150 {
+                let c = r.pick(specs);
+                let p = params(&mut r, c.id, &doc);
+                let mut s = Session::new(&mut doc, &mut history, selection.clone());
+                let before = r.below(4) == 0;
+                let out = commands::execute(&mut s, c, &p);
+                if let Err(e) = &out {
+                    assert!(
+                        !e.0.contains("failed ("),
+                        "{}: {} {p}: {e}",
+                        at(&step),
+                        c.id
+                    );
+                }
+                let changed = s.changed;
+                selection = s.selection;
+                check(&doc, seed, step, before);
+                let now = fingerprint(&doc);
+                let moved = |v: &str| out.as_ref().ok().and_then(|o| o.get(v).cloned());
+                match c.id {
+                    "edit.undo" | "edit.redo" | "edit.revert" => {
+                        let n = match moved("undone").or_else(|| moved("redone")) {
+                            Some(Value::String(_)) => 1,
+                            Some(Value::Number(n)) => n.as_u64().unwrap() as usize,
+                            _ => 0,
+                        };
+                        if c.id == "edit.redo" {
+                            pos += n;
+                        } else {
+                            pos -= n;
+                        }
+                        assert!(
+                            states[pos] == now,
+                            "{}: {} gave another state",
+                            at(&step),
+                            c.id
+                        );
+                    }
+                    _ if changed => {
+                        states.truncate(pos + 1);
+                        states.push(now);
+                        pos += 1;
+                    }
+                    _ => assert!(
+                        states[pos] == now,
+                        "{}: {} changed it unrecorded",
+                        at(&step),
+                        c.id
+                    ),
+                }
+            }
+
+            // Undo step by step as far as kept, then redo all the way back.
+            let mut s = Session::new(&mut doc, &mut history, Vec::new());
+            let last = pos;
+            while commands::execute_id(&mut s, "edit.undo", &json!({})).is_ok() {
+                pos -= 1;
                 assert!(
-                    !e.0.contains("failed ("),
-                    "seed {seed} step {step}: {} {p}: {e}",
-                    c.id
+                    fingerprint(s.doc) == states[pos],
+                    "{}: undo to {pos}",
+                    at(&"end")
                 );
             }
-            selection = s.selection;
-            check(&doc, seed, step, before);
+            if budget == peekture_engine::history::PIXEL_BUDGET {
+                assert_eq!(pos, 0, "{}: every step is kept", at(&"end"));
+            }
+            while pos < last {
+                commands::execute_id(&mut s, "edit.redo", &json!({})).unwrap();
+                pos += 1;
+                assert!(
+                    fingerprint(s.doc) == states[pos],
+                    "{}: redo to {pos}",
+                    at(&"end")
+                );
+            }
         }
-
-        // Undo everything: back to the start; redo everything: back here.
-        let last = fingerprint(&doc);
-        let mut s = Session::new(&mut doc, &mut history, Vec::new());
-        let mut undone = 0;
-        while commands::execute_id(&mut s, "edit.undo", &json!({})).is_ok() {
-            undone += 1;
-        }
-        assert!(fingerprint(s.doc) == initial, "seed {seed}: undo all");
-        for _ in 0..undone {
-            commands::execute_id(&mut s, "edit.redo", &json!({})).unwrap();
-        }
-        assert!(fingerprint(s.doc) == last, "seed {seed}: redo all");
     }
 }
 

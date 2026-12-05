@@ -452,35 +452,36 @@ fn has_selection(s: &Session) -> std::result::Result<(), &'static str> {
 // --------------------------------------------------------------- commands
 
 fn undo(s: &mut Session, _: &Value) -> Result<Value> {
+    // A step's old pixels are kept packed: unpacked, they need room.
+    s.room_for(s.history.undo_needs())?;
     let size = (s.doc.width(), s.doc.height());
-    let label = s.history.undo(s.doc);
+    let label = s.history.undo(s.doc).map_err(CommandError::new)?;
     if let Some(l) = &label {
         s.changed = true;
         s.resized = size != (s.doc.width(), s.doc.height());
         s.selection.clear();
-        s.status = Some(format!("Undo {l}"));
+        s.status.get_or_insert(format!("Undo {l}"));
     }
     Ok(json!({ "undone": label }))
 }
 
 fn redo(s: &mut Session, _: &Value) -> Result<Value> {
+    s.room_for(s.history.redo_needs())?;
     let size = (s.doc.width(), s.doc.height());
-    let label = s.history.redo(s.doc);
+    let label = s.history.redo(s.doc).map_err(CommandError::new)?;
     if let Some(l) = &label {
         s.changed = true;
         s.resized = size != (s.doc.width(), s.doc.height());
         s.selection.clear();
-        s.status = Some(format!("Redo {l}"));
+        s.status.get_or_insert(format!("Redo {l}"));
     }
     Ok(json!({ "redone": label }))
 }
 
 fn revert(s: &mut Session, _: &Value) -> Result<Value> {
+    s.room_for(s.history.revert_needs())?;
     let size = (s.doc.width(), s.doc.height());
-    let mut n = 0;
-    while s.history.undo(s.doc).is_some() {
-        n += 1;
-    }
+    let n = s.history.revert(s.doc).map_err(CommandError::new)?;
     s.changed |= n > 0;
     s.resized = size != (s.doc.width(), s.doc.height());
     s.selection.clear();
@@ -1281,6 +1282,30 @@ mod tests {
         assert!(!ok && !h.can_undo() && std::sync::Arc::as_ptr(&d.base) == base);
         let (ok, asked, _) = flip(&mut d, &mut h, true, need);
         assert!(ok && asked.is_none() && h.can_undo());
+    }
+
+    /// Undo unpacks the step's old pixels into a new image: without room for
+    /// it, it is refused and nothing changes.
+    #[test]
+    fn an_undo_without_room_to_unpack_is_refused() {
+        let low = crate::memory::MemoryStatus {
+            available: 1 << 20,
+            physical: 1 << 20,
+            total: 8 << 30,
+        };
+        let mut d = Document::new(peekture_doc::RgbaImage::new(5000, 4000));
+        let mut h = History::with_budgets(200, crate::history::PIXEL_BUDGET, 0);
+        run(&mut d, &mut h, "image.flipHorizontal", json!({})).unwrap();
+        assert_eq!(h.undo_needs(), 5000 * 4000 * 4);
+        let base = std::sync::Arc::as_ptr(&d.base);
+        let mut s = Session::new(&mut d, &mut h, Vec::new());
+        s.memory = Some(low);
+        let err = execute_id(&mut s, "edit.undo", &json!({})).unwrap_err();
+        assert!(err.0.contains("memory"), "{err}");
+        assert!(std::sync::Arc::as_ptr(&d.base) == base);
+        assert_eq!(h.undo_label(), Some("Flip Horizontal"));
+        run(&mut d, &mut h, "edit.undo", json!({})).unwrap();
+        assert!(!h.can_undo());
     }
 
     #[test]
