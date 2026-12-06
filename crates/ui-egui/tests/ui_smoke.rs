@@ -1532,6 +1532,147 @@ fn a_moved_object_is_not_drawn_again() {
     rig.escape();
 }
 
+/// Drawing or dragging an object drawn from the pixels below it (a blur, a
+/// spotlight, the highlighter) draws only the part of the picture that
+/// changed, frame by frame, at full size and zoomed out, and the picture is
+/// every frame what a full render of the document shows. Every frame was a
+/// full render of the image and its upload: on a long capture, a stutter.
+#[test]
+fn dragging_a_blur_draws_only_what_changed() {
+    let mut rig = Rig::new("region", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.harness
+        .state_mut()
+        .run(
+            &ctx,
+            "file.newImage",
+            &json!({ "width": 1600, "height": 3000 }),
+        )
+        .unwrap();
+    if let Some(t) = rig.harness.state_mut().editor_mut().tab_mut() {
+        t.doc.base = std::sync::Arc::new(image::RgbaImage::from_fn(1600, 3000, |x, y| {
+            image::Rgba([
+                (x * 7 % 256) as u8,
+                (y * 5 % 256) as u8,
+                ((x ^ y) % 256) as u8,
+                255,
+            ])
+        }));
+        t.version += 1;
+    }
+    rig.frames("pattern");
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for (tool, zoom) in [
+        (Tool::Blur, 1.0),
+        (Tool::Spotlight, 1.0),
+        (Tool::Highlight, 1.0),
+        (Tool::Blur, 0.3),
+        (Tool::Magnify, 0.3),
+    ] {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.tool = tool;
+        // A fresh object each time, not a handle of the last one.
+        ed.selected = None;
+        ed.extra.clear();
+        let tab = ed.tab_mut().unwrap();
+        tab.doc.objects.clear();
+        tab.version += 1;
+        ed.tab_mut().unwrap().view.zoom = zoom;
+        rig.frames("tool");
+        // Around the middle of the image, on screen at 100 %.
+        let (from, to) = ((600.0, 1350.0), (950.0, 1650.0));
+        let a = screen_at(&mut rig, from.0, from.1);
+        rig.harness.hover_at(a);
+        rig.harness.step();
+        rig.harness.event(button(a, true));
+        rig.harness.step();
+        let mut regions = Vec::new();
+        for i in 1..=6 {
+            let t = i as f32 / 6.0;
+            let p = screen_at(
+                &mut rig,
+                from.0 + (to.0 - from.0) * t,
+                from.1 + (to.1 - from.1) * t * t,
+            );
+            rig.harness.hover_at(p);
+            rig.harness.step();
+            // Drawn at the start of a frame: the next one shows this move.
+            rig.harness.step();
+            let ed = rig.harness.state_mut().editor_mut();
+            regions.push(ed.cache.region_renders);
+            // The picture is the document's, every pixel.
+            let doc = ed.doc().unwrap().clone();
+            let want = peekture_render::RenderCache::new()
+                .render_display(&doc, &peekture_render::RenderOptions::default());
+            assert!(
+                ed.cache.pixels.bytes() == want.data.as_slice(),
+                "{tool:?} at {zoom}: frame {i} differs"
+            );
+            if let Some((level, (data, lw, lh))) = ed.cache.level.zip(ed.cache.level_image.as_ref())
+            {
+                let (mut d, mut w, mut h) = (want.data.clone(), 1600, 3000);
+                for _ in 0..level {
+                    (d, w, h) = peekture_ui::editor::canvas::halve(&d, w, h);
+                }
+                assert!(
+                    (w, h) == (*lw, *lh) && &d == data,
+                    "{tool:?}: level {level} differs"
+                );
+            }
+        }
+        let objects = rig
+            .harness
+            .state_mut()
+            .editor_mut()
+            .doc()
+            .unwrap()
+            .objects
+            .clone();
+        assert!(
+            matches!(&objects[..], [o] if !peekture_render::is_layered(o)),
+            "{tool:?}: {objects:?}"
+        );
+        if tool == Tool::Spotlight {
+            // Restyled while held: its dimming changes everywhere, not only
+            // where it is.
+            let ed = rig.harness.state_mut().editor_mut();
+            let tab = ed.tab_mut().unwrap();
+            for o in &mut tab.doc.objects {
+                o.style.dim = 0.9;
+            }
+            tab.version += 1;
+            rig.harness.step();
+            rig.harness.step();
+            let ed = rig.harness.state_mut().editor_mut();
+            let doc = ed.doc().unwrap().clone();
+            assert!(matches!(
+                doc.objects[..],
+                [peekture_doc::Object {
+                    kind: peekture_doc::ObjectKind::Spotlight { .. },
+                    ..
+                }]
+            ));
+            let want = peekture_render::RenderCache::new()
+                .render_display(&doc, &peekture_render::RenderOptions::default());
+            assert!(
+                ed.cache.pixels.bytes() == want.data.as_slice(),
+                "restyled spotlight"
+            );
+        }
+        let end = screen_at(&mut rig, to.0, to.1);
+        rig.harness.event(button(end, false));
+        rig.frames("placed");
+        // Drawn in part from the second move on (the first adds the object).
+        let parts = regions.windows(2).filter(|w| w[1] > w[0]).count();
+        assert!(parts >= 4, "{tool:?} at {zoom}: drawn in part {regions:?}");
+    }
+}
+
 /// An arrow let go reaching more than a third of the image (at least
 /// 100 px) past its edge is not placed; one within that is, and the canvas
 /// grows to hold it, so the next may reach a third of the grown image

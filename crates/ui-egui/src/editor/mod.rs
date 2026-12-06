@@ -211,6 +211,7 @@ impl CanvasCache {
         self.live = None;
         self.overlay = None;
         self.overlay_key = None;
+        self.drawn = None;
         self.renderer = peekture_render::RenderCache::new();
     }
 }
@@ -249,6 +250,15 @@ pub fn system_memory() -> Option<peekture_engine::memory::MemoryStatus> {
     })
 }
 
+/// The document a canvas picture shows: what tells what changed since.
+pub struct Drawn {
+    pub tab: usize,
+    /// Held weakly: a strong hold made the eraser copy the image at every dab.
+    pub base: std::sync::Weak<image::RgbaImage>,
+    pub size: (u32, u32),
+    pub objects: Vec<peekture_doc::Object>,
+}
+
 /// Rendered canvas image, its textures and the key it was rendered for.
 pub struct CanvasCache {
     /// The rendered image at full resolution (premultiplied RGBA, `size`).
@@ -275,6 +285,12 @@ pub struct CanvasCache {
     pub overlay_key: Option<(u64, (i32, i32))>,
     /// How many times the dragged objects were drawn (for tests).
     pub overlay_renders: u64,
+    /// The document `pixels` show, when they are a full render of it
+    /// (canvas only, nothing hidden): a drag of an object drawn from the
+    /// pixels below it (a blur) then draws only what changed since.
+    pub drawn: Option<Drawn>,
+    /// How many times only part of the canvas was drawn (for tests).
+    pub region_renders: u64,
     /// Per-object layer cache so unchanged annotations are not re-rasterized.
     pub renderer: peekture_render::RenderCache,
 }
@@ -362,6 +378,8 @@ impl Default for Editor {
                 overlay: None,
                 overlay_key: None,
                 overlay_renders: 0,
+                drawn: None,
+                region_renders: 0,
                 renderer: Default::default(),
             },
             style_edit_before: None,

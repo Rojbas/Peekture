@@ -17,12 +17,172 @@ const SHADOW_BLUR: u32 = 4;
 pub const SHADOW_REACH: f32 = SHADOW_OFFSET + SHADOW_BLUR as f32;
 
 pub(crate) fn draw_object(pm: &mut Pixmap, obj: &Object) {
+    let size = (pm.width(), pm.height());
+    draw_object_in(pm, obj, (0, 0), size);
+}
+
+/// [`draw_object`] on `pm` holding only part of the canvas: its pixels
+/// from `at` on, of a canvas `image` (width, height) in all.
+pub(crate) fn draw_object_in(pm: &mut Pixmap, obj: &Object, at: (u32, u32), image: (u32, u32)) {
+    if is_layered(obj) {
+        draw_layered(pm, obj, at);
+    } else {
+        draw_raster(pm, obj, at, image);
+    }
+}
+
+/// The pixels (x0, y0, x1, y1) a raster-effect object reads and writes:
+/// its bounds with the layer margin (its outline), in whole pixels, within
+/// the canvas `image`; `None` when nothing of it is on the canvas. A
+/// spotlight also dims everything outside it.
+pub fn frame(obj: &Object, (w, h): (u32, u32)) -> Option<(u32, u32, u32, u32)> {
+    let b = obj.bounds().expand(layer_margin(obj));
+    let clamp = |v: f32, max: u32| {
+        if v.is_nan() {
+            0
+        } else {
+            v.clamp(0.0, max as f32) as u32
+        }
+    };
+    let (x0, y0) = (clamp(b.min.x.floor(), w), clamp(b.min.y.floor(), h));
+    let (x1, y1) = (clamp(b.max.x.ceil(), w), clamp(b.max.y.ceil(), h));
+    (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+}
+
+/// Whether `obj` reads pixels around the one it writes (a blur, pixelation
+/// or magnifier), so what lies below it within its [`frame`] matters.
+pub(crate) fn reads_around(obj: &Object) -> bool {
     match &obj.kind {
-        ObjectKind::Blur { rect } => draw_blur(pm, *rect, &obj.style),
-        ObjectKind::Spotlight { rect } => draw_spotlight(pm, *rect, &obj.style),
-        ObjectKind::Magnify { rect } => draw_magnify(pm, *rect, &obj.style),
-        ObjectKind::Highlight { points } => draw_highlight(pm, points, &obj.style),
-        _ => draw_layered(pm, obj),
+        ObjectKind::Blur { .. } => obj.style.blur != BlurMode::Solid,
+        ObjectKind::Magnify { .. } => true,
+        _ => false,
+    }
+}
+
+/// The largest frame, in pixels, an object is drawn in on its own: 64 MB.
+/// Its own picture costs 4 bytes a pixel of it, on top of the canvas: 1.6
+/// GB for a spotlight over a 400 MP image. A larger one is drawn where it
+/// lies, as the canvas always drew it, and no region holds one
+/// (`a_large_object_is_drawn_where_it_lies`).
+const FRAME_LIMIT: u64 = if cfg!(test) { 200_000 } else { 16 << 20 };
+
+/// Whether frame `f` is small enough to draw an object in on its own.
+pub(crate) fn fits_a_frame((x0, y0, x1, y1): (u32, u32, u32, u32)) -> bool {
+    u64::from(x1.saturating_sub(x0)) * u64::from(y1.saturating_sub(y0)) <= FRAME_LIMIT
+}
+
+/// A raster-effect object drawn in its own [`frame`]: the frame's pixels
+/// are copied out, the object drawn there, and copied back. It is then the
+/// same pixels whatever part of the canvas `pm` holds, however large (on a
+/// pixmap over 8191 px a side tiny-skia draws a path in tiles, rounding it
+/// a little differently), and costs its frame, not the canvas.
+fn draw_raster(pm: &mut Pixmap, obj: &Object, at: (u32, u32), image: (u32, u32)) {
+    let (pw, ph) = (pm.width(), pm.height());
+    let (ax, ay) = (at.0 as i64, at.1 as i64);
+    let f = frame(obj, image);
+    if let Some((x0, y0, x1, y1)) = f
+        && !fits_a_frame((x0, y0, x1, y1))
+    {
+        // Too large to copy: drawn where it lies (`FRAME_LIMIT`). Only a
+        // spotlight changes pixels outside its frame; the others are left
+        // out where `pm` does not hold their frame (a magnifier copied its
+        // whole source for nothing).
+        let outside = i64::from(x1) <= ax
+            || i64::from(y1) <= ay
+            || i64::from(x0) >= ax + i64::from(pw)
+            || i64::from(y0) >= ay + i64::from(ph);
+        if outside && !matches!(obj.kind, ObjectKind::Spotlight { .. }) {
+            return;
+        }
+        let mut o = obj.clone();
+        o.translate(Pt::new(-(at.0 as f32), -(at.1 as f32)));
+        draw_raster_kind(pm, &o);
+        return;
+    }
+    if let ObjectKind::Spotlight { .. } = obj.kind {
+        // Everything outside the frame is dimmed alike.
+        let dim = Color::rgba(0, 0, 0, (obj.style.dim.clamp(0.0, 1.0) * 255.0) as u8);
+        let mut p = paint(dim);
+        p.anti_alias = false;
+        let win = (0i64, 0i64, pw as i64, ph as i64);
+        let parts = match f {
+            None => vec![win],
+            Some((x0, y0, x1, y1)) => {
+                let (x0, y0, x1, y1) = (
+                    x0 as i64 - ax,
+                    y0 as i64 - ay,
+                    x1 as i64 - ax,
+                    y1 as i64 - ay,
+                );
+                vec![
+                    (win.0, win.1, win.2, y0),
+                    (win.0, y1, win.2, win.3),
+                    (win.0, y0, x0, y1),
+                    (x1, y0, win.2, y1),
+                ]
+            }
+        };
+        for (x0, y0, x1, y1) in parts {
+            let (x0, y0) = (x0.clamp(0, pw as i64), y0.clamp(0, ph as i64));
+            let (x1, y1) = (x1.clamp(0, pw as i64), y1.clamp(0, ph as i64));
+            if x0 < x1
+                && y0 < y1
+                && let Some(r) =
+                    tiny_skia::Rect::from_ltrb(x0 as f32, y0 as f32, x1 as f32, y1 as f32)
+            {
+                pm.fill_rect(r, &p, Transform::identity(), None);
+            }
+        }
+    }
+    let Some((fx0, fy0, fx1, fy1)) = f else {
+        return;
+    };
+    // The frame's part that `pm` holds, in `pm`'s pixels.
+    let ix0 = (fx0 as i64 - ax).clamp(0, pw as i64) as usize;
+    let iy0 = (fy0 as i64 - ay).clamp(0, ph as i64) as usize;
+    let ix1 = (fx1 as i64 - ax).clamp(0, pw as i64) as usize;
+    let iy1 = (fy1 as i64 - ay).clamp(0, ph as i64) as usize;
+    if ix0 >= ix1 || iy0 >= iy1 {
+        return;
+    }
+    let Some(mut local) = Pixmap::new(fx1 - fx0, fy1 - fy0) else {
+        return;
+    };
+    // The frame pixel of `pm`'s pixel (x, y): (x + dx, y + dy), never negative
+    // for one inside the frame.
+    let (lw, stride) = (local.width() as usize * 4, pw as usize * 4);
+    let (dx, dy) = (ax - fx0 as i64, ay - fy0 as i64);
+    let at = |x: usize, y: usize| ((y as i64 + dy) as usize * lw) + (x as i64 + dx) as usize * 4;
+    let n = (ix1 - ix0) * 4;
+    for y in iy0..iy1 {
+        let (s, d) = (y * stride + ix0 * 4, at(ix0, y));
+        if let (Some(src), Some(dst)) =
+            (pm.data().get(s..s + n), local.data_mut().get_mut(d..d + n))
+        {
+            dst.copy_from_slice(src);
+        }
+    }
+    let mut o = obj.clone();
+    o.translate(Pt::new(-(fx0 as f32), -(fy0 as f32)));
+    draw_raster_kind(&mut local, &o);
+    for y in iy0..iy1 {
+        let (d, s) = (y * stride + ix0 * 4, at(ix0, y));
+        if let (Some(src), Some(dst)) =
+            (local.data().get(s..s + n), pm.data_mut().get_mut(d..d + n))
+        {
+            dst.copy_from_slice(src);
+        }
+    }
+}
+
+/// A raster-effect object drawn on `pm` where it lies.
+fn draw_raster_kind(pm: &mut Pixmap, o: &Object) {
+    match &o.kind {
+        ObjectKind::Blur { rect } => draw_blur(pm, *rect, &o.style),
+        ObjectKind::Spotlight { rect } => draw_spotlight(pm, *rect, &o.style),
+        ObjectKind::Magnify { rect } => draw_magnify(pm, *rect, &o.style),
+        ObjectKind::Highlight { points } => draw_highlight(pm, points, &o.style),
+        _ => {}
     }
 }
 
@@ -132,15 +292,15 @@ pub(crate) fn shadow_at(scale: f32) -> (i32, usize) {
 
 /// Draw a vector object on its own layer so shadow and opacity apply to
 /// the object as a whole.
-fn draw_layered(pm: &mut Pixmap, obj: &Object) {
+fn draw_layered(pm: &mut Pixmap, obj: &Object, at: (u32, u32)) {
     let b = obj.bounds().expand(layer_margin(obj));
     let (ox, oy) = (b.min.x.floor(), b.min.y.floor());
     let mut local = obj.clone();
     local.translate(Pt::new(-ox, -oy));
     if let Some(layer) = rasterize_layer(&local) {
         pm.draw_pixmap(
-            ox as i32,
-            oy as i32,
+            (ox as i32).saturating_sub_unsigned(at.0),
+            (oy as i32).saturating_sub_unsigned(at.1),
             layer.as_ref(),
             &PixmapPaint::default(),
             Transform::identity(),
@@ -1039,4 +1199,153 @@ fn box_edge_toward(r: Rect, t: Pt) -> Pt {
         f32::INFINITY
     };
     c + d * sx.min(sy).min(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A blur, a spotlight, a magnifier and a highlighter drawn in their own
+    /// frame are the pixels drawing them over the whole canvas gave (on a
+    /// canvas tiny-skia does not tile): inside the image, cut by its edge,
+    /// partly or wholly outside it.
+    #[test]
+    fn drawn_in_its_frame_an_object_looks_as_drawn_on_the_canvas() {
+        let (w, h) = (400u32, 300u32);
+        let mut canvas = Pixmap::new(w, h).unwrap();
+        for (i, px) in canvas
+            .data_mut()
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            let a = if (x / 30 + y / 40) % 4 == 0 { 140 } else { 255 };
+            let v = |k: u32| (((x * k + y * 3) % 256) * a / 255) as u8;
+            *px = [v(7), v(13), v(5), a as u8];
+        }
+        let style = |f: &dyn Fn(&mut Style)| {
+            let mut s = Style::default();
+            f(&mut s);
+            s
+        };
+        let r = Rect::from_xywh;
+        let mut kinds = Vec::new();
+        for rect in [
+            r(50.3, 40.7, 120.0, 90.0),
+            r(-30.0, 250.0, 100.0, 90.0),
+            r(380.5, -20.0, 60.0, 60.0),
+            r(500.0, 10.0, 50.0, 50.0),
+        ] {
+            kinds.push((ObjectKind::Blur { rect }, style(&|s| s.intensity = 6.0)));
+            kinds.push((
+                ObjectKind::Blur { rect },
+                style(&|s| {
+                    s.blur = BlurMode::Pixelate;
+                    s.intensity = 9.0;
+                }),
+            ));
+            kinds.push((
+                ObjectKind::Spotlight { rect },
+                style(&|s| {
+                    s.shape = ShapeKind::Ellipse;
+                    s.dim = 0.4;
+                }),
+            ));
+            kinds.push((ObjectKind::Spotlight { rect }, style(&|s| s.dim = 0.7)));
+            kinds.push((ObjectKind::Magnify { rect }, style(&|s| s.zoom = 2.5)));
+        }
+        kinds.push((
+            ObjectKind::Highlight {
+                points: vec![
+                    Pt::new(-10.5, 80.0),
+                    Pt::new(140.2, 100.3),
+                    Pt::new(410.0, 85.0),
+                ],
+            },
+            style(&|s| {
+                s.width = 18.0;
+                s.stroke = Color::rgba(250, 230, 0, 255);
+            }),
+        ));
+        for (kind, style) in kinds {
+            let obj = Object { id: 1, kind, style };
+            let mut old = canvas.clone();
+            match &obj.kind {
+                ObjectKind::Blur { rect } => draw_blur(&mut old, *rect, &obj.style),
+                ObjectKind::Spotlight { rect } => draw_spotlight(&mut old, *rect, &obj.style),
+                ObjectKind::Magnify { rect } => draw_magnify(&mut old, *rect, &obj.style),
+                ObjectKind::Highlight { points } => draw_highlight(&mut old, points, &obj.style),
+                _ => {}
+            }
+            let mut new = canvas.clone();
+            draw_object(&mut new, &obj);
+            let diff = old
+                .data()
+                .iter()
+                .zip(new.data())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max();
+            // The magnifier samples its source bilinearly at other coordinates
+            // in its frame: a channel may round the other way.
+            let tolerance = u8::from(matches!(obj.kind, ObjectKind::Magnify { .. }));
+            assert!(
+                diff.is_some_and(|d| d <= tolerance),
+                "{:?}: off by up to {diff:?}",
+                obj.kind
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod large {
+    use super::*;
+
+    /// An object too large to draw on its own (`FRAME_LIMIT`, 200 000
+    /// pixels in tests) is drawn where it lies, as the canvas always drew it
+    /// (not in a copy of its frame): the same pixels as drawing it on the
+    /// canvas, even one over 8191 px tall, where a frame of its own comes
+    /// out a little different.
+    #[test]
+    fn a_large_object_is_drawn_where_it_lies() {
+        let (w, h) = (300u32, 9000u32);
+        let mut canvas = Pixmap::new(w, h).unwrap();
+        for (i, px) in canvas
+            .data_mut()
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            *px = [
+                (x * 7 % 256) as u8,
+                (y * 3 % 256) as u8,
+                ((x ^ y) % 256) as u8,
+                255,
+            ];
+        }
+        let rect = Rect::from_xywh(10.3, 7500.6, 280.0, 1000.0);
+        let style = Style {
+            dim: 0.5,
+            shape: ShapeKind::Ellipse,
+            intensity: 6.0,
+            ..Style::default()
+        };
+        for kind in [ObjectKind::Spotlight { rect }, ObjectKind::Blur { rect }] {
+            let obj = Object {
+                id: 1,
+                kind,
+                style: style.clone(),
+            };
+            assert!(!fits_a_frame(frame(&obj, (w, h)).unwrap()));
+            let mut old = canvas.clone();
+            draw_raster_kind(&mut old, &obj);
+            let mut new = canvas.clone();
+            draw_object(&mut new, &obj);
+            assert!(old.data() == new.data(), "{:?}", obj.kind);
+        }
+    }
 }

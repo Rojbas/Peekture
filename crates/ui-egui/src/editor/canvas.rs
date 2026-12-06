@@ -73,7 +73,8 @@ pub(crate) fn mip_level(zoom: f32) -> u32 {
 
 /// Halve premultiplied RGBA `data` (`w`×`h`) with a 2×2 box filter (an odd
 /// last row / column averages what exists).
-pub(crate) fn halve(data: &[u8], w: usize, h: usize) -> (Vec<u8>, usize, usize) {
+#[doc(hidden)]
+pub fn halve(data: &[u8], w: usize, h: usize) -> (Vec<u8>, usize, usize) {
     let (w2, h2) = (w.div_ceil(2), h.div_ceil(2));
     let src = data.as_chunks::<4>().0;
     let px = |xx: usize, yy: usize| src.get(yy * w + xx).copied().unwrap_or_default();
@@ -134,7 +135,7 @@ fn ensure_tiles(ctx: &egui::Context, ed: &mut Editor, zoom: f32, visible: [f32; 
     };
     // Level pixels to full-resolution pixels.
     let (sx, sy) = (w as f32 / lw as f32, h as f32 / lh as f32);
-    let side = TILE.min(ctx.input(|i| i.max_texture_side).clamp(256, 8192) - 2);
+    let side = tile_side(ctx);
     let (cols, rows) = (lw.div_ceil(side), lh.div_ceil(side));
     let tile = |v: f32, s: f32| (v / s).max(0.0) as usize / side;
     let (c0, c1) = (tile(visible[0], sx), tile(visible[2], sx).min(cols - 1));
@@ -191,23 +192,11 @@ pub(crate) fn cut_tile(
     let (r, b) = (usize::from(x1 < w), usize::from(y1 < h));
     let (ax0, ay0, ax1, ay1) = (x0 - l, y0 - t, x1 + r, y1 + b);
     let (tw, th) = (ax1 - ax0, ay1 - ay0);
-    let mut pixels = Vec::with_capacity(tw * th);
-    for y in ay0..ay1 {
-        let row = src.get((y * w + ax0) * 4..(y * w + ax1) * 4).unwrap_or(&[]);
-        pixels.extend(
-            row.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&[r, g, b, a]| Color32::from_rgba_premultiplied(r, g, b, a)),
-        );
-    }
-    // A short read (it cannot happen) leaves the rest transparent.
-    pixels.resize(tw * th, Color32::TRANSPARENT);
     let uv = ERect::from_min_max(
         pos2(l as f32 / tw as f32, t as f32 / th as f32),
         pos2(1.0 - r as f32 / tw as f32, 1.0 - b as f32 / th as f32),
     );
-    (egui::ColorImage::new([tw, th], pixels), uv)
+    (sub_image(src, w, [ax0, ay0, ax1, ay1]), uv)
 }
 
 /// Re-render the active document if it changed since the last frame.
@@ -215,8 +204,14 @@ fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
     let Some(i) = ed.active else { return };
     let editing = ed.text_edit.as_ref().map(|t| t.id);
     let live = ed.live_objects();
-    if editing.is_none() && !live.is_empty() && render_live(ctx, ed, i, live) {
-        return;
+    if editing.is_none() && !live.is_empty() {
+        if render_live(ctx, ed, i, live) {
+            ed.cache.drawn = None;
+            return;
+        }
+        if render_changed(ctx, ed, i) {
+            return;
+        }
     }
     ed.cache.overlay = None;
     ed.cache.overlay_key = None;
@@ -245,6 +240,7 @@ fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
         ed.cache.renderer.prune(doc);
         ed.cache.key = Some(key);
         ed.cache.live = None;
+        ed.cache.drawn = None;
         return;
     }
     // The old picture goes before the new one is made: both were alive.
@@ -265,6 +261,221 @@ fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
     store_render(ed, out);
     ed.cache.key = Some(key);
     ed.cache.live = None;
+    // The whole document as it is, so a drag can draw only what changes.
+    ed.cache.drawn = ed.tabs.get(i).and_then(|t| {
+        let d = &t.doc;
+        (editing.is_none() && d.effects.is_empty() && d.corner_radius < 0.5).then(|| super::Drawn {
+            tab: i,
+            base: std::sync::Arc::downgrade(&d.base),
+            size: (d.width(), d.height()),
+            objects: d.objects.clone(),
+        })
+    });
+}
+
+/// While an object drawn from the pixels below it (a blur, a spotlight, a
+/// magnifier, the highlighter) is dragged or drawn, only the part of the
+/// picture that changed since the last frame is drawn and sent to the
+/// graphics card: a frame cost a full render of the image and its upload
+/// (`dragging_a_blur_draws_only_what_changed`). False when that cannot be
+/// done (another picture shown, the image or its effects changed, objects
+/// added or removed, a spotlight restyled, or too large a part): then the
+/// whole picture is drawn.
+fn render_changed(ctx: &egui::Context, ed: &mut Editor, i: usize) -> bool {
+    let (Some(tab), Some(drawn)) = (ed.tabs.get(i), &ed.cache.drawn) else {
+        return false;
+    };
+    let doc = &tab.doc;
+    let size = (doc.width(), doc.height());
+    let same_picture = drawn.tab == i
+        && drawn.size == size
+        && drawn.base.as_ptr() == std::sync::Arc::as_ptr(&doc.base)
+        && drawn.base.strong_count() > 0
+        && doc.effects.is_empty()
+        && doc.corner_radius < 0.5
+        && ed.cache.live.is_none()
+        && matches!(ed.cache.pixels, super::CanvasPixels::Owned(_))
+        && ed.cache.size == [size.0 as usize, size.1 as usize]
+        && ed.cache.origin == Pt::ZERO
+        && drawn.objects.len() == doc.objects.len();
+    if !same_picture {
+        return false;
+    }
+    // What changed: where each changed object was and is, and the lowest.
+    let (mut dirty, mut from) = (None::<(u32, u32, u32, u32)>, usize::MAX);
+    for (k, (was, now)) in drawn.objects.iter().zip(&doc.objects).enumerate() {
+        if was.id != now.id {
+            return false;
+        }
+        if was == now {
+            continue;
+        }
+        // A spotlight dims everything outside it alike: moved, only where
+        // it was and is changes; restyled, all of it.
+        let spot = |o: &peekture_doc::Object| matches!(o.kind, ObjectKind::Spotlight { .. });
+        if (spot(was) || spot(now)) && (was.style != now.style || spot(was) != spot(now)) {
+            return false;
+        }
+        from = from.min(k);
+        for f in [was, now]
+            .into_iter()
+            .filter_map(|o| peekture_render::object_frame(o, size))
+        {
+            dirty = Some(dirty.map_or(f, |d| {
+                (d.0.min(f.0), d.1.min(f.1), d.2.max(f.2), d.3.max(f.3))
+            }));
+        }
+    }
+    let version = tab.version;
+    if let Some(dirty) = dirty {
+        let Some((d, pm)) = ed.cache.renderer.render_region(doc, dirty, from) else {
+            return false;
+        };
+        let super::CanvasPixels::Owned(pixels) = &mut ed.cache.pixels else {
+            return false;
+        };
+        let (stride, n) = (size.0 as usize * 4, (d.2 - d.0) as usize * 4);
+        for (y, row) in (d.1..d.3).zip(pm.data().chunks_exact(n)) {
+            let at = y as usize * stride + d.0 as usize * 4;
+            if let Some(dst) = pixels.get_mut(at..at + n) {
+                dst.copy_from_slice(row);
+            }
+        }
+        patch_tiles(ctx, &mut ed.cache, d);
+        ed.cache.renderer.prune(doc);
+        ed.cache.region_renders += 1;
+    }
+    if let Some(drawn) = &mut ed.cache.drawn {
+        drawn.objects.clone_from(&doc.objects);
+    }
+    ed.cache.key = Some((i, version, None));
+    ed.cache.overlay = None;
+    ed.cache.overlay_key = None;
+    true
+}
+
+/// Send the part `d` (x0, y0, x1, y1 full-resolution pixels) of the canvas
+/// picture, just changed, to the tiles shown or kept
+/// (`patched_tiles_are_the_tiles_cut_anew`).
+fn patch_tiles(ctx: &egui::Context, cache: &mut super::CanvasCache, d: (u32, u32, u32, u32)) {
+    let Some(level) = cache.level else {
+        return;
+    };
+    let [w, h] = cache.size;
+    let d = [d.0 as usize, d.1 as usize, d.2 as usize, d.3 as usize];
+    let region = match &mut cache.level_image {
+        Some(level_image) if level > 0 => {
+            patch_level(cache.pixels.bytes(), w, h, level, level_image, d)
+        }
+        _ if level == 0 => Some(d),
+        _ => None,
+    };
+    let Some(region) = region else {
+        // Not the level the tiles were cut from: cut them all again.
+        cache.level = None;
+        return;
+    };
+    let (src, lw, lh): (&[u8], usize, usize) = match &cache.level_image {
+        Some((data, lw, lh)) if level > 0 => (data, *lw, *lh),
+        _ => (cache.pixels.bytes(), w, h),
+    };
+    let side = tile_side(ctx);
+    for (&key, tile) in &mut cache.tiles {
+        if let Some((at, image)) = tile_patch(src, lw, lh, side, key, region) {
+            tile.tex
+                .set_partial(at, image, canvas_texture_options(level));
+        }
+    }
+}
+
+/// Halve the part `d` of `full` (`w`×`h`, just changed) again into
+/// `level_image`, `full` halved `level` times: from the whole blocks of
+/// 2^level pixels it lies in, the last one cut by the image's edge as the
+/// full halving cuts it, so the same pixels as halving it all. The part of
+/// the level image written, or `None` when `level_image` is not that.
+pub(crate) fn patch_level(
+    full: &[u8],
+    w: usize,
+    h: usize,
+    level: u32,
+    (img, lw, lh): &mut (Vec<u8>, usize, usize),
+    [x0, y0, x1, y1]: [usize; 4],
+) -> Option<[usize; 4]> {
+    let s = 1usize.checked_shl(level)?;
+    let (ax0, ay0) = (x0 / s * s, y0 / s * s);
+    let (ax1, ay1) = ((x1.div_ceil(s) * s).min(w), (y1.div_ceil(s) * s).min(h));
+    if ax0 >= ax1 || ay0 >= ay1 {
+        return None;
+    }
+    let mut part = Vec::with_capacity((ax1 - ax0) * (ay1 - ay0) * 4);
+    for y in ay0..ay1 {
+        part.extend_from_slice(full.get((y * w + ax0) * 4..(y * w + ax1) * 4)?);
+    }
+    let (mut pw, mut ph) = (ax1 - ax0, ay1 - ay0);
+    for _ in 0..level {
+        (part, pw, ph) = halve(&part, pw, ph);
+    }
+    let (lx, ly) = (ax0 / s, ay0 / s);
+    // A tiny image is halved fewer times (`ensure_tiles`).
+    if (w.div_ceil(s), h.div_ceil(s)) != (*lw, *lh) || lx + pw > *lw || ly + ph > *lh {
+        return None;
+    }
+    for (row, y) in part.chunks_exact(pw * 4).zip(ly..) {
+        img.get_mut((y * *lw + lx) * 4..(y * *lw + lx + pw) * 4)?
+            .copy_from_slice(row);
+    }
+    Some([lx, ly, lx + pw, ly + ph])
+}
+
+/// What of `region` (pixels of `src`, `lw`×`lh`) goes into tile `(c, r)`
+/// of side `side`, apron included, as [`cut_tile`] cut it: where in its
+/// texture, and the pixels. `None` when the tile does not reach it.
+pub(crate) fn tile_patch(
+    src: &[u8],
+    lw: usize,
+    lh: usize,
+    side: usize,
+    (c, r): (usize, usize),
+    region: [usize; 4],
+) -> Option<([usize; 2], egui::ColorImage)> {
+    let (tx0, ty0) = (c.checked_mul(side)?, r.checked_mul(side)?);
+    let (tx1, ty1) = ((tx0 + side).min(lw), (ty0 + side).min(lh));
+    let (ax0, ay0) = (tx0.saturating_sub(1), ty0.saturating_sub(1));
+    let (ax1, ay1) = ((tx1 + 1).min(lw), (ty1 + 1).min(lh));
+    let (ix0, iy0) = (region[0].max(ax0), region[1].max(ay0));
+    let (ix1, iy1) = (region[2].min(ax1), region[3].min(ay1));
+    if ix0 >= ix1 || iy0 >= iy1 {
+        return None;
+    }
+    Some((
+        [ix0 - ax0, iy0 - ay0],
+        sub_image(src, lw, [ix0, iy0, ix1, iy1]),
+    ))
+}
+
+/// The part `[x0, y0, x1, y1]` of premultiplied RGBA `src` (`w` wide) as a
+/// texture image.
+fn sub_image(src: &[u8], w: usize, [x0, y0, x1, y1]: [usize; 4]) -> egui::ColorImage {
+    let (tw, th) = (x1 - x0, y1 - y0);
+    let mut pixels = Vec::with_capacity(tw * th);
+    for y in y0..y1 {
+        let row = src.get((y * w + x0) * 4..(y * w + x1) * 4).unwrap_or(&[]);
+        pixels.extend(
+            row.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&[r, g, b, a]| Color32::from_rgba_premultiplied(r, g, b, a)),
+        );
+    }
+    // A short read (it cannot happen) leaves the rest transparent.
+    pixels.resize(tw * th, Color32::TRANSPARENT);
+    egui::ColorImage::new([tw, th], pixels)
+}
+
+/// Side of the canvas tiles: [`TILE`], or less on a graphics card that
+/// takes smaller textures (room left for the apron).
+fn tile_side(ctx: &egui::Context) -> usize {
+    TILE.min(ctx.input(|i| i.max_texture_side).clamp(256, 8192) - 2)
 }
 
 /// While objects are dragged, the rest of the document is rendered once and
@@ -1559,6 +1770,8 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                 ops::erase_segment(&mut tab.doc, &before.base, stroke, *last, p, brush)
             {
                 ed.cache.renderer.base_edited(&tab.doc.base, region);
+                // Its pixels changed: never patch over them in part.
+                ed.cache.drawn = None;
             }
             *last = p;
             tab.version += 1;
@@ -2361,6 +2574,79 @@ mod tests {
         assert_eq!(checker_size(0.25), 32.0);
         assert_eq!(checker_size(0.0), 1.0);
         assert_eq!(checker_size(f32::NAN), 1.0);
+    }
+
+    /// A part of the picture changed and sent to the tiles (halved again at
+    /// a reduced level) leaves them as cutting the new picture would: odd
+    /// sizes, parts on tile and block edges, the image's last pixels.
+    #[test]
+    fn patched_tiles_are_the_tiles_cut_anew() {
+        let (w, h, side) = (301, 203, 64);
+        let picture = |k: u32| -> Vec<u8> {
+            (0..w * h)
+                .flat_map(|i| {
+                    let (x, y) = ((i % w) as u32, (i / w) as u32);
+                    [(x * 7 + k) as u8, (y * 5) as u8, ((x ^ y) + k) as u8, 255]
+                })
+                .collect()
+        };
+        let levels = |data: &[u8], level: u32| {
+            let (mut d, mut lw, mut lh) = (data.to_vec(), w, h);
+            for _ in 0..level {
+                (d, lw, lh) = halve(&d, lw, lh);
+            }
+            (d, lw, lh)
+        };
+        let cut = |(d, lw, lh): &(Vec<u8>, usize, usize)| {
+            let mut tiles = std::collections::BTreeMap::new();
+            for r in 0..lh.div_ceil(side) {
+                for c in 0..lw.div_ceil(side) {
+                    let (x0, y0) = (c * side, r * side);
+                    let rect = [x0, y0, (x0 + side).min(*lw), (y0 + side).min(*lh)];
+                    tiles.insert((c, r), cut_tile(d, *lw, *lh, rect).0);
+                }
+            }
+            tiles
+        };
+        let old = picture(0);
+        for level in 0..4 {
+            for [x0, y0, x1, y1] in [
+                [10, 20, 30, 40],
+                [63, 63, 65, 65],
+                [64, 0, 128, 1],
+                [290, 190, 301, 203],
+                [0, 0, 301, 203],
+                [5, 100, 6, 101],
+            ] {
+                // `old` with the part [x0, y0, x1, y1] of the next picture.
+                let new_full = picture(9);
+                let mut now = old.clone();
+                for y in y0..y1 {
+                    let at = (y * w + x0) * 4..(y * w + x1) * 4;
+                    now[at.clone()].copy_from_slice(&new_full[at]);
+                }
+                let mut level_image = levels(&old, level);
+                let region = if level == 0 {
+                    [x0, y0, x1, y1]
+                } else {
+                    patch_level(&now, w, h, level, &mut level_image, [x0, y0, x1, y1]).unwrap()
+                };
+                let want = levels(&now, level);
+                assert!(level_image == want || level == 0, "level {level}");
+                let src = if level == 0 { &now } else { &level_image.0 };
+                let (lw, lh) = (want.1, want.2);
+                let mut tiles = cut(&levels(&old, level));
+                for (&key, tile) in &mut tiles {
+                    if let Some(([px, py], part)) = tile_patch(src, lw, lh, side, key, region) {
+                        for (y, row) in part.pixels.chunks_exact(part.size[0]).enumerate() {
+                            let at = (py + y) * tile.size[0] + px;
+                            tile.pixels[at..at + row.len()].copy_from_slice(row);
+                        }
+                    }
+                }
+                assert!(tiles == cut(&want), "level {level}: {:?}", [x0, y0, x1, y1]);
+            }
+        }
     }
 
     #[test]

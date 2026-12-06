@@ -11,7 +11,8 @@
 //! pixels below them and are always drawn live.
 
 use crate::objects::{
-    draw_object, is_layered, layer_margin, rasterize_layer, rasterize_layer_sized, shadow_at,
+    draw_object, draw_object_in, fits_a_frame, frame, is_layered, layer_margin, rasterize_layer,
+    rasterize_layer_sized, reads_around, shadow_at,
 };
 use crate::pixels::{image_to_pixmap, pixmap_into_image};
 use crate::{RenderOptions, apply_effects};
@@ -175,6 +176,118 @@ impl RenderCache {
             }
         }
         pm
+    }
+
+    /// The canvas ([`Self::render_canvas`]: base and objects, no whole-image
+    /// effects) where it may have changed: `dirty` (x0, y0, x1, y1 pixels)
+    /// changed because objects from index `from` on changed. Returns the
+    /// rectangle drawn, `dirty` grown by the blurs and magnifiers above the
+    /// change that read it, and its pixels: exactly the full render's there
+    /// (`a_region_is_drawn_as_the_whole_canvas_draws_it`). `None` when that
+    /// would cost more than a quarter of the canvas: render it all instead.
+    pub fn render_region(
+        &mut self,
+        doc: &Document,
+        dirty: (u32, u32, u32, u32),
+        from: usize,
+    ) -> Option<((u32, u32, u32, u32), Pixmap)> {
+        let image = (doc.width(), doc.height());
+        let clip = |(x0, y0, x1, y1): Px| (x0, y0, x1.min(image.0), y1.min(image.1));
+        let mut d = clip(dirty);
+        if d.0 >= d.2 || d.1 >= d.3 {
+            return None;
+        }
+        // What changed shows through every blur and magnifier above it
+        // that reads it: they are drawn anew where they write.
+        for o in doc.objects.iter().skip(from) {
+            if reads_around(o)
+                && let Some(f) = frame(o, image)
+                && meets(f, d)
+            {
+                d = union(d, f);
+            }
+        }
+        // And each of those needs what lies below it right: draw that too.
+        let mut r = d;
+        for o in doc.objects.iter().rev() {
+            if reads_around(o)
+                && let Some(f) = frame(o, image)
+                && meets(f, r)
+            {
+                r = union(r, f);
+            }
+        }
+        let area = |(x0, y0, x1, y1): Px| u64::from(x1 - x0) * u64::from(y1 - y0);
+        let frames: Vec<Px> = doc
+            .objects
+            .iter()
+            .filter(|o| !is_layered(o))
+            .filter_map(|o| frame(o, image))
+            .filter(|&f| meets(f, r))
+            .collect();
+        // One too large to draw on its own is drawn where it lies: only the
+        // whole canvas draws it so (`no_region_holds_a_large_object`).
+        if !frames.iter().all(|&f| fits_a_frame(f)) {
+            return None;
+        }
+        let frames: u64 = frames.into_iter().map(area).sum();
+        if (area(r) + frames) * 4 > u64::from(image.0) * u64::from(image.1) {
+            return None;
+        }
+        // The base's pixels there, then every object as the whole canvas
+        // draws it, moved by whole pixels.
+        self.base_is_opaque(&doc.base);
+        let src: &[u8] = match &self.base {
+            Some((_, CachedBase::Premultiplied(b))) => b.data(),
+            _ => doc.base.as_raw(),
+        };
+        let (rw, rh) = (r.2 - r.0, r.3 - r.1);
+        let mut pm = Pixmap::new(rw, rh)?;
+        let (stride, n) = (image.0 as usize * 4, rw as usize * 4);
+        for (y, row) in (r.1..r.3).zip(pm.data_mut().chunks_exact_mut(n)) {
+            let at = y as usize * stride + r.0 as usize * 4;
+            if let Some(s) = src.get(at..at + n) {
+                row.copy_from_slice(s);
+            }
+        }
+        for obj in &doc.objects {
+            if !is_layered(obj) {
+                draw_object_in(&mut pm, obj, (r.0, r.1), image);
+                continue;
+            }
+            // Not those whose frame lies elsewhere on the image. One without a
+            // frame (off the image, or a hostile negative width) is drawn as
+            // the whole canvas draws it, its offset saturated: far off,
+            // `ox - r.0` overflowed
+            // (`an_object_far_off_the_image_leaves_a_region_alone`).
+            if frame(obj, image).is_some_and(|f| !meets(f, r)) {
+                continue;
+            }
+            if let Some((ox, oy, layer)) = self.layer(obj) {
+                pm.draw_pixmap(
+                    ox.saturating_sub_unsigned(r.0),
+                    oy.saturating_sub_unsigned(r.1),
+                    layer.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+        // Only `d`: around it the region is right only as far as `d` needs.
+        if d == r {
+            return Some((d, pm));
+        }
+        let (dw, dh) = (d.2 - d.0, d.3 - d.1);
+        let mut out = Pixmap::new(dw, dh)?;
+        let m = dw as usize * 4;
+        for (y, row) in (d.1..d.3).zip(out.data_mut().chunks_exact_mut(m)) {
+            let at = (y - r.1) as usize * n + (d.0 - r.0) as usize * 4;
+            if let Some(s) = pm.data().get(at..at + m) {
+                row.copy_from_slice(s);
+            }
+        }
+        Some((d, out))
     }
 
     /// The object's finished layer and its canvas position, reused from the
@@ -352,6 +465,17 @@ fn snap(r: peekture_doc::Rect, s: f32) -> Option<peekture_doc::Rect> {
 fn sides(r: peekture_doc::Rect, s: f32) -> (u32, u32) {
     let side = |v: f32| (v * s).round().max(1.0) as u32;
     (side(r.width()), side(r.height()))
+}
+
+/// Pixels x0, y0, x1, y1 (ends excluded).
+type Px = (u32, u32, u32, u32);
+
+fn meets(a: Px, b: Px) -> bool {
+    a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
+}
+
+fn union(a: Px, b: Px) -> Px {
+    (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
 }
 
 /// Whether every pixel of `img` is opaque.
@@ -652,6 +776,248 @@ mod tests {
             fresh.data(),
             crate::render_canvas(&doc, &RenderOptions::default()).data()
         );
+    }
+
+    /// A canvas taller than tiny-skia's 8191 px tiles, opaque or not, with
+    /// every kind that reads or dims the pixels below it, some crossing
+    /// row 8191, and an arrow with a shadow.
+    fn tall(opaque: bool) -> Document {
+        let mut doc = Document::new(image::RgbaImage::from_fn(300, 9000, |x, y| {
+            let a = if opaque || (x / 40 + y / 50) % 3 != 0 {
+                255
+            } else {
+                120
+            };
+            let v = |k: u32| ((x * k + y * 3) % 256) as u8;
+            image::Rgba([v(7).min(a), v(13).min(a), v(5).min(a), a])
+        }));
+        let style = |f: &dyn Fn(&mut Style)| {
+            let mut s = Style::default();
+            f(&mut s);
+            s
+        };
+        let r = Rect::from_xywh;
+        doc.add(
+            ObjectKind::Arrow {
+                a: Pt::new(20.0, 8100.0),
+                b: Pt::new(260.0, 8240.0),
+            },
+            style(&|s| s.shadow = true),
+        );
+        doc.add(
+            ObjectKind::Blur {
+                rect: r(30.0, 8150.0, 120.0, 90.0),
+            },
+            style(&|s| s.intensity = 6.0),
+        );
+        doc.add(
+            ObjectKind::Blur {
+                rect: r(150.0, 8120.0, 100.0, 140.0),
+            },
+            style(&|s| {
+                s.blur = peekture_doc::BlurMode::Pixelate;
+                s.intensity = 9.0;
+            }),
+        );
+        doc.add(
+            ObjectKind::Spotlight {
+                rect: r(60.3, 8170.7, 150.0, 80.0),
+            },
+            style(&|s| {
+                s.shape = peekture_doc::ShapeKind::Ellipse;
+                s.dim = 0.4;
+            }),
+        );
+        doc.add(
+            ObjectKind::Highlight {
+                points: vec![
+                    Pt::new(10.5, 8180.0),
+                    Pt::new(140.2, 8200.3),
+                    Pt::new(280.0, 8185.0),
+                ],
+            },
+            style(&|s| {
+                s.width = 18.0;
+                s.stroke = Color::rgba(250, 230, 0, 255);
+            }),
+        );
+        doc.add(
+            ObjectKind::Magnify {
+                rect: r(100.0, 8140.0, 110.0, 110.0),
+            },
+            style(&|s| s.zoom = 2.0),
+        );
+        doc.add(
+            ObjectKind::Blur {
+                rect: r(200.0, 8000.0, 60.0, 400.0),
+            },
+            style(&|s| {
+                s.blur = peekture_doc::BlurMode::Solid;
+                s.fill = Color::BLUE;
+            }),
+        );
+        doc.add(
+            ObjectKind::Spotlight {
+                rect: r(5.0, 8300.0, 50.0, 40.0),
+            },
+            style(&|s| s.dim = 0.2),
+        );
+        doc
+    }
+
+    /// The pixels `r` of a full render, row by row.
+    fn crop(pm: &Pixmap, (x0, y0, x1, y1): Px) -> Vec<u8> {
+        let w = pm.width() as usize * 4;
+        (y0..y1)
+            .flat_map(|y| {
+                pm.data()[y as usize * w + x0 as usize * 4..][..(x1 - x0) as usize * 4].to_vec()
+            })
+            .collect()
+    }
+
+    /// Any part of the canvas drawn alone is the whole canvas's pixels
+    /// there, however the part cuts the objects or row 8191, and drawn on a
+    /// pixmap of its own size (tiny-skia tiles one over 8191 px a side, so
+    /// an object drawn where it lies on the canvas came out a little
+    /// different).
+    #[test]
+    fn a_region_is_drawn_as_the_whole_canvas_draws_it() {
+        for opaque in [true, false] {
+            let doc = tall(opaque);
+            let full = RenderCache::new().render_canvas(&doc, &RenderOptions::default());
+            assert_eq!(
+                full.data(),
+                crate::render_canvas(&doc, &RenderOptions::default()).data()
+            );
+            let mut cache = RenderCache::new();
+            for dirty in [
+                (0, 8150, 300, 8250),
+                (40, 8180, 41, 8200),
+                (120, 8185, 200, 8195),
+                (0, 8300, 60, 8350),
+                (290, 0, 300, 40),
+                (0, 8191, 300, 8192),
+            ] {
+                // Changed from the first object on, or only the top one: the
+                // blurs below it still read around the part.
+                for from in [0, doc.objects.len() - 1] {
+                    let (d, pm) = cache.render_region(&doc, dirty, from).unwrap();
+                    assert!(d.0 <= dirty.0 && d.1 <= dirty.1 && d.2 >= dirty.2 && d.3 >= dirty.3);
+                    assert!(
+                        pm.data() == crop(&full, d).as_slice(),
+                        "opaque {opaque}, from {from}: {dirty:?} drawn as {d:?} differs"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A layered object far off the image (a hostile file) is left out of a
+    /// region: placing its layer overflowed.
+    #[test]
+    fn an_object_far_off_the_image_leaves_a_region_alone() {
+        let mut doc = tall(true);
+        doc.add(
+            ObjectKind::Step {
+                center: Pt::new(-3.0e9, -3.0e9),
+                number: 1,
+            },
+            Style::default(),
+        );
+        let full = RenderCache::new().render_canvas(&doc, &RenderOptions::default());
+        let (d, pm) = RenderCache::new()
+            .render_region(&doc, (0, 8150, 300, 8250), 0)
+            .unwrap();
+        assert!(pm.data() == crop(&full, d).as_slice());
+    }
+
+    /// An object too large to draw on its own (`FRAME_LIMIT`, 200 000 pixels
+    /// in tests) is drawn where it lies: a part of the canvas it reaches is
+    /// refused (only the whole canvas draws it so), one away from it is the
+    /// whole canvas's pixels there.
+    #[test]
+    fn no_region_holds_a_large_object() {
+        let mut doc = tall(true);
+        let mut s = Style {
+            dim: 0.5,
+            ..Style::default()
+        };
+        doc.add(
+            ObjectKind::Spotlight {
+                rect: Rect::from_xywh(10.3, 7000.6, 280.0, 1000.0),
+            },
+            s.clone(),
+        );
+        s.intensity = 6.0;
+        doc.add(
+            ObjectKind::Blur {
+                rect: Rect::from_xywh(0.0, 100.0, 300.0, 800.0),
+            },
+            s,
+        );
+        let full = RenderCache::new().render_canvas(&doc, &RenderOptions::default());
+        let mut cache = RenderCache::new();
+        for dirty in [(0, 7600, 300, 7700), (100, 200, 110, 210)] {
+            assert!(cache.render_region(&doc, dirty, 0).is_none(), "{dirty:?}");
+        }
+        for dirty in [(0, 8150, 300, 8250), (0, 8300, 60, 8350), (290, 0, 300, 40)] {
+            let (d, pm) = cache.render_region(&doc, dirty, 0).unwrap();
+            assert!(pm.data() == crop(&full, d).as_slice(), "{dirty:?}");
+        }
+    }
+
+    /// An object moved under a magnifier, a blur and a pixelation: the
+    /// canvas before, with only the changed part drawn anew, is the canvas
+    /// after, every pixel; the blurs and the magnifier above it are drawn
+    /// anew where it shows through them.
+    #[test]
+    fn what_shows_through_a_blur_or_a_magnifier_is_drawn_anew_too() {
+        // A step under them all, at the bottom of the stack.
+        let mut start = tall(true);
+        let from = Pt::new(20.0, 7990.0);
+        let id = start.add(
+            ObjectKind::Step {
+                center: from,
+                number: 1,
+            },
+            Style::default(),
+        );
+        let step = start.objects.pop().unwrap();
+        start.objects.insert(0, step);
+        // And on top, a magnifier that shows it three times as large, far
+        // from where it is.
+        let zoom = Style {
+            zoom: 3.0,
+            ..Style::default()
+        };
+        start.add(
+            ObjectKind::Magnify {
+                rect: Rect::from_xywh(20.0, 7900.0, 260.0, 420.0),
+            },
+            zoom,
+        );
+        let mut cache = RenderCache::new();
+        let before = cache.render_canvas(&start, &RenderOptions::default());
+        let old = frame(start.get(id).unwrap(), (300, 9000)).unwrap();
+        for to in [
+            Pt::new(140.0, 8190.0),
+            Pt::new(60.0, 8170.0),
+            Pt::new(190.0, 8150.0),
+            Pt::new(180.0, 8160.0),
+        ] {
+            let mut after = start.clone();
+            after.get_mut(id).unwrap().translate(to - from);
+            let new = frame(after.get(id).unwrap(), (300, 9000)).unwrap();
+            let (d, pm) = cache.render_region(&after, union(old, new), 0).unwrap();
+            let mut patched = before.clone();
+            let w = 300 * 4;
+            for (y, row) in (d.1..d.3).zip(pm.data().chunks_exact((d.2 - d.0) as usize * 4)) {
+                patched.data_mut()[y as usize * w + d.0 as usize * 4..][..row.len()]
+                    .copy_from_slice(row);
+            }
+            let want = RenderCache::new().render_canvas(&after, &RenderOptions::default());
+            assert!(patched.data() == want.data(), "moved to {to:?}");
+        }
     }
 
     #[test]
