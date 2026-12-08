@@ -153,6 +153,9 @@ pub enum Drag {
     },
     CropHandle {
         handle: peekture_doc::Handle,
+        /// The crop box when the drag began: the edges the handle does not
+        /// move stay where they were.
+        start: Rect,
     },
     CutOut {
         start: Pt,

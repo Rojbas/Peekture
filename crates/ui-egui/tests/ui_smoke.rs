@@ -1673,6 +1673,103 @@ fn dragging_a_blur_draws_only_what_changed() {
     }
 }
 
+/// A box resized past its other edge turns over: that edge stays where it
+/// was and the box grows the other way, for a blur (by a side and by a
+/// corner) and for the crop box. Past it, the edge being dragged became the
+/// fixed one and the box jumped to wherever the pointer went.
+#[test]
+fn a_box_resized_past_its_other_edge_turns_over() {
+    let mut rig = Rig::new("turn-over", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Blur;
+    rig.frames("blur tool");
+    drag_doc(&mut rig, (100.0, 100.0), (300.0, 200.0));
+    let rect = |rig: &mut Rig| {
+        let objects = &rig.harness.state_mut().editor_mut().doc().unwrap().objects;
+        match &objects[..] {
+            [o] => match o.kind {
+                peekture_doc::ObjectKind::Blur { rect } => {
+                    [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(f32::round)
+                }
+                ref k => panic!("not a blur: {k:?}"),
+            },
+            _ => panic!("{objects:?}"),
+        }
+    };
+    assert_eq!(rect(&mut rig), [100.0, 100.0, 300.0, 200.0]);
+    // The right side, past the left one.
+    drag_doc(&mut rig, (300.0, 150.0), (40.0, 150.0));
+    assert_eq!(rect(&mut rig), [40.0, 100.0, 100.0, 200.0]);
+    // The top left corner, past the bottom right one.
+    drag_doc(&mut rig, (40.0, 100.0), (160.0, 260.0));
+    assert_eq!(rect(&mut rig), [100.0, 200.0, 160.0, 260.0]);
+
+    // A pointer added with the callout's dot is dragged as it was added,
+    // not reset to the callout as the drag began (it had no such pointer).
+    {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.selected = None;
+        let tab = ed.tab_mut().unwrap();
+        tab.doc.objects.clear();
+        tab.version += 1;
+        ed.tool = Tool::Callout;
+    }
+    rig.frames("callout tool");
+    drag_doc(&mut rig, (120.0, 120.0), (300.0, 220.0));
+    // A new callout is typed in first: done typing, it stays selected.
+    {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.text_edit = None;
+        ed.tool = Tool::Move;
+        let id = ed.doc().unwrap().objects.first().map(|o| o.id);
+        ed.selected = id;
+    }
+    rig.frames("callout selected");
+    // The dot is drawn 20 screen points beside the only pointer, away from
+    // the box (left of it here).
+    let tail = {
+        let objects = &rig.harness.state_mut().editor_mut().doc().unwrap().objects;
+        match &objects[..] {
+            [o] => match o.kind {
+                peekture_doc::ObjectKind::Callout { tail, rect, .. } => {
+                    assert!(tail.x < rect.normalized().center().x, "{tail:?} {rect:?}");
+                    tail
+                }
+                ref k => panic!("not a callout: {k:?}"),
+            },
+            _ => panic!("{objects:?}"),
+        }
+    };
+    let per_point = screen_at(&mut rig, 101.0, 0.0).x - screen_at(&mut rig, 100.0, 0.0).x;
+    let dot = (tail.x - 20.0 / per_point, tail.y);
+    drag_doc(&mut rig, dot, (60.0, 260.0));
+    let tails = match &rig.harness.state_mut().editor_mut().doc().unwrap().objects[..] {
+        [o] => match &o.kind {
+            peekture_doc::ObjectKind::Callout { extra_tails, .. } => extra_tails.clone(),
+            k => panic!("not a callout: {k:?}"),
+        },
+        objects => panic!("{objects:?}"),
+    };
+    assert!(
+        tails
+            .iter()
+            .any(|t| t.distance(peekture_doc::Pt::new(60.0, 260.0)) < 1.0),
+        "{tails:?}"
+    );
+
+    rig.harness.state_mut().editor_mut().tool = Tool::Crop;
+    rig.frames("crop tool");
+    let crop = |rig: &mut Rig| {
+        let r = rig.harness.state_mut().editor_mut().crop.unwrap();
+        [r.min.x, r.min.y, r.max.x, r.max.y].map(f32::round)
+    };
+    drag_doc(&mut rig, (400.0, 150.0), (200.0, 150.0));
+    assert_eq!(crop(&mut rig), [0.0, 0.0, 200.0, 300.0]);
+    // The left side, past the right one.
+    drag_doc(&mut rig, (0.0, 150.0), (300.0, 150.0));
+    assert_eq!(crop(&mut rig), [200.0, 0.0, 300.0, 300.0]);
+    rig.escape();
+}
+
 /// An arrow let go reaching more than a third of the image (at least
 /// 100 px) past its edge is not placed; one within that is, and the canvas
 /// grows to hold it, so the next may reach a third of the grown image

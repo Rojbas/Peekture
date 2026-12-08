@@ -1262,7 +1262,12 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
     if ed.tool == Tool::Crop {
         if let Some(h) = crop_handle_at(ed, pos, xf) {
             ed.crop = crop_rect(ed);
-            ed.drag = Drag::CropHandle { handle: h };
+            if let Some(start) = ed.crop {
+                ed.drag = Drag::CropHandle {
+                    handle: h,
+                    start: start.normalized(),
+                };
+            }
         } else {
             ed.drag = Drag::Crop {
                 start: clamp_to(p, &before),
@@ -1735,7 +1740,7 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
             }
             *last = *last + d;
         }
-        Drag::Handle { id, handle, .. } => {
+        Drag::Handle { before, id, handle } => {
             if let Some(o) = tab.doc.get_mut(*id) {
                 let rect_handle = matches!(handle, HandleId::Rect(_));
                 let p = if rect_handle && snap_rect(o).is_some() {
@@ -1743,6 +1748,14 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                 } else {
                     p
                 };
+                // A box from the object as the drag began, not as last drawn:
+                // past the edge the handle does not move, the box grows the
+                // other way. Normalized every frame, the moved edge became the
+                // fixed one and the box jumped
+                // (`a_box_resized_past_its_other_edge_turns_over`).
+                if rect_handle && let Some(start) = before.get(*id) {
+                    o.kind = start.kind.clone();
+                }
                 o.drag_handle(*handle, p);
                 tab.version += 1;
             }
@@ -1780,10 +1793,16 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
             let q = clamp_to(p, &tab.doc);
             ed.crop = Some(Rect::from_points(*start, q));
         }
-        Drag::CropHandle { handle } => {
-            if let Some(r) = ed.crop {
-                ed.crop = Some(r.drag_handle(*handle, clamp_to(p, &tab.doc)).normalized());
-            }
+        // From the box as the drag began, not as last drawn: past the edge
+        // it does not move, the box grows the other way. Normalized every
+        // frame, the moved edge became the fixed one and the box jumped
+        // (`a_box_resized_past_its_other_edge_turns_over`).
+        Drag::CropHandle { handle, start } => {
+            ed.crop = Some(
+                start
+                    .drag_handle(*handle, clamp_to(p, &tab.doc))
+                    .normalized(),
+            );
         }
         // The cut snaps to the image border when the cursor goes past it.
         Drag::CutOut { cur, .. } => *cur = snap_cut(p, &tab.doc),
