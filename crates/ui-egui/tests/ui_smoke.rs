@@ -2117,3 +2117,87 @@ fn keys_under_a_dialog_or_a_menu_leave_the_canvas_alone() {
     rig.frames("Delete");
     assert!(!alive(&mut rig), "Delete on the bare canvas did nothing");
 }
+
+/// Smart Redact's custom text takes one entry per line, and its box grows
+/// downward a line at a time as entries are added.
+#[test]
+fn smart_redact_custom_text_grows_a_line_per_entry() {
+    // The usual window, where the section sits at the panel's bottom edge,
+    // and a tall one with room to spare below it: eight lines either way.
+    for (scale, height) in [(1.0, 860.0), (1.5, 860.0), (1.0, 1800.0)] {
+        custom_text_grows_at(scale, height);
+    }
+}
+
+fn custom_text_grows_at(scale: f32, height: f32) {
+    use egui::accesskit::Role;
+    let mut rig = Rig::new(&format!("redact-custom-{scale}-{height}"), false, scale);
+    rig.harness.set_size(egui::vec2(1360.0, height));
+    let ctx = rig.harness.ctx.clone();
+    rig.harness
+        .state_mut()
+        .run(&ctx, "tool.select", &json!({ "tool": "Blur" }))
+        .unwrap();
+    rig.frames("blur tool");
+    // How tall the box looks: from the label above it to the Redact button
+    // under it (the text edit inside moves and keeps growing when the box
+    // scrolls).
+    let field = |rig: &Rig| {
+        let top = rig
+            .harness
+            .get_by_role_and_label(
+                Role::Label,
+                "Custom text (one per line or comma-separated):",
+            )
+            .rect()
+            .min
+            .y;
+        let button = rig.harness.get_by_role_and_label(Role::Button, "Redact");
+        ((), button.rect().min.y - top)
+    };
+    let label = "Custom text (one per line or comma-separated):";
+    rig.harness
+        .get_by_role_and_label(Role::MultilineTextInput, label)
+        .scroll_to_me();
+    rig.frames("scrolled");
+    rig.harness
+        .get_by_role_and_label(Role::MultilineTextInput, label)
+        .focus();
+    rig.frames("focused");
+    let entries: Vec<String> = ["password", "Project X", "jane", "4111"]
+        .into_iter()
+        .map(String::from)
+        .chain((5..=12).map(|n| format!("entry {n}")))
+        .collect();
+    let mut heights = vec![field(&rig).1];
+    for (n, entry) in entries.iter().enumerate() {
+        if n > 0 {
+            rig.harness.key_press(egui::Key::Enter);
+        }
+        rig.harness.event(egui::Event::Text(entry.clone()));
+        rig.frames(entry);
+        heights.push(field(&rig).1);
+    }
+    let o = &rig.harness.state_mut().editor_mut().ocr.redact;
+    assert_eq!(o.keywords, entries.join("\n"));
+    assert_eq!(o.keyword_list(), entries);
+    // Two lines fit from the start; each further line adds one, up to
+    // eight lines; after that the box scrolls instead of growing.
+    // `heights[n]` is the box with n lines typed (0: empty); `grew[n - 1]`
+    // is what line n added.
+    let grew: Vec<f32> = heights
+        .iter()
+        .zip(heights.iter().skip(1))
+        .map(|(a, b)| b - a)
+        .collect();
+    let line = *grew.get(2).unwrap();
+    assert!(line > 10.0, "{heights:?}");
+    for (n, g) in (1..).zip(&grew) {
+        let want = match n {
+            1 | 2 => 0.0,
+            3..=8 => line,
+            _ => 0.0,
+        };
+        assert!((g - want).abs() < 0.5, "line {n}: {heights:?}");
+    }
+}

@@ -1180,15 +1180,19 @@ fn tile_bg_dark(dark: bool) -> Color32 {
     }
 }
 
-/// The box behind an entry field: white with a darker border in the light
-/// theme, like the reference app's.
-pub fn field_box(ui: &Ui, field: Rect) {
-    let pal = Palette::get(ui.ctx());
-    let (fill, border) = if ui.visuals().dark_mode {
-        (field_bg(ui), pal.border)
+/// Fill and border of an entry field: white with a darker border in the
+/// light theme, like the reference app's.
+pub fn field_colors(ui: &Ui) -> (Color32, Color32) {
+    if ui.visuals().dark_mode {
+        (field_bg(ui), Palette::get(ui.ctx()).border)
     } else {
         (Color32::WHITE, Color32::from_rgb(163, 169, 170))
-    };
+    }
+}
+
+/// The box behind an entry field (`field_colors`).
+pub fn field_box(ui: &Ui, field: Rect) {
+    let (fill, border) = field_colors(ui);
     ui.painter().rect(
         field,
         2,

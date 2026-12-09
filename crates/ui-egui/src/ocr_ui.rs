@@ -405,6 +405,9 @@ fn models_note(ui: &mut Ui, ed: &Editor) {
     }
 }
 
+/// Lines the Smart Redact custom text box grows to before it scrolls.
+const CUSTOM_ROWS: f32 = 8.0;
+
 /// "Smart Redact" section of the Blur tool's properties: find sensitive
 /// text and cover it with blur objects in the current style.
 pub fn smart_redact_panel(ui: &mut Ui, ed: &mut Editor, style: &Style) {
@@ -420,12 +423,46 @@ pub fn smart_redact_panel(ui: &mut Ui, ed: &mut Editor, style: &Style) {
     crate::theme::checkbox(ui, &mut o.cards, "Credit card numbers");
     crate::theme::checkbox(ui, &mut o.ips, "IP addresses");
     crate::theme::checkbox(ui, &mut o.urls, "URLs");
-    ui.label("Custom text (comma-separated):");
-    ui.add(
-        egui::TextEdit::singleline(&mut o.keywords)
-            .hint_text("e.g. password, Project X")
-            .desired_width(ui.available_width()),
-    );
+    let label = ui.label("Custom text (one per line or comma-separated):");
+    // A framed box that grows a line at a time as entries are added, up to
+    // `CUSTOM_ROWS` lines, then scrolls.
+    // Text rows are whole pixels high: round the same way, or eight lines
+    // overflow the box by a fraction of a pixel and show a scroll bar.
+    let ppp = ui.ctx().pixels_per_point();
+    let line = ((ui.text_style_height(&egui::TextStyle::Body)
+        + ui.spacing().extra_text_line_spacing)
+        * ppp)
+        .ceil()
+        / ppp;
+    let most = line * CUSTOM_ROWS;
+    let (fill, border) = props::field_colors(ui);
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, border))
+        .corner_radius(2)
+        .inner_margin(egui::Margin::symmetric(4, 2))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("smart-redact-custom")
+                .max_height(most)
+                // A scroll area takes no more than what is left of the panel
+                // it is in, and this section is at the bottom of the side
+                // panel: without this it stopped growing at three lines. The
+                // side panel scrolls.
+                .min_scrolled_height(most)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut o.keywords)
+                            .hint_text("e.g. password\nProject X")
+                            .desired_rows(2)
+                            .frame(egui::Frame::NONE)
+                            .margin(egui::Margin::ZERO)
+                            .desired_width(ui.available_width()),
+                    )
+                    .labelled_by(label.id);
+                });
+        });
     ui.add_space(4.0);
     let can = o.any() && !ed.ocr.is_busy() && ed.active.is_some();
     if ui.add_enabled(can, egui::Button::new("Redact")).clicked() {
