@@ -2201,3 +2201,88 @@ fn custom_text_grows_at(scale: f32, height: f32) {
         assert!((g - want).abs() < 0.5, "line {n}: {heights:?}");
     }
 }
+
+/// An arrow key pressed while a box is being resized does nothing: the
+/// drag ends where the pointer is, and undo takes back the resize and then
+/// the box, with no step landing on a half-resized box.
+#[test]
+fn arrow_keys_wait_for_a_drag_to_end() {
+    let mut rig = Rig::new("nudge-drag", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.harness.state_mut().editor_mut().tool = Tool::Blur;
+    rig.frames("blur tool");
+    drag_doc(&mut rig, (100.0, 100.0), (300.0, 200.0));
+    let rects = |rig: &mut Rig| {
+        let objects = &rig.harness.state_mut().editor_mut().doc().unwrap().objects;
+        objects
+            .iter()
+            .map(|o| match o.kind {
+                peekture_doc::ObjectKind::Blur { rect } => {
+                    [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(f32::round)
+                }
+                ref k => panic!("not a blur: {k:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rects(&mut rig), [[100.0, 100.0, 300.0, 200.0]]);
+
+    // The right side, from 300 to 400, with arrow keys pressed half way.
+    drag_doc_pressing_arrows(&mut rig, (300.0, 150.0), (400.0, 150.0));
+    assert_eq!(rects(&mut rig), [[100.0, 100.0, 400.0, 200.0]]);
+
+    let undo = |rig: &mut Rig| {
+        rig.harness
+            .state_mut()
+            .run(&ctx, "edit.undo", &json!({}))
+            .unwrap();
+        rig.frames("undone");
+    };
+    undo(&mut rig);
+    assert_eq!(rects(&mut rig), [[100.0, 100.0, 300.0, 200.0]]);
+    undo(&mut rig);
+    assert_eq!(rects(&mut rig), Vec::<[f32; 4]>::new());
+
+    // Let go, the keys nudge again.
+    drag_doc(&mut rig, (100.0, 100.0), (300.0, 200.0));
+    rig.harness.key_press(egui::Key::ArrowDown);
+    rig.frames("nudged");
+    assert_eq!(rects(&mut rig), [[100.0, 101.0, 300.0, 201.0]]);
+
+    // Moved by its body: the box goes where the pointer takes it, and undo
+    // takes back the move, then the nudge.
+    rig.harness.state_mut().editor_mut().tool = Tool::Move;
+    rig.frames("move tool");
+    drag_doc_pressing_arrows(&mut rig, (200.0, 150.0), (260.0, 150.0));
+    assert_eq!(rects(&mut rig), [[160.0, 101.0, 360.0, 201.0]]);
+    undo(&mut rig);
+    assert_eq!(rects(&mut rig), [[100.0, 101.0, 300.0, 201.0]]);
+    undo(&mut rig);
+    assert_eq!(rects(&mut rig), [[100.0, 100.0, 300.0, 200.0]]);
+}
+
+/// `drag_doc`, pressing Down and Shift+Right half way.
+fn drag_doc_pressing_arrows(rig: &mut Rig, from: (f32, f32), to: (f32, f32)) {
+    let (a, b) = (screen_at(rig, from.0, from.1), screen_at(rig, to.0, to.1));
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    rig.harness.hover_at(a);
+    rig.harness.step();
+    rig.harness.event(button(a, true));
+    rig.harness.step();
+    for i in 1..=6 {
+        rig.harness.hover_at(a + (b - a) * (i as f32 / 6.0));
+        rig.harness.step();
+        if i == 3 {
+            rig.harness.key_press(egui::Key::ArrowDown);
+            rig.harness
+                .key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+            rig.harness.step();
+        }
+    }
+    rig.harness.event(button(b, false));
+    rig.frames("dragged");
+}
