@@ -899,6 +899,17 @@ fn handle_keys(ui: &Ui, ed: &mut Editor, keys: &CanvasKeys) {
     }
     let mods = keys.mods;
     for &key in &keys.pressed {
+        // While the pointer drags, only Escape (which cancels the drag)
+        // acts. Enter cropped while a crop box was still being drawn, and
+        // the drag went on to draw a stray box; a tool letter switched tools
+        // under a crop drag (leaving its box live under another tool) or a
+        // move (dropping the rest of the selection when the new tool takes
+        // other objects); an arrow key nudged a half-dragged object into
+        // its own undo step
+        // (`keys_wait_for_a_drag_to_end`, `arrow_keys_wait_for_a_drag_to_end`).
+        if key != Key::Escape && !matches!(ed.drag, Drag::None) {
+            continue;
+        }
         match key {
             Key::Delete | Key::Backspace if ed.selected.is_some() => ed.delete_selected(),
             Key::Escape => {
@@ -911,12 +922,8 @@ fn handle_keys(ui: &Ui, ed: &mut Editor, keys: &CanvasKeys) {
                 }
             }
             Key::Enter if ed.crop.is_some() => apply_crop(ed),
-            // Not while the pointer drags: the nudge's undo step would land
-            // on a half-dragged object, and a resize, redrawn from where the
-            // drag began, would lose the nudge
-            // (`arrow_keys_wait_for_a_drag_to_end`).
             Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
-                if ed.selected.is_some() && matches!(ed.drag, Drag::None) =>
+                if ed.selected.is_some() =>
             {
                 let step = if mods.shift { 10.0 } else { 1.0 };
                 let d = match key {

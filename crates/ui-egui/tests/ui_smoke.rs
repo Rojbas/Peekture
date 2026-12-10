@@ -2262,6 +2262,20 @@ fn arrow_keys_wait_for_a_drag_to_end() {
 
 /// `drag_doc`, pressing Down and Shift+Right half way.
 fn drag_doc_pressing_arrows(rig: &mut Rig, from: (f32, f32), to: (f32, f32)) {
+    let keys = [
+        (egui::Modifiers::NONE, egui::Key::ArrowDown),
+        (egui::Modifiers::SHIFT, egui::Key::ArrowRight),
+    ];
+    drag_doc_pressing(rig, from, to, &keys);
+}
+
+/// `drag_doc`, pressing `keys` half way.
+fn drag_doc_pressing(
+    rig: &mut Rig,
+    from: (f32, f32),
+    to: (f32, f32),
+    keys: &[(egui::Modifiers, egui::Key)],
+) {
     let (a, b) = (screen_at(rig, from.0, from.1), screen_at(rig, to.0, to.1));
     let button = |pos, pressed| egui::Event::PointerButton {
         pos,
@@ -2277,12 +2291,75 @@ fn drag_doc_pressing_arrows(rig: &mut Rig, from: (f32, f32), to: (f32, f32)) {
         rig.harness.hover_at(a + (b - a) * (i as f32 / 6.0));
         rig.harness.step();
         if i == 3 {
-            rig.harness.key_press(egui::Key::ArrowDown);
-            rig.harness
-                .key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+            for &(mods, key) in keys {
+                rig.harness.key_press_modifiers(mods, key);
+            }
             rig.harness.step();
         }
     }
     rig.harness.event(button(b, false));
     rig.frames("dragged");
+}
+
+/// While the pointer drags, Enter and tool letters wait for it to let go.
+/// Enter cropped while the crop box was still being drawn (and the drag
+/// went on drawing a stray box); a tool letter switched tools under a crop
+/// drag, leaving its box live under the new tool, or under a move, dropping
+/// the rest of the selection when the new tool takes other objects.
+#[test]
+fn keys_wait_for_a_drag_to_end() {
+    let mut rig = Rig::new("keys-drag", false, 1.0);
+    let none = egui::Modifiers::NONE;
+
+    // Drawing a crop box, with Enter and A (the Arrow tool) half way.
+    rig.harness.state_mut().editor_mut().tool = Tool::Crop;
+    rig.frames("crop tool");
+    for key in [egui::Key::Enter, egui::Key::A] {
+        drag_doc_pressing(&mut rig, (50.0, 50.0), (200.0, 200.0), &[(none, key)]);
+        let ed = rig.harness.state_mut().editor_mut();
+        assert_eq!(ed.tool, Tool::Crop, "{key:?}");
+        let doc = ed.doc().unwrap();
+        assert_eq!((doc.width(), doc.height()), (400, 300), "{key:?}");
+        let r = ed.crop.unwrap();
+        assert_eq!(
+            [r.min.x, r.min.y, r.max.x, r.max.y].map(f32::round),
+            [50.0, 50.0, 200.0, 200.0],
+            "{key:?}"
+        );
+        ed.crop = None;
+    }
+
+    // Two blurs selected, one dragged by its body, with S (the Stamp tool,
+    // which does not take blurs) half way: both move, both stay selected,
+    // the Move tool stays.
+    rig.harness.state_mut().editor_mut().tool = Tool::Blur;
+    rig.frames("blur tool");
+    drag_doc(&mut rig, (50.0, 50.0), (150.0, 100.0));
+    drag_doc(&mut rig, (200.0, 50.0), (300.0, 100.0));
+    {
+        let ed = rig.harness.state_mut().editor_mut();
+        let ids: Vec<u64> = ed.doc().unwrap().objects.iter().map(|o| o.id).collect();
+        assert_eq!(ids.len(), 2);
+        ed.selected = ids.first().copied();
+        ed.extra = ids.get(1..).unwrap().to_vec();
+        ed.tool = Tool::Move;
+    }
+    rig.frames("both selected");
+    drag_doc_pressing(
+        &mut rig,
+        (100.0, 75.0),
+        (100.0, 175.0),
+        &[(none, egui::Key::S)],
+    );
+    let ed = rig.harness.state_mut().editor_mut();
+    assert_eq!(ed.selection().len(), 2);
+    assert_eq!(ed.tool, Tool::Move);
+    let tops: Vec<f32> = ed
+        .doc()
+        .unwrap()
+        .objects
+        .iter()
+        .map(|o| o.bounds().min.y.round())
+        .collect();
+    assert_eq!(tops, [150.0, 150.0]);
 }
