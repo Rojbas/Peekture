@@ -775,15 +775,39 @@ impl PeektureApp {
                 .set_buttons(rfd::MessageButtons::YesNoCancel)
                 .show();
             match r {
-                rfd::MessageDialogResult::Yes => {
-                    self.editor.activate(i);
-                    self.save();
+                rfd::MessageDialogResult::Yes => self.save_and_close(i),
+                rfd::MessageDialogResult::Cancel => {}
+                _ => {
+                    self.editor.close(i);
                 }
-                rfd::MessageDialogResult::Cancel => return,
-                _ => {}
             }
+            return;
         }
         self.editor.close(i);
+    }
+
+    /// "Yes" to saving before closing: save tab `i`, and close it only when
+    /// the save happened. A cancelled Save As or a failed write closed it
+    /// anyway, its recovery copy with it, and the changes were lost
+    /// (`yes_closes_a_capture_only_once_it_is_saved`). The capture shown
+    /// before stays shown (saving shows tab `i`; closing it showed its
+    /// neighbour).
+    fn save_and_close(&mut self, i: usize) {
+        let shown = self.editor.tab().map(|t| t.id);
+        let closing = self.editor.tabs.get(i).map(|t| t.id);
+        self.editor.activate(i);
+        self.save();
+        if self.has_unsaved_file(i) {
+            self.editor
+                .set_status("The capture was not saved, so it stays open.");
+            return;
+        }
+        self.editor.close(i);
+        if shown != closing
+            && let Some(j) = shown.and_then(|id| self.editor.tabs.iter().position(|t| t.id == id))
+        {
+            self.editor.activate(j);
+        }
     }
 
     // --------------------------------------------------------- clipboard
@@ -2700,6 +2724,40 @@ mod tests {
         assert!(err.contains("megapixels"), "{err}");
         assert_eq!(app.editor.tabs.len(), tabs);
         assert!(PeektureApp::image_allowed(&RgbaImage::new(1, 1_000_000)).is_ok());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn yes_closes_a_capture_only_once_it_is_saved() {
+        let (data, paths) = inbox_rig("save-close");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let app = harness.state_mut();
+        let first = app.editor.tabs.len();
+        // [B, A, C]: A changed, no file (so Save As, which cannot open here);
+        // B shown. Closing the shown A alone would show its neighbour C.
+        app.editor.open(Document::new(RgbaImage::new(50, 30)), None);
+        app.editor.open(Document::new(RgbaImage::new(40, 30)), None);
+        app.editor.open(Document::new(RgbaImage::new(60, 30)), None);
+        let (b, a) = (first, first + 1);
+        app.editor.activate(b);
+        app.editor.tabs[a].dirty = true;
+        assert!(app.has_unsaved_file(a));
+        app.save_and_close(a);
+        assert_eq!(app.editor.tabs.len(), first + 3, "not saved, still open");
+        assert!(app.has_unsaved_file(a));
+
+        // Given a file, the save happens: A closes and B is still shown.
+        app.editor.activate(b);
+        let file = data.join("a.peekture");
+        app.editor.tabs[a].path = Some(file.clone());
+        app.save_and_close(a);
+        assert!(file.is_file());
+        assert_eq!(app.editor.tabs.len(), first + 2);
+        assert_eq!(app.editor.doc().map(|d| d.width()), Some(50), "B shown");
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }
