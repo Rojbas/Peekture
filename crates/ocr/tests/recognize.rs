@@ -1,13 +1,60 @@
-//! End-to-end OCR on rendered text. Downloads the models (~31 MB) on first
-//! run, so it is ignored by default:
-//! `cargo test -p peekture-ocr --test recognize -- --ignored`
+//! End-to-end OCR on rendered text, with the real models (~31 MB). They run
+//! whenever the models are in `<target>/tmp/ocr-models` and pass with a note
+//! otherwise, so CI checks that Smart Redact boxes cover their text on any
+//! machine that has fetched them once:
+//! `cargo test-all --target-dir <dir> -- --ignored fetch_ocr_models`
 
 use image::{Rgba, RgbaImage};
 use peekture_doc::{Color, Document, ObjectKind, Rect, Style};
-use peekture_ocr::{OcrEngine, RedactOptions, find_redactions, lines_to_text};
+use peekture_ocr::{OcrEngine, RedactOptions, find_redactions, lines_to_text, models_present};
 
 fn models_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ocr-models")
+}
+
+/// The engine, or `None` (with a note) when the models were never fetched.
+#[allow(clippy::expect_used)] // test helper: models on disk must load
+fn engine() -> Option<OcrEngine> {
+    if !models_present(&models_dir()) {
+        eprintln!(
+            "OCR models missing in {}: model tests skipped",
+            models_dir().display()
+        );
+        return None;
+    }
+    Some(OcrEngine::load(&models_dir()).expect("load models"))
+}
+
+/// Downloads the models the tests above use (once per target dir).
+#[test]
+#[ignore = "downloads OCR models"]
+fn fetch_ocr_models() {
+    OcrEngine::load(&models_dir()).expect("load models");
+}
+
+/// Two lines at an ordinary line spacing: a word's box stays on its line.
+#[test]
+fn a_word_box_stays_on_its_line() {
+    let Some(engine) = engine() else { return };
+    let img = render(
+        400,
+        110,
+        &[
+            (30.0, 20.0, "Hunter2 alpha"),
+            (30.0, 46.0, "jane@example.com beta"),
+        ],
+    );
+    let lines = engine.recognize(&img).expect("recognize");
+    let words = |l: usize| lines.get(l).map(|l| l.words.clone()).unwrap_or_default();
+    let (first, second) = (words(0), words(1));
+    assert!(!first.is_empty() && !second.is_empty(), "{lines:?}");
+    let first_bottom = first.iter().map(|w| w.rect.max.y).fold(f32::MIN, f32::max);
+    let second_top = second.iter().map(|w| w.rect.min.y).fold(f32::MAX, f32::min);
+    // Smart Redact adds 2 px to each box: they still leave the other alone.
+    assert!(
+        first_bottom + 2.0 <= second_top - 2.0 + 1.0,
+        "line 1 ends at {first_bottom}, line 2 starts at {second_top}"
+    );
 }
 
 fn render(w: u32, h: u32, texts: &[(f32, f32, &str)]) -> RgbaImage {
@@ -43,9 +90,8 @@ fn ink_columns(img: &RgbaImage) -> Option<(u32, u32)> {
 /// A word's box covers its first and last letter: it started a pixel or two
 /// right of the first letter's left edge, which Smart Redact left visible.
 #[test]
-#[ignore = "downloads OCR models"]
 fn a_word_box_covers_its_letters() {
-    let engine = OcrEngine::load(&models_dir()).expect("load models");
+    let Some(engine) = engine() else { return };
     let mut worst = (0.0f32, 0.0f32);
     for size in [12.0, 16.0, 20.0, 28.0] {
         for x in [30.0, 33.0, 37.0] {
@@ -77,8 +123,21 @@ fn a_word_box_covers_its_letters() {
                 };
                 let left = w.rect.min.x - first as f32;
                 let right = (last + 1) as f32 - w.rect.max.x;
+                let inked = |y: u32| (0..img.width()).any(|x| img.get_pixel(x, y).0[0] < 128);
+                let top = (0..img.height()).find(|&y| inked(y)).expect("ink");
+                let bottom = (0..img.height()).rev().find(|&y| inked(y)).expect("ink");
+                let above = top as f32 - w.rect.min.y;
+                let below = w.rect.max.y - (bottom + 1) as f32;
                 eprintln!(
-                    "{size:>4} {x:>4} {word:<18} left short {left:>5.1} right short {right:>5.1}"
+                    "{size:>4} {x:>4} {word:<18} left short {left:>5.1} right short {right:>5.1} \
+                     above {above:>5.1} below {below:>5.1}"
+                );
+                // Its height follows the letters: it reached 3-4 px above
+                // them and 7-10 px below, into the lines around (Smart
+                // Redact adds 2 px on top).
+                assert!(
+                    (-0.5..=1.5).contains(&above) && (-0.5..=1.5).contains(&below),
+                    "{size} {x} {word}: {above} above the ink, {below} below"
                 );
                 worst = (worst.0.max(left), worst.1.max(right));
                 // Not much wider either: at most half a letter height past
@@ -102,9 +161,8 @@ fn a_word_box_covers_its_letters() {
 }
 
 #[test]
-#[ignore = "downloads OCR models"]
 fn recognizes_and_redacts() {
-    let engine = OcrEngine::load(&models_dir()).expect("load models");
+    let Some(engine) = engine() else { return };
     // Larger than one detection tile, with text near the far corner.
     let img = render(
         1600,
