@@ -19,7 +19,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 enum JobKind {
     GrabText,
     Redact {
-        tab: usize,
+        /// The capture's [`crate::editor::Tab::id`], not its position: closing
+        /// a tab moves the others (`a_redact_result_for_a_closed_capture_is_dropped`).
+        tab: u64,
         style: Style,
         opts: RedactOptions,
     },
@@ -138,7 +140,8 @@ fn smart_redact(ed: &mut Editor, style: &Style) {
     if !ed.room_for(3 * ed.image_bytes()) {
         return;
     }
-    let (Some(tab), Some((image, offset))) = (ed.active, region_image(ed, None)) else {
+    let (Some(tab), Some((image, offset))) = (ed.tab().map(|t| t.id), region_image(ed, None))
+    else {
         return;
     };
     let kind = JobKind::Redact {
@@ -270,8 +273,12 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
             ed.ocr.focus_result = true;
         }
         JobKind::Redact { tab, style, opts } => {
-            if ed.active != Some(tab) {
-                ed.set_status("Smart Redact: the capture changed, nothing redacted");
+            if ed.tab().map(|t| t.id) != Some(tab) {
+                ed.set_status(if ed.tabs.iter().any(|t| t.id == tab) {
+                    "Smart Redact: another capture is shown, nothing redacted"
+                } else {
+                    "Smart Redact: the capture was closed, nothing redacted"
+                });
                 return;
             }
             let Some(bounds) = ed.doc().map(|d| d.bounds()) else {
@@ -476,5 +483,124 @@ impl Editor {
     /// (used by the snapshot example and tests).
     pub fn show_grab_text_result(&mut self, text: impl Into<String>) {
         self.ocr.result = Some(text.into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use peekture_doc::Document;
+    use peekture_ocr::Word;
+
+    /// An editor with one 200 × 100 capture per entry, the first active.
+    fn editor(captures: usize) -> Editor {
+        let mut ed = Editor::default();
+        for _ in 0..captures {
+            ed.open(Document::new(RgbaImage::new(200, 100)), None);
+        }
+        ed.activate(0);
+        ed
+    }
+
+    /// What the worker would answer for any image: one line holding an
+    /// email address at (20, 30).
+    fn email_line() -> Vec<TextLine> {
+        let rect = Rect::from_xywh(20.0, 30.0, 80.0, 12.0);
+        vec![TextLine {
+            text: "jane@example.com".into(),
+            rect,
+            words: vec![Word {
+                text: "jane@example.com".into(),
+                rect,
+            }],
+        }]
+    }
+
+    /// Smart Redact on the active capture: the job it queued for the worker.
+    fn start_redact(ed: &mut Editor) -> Job {
+        smart_redact(ed, &Style::default());
+        let job = ed.ocr.pending.pop_front().expect("a job was queued");
+        assert!(ed.ocr.pending.is_empty());
+        job
+    }
+
+    fn blurs(doc: &Document) -> usize {
+        doc.objects
+            .iter()
+            .filter(|o| matches!(o.kind, ObjectKind::Blur { .. }))
+            .count()
+    }
+
+    fn status(ed: &Editor) -> &str {
+        ed.status.as_ref().map_or("", |(s, _)| s.as_str())
+    }
+
+    #[test]
+    fn a_redact_result_lands_on_its_own_capture() {
+        let mut ed = editor(1);
+        let job = start_redact(&mut ed);
+        finish(&mut ed, job, Ok(email_line()));
+        let t = ed.tab().unwrap();
+        assert_eq!(blurs(&t.doc), 1);
+        assert_eq!(t.history.undo_label(), Some("Smart Redact"));
+        assert_eq!(status(&ed), "Smart Redact: redacted 1 item");
+    }
+
+    /// Closing a capture while its text is read moves the tabs after it: the
+    /// result was applied to whichever capture took its place.
+    #[test]
+    fn a_redact_result_for_a_closed_capture_is_dropped() {
+        // [A, B], A redacted, A closed: B takes its place.
+        let mut ed = editor(2);
+        let job = start_redact(&mut ed);
+        ed.close(0);
+        assert_eq!(ed.active, Some(0));
+        finish(&mut ed, job, Ok(email_line()));
+        let t = ed.tab().unwrap();
+        assert_eq!(blurs(&t.doc), 0);
+        assert!(!t.history.can_undo());
+        assert_eq!(
+            status(&ed),
+            "Smart Redact: the capture was closed, nothing redacted"
+        );
+
+        // [A, B, C], B redacted, B closed: C takes its place.
+        let mut ed = editor(3);
+        ed.activate(1);
+        let job = start_redact(&mut ed);
+        ed.close(1);
+        assert_eq!(ed.active, Some(1));
+        finish(&mut ed, job, Ok(email_line()));
+        assert!(ed.tabs.iter().all(|t| blurs(&t.doc) == 0));
+
+        // A capture that is only hidden is not redacted either (the result
+        // only goes to the capture shown).
+        let mut ed = editor(2);
+        let job = start_redact(&mut ed);
+        ed.activate(1);
+        finish(&mut ed, job, Ok(email_line()));
+        assert!(ed.tabs.iter().all(|t| blurs(&t.doc) == 0));
+        assert_eq!(
+            status(&ed),
+            "Smart Redact: another capture is shown, nothing redacted"
+        );
+
+        // The only capture closed.
+        let mut ed = editor(1);
+        let job = start_redact(&mut ed);
+        ed.close(0);
+        finish(&mut ed, job, Ok(email_line()));
+        assert_eq!(
+            status(&ed),
+            "Smart Redact: the capture was closed, nothing redacted"
+        );
+
+        // Switched away and back: the result is for the capture shown.
+        let mut ed = editor(2);
+        let job = start_redact(&mut ed);
+        ed.activate(1);
+        ed.activate(0);
+        finish(&mut ed, job, Ok(email_line()));
+        assert_eq!(blurs(&ed.tab().unwrap().doc), 1);
     }
 }
