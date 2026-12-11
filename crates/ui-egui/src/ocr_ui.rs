@@ -57,6 +57,9 @@ pub struct OcrUi {
     in_flight: usize,
     /// Progress text while a job is running.
     busy: Option<String>,
+    /// A Smart Redact result waiting for the edit in progress to end (see
+    /// [`settle_held`]). One at most: Smart Redact does not start while busy.
+    held: Option<(Job, Result<Vec<TextLine>, String>)>,
     /// Recognized text shown in the Grab Text window.
     result: Option<String>,
     focus_result: bool,
@@ -76,6 +79,7 @@ impl Default for OcrUi {
             pending: VecDeque::new(),
             in_flight: 0,
             busy: None,
+            held: None,
             result: None,
             focus_result: false,
         }
@@ -84,7 +88,7 @@ impl Default for OcrUi {
 
 impl OcrUi {
     pub fn is_busy(&self) -> bool {
-        self.in_flight > 0 || !self.pending.is_empty()
+        self.in_flight > 0 || !self.pending.is_empty() || self.held.is_some()
     }
 
     /// Whether the Grab Text result window is showing.
@@ -242,11 +246,51 @@ pub fn show(ctx: &Context, ed: &mut Editor) {
                 if ed.ocr.in_flight == 0 {
                     ed.ocr.busy = None;
                 }
-                finish(ed, job, res);
+                deliver(ed, job, res);
             }
         }
     }
+    settle_held(ed);
     result_window(ctx, ed);
+}
+
+/// What the spinner says while a Smart Redact result waits.
+const WAITING: &str = "Smart Redact waits for the edit in progress to end";
+
+/// A finished job: a Smart Redact result waits for [`settle_held`]; Grab
+/// Text (which does not change the document) shows at once.
+fn deliver(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
+    match job.kind {
+        JobKind::Redact { .. } => ed.ocr.held = Some((job, res)),
+        JobKind::GrabText => finish(ed, job, res),
+    }
+}
+
+/// Applies the held Smart Redact result once no edit is in progress.
+/// Applied mid-drag (or mid text edit, or while a style slider is held), its
+/// undo step took the half-done edit as its "before", and the edit's own
+/// step then went back past the redaction: one undo removed both, the next
+/// brought back a half-drawn object (`a_redact_result_waits_for_an_edit_to_end`).
+/// Settling the edit early instead would cut the user's drag short. `show`
+/// runs after the canvas and the side panel, so the frame that ends the
+/// edit applies the result.
+fn settle_held(ed: &mut Editor) {
+    if ed.ocr.held.is_none() || ed.edit_in_progress() {
+        return;
+    }
+    if let Some((job, res)) = ed.ocr.held.take() {
+        finish(ed, job, res);
+    }
+}
+
+/// What the status-bar spinner says: the progress of the job running (a
+/// Grab Text from the Capture program may run while a result is held), else
+/// that a Smart Redact result waits. Kept apart from the worker's progress,
+/// which it hid, and outlived the wait (`the_spinner_says_what_runs`).
+fn spinner_text(ocr: &OcrUi) -> Option<&str> {
+    ocr.busy
+        .as_deref()
+        .or(ocr.held.is_some().then_some(WAITING))
 }
 
 fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
@@ -376,7 +420,7 @@ fn result_window(ctx: &Context, ed: &mut Editor) {
 
 /// Spinner + progress text for the status bar while OCR runs.
 pub fn status_ui(ui: &mut Ui, ed: &Editor) {
-    if let Some(p) = &ed.ocr.busy {
+    if let Some(p) = spinner_text(&ed.ocr) {
         ui.add(egui::Spinner::new());
         ui.label(RichText::new(p).color(Palette::get(ui.ctx()).text_dim));
     }
@@ -489,6 +533,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::Drag;
     use peekture_doc::Document;
     use peekture_ocr::Word;
 
@@ -602,5 +647,181 @@ mod tests {
         ed.activate(0);
         finish(&mut ed, job, Ok(email_line()));
         assert_eq!(blurs(&ed.tab().unwrap().doc), 1);
+    }
+
+    /// What `show` does with the worker's answer to `job`.
+    fn answer(ed: &mut Editor, job: Job) {
+        deliver(ed, job, Ok(email_line()));
+        settle_held(ed);
+    }
+
+    fn undo_label(ed: &Editor) -> Option<&str> {
+        ed.tab().and_then(|t| t.history.undo_label())
+    }
+
+    /// A result that arrives while the user drags, edits text or holds a
+    /// style slider waits for that edit to end. Applied at once, its undo
+    /// step took the half-done edit as its "before" and the edit's own step
+    /// went back past it: one undo removed the redaction and the user's
+    /// edit together, the next brought back a half-drawn object.
+    #[test]
+    fn a_redact_result_waits_for_an_edit_to_end() {
+        // Drawing a blur by hand while the text is read (as the canvas
+        // does: the object is in the document, the step comes on release).
+        let mut ed = editor(1);
+        let job = start_redact(&mut ed);
+        let d0 = ed.doc().unwrap().clone();
+        let mine = ed.tab_mut().unwrap().doc.add(
+            ObjectKind::Blur {
+                rect: Rect::from_xywh(120.0, 60.0, 30.0, 20.0),
+            },
+            Style::default(),
+        );
+        ed.drag = Drag::Create {
+            before: d0.clone(),
+            id: mine,
+            start: Pt::new(120.0, 60.0),
+        };
+        answer(&mut ed, job);
+        assert_eq!(blurs(ed.doc().unwrap()), 1, "nothing added mid-drag");
+        assert!(ed.ocr.is_busy());
+        assert_eq!(spinner_text(&ed.ocr), Some(WAITING));
+        settle_held(&mut ed);
+        assert_eq!(blurs(ed.doc().unwrap()), 1, "still waiting");
+        // Released.
+        ed.drag = Drag::None;
+        ed.commit("Add Blur", d0);
+        settle_held(&mut ed);
+        assert!(!ed.ocr.is_busy());
+        assert_eq!(spinner_text(&ed.ocr), None);
+        assert_eq!(blurs(ed.doc().unwrap()), 2);
+        assert_eq!(undo_label(&ed), Some("Smart Redact"));
+        ed.undo();
+        let doc = ed.doc().unwrap();
+        assert_eq!(blurs(doc), 1, "one undo takes back the redaction only");
+        assert!(doc.get(mine).is_some());
+        ed.undo();
+        assert_eq!(blurs(ed.doc().unwrap()), 0);
+        assert!(!ed.tab().unwrap().history.can_undo());
+
+        // Editing a text box's text.
+        let mut ed = editor(1);
+        let text = ed.tab_mut().unwrap().doc.add(
+            ObjectKind::Text {
+                rect: Rect::from_xywh(120.0, 60.0, 60.0, 20.0),
+                text: "hi".into(),
+            },
+            Style::default(),
+        );
+        let job = start_redact(&mut ed);
+        ed.begin_text_edit(text);
+        answer(&mut ed, job);
+        assert_eq!(blurs(ed.doc().unwrap()), 0, "nothing added mid-typing");
+        if let Some(te) = &mut ed.text_edit {
+            te.buffer = "hello".into();
+        }
+        ed.commit_text_edit();
+        settle_held(&mut ed);
+        assert_eq!(blurs(ed.doc().unwrap()), 1);
+        ed.undo();
+        let doc = ed.doc().unwrap();
+        assert_eq!(blurs(doc), 0);
+        assert_eq!(doc.get(text).and_then(|o| o.text()), Some("hello"));
+        ed.undo();
+        assert_eq!(
+            ed.doc().unwrap().get(text).and_then(|o| o.text()),
+            Some("hi")
+        );
+
+        // Holding a style slider (Tool Properties): the style changes live,
+        // the step comes when the mouse is let go.
+        let mut ed = editor(1);
+        let job = start_redact(&mut ed);
+        ed.style_edit_before = ed.doc().cloned();
+        ed.tab_mut().unwrap().doc.corner_radius = 8.0;
+        answer(&mut ed, job);
+        assert_eq!(blurs(ed.doc().unwrap()), 0, "nothing added mid-slide");
+        let before = ed.style_edit_before.take().unwrap();
+        ed.commit("Change Style", before);
+        settle_held(&mut ed);
+        assert_eq!(blurs(ed.doc().unwrap()), 1);
+        ed.undo();
+        let doc = ed.doc().unwrap();
+        assert_eq!((blurs(doc), doc.corner_radius), (0, 8.0));
+        ed.undo();
+        assert_eq!(ed.doc().unwrap().corner_radius, 0.0);
+    }
+
+    /// Starts drawing a blur by hand, as the canvas does: the object is in
+    /// the document, the drag holds the document from before.
+    fn start_drawing(ed: &mut Editor) -> Document {
+        let d0 = ed.doc().unwrap().clone();
+        let id = ed.tab_mut().unwrap().doc.add(
+            ObjectKind::Blur {
+                rect: Rect::from_xywh(120.0, 60.0, 30.0, 20.0),
+            },
+            Style::default(),
+        );
+        ed.drag = Drag::Create {
+            before: d0.clone(),
+            id,
+            start: Pt::new(120.0, 60.0),
+        };
+        d0
+    }
+
+    /// The frame loop applies a held result once the edit ends: nothing else
+    /// would, and Smart Redact would stay busy for good.
+    #[test]
+    fn show_applies_a_held_result_once_the_edit_ends() {
+        let ctx = Context::default();
+        let mut ed = editor(1);
+        let job = start_redact(&mut ed);
+        let d0 = start_drawing(&mut ed);
+        deliver(&mut ed, job, Ok(email_line()));
+        show(&ctx, &mut ed);
+        assert_eq!(blurs(ed.doc().unwrap()), 1, "waits while drawing");
+        ed.drag = Drag::None;
+        ed.commit("Add Blur", d0);
+        show(&ctx, &mut ed);
+        assert_eq!(blurs(ed.doc().unwrap()), 2);
+        assert!(!ed.ocr.is_busy());
+    }
+
+    /// While a result waits, a Grab Text sent by the Capture program may
+    /// run: the spinner shows its progress, and goes on showing it (not the
+    /// wait) once the result is applied.
+    #[test]
+    fn the_spinner_says_what_runs() {
+        let mut ed = editor(1);
+        let job = start_redact(&mut ed);
+        let d0 = start_drawing(&mut ed);
+        deliver(&mut ed, job, Ok(email_line()));
+        // A Grab Text job sent to the worker meanwhile.
+        ed.ocr.in_flight = 1;
+        ed.ocr.busy = Some("Recognizing text…".into());
+        settle_held(&mut ed);
+        assert_eq!(spinner_text(&ed.ocr), Some("Recognizing text…"));
+        ed.drag = Drag::None;
+        ed.commit("Add Blur", d0);
+        settle_held(&mut ed);
+        assert_eq!(blurs(ed.doc().unwrap()), 2);
+        assert_eq!(spinner_text(&ed.ocr), Some("Recognizing text…"));
+    }
+
+    /// Grab Text does not change the document: its result shows at once,
+    /// even mid-drag.
+    #[test]
+    fn grab_text_shows_at_once_during_a_drag() {
+        let mut ed = editor(1);
+        start_drawing(&mut ed);
+        let job = Job {
+            kind: JobKind::GrabText,
+            image: RgbaImage::new(1, 1),
+            offset: Pt::new(0.0, 0.0),
+        };
+        deliver(&mut ed, job, Ok(email_line()));
+        assert_eq!(ed.ocr.result.as_deref(), Some("jane@example.com"));
+        assert!(!ed.ocr.is_busy());
     }
 }

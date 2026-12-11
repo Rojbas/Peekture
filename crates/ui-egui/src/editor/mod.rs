@@ -684,6 +684,15 @@ impl Editor {
         self.run("edit.redo", &Value::Null).ok();
     }
 
+    /// Whether the user is in the middle of an edit that records its undo
+    /// step when it ends (a drag, a text edit, a style slider): an edit made
+    /// meanwhile would land between its start and its end in the history.
+    pub fn edit_in_progress(&self) -> bool {
+        !matches!(self.drag, Drag::None)
+            || self.text_edit.is_some()
+            || self.style_edit_before.is_some()
+    }
+
     /// Commit text editing and abandon half-done drags.
     pub fn finish_interactions(&mut self) {
         self.commit_text_edit();
