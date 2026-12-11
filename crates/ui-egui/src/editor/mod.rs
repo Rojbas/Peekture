@@ -471,15 +471,20 @@ impl Editor {
         }
         self.finish_interactions();
         let tab = self.tabs.remove(i);
-        self.active = if self.tabs.is_empty() {
-            None
-        } else {
-            Some(self.active.unwrap_or(0).min(self.tabs.len() - 1))
+        // A capture closed before the active one moves it down a place:
+        // the user keeps editing the capture they had open
+        // (`closing_another_capture_keeps_the_active_one`).
+        self.active = match self.active {
+            _ if self.tabs.is_empty() => None,
+            Some(a) if i < a => Some(a - 1),
+            a => Some(a.unwrap_or(0).min(self.tabs.len() - 1)),
         };
         self.clear_selection();
         // Its picture goes with it: the canvas kept it (and its tiles, its
         // cached base) until another was shown, and with no capture left,
-        // for good (`closing_a_capture_frees_its_picture`).
+        // for good (`closing_a_capture_frees_its_picture`). Dropped on every
+        // close: the canvas cache is keyed by tab index, and the active
+        // capture may have moved down a place.
         self.cache.drop_picture();
         Some(tab)
     }
@@ -1007,6 +1012,43 @@ mod tests {
         );
         // Still usable afterwards.
         assert_eq!(ed.guarded_ui("Canvas", |_| 7), Some(7));
+    }
+
+    #[test]
+    fn closing_another_capture_keeps_the_active_one() {
+        let width = |ed: &Editor| ed.doc().map(Document::width);
+        let three = || {
+            let mut ed = Editor::default();
+            for w in [400, 500, 600] {
+                ed.open(Document::new(image::RgbaImage::new(w, 300)), None);
+            }
+            ed
+        };
+        // Before the active one: the active capture moves down a place.
+        let mut ed = three();
+        ed.activate(1);
+        ed.close(0);
+        assert_eq!(width(&ed), Some(500));
+        assert_eq!(ed.active, Some(0));
+        // After it: nothing moves.
+        let mut ed = three();
+        ed.activate(1);
+        ed.close(2);
+        assert_eq!(width(&ed), Some(500));
+        // The active one, last: the one before it shows.
+        let mut ed = three();
+        ed.close(2);
+        assert_eq!(width(&ed), Some(500));
+        // The active one, not last: the next one takes its place.
+        let mut ed = three();
+        ed.activate(1);
+        ed.close(1);
+        assert_eq!(width(&ed), Some(600));
+        // The last capture: none is active.
+        let mut ed = Editor::default();
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        ed.close(0);
+        assert_eq!(ed.active, None);
     }
 
     #[test]
