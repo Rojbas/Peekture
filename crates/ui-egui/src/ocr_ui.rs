@@ -117,6 +117,12 @@ pub fn grab_text(ed: &mut Editor, rect: Option<Rect>) {
         return;
     }
     let Some((image, offset)) = region_image(ed, rect) else {
+        // With a capture shown, no region means the area lies wholly on the
+        // canvas outside the image: say so rather than do nothing
+        // (`grab_text_outside_the_image_says_so`).
+        if ed.doc().is_some() {
+            ed.set_status("Grab Text: the area is outside the image");
+        }
         return;
     };
     ed.ocr.pending.push_back(Job {
@@ -578,6 +584,22 @@ mod tests {
 
     fn status(ed: &Editor) -> &str {
         ed.status.as_ref().map_or("", |(s, _)| s.as_str())
+    }
+
+    #[test]
+    fn grab_text_outside_the_image_says_so() {
+        let mut ed = editor(1);
+        // Wholly left of the 200 × 100 image, on the canvas around it.
+        grab_text(&mut ed, Some(Rect::from_xywh(-80.0, 10.0, 50.0, 30.0)));
+        assert!(ed.ocr.pending.is_empty());
+        assert_eq!(status(&ed), "Grab Text: the area is outside the image");
+
+        // Partly inside: the part inside is read, no message.
+        let mut ed = editor(1);
+        grab_text(&mut ed, Some(Rect::from_xywh(-20.0, 10.0, 50.0, 30.0)));
+        let job = ed.ocr.pending.pop_front().expect("a job was queued");
+        assert_eq!((job.image.width(), job.image.height()), (30, 30));
+        assert_eq!(status(&ed), "");
     }
 
     #[test]
