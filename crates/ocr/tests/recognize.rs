@@ -32,6 +32,75 @@ fn render(w: u32, h: u32, texts: &[(f32, f32, &str)]) -> RgbaImage {
     peekture_render::flatten(&doc)
 }
 
+/// Columns holding ink (any pixel darker than mid-grey), first and last.
+fn ink_columns(img: &RgbaImage) -> Option<(u32, u32)> {
+    let inked = |x: u32| (0..img.height()).any(|y| img.get_pixel(x, y).0[0] < 128);
+    let first = (0..img.width()).find(|&x| inked(x))?;
+    let last = (0..img.width()).rev().find(|&x| inked(x))?;
+    Some((first, last))
+}
+
+/// A word's box covers its first and last letter: it started a pixel or two
+/// right of the first letter's left edge, which Smart Redact left visible.
+#[test]
+#[ignore = "downloads OCR models"]
+fn a_word_box_covers_its_letters() {
+    let engine = OcrEngine::load(&models_dir()).expect("load models");
+    let mut worst = (0.0f32, 0.0f32);
+    for size in [12.0, 16.0, 20.0, 28.0] {
+        for x in [30.0, 33.0, 37.0] {
+            for word in ["Hunter2", "dlbWM", "jane@example.com"] {
+                let mut doc =
+                    Document::new(RgbaImage::from_pixel(400, 80, Rgba([255, 255, 255, 255])));
+                let style = Style {
+                    text_color: Color::BLACK,
+                    stroke: Color::TRANSPARENT,
+                    font_size: size,
+                    shadow: false,
+                    width: 0.0,
+                    ..Style::default()
+                };
+                let rect = Rect::from_xywh(x, 20.0, 360.0, size * 2.0);
+                doc.add(
+                    ObjectKind::Text {
+                        rect,
+                        text: word.to_string(),
+                    },
+                    style,
+                );
+                let img = peekture_render::flatten(&doc);
+                let (first, last) = ink_columns(&img).expect("ink");
+                let lines = engine.recognize(&img).expect("recognize");
+                let words: Vec<_> = lines.iter().flat_map(|l| &l.words).collect();
+                let [w] = words.as_slice() else {
+                    panic!("{size} {x} {word}: words {words:?}");
+                };
+                let left = w.rect.min.x - first as f32;
+                let right = (last + 1) as f32 - w.rect.max.x;
+                eprintln!(
+                    "{size:>4} {x:>4} {word:<18} left short {left:>5.1} right short {right:>5.1}"
+                );
+                worst = (worst.0.max(left), worst.1.max(right));
+                // Not much wider either: at most half a letter height past
+                // the ink on a side, so a redaction stays on its word.
+                assert!(
+                    -left <= size * 0.5 && -right <= size * 0.5,
+                    "{size} {x} {word}: box too wide, by {} left, {} right",
+                    -left,
+                    -right
+                );
+            }
+        }
+    }
+    // Within a pixel: the detector's line box, which bounds the word, can
+    // stop a fraction short of the last letter, and Smart Redact adds 2 px.
+    // Before the wider padding it was short by up to 1.8 px left, 5.5 right.
+    assert!(
+        worst.0 <= 1.0 && worst.1 <= 1.0,
+        "short by (left, right) {worst:?}"
+    );
+}
+
 #[test]
 #[ignore = "downloads OCR models"]
 fn recognizes_and_redacts() {

@@ -124,9 +124,14 @@ pub fn words_from_chars(chars: &[DecodedChar], line: Rect, step_w: f32) -> Vec<W
     let mut cur: Vec<DecodedChar> = Vec::new();
     let flush = |cur: &mut Vec<DecodedChar>, words: &mut Vec<Word>| {
         if let (Some(first), Some(last)) = (cur.first(), cur.last()) {
-            // A character spans roughly one to two steps; pad by one step.
-            let x0 = (line.min.x + (first.step as f32 - 1.0) * step_w).max(line.min.x);
-            let x1 = (line.min.x + (last.step as f32 + 2.0) * step_w).min(line.max.x);
+            // A character spans a few steps and its step can fall anywhere in
+            // it, so pad two steps before the first and past the last. One
+            // step left up to 1.8 px of the first letter and 5.5 px of the last
+            // uncovered, more than Smart Redact's 2 px margin
+            // (`a_word_box_covers_its_letters`, tests/recognize.rs, ignored:
+            // it needs the models).
+            let x0 = (line.min.x + (first.step as f32 - 2.0) * step_w).max(line.min.x);
+            let x1 = (line.min.x + (last.step as f32 + 3.0) * step_w).min(line.max.x);
             words.push(Word {
                 text: cur.iter().map(|c| c.ch).collect(),
                 rect: Rect::from_xywh(x0, line.min.y, (x1 - x0).max(1.0), line.height()),
