@@ -1121,6 +1121,25 @@ mod tests {
         assert_eq!(size(&ed), Some((400, 300)));
     }
 
+    /// Showing another capture, by switching or by opening one, drops the
+    /// box: Enter would crop that capture to it.
+    #[test]
+    fn a_crop_box_goes_when_another_capture_is_shown() {
+        let mut ed = crop_rig(400, 300);
+        ed.open(Document::new(image::RgbaImage::new(500, 300)), None);
+        ed.activate(0);
+        ed.crop = Some(Rect::from_xywh(50.0, 50.0, 150.0, 150.0));
+        ed.activate(0);
+        assert!(ed.crop.is_some(), "the shown capture chosen again");
+        ed.activate(1);
+        assert_eq!(ed.crop, None, "switched");
+        ed.crop = Some(Rect::from_xywh(50.0, 50.0, 150.0, 150.0));
+        ed.open(Document::new(image::RgbaImage::new(600, 300)), None);
+        assert_eq!(ed.crop, None, "opened");
+        canvas::apply_crop(&mut ed);
+        assert_eq!(size(&ed), Some((600, 300)));
+    }
+
     /// A command that changes the image drops the box, whether or not the
     /// size changes: it lay over other pixels afterwards.
     #[test]
