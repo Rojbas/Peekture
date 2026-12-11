@@ -851,7 +851,7 @@ impl PeektureApp {
             self.editor
                 .edit("Paste Image", |d| id = ops::paste_image(d, img, at));
             self.editor.select_only(id);
-            self.editor.tool = Tool::Move;
+            self.editor.set_tool(Tool::Move);
         } else {
             self.new_from_image(img, Some("Clipboard".into()));
         }
@@ -2235,7 +2235,7 @@ impl eframe::App for PeektureApp {
                                                 id = ops::paste_image(d, img, None)
                                             });
                                             self.editor.select_only(id);
-                                            self.editor.tool = Tool::Move;
+                                            self.editor.set_tool(Tool::Move);
                                         }
                                     }
                                 }
@@ -2700,6 +2700,30 @@ mod tests {
         assert!(err.contains("megapixels"), "{err}");
         assert_eq!(app.editor.tabs.len(), tabs);
         assert!(PeektureApp::image_allowed(&RgbaImage::new(1, 1_000_000)).is_ok());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// An image pasted under the Crop tool switches to Move and drops the
+    /// crop box (selecting the image does both), so Enter cannot crop with
+    /// a box the Move tool hides. Pins the behaviour of the shared tool
+    /// switch, `Editor::set_tool`.
+    #[test]
+    fn pasting_an_image_under_crop_drops_the_box() {
+        let (data, paths) = inbox_rig("paste-crop");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let app = harness.state_mut();
+        app.editor.memory = || None;
+        app.editor
+            .open(Document::new(RgbaImage::new(400, 300)), None);
+        crate::editor::canvas::select_tool(&mut app.editor, Tool::Crop);
+        app.editor.crop = Some(peekture_doc::Rect::from_xywh(50.0, 50.0, 150.0, 150.0));
+        app.paste_image_data(RgbaImage::new(20, 20)).unwrap();
+        assert_eq!(app.editor.tool, Tool::Move);
+        assert_eq!(app.editor.crop, None);
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

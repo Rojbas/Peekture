@@ -962,32 +962,33 @@ pub fn select_tool(ed: &mut Editor, t: Tool) {
     if ed.target_tool() != t {
         ed.clear_selection();
     }
-    if ed.tool != t {
-        ed.edited_style_tool = None;
-    }
-    if ed.tool != t {
-        ed.tool = t;
-        if t != Tool::Crop {
-            ed.crop = None;
-        }
-    }
+    ed.set_tool(t);
 }
 
 pub fn apply_crop(ed: &mut Editor) {
     let whole = ed.doc().map(|d| d.bounds());
-    if let Some(r) = ed.crop.take().filter(|r| Some(*r) != whole) {
-        // The cropped image and its render.
-        let part = memory::image_bytes(r.width().max(0.0) as u64, r.height().max(0.0) as u64);
-        if !ed.room_for(2 * part) {
-            return;
-        }
-        ed.clear_selection();
-        ed.edit("Crop", |d| {
-            ops::crop(d, r);
-        });
-        if let Some(t) = ed.tab_mut() {
-            t.view.fit_pending = true;
-        }
+    // A box under another tool is a leftover (every tool change drops it):
+    // never crop with it (`a_crop_box_crops_only_under_the_crop_tool`).
+    let Some(r) = ed
+        .crop
+        .filter(|r| Some(*r) != whole && ed.tool == Tool::Crop)
+    else {
+        ed.crop = None;
+        return;
+    };
+    // The cropped image and its render. Refused, the box stays for when
+    // there is room (`a_crop_refused_for_memory_keeps_its_box`).
+    let part = memory::image_bytes(r.width().max(0.0) as u64, r.height().max(0.0) as u64);
+    if !ed.room_for(2 * part) {
+        return;
+    }
+    ed.crop = None;
+    ed.clear_selection();
+    ed.edit("Crop", |d| {
+        ops::crop(d, r);
+    });
+    if let Some(t) = ed.tab_mut() {
+        t.view.fit_pending = true;
     }
 }
 

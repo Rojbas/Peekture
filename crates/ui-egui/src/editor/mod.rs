@@ -451,7 +451,7 @@ impl Editor {
         let i = self.tabs.len() - 1;
         self.active = Some(i);
         self.clear_selection();
-        self.crop = None;
+        self.drop_crop();
         i
     }
 
@@ -460,7 +460,33 @@ impl Editor {
             self.finish_interactions();
             self.active = Some(i);
             self.clear_selection();
-            self.crop = None;
+            self.drop_crop();
+        }
+    }
+
+    /// Drop the crop box, and a crop drag still drawing it. The box belongs
+    /// to the capture, the tool and the image (its size, where its pixels
+    /// are) it was drawn on: kept past a change of any, Enter cropped
+    /// another capture or the wrong part of the image (`a_crop_box_…` tests
+    /// in this file). A crop drag is ended here for a tool change that
+    /// arrives while the button is held (`tool.select` and the like over the
+    /// control channel); `open`, `activate`, `close` and `run` have ended it
+    /// already with [`Self::finish_interactions`].
+    fn drop_crop(&mut self) {
+        self.crop = None;
+        if matches!(self.drag, Drag::Crop { .. } | Drag::CropHandle { .. }) {
+            self.drag = Drag::None;
+        }
+    }
+
+    /// Change the tool. Only the Crop tool keeps a crop box.
+    pub fn set_tool(&mut self, t: Tool) {
+        if self.tool != t {
+            self.tool = t;
+            self.edited_style_tool = None;
+            if t != Tool::Crop {
+                self.drop_crop();
+            }
         }
     }
 
@@ -470,6 +496,7 @@ impl Editor {
             return None;
         }
         self.finish_interactions();
+        let shown = self.tab().map(|t| t.id);
         let tab = self.tabs.remove(i);
         // A capture closed before the active one moves it down a place:
         // the user keeps editing the capture they had open
@@ -480,6 +507,9 @@ impl Editor {
             a => Some(a.unwrap_or(0).min(self.tabs.len() - 1)),
         };
         self.clear_selection();
+        if self.tab().map(|t| t.id) != shown {
+            self.drop_crop();
+        }
         // Its picture goes with it: the canvas kept it (and its tiles, its
         // cached base) until another was shown, and with no capture left,
         // for good (`closing_a_capture_frees_its_picture`). Dropped on every
@@ -528,6 +558,12 @@ impl Editor {
             } else {
                 t.view.fit_pending = true;
             }
+        }
+        if changed {
+            // Any change, not only one of size: a flip, a rotation of a
+            // square image, Canvas Size moving the image or undoing one keep
+            // the size but move the pixels under the box.
+            self.drop_crop();
         }
         self.selected = selection.first().copied();
         self.extra = selection.iter().skip(1).copied().collect();
@@ -671,6 +707,9 @@ impl Editor {
             // The base the last step left is no longer shown: the history
             // packs it now, not at the next edit.
             t.history.settle(&t.doc);
+            // Grown or shrunk on the left or top, the image moved under
+            // the crop box.
+            self.drop_crop();
         }
     }
 
@@ -824,12 +863,8 @@ impl Editor {
         let kind_tool = self
             .selected_object()
             .map(|o| tool_for_kind(&o.kind).unwrap_or(Tool::Move));
-        if let Some(t) = kind_tool
-            && self.tool != t
-        {
-            self.tool = t;
-            self.crop = None;
-            self.edited_style_tool = None;
+        if let Some(t) = kind_tool {
+            self.set_tool(t);
         }
     }
 
@@ -1049,6 +1084,146 @@ mod tests {
         ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
         ed.close(0);
         assert_eq!(ed.active, None);
+    }
+
+    /// An editor on a `w`×`h` capture, the Crop tool picked and a box drawn
+    /// from 50,50 to 200,200.
+    fn crop_rig(w: u32, h: u32) -> Editor {
+        let mut ed = Editor {
+            memory: || None,
+            ..Editor::default()
+        };
+        ed.open(Document::new(image::RgbaImage::new(w, h)), None);
+        canvas::select_tool(&mut ed, Tool::Crop);
+        ed.crop = Some(Rect::from_xywh(50.0, 50.0, 150.0, 150.0));
+        ed
+    }
+
+    fn size(ed: &Editor) -> Option<(u32, u32)> {
+        ed.doc().map(|d| (d.width(), d.height()))
+    }
+
+    /// Closing the capture the box was drawn on drops it: Enter cropped the
+    /// capture shown next with it. Closing another one keeps it.
+    #[test]
+    fn a_crop_box_goes_with_its_capture() {
+        let mut ed = crop_rig(400, 300);
+        ed.open(Document::new(image::RgbaImage::new(500, 300)), None);
+        ed.crop = Some(Rect::from_xywh(50.0, 50.0, 150.0, 150.0));
+        ed.close(0);
+        assert!(ed.crop.is_some(), "another capture closed");
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        ed.activate(0);
+        ed.crop = Some(Rect::from_xywh(50.0, 50.0, 150.0, 150.0));
+        ed.close(0);
+        assert_eq!(ed.crop, None);
+        canvas::apply_crop(&mut ed);
+        assert_eq!(size(&ed), Some((400, 300)));
+    }
+
+    /// A command that changes the image drops the box, whether or not the
+    /// size changes: it lay over other pixels afterwards.
+    #[test]
+    fn a_crop_box_goes_with_a_change_of_the_image() {
+        for (id, params) in [
+            ("image.rotate", serde_json::json!({})),
+            ("image.flipHorizontal", serde_json::json!({})),
+            (
+                "image.canvasSize",
+                serde_json::json!({"left": 20, "right": -20}),
+            ),
+            ("image.resize", serde_json::json!({"width": 200})),
+        ] {
+            let mut ed = crop_rig(400, 300);
+            ed.run(id, &params).unwrap();
+            assert_eq!(ed.crop, None, "{id}");
+            // Undone, the box drawn since goes too.
+            ed.crop = Some(Rect::from_xywh(50.0, 50.0, 100.0, 100.0));
+            ed.undo();
+            assert_eq!(size(&ed), Some((400, 300)), "{id}");
+            assert_eq!(ed.crop, None, "{id} undone");
+        }
+    }
+
+    /// The canvas grown or shrunk around objects moves the image under the
+    /// box: two objects selected keep the Crop tool, and nudging one past
+    /// the left edge, or deleting both, moved what the box covers.
+    #[test]
+    fn a_crop_box_goes_when_the_canvas_fits_the_objects() {
+        let mut ed = crop_rig(400, 300);
+        let ids: Vec<u64> = (0..2)
+            .map(|n| {
+                ed.tab_mut().unwrap().doc.add(
+                    ObjectKind::Shape {
+                        rect: Rect::from_xywh(20.0 + 100.0 * n as f32, 20.0, 50.0, 50.0),
+                    },
+                    Style::default(),
+                )
+            })
+            .collect();
+        ed.select_all();
+        assert_eq!(ed.selection().len(), 2);
+        assert_eq!(ed.tool, Tool::Crop);
+        ed.crop = Some(Rect::from_xywh(50.0, 50.0, 150.0, 150.0));
+        ed.edit("Nudge", |d| {
+            for id in &ids {
+                if let Some(o) = d.get_mut(*id) {
+                    o.translate(Pt::new(-60.0, 0.0));
+                }
+            }
+        });
+        assert!(size(&ed).unwrap().0 > 400, "the canvas grew");
+        assert_eq!(ed.crop, None);
+    }
+
+    /// A tool change drops the box and a crop drag still drawing it: a tool
+    /// picked while the button was held (`tool.select` over the control
+    /// channel) left the drag drawing a box under the new tool.
+    #[test]
+    fn a_crop_box_goes_with_its_tool() {
+        let mut ed = crop_rig(400, 300);
+        ed.drag = Drag::Crop {
+            start: Pt::new(10.0, 10.0),
+        };
+        canvas::select_tool(&mut ed, Tool::Arrow);
+        assert_eq!(ed.crop, None);
+        assert!(matches!(ed.drag, Drag::None));
+    }
+
+    /// Enter or Crop with a box left under another tool does not crop.
+    #[test]
+    fn a_crop_box_crops_only_under_the_crop_tool() {
+        let mut ed = crop_rig(400, 300);
+        ed.tool = Tool::Move;
+        canvas::apply_crop(&mut ed);
+        assert_eq!(size(&ed), Some((400, 300)));
+        assert_eq!(ed.crop, None);
+        let mut ed = crop_rig(400, 300);
+        canvas::apply_crop(&mut ed);
+        assert_eq!(size(&ed), Some((150, 150)));
+    }
+
+    /// A crop refused for want of memory keeps its box, for when there is
+    /// room: it went, and the user had to draw it again.
+    #[test]
+    fn a_crop_refused_for_memory_keeps_its_box() {
+        fn low() -> Option<peekture_engine::memory::MemoryStatus> {
+            Some(peekture_engine::memory::MemoryStatus {
+                available: 1 << 20,
+                physical: 1 << 20,
+                total: 8 << 30,
+            })
+        }
+        let mut ed = crop_rig(5000, 4000);
+        let half = Rect::from_xywh(0.0, 0.0, 2500.0, 4000.0);
+        ed.crop = Some(half);
+        ed.memory = low;
+        canvas::apply_crop(&mut ed);
+        assert_eq!(size(&ed), Some((5000, 4000)));
+        assert_eq!(ed.crop, Some(half));
+        ed.memory = || None;
+        canvas::apply_crop(&mut ed);
+        assert_eq!(size(&ed), Some((2500, 4000)));
     }
 
     #[test]
