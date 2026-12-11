@@ -100,8 +100,13 @@ impl Tab {
 }
 
 /// The document and selection to go back to after a panic in UI code.
+/// The capture is held by its [`Tab::id`], not its place in the tab list:
+/// UI code that closed a tab before panicking moved the tabs after it, and
+/// the closed capture's document was written into the one that took its
+/// place (`a_panic_after_a_close_restores_no_other_capture`).
 pub struct GuardPoint {
-    doc: Option<(usize, Document)>,
+    tab: Option<u64>,
+    doc: Option<Document>,
     selection: (Option<u64>, Vec<u64>),
 }
 
@@ -613,7 +618,8 @@ impl Editor {
     /// that may panic (see [`Self::guarded_ui`]).
     pub fn guard_point(&self) -> GuardPoint {
         GuardPoint {
-            doc: self.active.zip(self.interaction_start()),
+            tab: self.tab().map(|t| t.id),
+            doc: self.interaction_start(),
             selection: (self.selected, self.extra.clone()),
         }
     }
@@ -630,13 +636,19 @@ impl Editor {
         self.text_edit = None;
         self.crop = None;
         self.style_edit_before = None;
-        if let Some((i, doc)) = point.doc
-            && let Some(t) = self.tabs.get_mut(i)
+        if let (Some(id), Some(doc)) = (point.tab, point.doc)
+            && let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
         {
             t.doc = doc;
             t.version += 1;
         }
-        (self.selected, self.extra) = point.selection;
+        // The selection names objects of the capture shown when the point
+        // was taken; another capture may use the same object ids.
+        if point.tab == self.tab().map(|t| t.id) {
+            (self.selected, self.extra) = point.selection;
+        } else {
+            self.clear_selection();
+        }
         self.cache.key = None;
         let msg = commands::panic_message(what, payload);
         self.set_status(format!("{msg}; the image was left as it was."));
@@ -1047,6 +1059,55 @@ mod tests {
         );
         // Still usable afterwards.
         assert_eq!(ed.guarded_ui("Canvas", |_| 7), Some(7));
+    }
+
+    /// UI code that closes the capture being dragged on and then panics:
+    /// the capture after it took its place in the tab list, and the restore
+    /// wrote the closed capture's document into it, with no undo step.
+    #[test]
+    fn a_panic_after_a_close_restores_no_other_capture() {
+        let mut ed = Editor::default();
+        ed.open(Document::new(image::RgbaImage::new(40, 30)), None);
+        ed.open(Document::new(image::RgbaImage::new(50, 30)), None);
+        ed.activate(0);
+        let before = ed.doc().unwrap().clone();
+        let id = ed.tab_mut().unwrap().doc.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(1.0, 1.0, 5.0, 5.0),
+            },
+            Style::default(),
+        );
+        ed.selected = Some(id);
+        ed.drag = Drag::Create {
+            before,
+            id,
+            start: Pt::new(1.0, 1.0),
+        };
+        let out = ed.guarded_ui("Canvas", |ed| {
+            ed.close(0);
+            panic!("boom");
+        });
+        assert!(out.is_none());
+        assert_eq!(ed.tabs.len(), 1);
+        let b = ed.doc().unwrap();
+        assert_eq!((b.width(), b.objects.len()), (50, 0));
+        assert_eq!(ed.selected, None, "the other capture's selection");
+        assert!(matches!(ed.drag, Drag::None));
+
+        // The same capture still shown: its selection comes back.
+        let id = ed.tab_mut().unwrap().doc.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(1.0, 1.0, 5.0, 5.0),
+            },
+            Style::default(),
+        );
+        ed.selected = Some(id);
+        let out = ed.guarded_ui("Canvas", |ed| {
+            ed.selected = None;
+            panic!("boom");
+        });
+        assert!(out.is_none());
+        assert_eq!(ed.selected, Some(id), "its own selection");
     }
 
     #[test]
