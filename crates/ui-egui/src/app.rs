@@ -666,7 +666,7 @@ impl PeektureApp {
         let path = tab.path.clone().ok_or("The capture has no file.")?;
         let title = tab.title();
         self.guard_path(&path)?;
-        trash::delete(&path)
+        recycle_file(&path)
             .map_err(|e| format!("Could not move “{title}” to the Recycle Bin:\n{e}"))?;
         if self.is_library_path(&path) {
             if let Some(lib) = &mut self.library
@@ -682,6 +682,69 @@ impl PeektureApp {
         self.editor
             .set_status(format!("Moved “{title}” to the Recycle Bin"));
         Ok(())
+    }
+
+    /// Tray ▸ Delete N Captures: move the files of captures `many` to the
+    /// Recycle Bin. The capture shown before stays shown when it was not
+    /// among them, and captures without a file (nothing to delete) are named
+    /// in the status, not skipped without a word
+    /// (`deleting_several_captures_keeps_the_shown_one_and_names_the_skipped`).
+    fn delete_many(&mut self, mut many: Vec<usize>) {
+        many.sort_unstable();
+        many.dedup();
+        let shown = self.editor.tab().map(|t| t.id);
+        let mut failed = Vec::new();
+        let (mut moved, mut no_file) = (0, 0);
+        for i in many.into_iter().rev() {
+            match self.editor.tabs.get(i) {
+                None => continue,
+                Some(t) if t.path.is_none() => {
+                    no_file += 1;
+                    continue;
+                }
+                Some(_) => {}
+            }
+            self.editor.activate(i);
+            match self.move_to_recycle_bin() {
+                Ok(()) => moved += 1,
+                Err(e) => failed.push(e),
+            }
+        }
+        self.show_again(shown);
+        let s = |n: usize| if n == 1 { "" } else { "s" };
+        let mut status = format!("Moved {moved} capture{} to the Recycle Bin", s(moved));
+        if no_file > 0 {
+            let (verb, them) = if no_file == 1 {
+                ("is", "it stays")
+            } else {
+                ("are", "they stay")
+            };
+            status.push_str(&format!(
+                "; {no_file} {verb} not saved to a file yet, so {them} open"
+            ));
+        }
+        if failed.is_empty() {
+            self.editor.set_status(status);
+        } else {
+            failed.push(format!("{status}."));
+            self.dialog = Some(Dialog::Message(failed.join("\n\n")));
+        }
+    }
+
+    /// Tray ▸ Delete: move capture `i`'s file to the Recycle Bin. The capture
+    /// shown stays shown, as with Delete N Captures.
+    fn delete_one(&mut self, ctx: &Context, i: usize) {
+        let shown = self.editor.tab().map(|t| t.id);
+        self.editor.activate(i);
+        self.invoke(ctx, "file.moveToRecycleBin");
+        self.show_again(shown);
+    }
+
+    /// Show the capture with id `shown` again, if it is still open.
+    fn show_again(&mut self, shown: Option<u64>) {
+        if let Some(j) = shown.and_then(|id| self.editor.tabs.iter().position(|t| t.id == id)) {
+            self.editor.activate(j);
+        }
     }
 
     /// Add image files to the library without opening them.
@@ -2179,34 +2242,7 @@ impl eframe::App for PeektureApp {
                                             self.close_tab(i);
                                         }
                                     }
-                                    TrayAction::DeleteMany(mut many) => {
-                                        many.sort_unstable();
-                                        let mut failed = Vec::new();
-                                        let mut moved = 0;
-                                        for i in many.into_iter().rev() {
-                                            if self
-                                                .editor
-                                                .tabs
-                                                .get(i)
-                                                .is_none_or(|t| t.path.is_none())
-                                            {
-                                                continue;
-                                            }
-                                            self.editor.activate(i);
-                                            match self.move_to_recycle_bin() {
-                                                Ok(()) => moved += 1,
-                                                Err(e) => failed.push(e),
-                                            }
-                                        }
-                                        if failed.is_empty() {
-                                            self.editor.set_status(format!(
-                                                "Moved {moved} captures to the Recycle Bin"
-                                            ));
-                                        } else {
-                                            self.dialog =
-                                                Some(Dialog::Message(failed.join("\n\n")));
-                                        }
-                                    }
+                                    TrayAction::DeleteMany(many) => self.delete_many(many),
                                     TrayAction::Copy(i) => {
                                         self.editor.activate(i);
                                         self.invoke(ctx, "edit.copyAll");
@@ -2219,10 +2255,7 @@ impl eframe::App for PeektureApp {
                                         self.editor.activate(i);
                                         self.invoke(ctx, "file.duplicate");
                                     }
-                                    TrayAction::Delete(i) => {
-                                        self.editor.activate(i);
-                                        self.invoke(ctx, "file.moveToRecycleBin");
-                                    }
+                                    TrayAction::Delete(i) => self.delete_one(ctx, i),
                                     TrayAction::OpenLocation(i) => {
                                         if let Some(dir) = self
                                             .editor
@@ -2455,6 +2488,18 @@ fn panel_shadow(ctx: &Context, panel: egui::Rect, edge: egui::Color32) {
         panel.y_range(),
         egui::Stroke::new(1.0, edge),
     );
+}
+
+/// Move `path` to the Recycle Bin.
+#[cfg(not(test))]
+fn recycle_file(path: &Path) -> Result<(), String> {
+    trash::delete(path).map_err(|e| e.to_string())
+}
+
+/// Tests delete the file instead: they never fill the user's Recycle Bin.
+#[cfg(test)]
+fn recycle_file(path: &Path) -> Result<(), String> {
+    std::fs::remove_file(path).map_err(|e| e.to_string())
 }
 
 fn open_in_file_manager(path: &Path) {
@@ -2739,6 +2784,88 @@ mod tests {
         assert!(err.contains("megapixels"), "{err}");
         assert_eq!(app.editor.tabs.len(), tabs);
         assert!(PeektureApp::image_allowed(&RgbaImage::new(1, 1_000_000)).is_ok());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn deleting_several_captures_keeps_the_shown_one_and_names_the_skipped() {
+        let (data, paths) = inbox_rig("delete-many");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let app = harness.state_mut();
+        // [A, B, C] in the Library, D not saved anywhere.
+        let mut files = Vec::new();
+        for w in [10, 20, 30] {
+            let doc = Document::new(RgbaImage::new(w, 10));
+            let path = app.library.as_mut().unwrap().add(&doc).unwrap();
+            app.editor.open(doc, Some(path.clone()));
+            files.push(path);
+        }
+        app.editor.open(Document::new(RgbaImage::new(40, 10)), None);
+        // A shown: deleting the captures after it used to leave D shown,
+        // the neighbour of the last one deleted.
+        app.editor.activate(0);
+        let width = |app: &PeektureApp| app.editor.doc().map(|d| d.width());
+        assert_eq!(width(app), Some(10));
+
+        app.delete_many(vec![3, 1, 2]);
+        assert_eq!(app.editor.tabs.len(), 2, "B and C deleted, D stays");
+        assert_eq!(width(app), Some(10), "A, shown before, stays shown");
+        assert!(files[0].exists() && !files[1].exists() && !files[2].exists());
+        let status = app.editor.status.as_ref().map(|s| s.0.clone());
+        assert_eq!(
+            status.as_deref(),
+            Some(
+                "Moved 2 captures to the Recycle Bin; 1 is not saved to a file yet, so it stays open"
+            )
+        );
+
+        // Delete on one capture in the tray: A stays shown too. [A, D, E],
+        // D saved into the Library first so it has a file.
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let d = app.editor.tabs[1].doc.clone();
+        let path = app.library.as_mut().unwrap().add(&d).unwrap();
+        app.editor.tabs[1].path = Some(path.clone());
+        app.editor.open(Document::new(RgbaImage::new(50, 10)), None);
+        app.editor.activate(0);
+        app.delete_one(&ctx, 1);
+        assert_eq!(app.editor.tabs.len(), 2);
+        assert!(!path.exists());
+        assert_eq!(width(app), Some(10), "A stays shown");
+
+        // [A, E, F, G], G's file a folder (its delete fails); F listed twice
+        // and a capture that does not exist: each acted on once, the failure
+        // reported with what was done.
+        let mut more = Vec::new();
+        for w in [60, 70] {
+            let doc = Document::new(RgbaImage::new(w, 10));
+            let path = app.library.as_mut().unwrap().add(&doc).unwrap();
+            app.editor.open(doc, Some(path.clone()));
+            more.push(path);
+        }
+        std::fs::remove_file(&more[1]).unwrap();
+        std::fs::create_dir(&more[1]).unwrap();
+        app.editor.activate(0);
+        app.dialog = None;
+        app.delete_many(vec![2, 2, 99, 3, 1]);
+        let widths: Vec<u32> = app.editor.tabs.iter().map(|t| t.doc.width()).collect();
+        assert_eq!(widths, [10, 50, 70], "F deleted; E (no file) and G stay");
+        assert!(!more[0].exists() && more[1].is_dir());
+        assert_eq!(width(app), Some(10), "A stays shown");
+        let Some(Dialog::Message(m)) = &app.dialog else {
+            panic!("no word of the failure");
+        };
+        assert_eq!(m.matches("Could not move").count(), 1, "{m}");
+        assert!(
+            m.ends_with(
+                "Moved 1 capture to the Recycle Bin; 1 is not saved to a file yet, so it stays open."
+            ),
+            "{m}"
+        );
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }
