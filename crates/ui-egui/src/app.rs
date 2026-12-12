@@ -375,27 +375,36 @@ impl PeektureApp {
         self.library.as_ref().is_some_and(|l| l.contains(p))
     }
 
-    /// Persist tab `i` if it belongs to the library (auto-save).
+    /// Persist tab `i` if it belongs to the library (auto-save). A failure
+    /// leaves the tab dirty, so Close and Exit ask (`has_unsaved_file`).
     fn autosave(&mut self, i: usize) {
+        if let Err(e) = self.save_to_library(i) {
+            log::warn!("autosave failed: {e}");
+        }
+    }
+
+    /// Write tab `i` to its Library file if it has changes there; `Ok` when
+    /// there is nothing to write.
+    fn save_to_library(&mut self, i: usize) -> Result<(), String> {
         let Some(tab) = self.editor.tabs.get(i) else {
-            return;
+            return Ok(());
         };
-        let Some(path) = tab.path.clone() else { return };
+        let Some(path) = tab.path.clone() else {
+            return Ok(());
+        };
         if !tab.dirty || !self.is_library_path(&path) {
-            return;
+            return Ok(());
         }
         let doc = tab.doc.clone();
-        if let Some(lib) = &mut self.library {
-            match lib.update(&path, &doc) {
-                Ok(()) => {
-                    if let Some(t) = self.editor.tabs.get_mut(i) {
-                        t.dirty = false;
-                    }
-                    self.library_view.invalidate(&path);
-                }
-                Err(e) => log::warn!("autosave failed: {e}"),
-            }
+        let Some(lib) = &mut self.library else {
+            return Ok(());
+        };
+        lib.update(&path, &doc).map_err(|e| e.to_string())?;
+        if let Some(t) = self.editor.tabs.get_mut(i) {
+            t.dirty = false;
         }
+        self.library_view.invalidate(&path);
+        Ok(())
     }
 
     fn save(&mut self) {
@@ -404,10 +413,12 @@ impl PeektureApp {
             return;
         };
         match path {
-            Some(p) if self.is_library_path(&p) => {
-                self.autosave(i);
-                self.editor.set_status("Saved to Library");
-            }
+            // It said "Saved to Library" after a failed write too
+            // (`a_failed_library_save_says_so`).
+            Some(p) if self.is_library_path(&p) => match self.save_to_library(i) {
+                Ok(()) => self.editor.set_status("Saved to Library"),
+                Err(e) => self.dialog = Some(Dialog::Message(format!("Save failed: {e}"))),
+            },
             Some(p) if peekture_io::is_peekture(&p) => {
                 if let Err(e) = self.save_to(i, &p) {
                     self.dialog = Some(Dialog::Message(format!("Save failed: {e}")));
@@ -2728,6 +2739,45 @@ mod tests {
         assert!(err.contains("megapixels"), "{err}");
         assert_eq!(app.editor.tabs.len(), tabs);
         assert!(PeektureApp::image_allowed(&RgbaImage::new(1, 1_000_000)).is_ok());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_failed_library_save_says_so() {
+        let (data, paths) = inbox_rig("library-save-fail");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let doc = Document::new(RgbaImage::new(40, 30));
+        let path = app.library.as_mut().unwrap().add(&doc).unwrap();
+        app.editor.open(doc, Some(path.clone()));
+        let i = app.editor.active.unwrap();
+        // A folder where its file was: the write fails.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        app.editor.tabs[i].dirty = true;
+
+        app.save();
+        let status = app.editor.status.as_ref().map(|s| s.0.clone());
+        assert_ne!(status.as_deref(), Some("Saved to Library"));
+        assert!(
+            matches!(&app.dialog, Some(Dialog::Message(m)) if m.starts_with("Save failed")),
+            "no word of the failure"
+        );
+        assert!(app.editor.tabs[i].dirty);
+        app.dialog = None;
+        assert!(app.run(&ctx, "file.save", &serde_json::json!({})).is_err());
+
+        // Once the file can be written again, Save saves and says so.
+        std::fs::remove_dir(&path).unwrap();
+        app.save();
+        let status = app.editor.status.as_ref().map(|s| s.0.clone());
+        assert_eq!(status.as_deref(), Some("Saved to Library"));
+        assert!(!app.editor.tabs[i].dirty);
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

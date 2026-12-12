@@ -526,7 +526,7 @@ fn recover(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
 fn save(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     let i = app.editor.active.ok_or_else(|| bad("No image is open."))?;
     match app.editor.tabs.get(i).and_then(|t| t.path.clone()) {
-        Some(p) if app.is_library_path(&p) => app.autosave(i),
+        Some(p) if app.is_library_path(&p) => app.save_to_library(i).map_err(bad)?,
         Some(p) if peekture_io::is_peekture(&p) => app.save_to(i, &p).map_err(bad)?,
         _ => {
             return Err(bad(
