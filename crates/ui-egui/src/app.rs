@@ -727,15 +727,15 @@ impl PeektureApp {
         Ok((done, failed))
     }
 
-    /// Tab `i` has changes that only a save outside the library keeps.
+    /// Tab `i` has changes no file holds. Callers autosave first, so a Library
+    /// capture counts only when its autosave failed: then Close and Exit ask
+    /// instead of dropping its changes and its recovery copy
+    /// (`a_library_capture_whose_autosave_failed_is_not_closed_unasked`).
     fn has_unsaved_file(&self, i: usize) -> bool {
-        self.editor
-            .tabs
-            .get(i)
-            .is_some_and(|t| t.dirty && !t.path.as_ref().is_some_and(|p| self.is_library_path(p)))
+        self.editor.tabs.get(i).is_some_and(|t| t.dirty)
     }
 
-    /// Tabs whose changes only a save outside the library keeps.
+    /// Tabs with changes no file holds (see `has_unsaved_file`).
     fn unsaved_files(&self) -> Vec<usize> {
         (0..self.editor.tabs.len())
             .filter(|&i| self.has_unsaved_file(i))
@@ -2379,7 +2379,11 @@ impl eframe::App for PeektureApp {
             for i in 0..self.editor.tabs.len() {
                 self.autosave(i);
             }
-            // Files outside the Library are not saved automatically: ask first.
+            // Changes the autosave did not keep (files outside the Library, or a
+            // failed Library write): ask first. No test of its own on purpose:
+            // it asks through `unsaved_files`, i.e. `has_unsaved_file`, which
+            // `a_library_capture_whose_autosave_failed_is_not_closed_unasked`
+            // tests for a failed Library write.
             if !self.exit_confirmed && !self.unsaved_files().is_empty() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.dialog = Some(Dialog::ConfirmExit);
@@ -2724,6 +2728,44 @@ mod tests {
         assert!(err.contains("megapixels"), "{err}");
         assert_eq!(app.editor.tabs.len(), tabs);
         assert!(PeektureApp::image_allowed(&RgbaImage::new(1, 1_000_000)).is_ok());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_library_capture_whose_autosave_failed_is_not_closed_unasked() {
+        let (data, paths) = inbox_rig("autosave-fail");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let doc = Document::new(RgbaImage::new(40, 30));
+        let path = app.library.as_mut().unwrap().add(&doc).unwrap();
+        app.editor.open(doc, Some(path.clone()));
+        let i = app.editor.active.unwrap();
+        let tabs = app.editor.tabs.len();
+
+        // Saved by its autosave: closes without a question.
+        app.editor.tabs[i].dirty = true;
+        app.autosave(i);
+        assert!(!app.has_unsaved_file(i));
+
+        // A folder where its file was: the autosave fails, the changes stay
+        // unsaved, and Close asks (no dialog here, so it stays open).
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        app.editor.tabs[i].dirty = true;
+        app.close_tab(i);
+        assert_eq!(app.editor.tabs.len(), tabs, "closed unasked");
+        assert!(app.has_unsaved_file(i));
+        // The close command refuses too, unless told to discard.
+        assert!(app.run(&ctx, "file.close", &serde_json::json!({})).is_err());
+        assert_eq!(app.editor.tabs.len(), tabs);
+        app.run(&ctx, "file.close", &serde_json::json!({ "discard": true }))
+            .unwrap();
+        assert_eq!(app.editor.tabs.len(), tabs - 1, "discard closes it");
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

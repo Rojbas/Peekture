@@ -618,7 +618,7 @@ fn switch_to(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
 }
 
 fn exit(app: &mut PeektureApp, ctx: &Context, p: &Value) -> Result<Value> {
-    // With unsaved files outside the Library the window asks first, unless
+    // With changes no file holds the window asks first, unless
     // the caller already chose to throw those changes away.
     if let Some(v) = p.get("discard").filter(|v| !v.is_null()) {
         let discard = v
