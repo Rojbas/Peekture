@@ -2479,13 +2479,8 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, img_rect: ERect, scale: f32) {
             t.dirty = true;
         }
     }
-    if resp.drag_stopped()
-        && let Some(before) = ed.style_edit_before.take()
-        && ed
-            .doc()
-            .is_some_and(|d| d.corner_radius != before.corner_radius)
-    {
-        ed.commit("Round Corners", before);
+    if resp.drag_stopped() {
+        ed.end_style_edit();
     }
     if resp.hovered() || resp.dragged() {
         let r = ed.doc().map_or(0.0, |d| d.corner_radius);

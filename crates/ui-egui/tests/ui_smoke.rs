@@ -277,6 +277,33 @@ fn the_corner_diamond_measures_the_radius_from_the_corner() {
     rig.frames("back on the corner");
     assert_eq!(radius(&mut rig), 0.0);
     assert!((diamond_x(&rig) - start.x).abs() < 1.0);
+
+    // Each drag is one "Round Corners" step (the side panel, which sees the
+    // release first, named it "Change Style"), and a drag that leaves the
+    // radius as it was adds none (`the_corner_diamond_measures_the_radius_from_the_corner`).
+    let undo_label = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.tab()
+            .and_then(|t| t.history.undo_label().map(str::to_owned))
+    };
+    assert_eq!(undo_label(&mut rig).as_deref(), Some("Round Corners"));
+    rig.harness.hover_at(start);
+    rig.harness.step();
+    rig.harness.event(button(start, true));
+    rig.harness.step();
+    rig.harness.hover_at(start + egui::vec2(60.0, 0.0));
+    rig.harness.step();
+    rig.harness
+        .event(button(start + egui::vec2(60.0, 0.0), false));
+    rig.frames("a drag that changes nothing");
+    assert_eq!(radius(&mut rig), 0.0);
+    rig.harness.state_mut().editor_mut().undo();
+    rig.frames("undo");
+    assert!(
+        (radius(&mut rig) - r).abs() < 0.5,
+        "undo took back a step that changed nothing"
+    );
+    assert_eq!(undo_label(&mut rig).as_deref(), Some("Round Corners"));
 }
 
 /// Click the lowest widget labelled exactly `text` (the Capture Window sits

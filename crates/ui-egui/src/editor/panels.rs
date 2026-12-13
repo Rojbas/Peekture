@@ -44,11 +44,8 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tab: RightTab
         }
     }
     // Close a coalesced style edit once the mouse is released.
-    if ed.style_edit_before.is_some()
-        && !ui.input(|i| i.pointer.any_down())
-        && let Some(before) = ed.style_edit_before.take()
-    {
-        ed.commit("Change Style", before);
+    if ed.style_edit_before.is_some() && !ui.input(|i| i.pointer.any_down()) {
+        ed.end_style_edit();
     }
 }
 

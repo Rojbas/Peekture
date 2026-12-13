@@ -686,6 +686,29 @@ impl Editor {
         self.auto_fit_canvas();
     }
 
+    /// End the style edit in progress (a property slider, the Effects panel,
+    /// the corner-radius handle) with one undo step named after what changed,
+    /// and none when it ended where it began. The side panel ends it on the
+    /// release before the canvas sees the handle's drag stop, so a radius
+    /// drag was labelled "Change Style", and a drag back to the start was an
+    /// undo step that changed nothing (`the_corner_diamond_measures_the_radius_from_the_corner`).
+    pub fn end_style_edit(&mut self) {
+        let Some(before) = self.style_edit_before.take() else {
+            return;
+        };
+        let Some(d) = self.doc() else { return };
+        let label = if d.objects != before.objects {
+            "Change Style"
+        } else if d.effects != before.effects || d.canvas_color != before.canvas_color {
+            "Change Effects"
+        } else if d.corner_radius != before.corner_radius {
+            "Round Corners"
+        } else {
+            return;
+        };
+        self.commit(label, before);
+    }
+
     /// Record an edit whose changes were already applied live.
     pub fn commit(&mut self, label: &str, before: Document) {
         if let Some(t) = self.tab_mut() {
@@ -1064,6 +1087,57 @@ mod tests {
     /// UI code that closes the capture being dragged on and then panics:
     /// the capture after it took its place in the tab list, and the restore
     /// wrote the closed capture's document into it, with no undo step.
+    #[test]
+    fn a_style_edit_is_named_after_what_changed_and_a_no_op_adds_nothing() {
+        let mut ed = Editor::default();
+        ed.open(Document::new(image::RgbaImage::new(40, 30)), None);
+        let id = ed.tab_mut().unwrap().doc.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(1.0, 1.0, 5.0, 5.0),
+            },
+            Style::default(),
+        );
+        let label = |ed: &Editor| {
+            ed.tab()
+                .and_then(|t| t.history.undo_label().map(str::to_owned))
+        };
+        let start = label(&ed);
+        // Ends an edit made by `f` live, as the side panel and the canvas do.
+        let edit = |ed: &mut Editor, f: &dyn Fn(&mut Document)| {
+            ed.style_edit_before = ed.doc().cloned();
+            f(&mut ed.tab_mut().unwrap().doc);
+            ed.end_style_edit();
+        };
+
+        edit(&mut ed, &|_| {});
+        assert_eq!(label(&ed), start, "nothing changed, no step");
+        assert!(ed.style_edit_before.is_none());
+        // Changed and changed back within the edit: no step either.
+        edit(&mut ed, &|d| {
+            d.corner_radius = 5.0;
+            d.corner_radius = 0.0;
+        });
+        assert_eq!(label(&ed), start);
+
+        edit(&mut ed, &|d| {
+            if let Some(o) = d.get_mut(id) {
+                o.style.width += 2.0;
+            }
+        });
+        assert_eq!(label(&ed).as_deref(), Some("Change Style"));
+        edit(&mut ed, &|d| {
+            d.effects.push(peekture_doc::Effect::Border {
+                width: 4.0,
+                color: peekture_doc::Color::BLACK,
+            });
+        });
+        assert_eq!(label(&ed).as_deref(), Some("Change Effects"));
+        edit(&mut ed, &|d| d.canvas_color = peekture_doc::Color::RED);
+        assert_eq!(label(&ed).as_deref(), Some("Change Effects"));
+        edit(&mut ed, &|d| d.corner_radius = 6.0);
+        assert_eq!(label(&ed).as_deref(), Some("Round Corners"));
+    }
+
     #[test]
     fn a_panic_after_a_close_restores_no_other_capture() {
         let mut ed = Editor::default();
