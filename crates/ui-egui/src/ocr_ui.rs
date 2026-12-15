@@ -267,21 +267,30 @@ const WAITING: &str = "Smart Redact waits for the edit in progress to end";
 /// Text (which does not change the document) shows at once.
 fn deliver(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
     match job.kind {
-        JobKind::Redact { .. } => ed.ocr.held = Some((job, res)),
+        // Only its offset is used now: the image copy goes while it waits.
+        JobKind::Redact { .. } => {
+            let job = Job {
+                image: RgbaImage::new(0, 0),
+                ..job
+            };
+            ed.ocr.held = Some((job, res));
+        }
         JobKind::GrabText => finish(ed, job, res),
     }
 }
 
-/// Applies the held Smart Redact result once no edit is in progress.
-/// Applied mid-drag (or mid text edit, or while a style slider is held), its
+/// Applies the held Smart Redact result once no drag and no style slider is
+/// in progress. Applied mid-drag (or while a style slider is held), its
 /// undo step took the half-done edit as its "before", and the edit's own
 /// step then went back past the redaction: one undo removed both, the next
 /// brought back a half-drawn object (`a_redact_result_waits_for_an_edit_to_end`).
 /// Settling the edit early instead would cut the user's drag short. `show`
 /// runs after the canvas and the side panel, so the frame that ends the
-/// edit applies the result.
+/// edit applies the result. An open text box does not hold it: a box can
+/// stay open for good, and the result goes beneath it (`Editor::add_objects`).
 fn settle_held(ed: &mut Editor) {
-    if ed.ocr.held.is_none() || ed.edit_in_progress() {
+    let waits = !matches!(ed.drag, crate::editor::Drag::None) || ed.style_edit_before.is_some();
+    if ed.ocr.held.is_none() || waits {
         return;
     }
     if let Some((job, res)) = ed.ocr.held.take() {
@@ -341,11 +350,11 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
                 .collect();
             let n = rects.len();
             if n > 0 {
-                ed.edit("Smart Redact", |d| {
-                    for r in rects {
-                        d.add(ObjectKind::Blur { rect: r }, style.clone());
-                    }
-                });
+                let blurs = rects
+                    .into_iter()
+                    .map(|r| (ObjectKind::Blur { rect: r }, style.clone()))
+                    .collect();
+                ed.add_objects("Smart Redact", blurs);
             }
             ed.set_status(match n {
                 0 => "Smart Redact: nothing found to redact".to_string(),
@@ -681,7 +690,7 @@ mod tests {
         ed.tab().and_then(|t| t.history.undo_label())
     }
 
-    /// A result that arrives while the user drags, edits text or holds a
+    /// A result that arrives while the user drags or holds a
     /// style slider waits for that edit to end. Applied at once, its undo
     /// step took the half-done edit as its "before" and the edit's own step
     /// went back past it: one undo removed the redaction and the user's
@@ -726,35 +735,6 @@ mod tests {
         assert_eq!(blurs(ed.doc().unwrap()), 0);
         assert!(!ed.tab().unwrap().history.can_undo());
 
-        // Editing a text box's text.
-        let mut ed = editor(1);
-        let text = ed.tab_mut().unwrap().doc.add(
-            ObjectKind::Text {
-                rect: Rect::from_xywh(120.0, 60.0, 60.0, 20.0),
-                text: "hi".into(),
-            },
-            Style::default(),
-        );
-        let job = start_redact(&mut ed);
-        ed.begin_text_edit(text);
-        answer(&mut ed, job);
-        assert_eq!(blurs(ed.doc().unwrap()), 0, "nothing added mid-typing");
-        if let Some(te) = &mut ed.text_edit {
-            te.buffer = "hello".into();
-        }
-        ed.commit_text_edit();
-        settle_held(&mut ed);
-        assert_eq!(blurs(ed.doc().unwrap()), 1);
-        ed.undo();
-        let doc = ed.doc().unwrap();
-        assert_eq!(blurs(doc), 0);
-        assert_eq!(doc.get(text).and_then(|o| o.text()), Some("hello"));
-        ed.undo();
-        assert_eq!(
-            ed.doc().unwrap().get(text).and_then(|o| o.text()),
-            Some("hi")
-        );
-
         // Holding a style slider (Tool Properties): the style changes live,
         // the step comes when the mouse is let go.
         let mut ed = editor(1);
@@ -772,6 +752,79 @@ mod tests {
         assert_eq!((blurs(doc), doc.corner_radius), (0, 8.0));
         ed.undo();
         assert_eq!(ed.doc().unwrap().corner_radius, 0.0);
+    }
+
+    /// A text box may stay open for good: a result that arrives meanwhile is
+    /// applied at once, beneath the text edit, which stays open. It waited
+    /// for the box to close, the spinner repainting every frame.
+    #[test]
+    fn a_redact_result_goes_beneath_an_open_text_box() {
+        let mut ed = editor(1);
+        let text = ed.tab_mut().unwrap().doc.add(
+            ObjectKind::Text {
+                rect: Rect::from_xywh(120.0, 60.0, 60.0, 20.0),
+                text: "hi".into(),
+            },
+            Style::default(),
+        );
+        let job = start_redact(&mut ed);
+        ed.begin_text_edit(text);
+        if let Some(te) = &mut ed.text_edit {
+            te.buffer = "hel".into();
+        }
+        answer(&mut ed, job);
+        assert_eq!(blurs(ed.doc().unwrap()), 1, "applied while typing");
+        assert!(!ed.ocr.is_busy(), "nothing left waiting");
+        assert_eq!(spinner_text(&ed.ocr), None);
+        let te = ed.text_edit.as_ref().expect("the text box stays open");
+        assert_eq!((te.id, te.buffer.as_str()), (text, "hel"));
+        assert_eq!(undo_label(&ed), Some("Smart Redact"));
+
+        if let Some(te) = &mut ed.text_edit {
+            te.buffer = "hello".into();
+        }
+        ed.commit_text_edit();
+        assert_eq!(undo_label(&ed), Some("Edit Text"));
+        let doc = ed.doc().unwrap();
+        assert_eq!(blurs(doc), 1);
+        assert_eq!(doc.get(text).and_then(|o| o.text()), Some("hello"));
+        // Undo takes back the text, then the redaction.
+        ed.undo();
+        let doc = ed.doc().unwrap();
+        assert_eq!(blurs(doc), 1);
+        assert_eq!(doc.get(text).and_then(|o| o.text()), Some("hi"));
+        ed.undo();
+        let doc = ed.doc().unwrap();
+        assert_eq!(blurs(doc), 0);
+        assert_eq!(doc.get(text).and_then(|o| o.text()), Some("hi"));
+        assert!(!ed.tab().unwrap().history.can_undo());
+        ed.redo();
+        ed.redo();
+        let doc = ed.doc().unwrap();
+        assert_eq!(blurs(doc), 1);
+        assert_eq!(doc.get(text).and_then(|o| o.text()), Some("hello"));
+        let ids: std::collections::HashSet<u64> = doc.objects.iter().map(|o| o.id).collect();
+        assert_eq!(ids.len(), doc.objects.len(), "ids unique");
+
+        // The box closed with its text as it was: the redaction is the only
+        // step, and undo takes it back.
+        let mut ed = editor(1);
+        let text = ed.tab_mut().unwrap().doc.add(
+            ObjectKind::Text {
+                rect: Rect::from_xywh(120.0, 60.0, 60.0, 20.0),
+                text: "hi".into(),
+            },
+            Style::default(),
+        );
+        let job = start_redact(&mut ed);
+        ed.begin_text_edit(text);
+        answer(&mut ed, job);
+        ed.commit_text_edit();
+        assert_eq!(undo_label(&ed), Some("Smart Redact"));
+        assert_eq!(blurs(ed.doc().unwrap()), 1);
+        ed.undo();
+        assert_eq!(blurs(ed.doc().unwrap()), 0);
+        assert!(!ed.tab().unwrap().history.can_undo());
     }
 
     /// Starts drawing a blur by hand, as the canvas does: the object is in

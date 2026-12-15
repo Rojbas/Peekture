@@ -709,6 +709,40 @@ impl Editor {
         self.commit(label, before);
     }
 
+    /// Add `objects` to the active document as one undo step. With a text box
+    /// open, the step goes beneath the text edit, which stays open: its own
+    /// step then starts from the added objects, so undo takes back the text
+    /// first and the objects next. A Smart Redact result waited for the box
+    /// to close, however long it stayed open, repainting all the while
+    /// (`a_redact_result_goes_beneath_an_open_text_box`).
+    pub fn add_objects(&mut self, label: &str, objects: Vec<(ObjectKind, Style)>) {
+        let Some(te) = self.text_edit.as_mut() else {
+            self.edit(label, |d| {
+                for (kind, style) in objects {
+                    d.add(kind, style);
+                }
+            });
+            return;
+        };
+        let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
+        let old = te.before.clone();
+        for (kind, style) in objects {
+            // The id comes from the document, which holds every id the text
+            // edit's "before" does and maybe a new text box's: unique in both.
+            let id = t.doc.add(kind, style);
+            if let Some(o) = t.doc.get_mut(id) {
+                o.align_to_pixels();
+                te.before.objects.push(o.clone());
+            }
+        }
+        t.history.push(label, old, &te.before);
+        t.version += 1;
+        t.dirty = true;
+        self.auto_fit_canvas();
+    }
+
     /// Record an edit whose changes were already applied live.
     pub fn commit(&mut self, label: &str, before: Document) {
         if let Some(t) = self.tab_mut() {
