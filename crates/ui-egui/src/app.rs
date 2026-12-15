@@ -731,6 +731,100 @@ impl PeektureApp {
         }
     }
 
+    /// What the Recent Captures tray asked for, under the tray's panic guard:
+    /// it ran outside it, so a panic in closing or deleting a capture (a bug)
+    /// ended the program (`a_panic_in_a_tray_action_is_caught`).
+    fn tray_action(&mut self, ctx: &Context, a: TrayAction) {
+        self.guarded("Recent Captures", |app| app.tray_action_unguarded(ctx, a));
+    }
+
+    fn tray_action_unguarded(&mut self, ctx: &Context, a: TrayAction) {
+        match a {
+            TrayAction::Close(i) => self.close_tab(i),
+            TrayAction::CloseAll => {
+                for i in (0..self.editor.tabs.len()).rev() {
+                    self.close_tab(i);
+                }
+            }
+            TrayAction::CloseOthers(keep) => {
+                for i in (0..self.editor.tabs.len()).rev() {
+                    if !keep.contains(&i) {
+                        self.close_tab(i);
+                    }
+                }
+            }
+            // From the highest index down, so the
+            // others keep theirs.
+            TrayAction::CloseMany(mut many) => {
+                many.sort_unstable();
+                for i in many.into_iter().rev() {
+                    self.close_tab(i);
+                }
+            }
+            TrayAction::DeleteMany(many) => self.delete_many(many),
+            TrayAction::Copy(i) => {
+                self.editor.activate(i);
+                self.invoke(ctx, "edit.copyAll");
+            }
+            TrayAction::Rename(i) => {
+                self.editor.activate(i);
+                self.invoke(ctx, "file.rename");
+            }
+            TrayAction::Duplicate(i) => {
+                self.editor.activate(i);
+                self.invoke(ctx, "file.duplicate");
+            }
+            TrayAction::Delete(i) => self.delete_one(ctx, i),
+            TrayAction::OpenLocation(i) => {
+                if let Some(dir) = self
+                    .editor
+                    .tabs
+                    .get(i)
+                    .and_then(|t| t.path.as_ref())
+                    .and_then(|p| p.parent())
+                    .map(Path::to_path_buf)
+                {
+                    self.reveal_folder(&dir);
+                }
+            }
+            TrayAction::Details(i) => {
+                if let Some(t) = self.editor.tabs.get(i) {
+                    let path = t
+                        .path
+                        .as_ref()
+                        .map_or_else(|| "not saved yet".to_owned(), |p| p.display().to_string());
+                    self.dialog = Some(Dialog::Message(format!(
+                        "{}\n{} × {} px\nFile: {path}",
+                        t.title(),
+                        t.doc.width(),
+                        t.doc.height()
+                    )));
+                }
+            }
+            TrayAction::Size(s) => self.settings.tray_size = s,
+            TrayAction::Library => self.invoke(ctx, "view.library"),
+            TrayAction::Combine(src) => {
+                // A full render of it, pasted as a layer.
+                let need = self.editor.tabs.get(src).map_or(0, |t| {
+                    4 * memory::image_bytes(t.doc.width().into(), t.doc.height().into())
+                });
+                if self.editor.room_for(need)
+                    && let Some(img) = self
+                        .editor
+                        .tabs
+                        .get(src)
+                        .map(|t| peekture_render::render(&t.doc, &Default::default()).image)
+                {
+                    let mut id = 0;
+                    self.editor
+                        .edit("Combine Images", |d| id = ops::paste_image(d, img, None));
+                    self.editor.select_only(id);
+                    self.editor.set_tool(Tool::Move);
+                }
+            }
+        }
+    }
+
     /// Tray ▸ Delete: move capture `i`'s file to the Recycle Bin. The capture
     /// shown stays shown, as with Delete N Captures.
     fn delete_one(&mut self, ctx: &Context, i: usize) {
@@ -2220,93 +2314,7 @@ impl eframe::App for PeektureApp {
                                 action = tray::show(ui, &mut app.editor, app.settings.tray_size);
                             });
                             if let Some(a) = action {
-                                match a {
-                                    TrayAction::Close(i) => self.close_tab(i),
-                                    TrayAction::CloseAll => {
-                                        for i in (0..self.editor.tabs.len()).rev() {
-                                            self.close_tab(i);
-                                        }
-                                    }
-                                    TrayAction::CloseOthers(keep) => {
-                                        for i in (0..self.editor.tabs.len()).rev() {
-                                            if !keep.contains(&i) {
-                                                self.close_tab(i);
-                                            }
-                                        }
-                                    }
-                                    // From the highest index down, so the
-                                    // others keep theirs.
-                                    TrayAction::CloseMany(mut many) => {
-                                        many.sort_unstable();
-                                        for i in many.into_iter().rev() {
-                                            self.close_tab(i);
-                                        }
-                                    }
-                                    TrayAction::DeleteMany(many) => self.delete_many(many),
-                                    TrayAction::Copy(i) => {
-                                        self.editor.activate(i);
-                                        self.invoke(ctx, "edit.copyAll");
-                                    }
-                                    TrayAction::Rename(i) => {
-                                        self.editor.activate(i);
-                                        self.invoke(ctx, "file.rename");
-                                    }
-                                    TrayAction::Duplicate(i) => {
-                                        self.editor.activate(i);
-                                        self.invoke(ctx, "file.duplicate");
-                                    }
-                                    TrayAction::Delete(i) => self.delete_one(ctx, i),
-                                    TrayAction::OpenLocation(i) => {
-                                        if let Some(dir) = self
-                                            .editor
-                                            .tabs
-                                            .get(i)
-                                            .and_then(|t| t.path.as_ref())
-                                            .and_then(|p| p.parent())
-                                            .map(Path::to_path_buf)
-                                        {
-                                            self.reveal_folder(&dir);
-                                        }
-                                    }
-                                    TrayAction::Details(i) => {
-                                        if let Some(t) = self.editor.tabs.get(i) {
-                                            let path = t.path.as_ref().map_or_else(
-                                                || "not saved yet".to_owned(),
-                                                |p| p.display().to_string(),
-                                            );
-                                            self.dialog = Some(Dialog::Message(format!(
-                                                "{}\n{} × {} px\nFile: {path}",
-                                                t.title(),
-                                                t.doc.width(),
-                                                t.doc.height()
-                                            )));
-                                        }
-                                    }
-                                    TrayAction::Size(s) => self.settings.tray_size = s,
-                                    TrayAction::Library => self.invoke(ctx, "view.library"),
-                                    TrayAction::Combine(src) => {
-                                        // A full render of it, pasted as a layer.
-                                        let need = self.editor.tabs.get(src).map_or(0, |t| {
-                                            4 * memory::image_bytes(
-                                                t.doc.width().into(),
-                                                t.doc.height().into(),
-                                            )
-                                        });
-                                        if self.editor.room_for(need)
-                                            && let Some(img) = self.editor.tabs.get(src).map(|t| {
-                                                peekture_render::render(&t.doc, &Default::default())
-                                                    .image
-                                            })
-                                        {
-                                            let mut id = 0;
-                                            self.editor.edit("Combine Images", |d| {
-                                                id = ops::paste_image(d, img, None)
-                                            });
-                                            self.editor.select_only(id);
-                                            self.editor.set_tool(Tool::Move);
-                                        }
-                                    }
-                                }
+                                self.tray_action(ctx, a);
                             }
                         });
                 }
@@ -2866,6 +2874,46 @@ mod tests {
             ),
             "{m}"
         );
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_panic_in_a_tray_action_is_caught() {
+        let (data, paths) = inbox_rig("tray-panic");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        app.editor.open(Document::new(RgbaImage::new(40, 30)), None);
+        // An object being drawn: the restore takes it away with the drag.
+        let before = app.editor.doc().unwrap().clone();
+        let id = app.editor.tab_mut().unwrap().doc.add(
+            peekture_doc::ObjectKind::Shape {
+                rect: peekture_doc::Rect::from_xywh(1.0, 1.0, 5.0, 5.0),
+            },
+            peekture_doc::Style::default(),
+        );
+        app.editor.drag = crate::editor::Drag::Create {
+            before,
+            id,
+            start: peekture_doc::Pt::new(1.0, 1.0),
+        };
+        // Combine asks how much memory is free first: a bug there panics.
+        app.editor.memory = || panic!("memory (test)");
+        app.tray_action(&ctx, TrayAction::Combine(0));
+        assert!(matches!(app.editor.drag, crate::editor::Drag::None));
+        let status = app.editor.status.as_ref().map(|s| s.0.clone());
+        assert!(
+            status
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Recent Captures failed")),
+            "{status:?}"
+        );
+        assert_eq!(app.editor.tabs.len(), 1);
+        assert!(app.editor.doc().unwrap().objects.is_empty());
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }
