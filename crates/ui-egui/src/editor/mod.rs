@@ -107,6 +107,8 @@ impl Tab {
 pub struct GuardPoint {
     tab: Option<u64>,
     doc: Option<Document>,
+    /// Its history as it stood: steps the failed code recorded go again.
+    history: Option<peekture_engine::Mark>,
     selection: (Option<u64>, Vec<u64>),
 }
 
@@ -620,6 +622,7 @@ impl Editor {
         GuardPoint {
             tab: self.tab().map(|t| t.id),
             doc: self.interaction_start(),
+            history: self.tab().map(|t| t.history.mark()),
             selection: (self.selected, self.extra.clone()),
         }
     }
@@ -641,6 +644,12 @@ impl Editor {
         {
             t.doc = doc;
             t.version += 1;
+            // Its undo steps too, by its id: the failed code may have shown
+            // another capture. A step it recorded stayed, its "after" being the
+            // abandoned state (`a_panic_after_an_edit_leaves_no_undo_step`).
+            if let Some(mark) = point.history {
+                t.history.roll_back_to(mark);
+            }
         }
         // The selection names objects of the capture shown when the point
         // was taken; another capture may use the same object ids.
@@ -1118,9 +1127,80 @@ mod tests {
         assert_eq!(ed.guarded_ui("Canvas", |_| 7), Some(7));
     }
 
-    /// UI code that closes the capture being dragged on and then panics:
-    /// the capture after it took its place in the tab list, and the restore
-    /// wrote the closed capture's document into it, with no undo step.
+    /// A step the failed code recorded goes with the document it made: it
+    /// stayed, so undo seemed to do nothing. Rolled back on the capture the
+    /// guard point was taken on, whichever is shown when it fails; after an
+    /// undo in the failed code the history is left as it is.
+    #[test]
+    fn a_panic_after_an_edit_leaves_no_undo_step() {
+        let shape = || ObjectKind::Shape {
+            rect: Rect::from_xywh(1.0, 1.0, 5.0, 5.0),
+        };
+        let labels = |ed: &Editor, i: usize| ed.tabs[i].history.undo_label().map(str::to_owned);
+        let mut ed = Editor::default();
+        ed.open(Document::new(image::RgbaImage::new(40, 30)), None);
+        ed.edit("First", |d| {
+            d.add(shape(), Style::default());
+        });
+        let out = ed.guarded_ui("Canvas", |ed| {
+            ed.edit("Add", |d| {
+                d.add(shape(), Style::default());
+            });
+            panic!("boom");
+        });
+        assert!(out.is_none());
+        assert_eq!(ed.doc().unwrap().objects.len(), 1);
+        assert_eq!(labels(&ed, 0).as_deref(), Some("First"));
+
+        // A finished drag's step goes too.
+        let before = ed.doc().unwrap().clone();
+        let id = ed.tab_mut().unwrap().doc.add(shape(), Style::default());
+        ed.drag = Drag::Create {
+            before: before.clone(),
+            id,
+            start: Pt::new(1.0, 1.0),
+        };
+        ed.guarded_ui("Canvas", |ed| {
+            ed.drag = Drag::None;
+            ed.commit("Add Shape", before.clone());
+            panic!("boom");
+        });
+        assert_eq!(ed.doc().unwrap().objects.len(), 1);
+        assert_eq!(labels(&ed, 0).as_deref(), Some("First"));
+
+        // [A, B]: the failed code edits A, then shows B. A's step goes; B,
+        // with more steps than A, keeps all of its own.
+        ed.open(Document::new(image::RgbaImage::new(50, 30)), None);
+        for l in ["b1", "b2", "b3"] {
+            ed.edit(l, |d| {
+                d.add(shape(), Style::default());
+            });
+        }
+        ed.activate(0);
+        ed.guarded_ui("Canvas", |ed| {
+            ed.edit("Add", |d| {
+                d.add(shape(), Style::default());
+            });
+            ed.activate(1);
+            panic!("boom");
+        });
+        assert_eq!(labels(&ed, 0).as_deref(), Some("First"));
+        assert_eq!(ed.tabs[0].doc.objects.len(), 1);
+        assert_eq!(labels(&ed, 1).as_deref(), Some("b3"));
+        assert_eq!(ed.tabs[1].doc.objects.len(), 3);
+
+        // An undo, then the panic: the document goes back, the history
+        // stays as it is (clearing it would lose every step).
+        ed.activate(1);
+        ed.guarded_ui("Canvas", |ed| {
+            ed.undo();
+            panic!("boom");
+        });
+        assert_eq!(ed.doc().unwrap().objects.len(), 3);
+        let h = &ed.tabs[1].history;
+        assert_eq!((h.undo_label(), h.redo_label()), (Some("b2"), Some("b3")));
+    }
+
     #[test]
     fn a_style_edit_is_named_after_what_changed_and_a_no_op_adds_nothing() {
         let mut ed = Editor::default();
@@ -1172,6 +1252,9 @@ mod tests {
         assert_eq!(label(&ed).as_deref(), Some("Round Corners"));
     }
 
+    /// UI code that closes the capture being dragged on and then panics:
+    /// the capture after it took its place in the tab list, and the restore
+    /// wrote the closed capture's document into it, with no undo step.
     #[test]
     fn a_panic_after_a_close_restores_no_other_capture() {
         let mut ed = Editor::default();

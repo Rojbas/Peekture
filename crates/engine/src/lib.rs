@@ -10,5 +10,5 @@ pub mod stitch;
 pub mod tools;
 
 pub use commands::{CommandError, CommandSpec, Session};
-pub use history::History;
+pub use history::{History, Mark};
 pub use tools::Tool;

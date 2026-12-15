@@ -116,10 +116,23 @@ enum Side {
     Redo,
 }
 
+/// See [`History::mark`]. A mark belongs to the history it was taken from;
+/// a history is never replaced except by restoring a clone of itself (which
+/// brings back its counts too).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pushes: u64,
+    moves: u64,
+}
+
 #[derive(Clone)]
 pub struct History {
     undo: Vec<Entry>,
     redo: Vec<Entry>,
+    /// Steps recorded, and undos, redos, reverts and clears done: see
+    /// [`History::roll_back_to`].
+    pushes: u64,
+    moves: u64,
     limit: usize,
     /// [`PIXEL_BUDGET`], smaller in tests.
     budget: u64,
@@ -148,6 +161,8 @@ impl History {
         Self {
             undo: Vec::new(),
             redo: Vec::new(),
+            pushes: 0,
+            moves: 0,
             limit: limit.max(1),
             budget: pixels,
             live_budget: live,
@@ -160,6 +175,9 @@ impl History {
     /// made `now`.
     pub fn push(&mut self, label: impl Into<String>, before: Document, now: &Document) {
         self.undo.push(Entry::new(label.into(), before));
+        // Counted once the entry is there and before packing, which may
+        // fail: a roll back then takes exactly this entry.
+        self.pushes += 1;
         self.redo.clear();
         if self.undo.len() > self.limit {
             self.undo.remove(0);
@@ -199,6 +217,9 @@ impl History {
         };
         self.unpack_at(side, top)?;
         let base = live_base(self.stack(side).get(top))?;
+        // Counted only when the history really moves: an undo with nothing
+        // to undo, or one that fails, must not block a roll back.
+        self.moves += 1;
         let Some(e) = self.stack_mut(side).pop() else {
             return Ok(None);
         };
@@ -221,6 +242,7 @@ impl History {
         }
         self.unpack_at(Side::Undo, 0)?;
         let base = live_base(self.undo.first())?;
+        self.moves += 1;
         let mut steps = std::mem::take(&mut self.undo).into_iter();
         let Some((first_label, start)) = steps.next().map(|e| e.into_doc(base)) else {
             return Ok(0);
@@ -260,8 +282,39 @@ impl History {
     }
 
     pub fn clear(&mut self) {
+        self.moves += 1;
         self.undo.clear();
         self.redo.clear();
+    }
+
+    /// Where the history stands, for [`History::roll_back_to`]. Cheap: taken
+    /// every frame, where a copy of the history (up to [`PIXEL_BUDGET`] of
+    /// packed pixels) would not be.
+    pub fn mark(&self) -> Mark {
+        Mark {
+            pushes: self.pushes,
+            moves: self.moves,
+        }
+    }
+
+    /// Take back the steps recorded since `mark` (a mark of this history).
+    /// New steps land only at the end and old ones leave only from the
+    /// front, so the last ones are the new ones. False when an undo, redo,
+    /// revert or clear ran since: the history is left as it is, which at
+    /// worst skips a state or keeps a step that changes nothing (each step
+    /// is a whole snapshot), where clearing it would lose every step. The
+    /// redo steps a recorded step dropped stay dropped. No packing here: it
+    /// runs in panic recovery, which is not guarded itself.
+    pub fn roll_back_to(&mut self, mark: Mark) -> bool {
+        if self.moves != mark.moves {
+            return false;
+        }
+        let added = self.pushes.saturating_sub(mark.pushes);
+        let added = usize::try_from(added).unwrap_or(usize::MAX);
+        self.undo.truncate(self.undo.len().saturating_sub(added));
+        // Back to the mark's count, so an outer mark still holds.
+        self.pushes = mark.pushes;
+        true
     }
 
     fn stack(&self, side: Side) -> &Vec<Entry> {
@@ -901,5 +954,153 @@ mod tests {
         h.undo(&mut d).unwrap();
         h.undo(&mut d).unwrap();
         assert!(!h.can_undo());
+    }
+
+    fn push(h: &mut History, label: &str) {
+        h.push(label, Document::default(), &Document::default());
+    }
+
+    /// A panic restore takes back the steps the failed code recorded: they
+    /// stayed, their "after" being the abandoned state.
+    #[test]
+    fn roll_back_to_takes_back_the_steps_since_the_mark() {
+        let mut h = History::new(200);
+        push(&mut h, "a");
+        let mark = h.mark();
+        push(&mut h, "b");
+        push(&mut h, "c");
+        assert!(h.roll_back_to(mark));
+        assert_eq!(h.undo_label(), Some("a"));
+        assert!(!h.can_redo());
+        let mut d = Document::default();
+        h.undo(&mut d).unwrap();
+        assert!(!h.can_undo());
+
+        // Nested: the inner roll back leaves the outer mark good.
+        let mut h = History::new(200);
+        push(&mut h, "e0");
+        let outer = h.mark();
+        push(&mut h, "a");
+        let inner = h.mark();
+        push(&mut h, "b");
+        assert!(h.roll_back_to(inner));
+        push(&mut h, "c");
+        assert!(h.roll_back_to(outer));
+        assert_eq!(h.undo_label(), Some("e0"));
+
+        // Past the limit, the oldest step went for good: only the new one
+        // goes back (counting the undo stack would take e1 too).
+        let mut h = History::new(2);
+        push(&mut h, "e0");
+        push(&mut h, "e1");
+        let mark = h.mark();
+        push(&mut h, "e2");
+        assert!(h.roll_back_to(mark));
+        assert_eq!(h.undo_label(), Some("e1"));
+        h.undo(&mut d).unwrap();
+        assert!(!h.can_undo());
+    }
+
+    /// After an undo, redo, revert or clear the history cannot go back to a
+    /// mark: it is left as it is. An undo or redo with nothing to do does not
+    /// count.
+    #[test]
+    fn a_move_since_the_mark_blocks_the_roll_back() {
+        let mut d = Document::default();
+        type Move = fn(&mut History, &mut Document);
+        let moves: [Move; 4] = [
+            |h, d| drop(h.undo(d)),
+            |h, d| {
+                drop(h.undo(d));
+                drop(h.redo(d));
+            },
+            |h, d| drop(h.revert(d)),
+            |h, _| h.clear(),
+        ];
+        for (i, m) in moves.into_iter().enumerate() {
+            let mut h = History::new(200);
+            push(&mut h, "a");
+            let mark = h.mark();
+            push(&mut h, "b");
+            m(&mut h, &mut d);
+            let (u, r) = (
+                h.undo_label().map(str::to_owned),
+                h.redo_label().map(str::to_owned),
+            );
+            assert!(!h.roll_back_to(mark), "move {i}");
+            assert_eq!(
+                (h.undo_label(), h.redo_label()),
+                (u.as_deref(), r.as_deref())
+            );
+        }
+
+        // A redo on its own.
+        let mut h = History::new(200);
+        push(&mut h, "a");
+        push(&mut h, "b");
+        h.undo(&mut d).unwrap();
+        let mark = h.mark();
+        assert_eq!(h.redo(&mut d), Ok(Some("b".to_owned())));
+        assert!(!h.roll_back_to(mark), "redo");
+        assert_eq!(h.undo_label(), Some("b"));
+
+        let mut h = History::new(200);
+        let mark = h.mark();
+        assert_eq!(h.undo(&mut d), Ok(None));
+        assert_eq!(h.redo(&mut d), Ok(None));
+        assert_eq!(h.revert(&mut d), Ok(0));
+        push(&mut h, "a");
+        assert!(h.roll_back_to(mark), "nothing moved");
+        assert!(!h.can_undo());
+    }
+
+    /// An undo or revert that fails (its pixels cannot be unpacked) moves
+    /// nothing, so it does not block a roll back.
+    #[test]
+    fn a_failed_undo_does_not_block_the_roll_back() {
+        let mut h = History::with_budgets(200, PIXEL_BUDGET, 0);
+        let mut doc = Document::new(screenshot());
+        step(&mut doc, &mut h, 0);
+        let e = h.undo.last_mut().unwrap();
+        let Kept::Packed(p) = &e.kept else {
+            panic!("not packed")
+        };
+        let mut chunks = p.chunks.clone();
+        chunks.pop();
+        e.kept = Kept::Packed(Arc::new(Packed {
+            width: p.width,
+            height: p.height,
+            chunks,
+        }));
+        let mark = h.mark();
+        assert!(h.undo(&mut doc).is_err());
+        assert!(h.revert(&mut doc).is_err());
+        step(&mut doc, &mut h, 1);
+        assert!(
+            h.roll_back_to(mark),
+            "a failed undo or revert moved nothing"
+        );
+        assert_eq!(h.undo_label(), Some("fill 0"));
+    }
+
+    /// A push that fails while packing leaves its entry, counted: a roll back
+    /// takes exactly that one.
+    #[test]
+    fn a_push_that_fails_while_packing_is_rolled_back() {
+        let mut h = History::with_budgets(200, PIXEL_BUDGET, 0);
+        let mut doc = Document::new(screenshot());
+        let first = doc.base.clone();
+        step(&mut doc, &mut h, 0);
+        let mark = h.mark();
+        h.fail_packing = true;
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            step(&mut doc, &mut h, 1);
+        }));
+        assert!(failed.is_err());
+        h.fail_packing = false;
+        assert!(h.roll_back_to(mark));
+        assert_eq!(h.undo_label(), Some("fill 0"));
+        h.undo(&mut doc).unwrap();
+        assert!(doc.base.as_raw() == first.as_raw());
     }
 }
