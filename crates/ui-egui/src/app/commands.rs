@@ -240,11 +240,16 @@ impl PeektureApp {
         (c.enabled)(self).map_err(CommandError::new)?;
         let outer = std::mem::replace(&mut self.caller, caller);
         // A panic is a bug: report it and keep the app (and every other
-        // open capture) alive. Document commands restore their document.
+        // open capture) alive, with the capture shown and its undo history
+        // as they were: an app command that edited and then panicked left
+        // its change and its undo step (`a_panicking_app_command_leaves_the_capture_as_it_was`).
+        let point = self.editor.guard_point();
         let out =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (c.run)(self, ctx, params)));
         self.caller = outer;
         out.unwrap_or_else(|payload| {
+            self.editor
+                .restore_after_panic(point, c.label, payload.as_ref());
             Err(CommandError::new(doc_commands::panic_message(
                 c.label,
                 payload.as_ref(),

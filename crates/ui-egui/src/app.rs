@@ -738,6 +738,49 @@ impl PeektureApp {
         self.guarded("Recent Captures", |app| app.tray_action_unguarded(ctx, a));
     }
 
+    /// Files dropped onto the window, opened under a panic guard: a bug in
+    /// opening one ended the program (`a_panic_opening_a_file_is_caught`).
+    fn open_dropped(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.guarded("Open", |app| {
+            for p in paths {
+                app.open_path(&p);
+            }
+        });
+    }
+
+    /// What the Library view asked for, under the Library's panic guard: it
+    /// ran outside it (`a_panic_opening_a_file_is_caught`).
+    fn library_action(&mut self, a: LibraryAction) {
+        self.guarded("Library", |app| match a {
+            LibraryAction::Open(paths) => {
+                for p in paths {
+                    if let Some(i) = app
+                        .editor
+                        .tabs
+                        .iter()
+                        .position(|t| t.path.as_ref() == Some(&p))
+                    {
+                        app.editor.activate(i);
+                        app.view = MainView::Editor;
+                    } else {
+                        app.open_path(&p);
+                    }
+                }
+            }
+            // One goes at once, as before; several are confirmed.
+            LibraryAction::Delete(paths) if paths.len() > 1 => {
+                app.dialog = Some(Dialog::ConfirmDelete(paths));
+            }
+            LibraryAction::Delete(paths) => app.delete_from_library(&paths),
+            LibraryAction::RevealFolder => {
+                app.reveal_folder(&app.paths.library_dir());
+            }
+        });
+    }
+
     fn tray_action_unguarded(&mut self, ctx: &Context, a: TrayAction) {
         match a {
             TrayAction::Close(i) => self.close_tab(i),
@@ -2217,7 +2260,7 @@ impl eframe::App for PeektureApp {
         // menu or a popup either (Delete under the Edit menu deleted).
         self.editor.covered = self.editor_covered(ctx);
         if !self.editor.covered {
-            self.shortcuts(ctx);
+            self.guarded("Shortcut", |app| app.shortcuts(ctx));
         }
 
         // Files dropped onto the window.
@@ -2228,9 +2271,7 @@ impl eframe::App for PeektureApp {
                 .map(|f| f.path().to_path_buf())
                 .collect()
         });
-        for p in dropped {
-            self.open_path(&p);
-        }
+        self.open_dropped(dropped);
 
         let pal = Palette::get(ctx);
         egui::Panel::top("menu")
@@ -2273,11 +2314,14 @@ impl eframe::App for PeektureApp {
                         ],
                         egui::Stroke::new(1.0, pal.accent),
                     );
-                let mut action = None;
+                // The action runs under the guard too: opening a command's
+                // dialog is not a command run (`run_as` guards those).
                 self.guarded("Toolbar", |app| {
-                    action = toolbar::show(ui, &mut app.editor, &mut app.settings, &mut app.view);
-                });
-                if let Some(a) = action {
+                    let action =
+                        toolbar::show(ui, &mut app.editor, &mut app.settings, &mut app.view);
+                    let Some(a) = action else {
+                        return;
+                    };
                     let id = match a {
                         ToolbarAction::Capture => "file.newCapture",
                         ToolbarAction::NewImage => "file.newImage",
@@ -2289,8 +2333,8 @@ impl eframe::App for PeektureApp {
                         ToolbarAction::ShareLibraryFolder => "share.libraryFolder",
                         ToolbarAction::CustomizeToolbar => "toolbar.customize",
                     };
-                    self.invoke(ctx, id);
-                }
+                    app.invoke(ctx, id);
+                });
             });
 
         match self.view {
@@ -2362,38 +2406,15 @@ impl eframe::App for PeektureApp {
                         action = app.library_view.show(ui, app.library.as_ref());
                     });
                     if let Some(a) = action {
-                        match a {
-                            LibraryAction::Open(paths) => {
-                                for p in paths {
-                                    if let Some(i) = self
-                                        .editor
-                                        .tabs
-                                        .iter()
-                                        .position(|t| t.path.as_ref() == Some(&p))
-                                    {
-                                        self.editor.activate(i);
-                                        self.view = MainView::Editor;
-                                    } else {
-                                        self.open_path(&p);
-                                    }
-                                }
-                            }
-                            // One goes at once, as before; several are confirmed.
-                            LibraryAction::Delete(paths) if paths.len() > 1 => {
-                                self.dialog = Some(Dialog::ConfirmDelete(paths));
-                            }
-                            LibraryAction::Delete(paths) => self.delete_from_library(&paths),
-                            LibraryAction::RevealFolder => {
-                                self.reveal_folder(&self.paths.library_dir());
-                            }
-                        }
+                        self.library_action(a);
                     }
                 });
             }
         }
 
         self.guarded("Dialog", |app| app.dialogs(ctx));
-        crate::ocr_ui::show(ctx, &mut self.editor);
+        self.editor
+            .guarded_ui("Text recognition", |ed| crate::ocr_ui::show(ctx, ed));
 
         let title = match self.editor.tab() {
             Some(t) => format!(
@@ -2913,6 +2934,72 @@ mod tests {
             "{status:?}"
         );
         assert_eq!(app.editor.tabs.len(), 1);
+        assert!(app.editor.doc().unwrap().objects.is_empty());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Dropped files and the Library's Open: a panic while opening is
+    /// reported and the program goes on.
+    #[test]
+    fn a_panic_opening_a_file_is_caught() {
+        let (data, paths) = inbox_rig("open-panic");
+        std::fs::create_dir_all(&data).unwrap();
+        let file = data.join("dropped.png");
+        RgbaImage::new(4, 4).save(&file).unwrap();
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let app = harness.state_mut();
+        // Opening asks how much memory is free first: a bug there panics.
+        app.editor.memory = || panic!("memory (test)");
+        let status = |app: &PeektureApp| app.editor.status.as_ref().map(|s| s.0.clone());
+        app.open_dropped(vec![file.clone()]);
+        assert!(
+            status(app).is_some_and(|s| s.starts_with("Open failed")),
+            "{:?}",
+            status(app)
+        );
+        app.library_action(LibraryAction::Open(vec![file]));
+        assert!(
+            status(app).is_some_and(|s| s.starts_with("Library failed")),
+            "{:?}",
+            status(app)
+        );
+        assert!(app.editor.tabs.is_empty());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_panicking_app_command_leaves_the_capture_as_it_was() {
+        let (data, paths) = inbox_rig("app-command-panic");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        app.editor.open(Document::new(RgbaImage::new(40, 30)), None);
+        // An object being drawn when the command runs.
+        let before = app.editor.doc().unwrap().clone();
+        let id = app.editor.tab_mut().unwrap().doc.add(
+            peekture_doc::ObjectKind::Shape {
+                rect: peekture_doc::Rect::from_xywh(1.0, 1.0, 5.0, 5.0),
+            },
+            peekture_doc::Style::default(),
+        );
+        app.editor.drag = crate::editor::Drag::Create {
+            before,
+            id,
+            start: peekture_doc::Pt::new(1.0, 1.0),
+        };
+        // Copy asks how much memory is free first: a bug there panics.
+        app.editor.memory = || panic!("memory (test)");
+        let out = app.run(&ctx, "edit.copyAll", &serde_json::json!({}));
+        assert!(out.is_err());
+        assert!(matches!(app.editor.drag, crate::editor::Drag::None));
         assert!(app.editor.doc().unwrap().objects.is_empty());
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
