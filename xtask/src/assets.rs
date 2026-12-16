@@ -74,9 +74,9 @@ fn assets(tracked: &[String], sources: &[(String, String)]) -> BTreeSet<String> 
         for m in MACROS {
             let open = format!("{m}!(\"");
             for (at, _) in text.match_indices(&open) {
-                let rest = &text[at + open.len()..];
-                if let Some(end) = rest.find('"') {
-                    out.insert(join(dir, &rest[..end]));
+                let rest = text.get(at + open.len()..).unwrap_or_default();
+                if let Some((name, _)) = rest.split_once('"') {
+                    out.insert(join(dir, name));
                 }
             }
         }
@@ -104,8 +104,8 @@ fn model_files(models: &str) -> Vec<String> {
     models
         .match_indices("dest: \"")
         .filter_map(|(at, m)| {
-            let rest = &models[at + m.len()..];
-            rest.find('"').map(|end| rest[..end].to_owned())
+            let rest = models.get(at + m.len()..)?;
+            rest.split_once('"').map(|(name, _)| name.to_owned())
         })
         .collect()
 }

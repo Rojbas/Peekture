@@ -79,6 +79,9 @@ unimplemented = "deny"
 # `v[i]` and `&s[a..b]` panic when out of range: use `get`, iterators or chunks.
 # A hot loop with proven bounds may `#[allow(clippy::indexing_slicing, reason = "...")]`.
 indexing_slicing = "deny"
+# `indexing_slicing` leaves `&text[a..b]` alone, which also panics in the middle
+# of a multi-byte letter: use `text.get(a..b)`.
+string_slice = "deny"
 todo = "deny"
 # Our own widgets instead of egui's (list in clippy.toml).
 disallowed_methods = "deny"

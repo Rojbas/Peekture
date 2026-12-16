@@ -164,7 +164,7 @@ pub fn find_in_text(text: &str, opts: &RedactOptions) -> Vec<(Range<usize>, Matc
     if opts.urls {
         for m in URL.find_iter(text) {
             // The domain part of an e-mail address is not a URL.
-            let after_at = text[..m.start()].ends_with('@');
+            let after_at = text.get(..m.start()).is_some_and(|t| t.ends_with('@'));
             if !after_at {
                 let s = m
                     .as_str()
@@ -252,7 +252,7 @@ mod tests {
     fn kinds(text: &str, opts: &RedactOptions) -> Vec<(String, MatchKind)> {
         find_in_text(text, opts)
             .into_iter()
-            .map(|(r, k)| (text[r].to_string(), k))
+            .map(|(r, k)| (text.get(r).unwrap().to_string(), k))
             .collect()
     }
 

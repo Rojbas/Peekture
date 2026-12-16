@@ -57,6 +57,6 @@ mod tests {
         assert_ne!(a, b);
         assert!(same_token(&a, &a.clone()));
         assert!(!same_token(&a, &b));
-        assert!(!same_token(&a, &a[..63]));
+        assert!(!same_token(&a, a.get(..63).unwrap()));
     }
 }
