@@ -189,17 +189,18 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
     // The strip's order (newest first) by tab id, for Shift+click runs.
     let order: Vec<u64> = ed.tabs.iter().rev().map(|t| t.id).collect();
     ed.tray_selection.retain(|id| order.contains(id));
-    // The active capture is always picked; another one becoming active
-    // (a new capture, a switch) starts the selection afresh.
+    // Another capture becoming active (a new capture, a switch) starts the
+    // selection afresh, as does nothing being picked (all picked closed).
+    // Not added back every frame: a right-click on another capture picks
+    // that one alone, and its menu offered to close the shown one too
+    // (`a_right_click_on_another_capture_acts_on_that_one_alone`).
     let shown_id = egui::Id::new("tray-shown-capture");
     let active = ed.active.and_then(|i| ed.tabs.get(i)).map(|t| t.id);
     let before = ctx.data(|d| d.get_temp::<Option<u64>>(shown_id)).flatten();
-    if let Some(active) = active {
-        if before != Some(active) {
-            ed.tray_selection.select_only(active);
-        } else if !ed.tray_selection.contains(&active) {
-            ed.tray_selection.add(active);
-        }
+    if let Some(active) = active
+        && (before != Some(active) || ed.tray_selection.is_empty())
+    {
+        ed.tray_selection.select_only(active);
     }
     ctx.data_mut(|d| d.insert_temp(shown_id, active));
     // The wheel scrolls the strip sideways, without Shift.
@@ -328,6 +329,9 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                         if m.command || m.shift {
                             // Ctrl/Shift pick more captures; the shown one stays.
                             ed.tray_selection.click(id, &order, m.command, m.shift);
+                            if let Some(shown) = ed.active.and_then(|k| ed.tabs.get(k)) {
+                                ed.tray_selection.add(shown.id);
+                            }
                         } else {
                             ed.activate(i);
                             ed.tray_selection.select_only(id);

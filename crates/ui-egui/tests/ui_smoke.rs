@@ -2009,6 +2009,76 @@ fn several_captures_are_picked_in_the_tray_and_closed_together() {
     assert_eq!(picked(&rig), [403]);
 }
 
+/// A right-click on a capture other than the shown one picks that one alone:
+/// the shown one was added back a frame later, and the menu offered "Close 2
+/// Captures".
+#[test]
+fn a_right_click_on_another_capture_acts_on_that_one_alone() {
+    use egui::{Modifiers, PointerButton};
+    let mut rig = Rig::new("tray-right-click", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    for i in 1..=2 {
+        rig.harness
+            .state_mut()
+            .run(
+                &ctx,
+                "file.newImage",
+                &json!({ "width": 400 + i, "height": 300 }),
+            )
+            .unwrap();
+    }
+    rig.frames("three captures");
+    click_with(
+        &mut rig,
+        "(401 × 300)",
+        Modifiers::NONE,
+        PointerButton::Secondary,
+    );
+    let ed = rig.harness.state().editor();
+    let picked: Vec<u32> = ed
+        .tray_selection
+        .items()
+        .iter()
+        .filter_map(|id| ed.tabs.iter().find(|t| t.id == *id))
+        .map(|t| t.doc.width())
+        .collect();
+    assert_eq!(picked, [401]);
+    let shown = ed
+        .active
+        .and_then(|i| ed.tabs.get(i))
+        .map(|t| t.doc.width());
+    assert_eq!(shown, Some(402), "the shown capture stays shown");
+    assert!(
+        rig.harness.query_by_label("Close All").is_some(),
+        "menu open"
+    );
+    assert!(rig.harness.query_by_label("Close 2 Captures").is_none());
+    // The one picked closed, nothing is picked: the shown one is again.
+    rig.escape();
+    let i = rig
+        .harness
+        .state()
+        .editor()
+        .tabs
+        .iter()
+        .position(|t| t.doc.width() == 401)
+        .unwrap();
+    rig.harness
+        .state_mut()
+        .run(&ctx, "file.close", &json!({ "index": i, "discard": true }))
+        .unwrap();
+    rig.frames("closed 401");
+    let ed = rig.harness.state().editor();
+    let picked: Vec<u32> = ed
+        .tray_selection
+        .items()
+        .iter()
+        .filter_map(|id| ed.tabs.iter().find(|t| t.id == *id))
+        .map(|t| t.doc.width())
+        .collect();
+    assert_eq!(picked, [402]);
+}
+
 #[test]
 fn library_captures_are_picked_and_deleted_together() {
     use egui::{Modifiers, PointerButton};
