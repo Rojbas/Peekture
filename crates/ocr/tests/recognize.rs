@@ -160,6 +160,134 @@ fn a_word_box_covers_its_letters() {
     );
 }
 
+/// One line of black text at `x`, in a 700 × 90 image.
+fn render_line(size: f32, x: f32, text: &str) -> RgbaImage {
+    render_line_in("Segoe UI", size, x, text)
+}
+
+fn render_line_in(font: &str, size: f32, x: f32, text: &str) -> RgbaImage {
+    let mut doc = Document::new(RgbaImage::from_pixel(700, 90, Rgba([255, 255, 255, 255])));
+    let style = Style {
+        text_color: Color::BLACK,
+        stroke: Color::TRANSPARENT,
+        font_size: size,
+        font_family: font.to_owned(),
+        shadow: false,
+        width: 0.0,
+        ..Style::default()
+    };
+    doc.add(
+        ObjectKind::Text {
+            rect: Rect::from_xywh(x, 20.0, 660.0, size * 2.0),
+            text: text.to_string(),
+        },
+        style,
+    );
+    peekture_render::flatten(&doc)
+}
+
+/// A word's box, with Smart Redact's 2 px around it, stays clear of the
+/// words beside it: padded by a few output steps a side to be sure of its
+/// first and last letter, it reached 4-9 px past them, into the neighbours.
+#[test]
+fn a_word_box_stays_clear_of_its_neighbours() {
+    let Some(engine) = engine() else { return };
+    let mut worst = (f32::MAX, f32::MAX);
+    for size in [12.0, 16.0, 20.0, 28.0] {
+        for x in [30.0, 33.0, 37.0] {
+            // Where each word's ink lies, from the line's beginnings drawn
+            // alone (at 12 px a space is barely wider than a letter gap).
+            let ink = |text: &str| ink_columns(&render_line(size, x, text)).expect("ink");
+            let alpha = ink("alpha");
+            let with_mail = ink("alpha jane@example.com");
+            let img = render_line(size, x, "alpha jane@example.com beta");
+            let inked = |c: u32| (0..img.height()).any(|y| img.get_pixel(c, y).0[0] < 128);
+            let mail_start = (alpha.1 + 1..img.width()).find(|&c| inked(c)).expect("j");
+            let mail = (mail_start, with_mail.1);
+            let beta_start = (mail.1 + 1..img.width()).find(|&c| inked(c)).expect("b");
+            let (before, after) = (alpha, (beta_start, 0));
+            let lines = engine.recognize(&img).expect("recognize");
+            let words: Vec<_> = lines.iter().flat_map(|l| &l.words).collect();
+            let Some(w) = words.iter().find(|w| w.text.contains('@')) else {
+                panic!("{size} {x}: words {words:?}");
+            };
+            // Room left between the box (with its 2 px) and each neighbour.
+            let left = w.rect.min.x - 2.0 - (before.1 + 1) as f32;
+            let right = after.0 as f32 - (w.rect.max.x + 2.0);
+            eprintln!("{size:>4} {x:>4} room left {left:>5.1} right {right:>5.1}");
+            worst = (worst.0.min(left), worst.1.min(right));
+            assert!(
+                left >= 0.0 && right >= 0.0,
+                "{size} {x}: the box reaches {} px into the word before, {} into the one after",
+                -left,
+                -right
+            );
+            // And still covers its own word, within a pixel.
+            assert!(
+                w.rect.min.x <= (mail.0 + 1) as f32 && w.rect.max.x >= mail.1 as f32,
+                "{size} {x}: box {:?} leaves ink {mail:?} uncovered",
+                w.rect
+            );
+        }
+    }
+    eprintln!("least room (left, right): {worst:?}");
+}
+
+/// Smart Redact's box (with its 2 px) over a card number and an IP address
+/// covers all of their ink and none of the words beside them, with digits
+/// as wide apart as a space ("1 1" in tabular figures) and in a monospace
+/// font, where a fixed gap size would have ended the box early.
+#[test]
+fn a_redaction_covers_digits_and_leaves_the_words_beside_them() {
+    let Some(engine) = engine() else { return };
+    let card = RedactOptions {
+        cards: true,
+        ..Default::default()
+    };
+    let ip = RedactOptions {
+        ips: true,
+        ..Default::default()
+    };
+    let cases = [
+        ("card", "4111 1111 1111 1111", "ok", &card),
+        ("host", "10.11.1.1", "up", &ip),
+    ];
+    for font in ["Segoe UI", "Consolas"] {
+        for size in [12.0, 16.0, 20.0] {
+            for (before, target, after, opts) in cases {
+                let line = |t: &str| render_line_in(font, size, 30.0, t);
+                let lead = ink_columns(&line(before)).expect("ink");
+                let upto = ink_columns(&line(&format!("{before} {target}"))).expect("ink");
+                let img = line(&format!("{before} {target} {after}"));
+                let inked = |c: u32| (0..img.height()).any(|y| img.get_pixel(c, y).0[0] < 128);
+                let start = (lead.1 + 1..img.width()).find(|&c| inked(c)).expect("ink");
+                let next = (upto.1 + 1..img.width()).find(|&c| inked(c)).expect("ink");
+                let lines = engine.recognize(&img).expect("recognize");
+                let rects = find_redactions(&lines, opts);
+                let what = format!("{font} {size} {target}: {:?}", lines_to_text(&lines));
+                let [r] = rects.as_slice() else {
+                    panic!("{what}: rects {rects:?}");
+                };
+                let r = r.expand(2.0);
+                eprintln!(
+                    "{font:<9} {size:>4} {target:<20} ink {start}..={} box {:.1}..{:.1}",
+                    upto.1, r.min.x, r.max.x
+                );
+                assert!(
+                    r.min.x <= start as f32 && r.max.x >= (upto.1 + 1) as f32,
+                    "{what}: box {r:?} leaves ink {start}..={} uncovered",
+                    upto.1
+                );
+                assert!(
+                    r.min.x >= (lead.1 + 1) as f32 && r.max.x <= next as f32,
+                    "{what}: box {r:?} reaches the words beside, ink ends {} and starts {next}",
+                    lead.1
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn recognizes_and_redacts() {
     let Some(engine) = engine() else { return };
