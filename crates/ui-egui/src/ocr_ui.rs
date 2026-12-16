@@ -49,6 +49,9 @@ pub struct OcrUi {
     /// Where the models are downloaded to (`Paths.root/models`).
     pub models_dir: PathBuf,
     pub redact: RedactOptions,
+    /// The panel's Redact button was clicked: the app runs the
+    /// `image.redact` command after the side panel, as a button is a command.
+    pub redact_clicked: bool,
     worker: Option<Worker>,
     /// Jobs waiting to be sent to the worker (queued from places without a
     /// `Context`), oldest first.
@@ -75,6 +78,7 @@ impl Default for OcrUi {
                 cards: true,
                 ..Default::default()
             },
+            redact_clicked: false,
             worker: None,
             pending: VecDeque::new(),
             in_flight: 0,
@@ -143,27 +147,37 @@ pub fn grab_text_image(ed: &mut Editor, image: RgbaImage) {
     });
 }
 
-fn smart_redact(ed: &mut Editor, style: &Style) {
-    if ed.ocr.is_busy() {
-        return;
+/// Smart Redact on the capture shown: queues its text to be read; the
+/// result blurs what `opts` finds, in `style`. Says why when it cannot start.
+pub fn smart_redact(ed: &mut Editor, style: &Style, opts: RedactOptions) -> Result<(), String> {
+    if !opts.any() {
+        return Err("Smart Redact: choose what to look for first".into());
     }
+    if ed.ocr.is_busy() {
+        return Err("Text recognition is already running".into());
+    }
+    // The whole image is flattened first (two copies while converted).
     if !ed.room_for(3 * ed.image_bytes()) {
-        return;
+        return Err(ed
+            .status
+            .as_ref()
+            .map_or_else(|| "Not enough memory".into(), |(s, _)| s.clone()));
     }
     let (Some(tab), Some((image, offset))) = (ed.tab().map(|t| t.id), region_image(ed, None))
     else {
-        return;
+        return Err("No image is open.".into());
     };
     let kind = JobKind::Redact {
         tab,
         style: style.clone(),
-        opts: ed.ocr.redact.clone(),
+        opts,
     };
     ed.ocr.pending.push_back(Job {
         kind,
         image,
         offset,
     });
+    Ok(())
 }
 
 fn spawn_worker(ctx: &Context, models_dir: PathBuf) -> std::io::Result<Worker> {
@@ -475,8 +489,8 @@ fn models_note(ui: &mut Ui, ed: &Editor) {
 const CUSTOM_ROWS: f32 = 8.0;
 
 /// "Smart Redact" section of the Blur tool's properties: find sensitive
-/// text and cover it with blur objects in the current style.
-pub fn smart_redact_panel(ui: &mut Ui, ed: &mut Editor, style: &Style) {
+/// text and cover it with blur objects in the Blur tool's style.
+pub fn smart_redact_panel(ui: &mut Ui, ed: &mut Editor) {
     ui.add_space(8.0);
     props::header(
         ui,
@@ -532,9 +546,21 @@ pub fn smart_redact_panel(ui: &mut Ui, ed: &mut Editor, style: &Style) {
     ui.add_space(4.0);
     let can = o.any() && !ed.ocr.is_busy() && ed.active.is_some();
     if ui.add_enabled(can, egui::Button::new("Redact")).clicked() {
-        smart_redact(ed, style);
+        ed.ocr.redact_clicked = true;
     }
     models_note(ui, ed);
+}
+
+#[cfg(test)]
+impl OcrUi {
+    /// The style and options of the Smart Redact job waiting to go to the
+    /// worker.
+    pub fn queued_redact(&self) -> Option<(&Style, &RedactOptions)> {
+        self.pending.iter().find_map(|j| match &j.kind {
+            JobKind::Redact { style, opts, .. } => Some((style, opts)),
+            JobKind::GrabText => None,
+        })
+    }
 }
 
 impl Editor {
@@ -578,7 +604,8 @@ mod tests {
 
     /// Smart Redact on the active capture: the job it queued for the worker.
     fn start_redact(ed: &mut Editor) -> Job {
-        smart_redact(ed, &Style::default());
+        let opts = ed.ocr.redact.clone();
+        smart_redact(ed, &Style::default(), opts).unwrap();
         let job = ed.ocr.pending.pop_front().expect("a job was queued");
         assert!(ed.ocr.pending.is_empty());
         job

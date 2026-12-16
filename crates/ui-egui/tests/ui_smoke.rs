@@ -2156,6 +2156,43 @@ fn smart_redact_custom_text_grows_a_line_per_entry() {
     }
 }
 
+/// The Smart Redact panel's Redact button runs the `image.redact` command: a
+/// bug in it is reported under the command's name, not the side panel's. The
+/// bug stands in for the run, which would download the recognition models.
+#[test]
+fn the_redact_button_is_the_redact_command() {
+    use egui::accesskit::Role;
+    let mut rig = Rig::new("redact-button", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.harness
+        .state_mut()
+        .run(&ctx, "tool.select", &json!({ "tool": "Blur" }))
+        .unwrap();
+    rig.frames("blur tool");
+    rig.harness
+        .get_by_role_and_label(Role::Button, "Redact")
+        .scroll_to_me();
+    rig.frames("scrolled");
+    // Smart Redact asks how much memory is free first.
+    rig.harness.state_mut().editor_mut().memory = || panic!("memory (test)");
+    rig.harness
+        .get_by_role_and_label(Role::Button, "Redact")
+        .click();
+    rig.harness.step();
+    let status = rig
+        .harness
+        .state_mut()
+        .editor_mut()
+        .status
+        .as_ref()
+        .map(|(s, _)| s.clone())
+        .unwrap_or_default();
+    assert!(status.starts_with("Redact failed"), "{status}");
+    // Run once: a flag left set would run the command every frame.
+    assert!(!rig.harness.state_mut().editor_mut().ocr.redact_clicked);
+    rig.harness.state_mut().editor_mut().memory = || None;
+}
+
 fn custom_text_grows_at(scale: f32, height: f32) {
     use egui::accesskit::Role;
     let mut rig = Rig::new(&format!("redact-custom-{scale}-{height}"), false, scale);

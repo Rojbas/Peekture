@@ -690,6 +690,42 @@ fn smart_redact(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> 
     ok()
 }
 
+/// Longest custom text `image.redact` takes, so a caller cannot hand it
+/// megabytes. Each entry is still compiled for every line of text read, on
+/// the UI thread: thousands of short entries take seconds (backlog #75).
+const MAX_REDACT_TEXT: usize = 10_000;
+
+/// Smart Redact now: reads the text of the capture shown and blurs what it
+/// finds, in the Blur tool's style. Each option given replaces the Smart
+/// Redact panel's for this run; the others are the panel's.
+fn redact(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
+    let mut opts = app.editor.ocr.redact.clone();
+    for (key, flag) in [
+        ("emails", &mut opts.emails),
+        ("phones", &mut opts.phones),
+        ("cards", &mut opts.cards),
+        ("ips", &mut opts.ips),
+        ("urls", &mut opts.urls),
+    ] {
+        if let Some(v) = p.get(key).filter(|v| !v.is_null()) {
+            *flag = v
+                .as_bool()
+                .ok_or_else(|| bad(format!("“{key}” must be true or false")))?;
+        }
+    }
+    if let Some(k) = str_param(p, "text")? {
+        if k.len() > MAX_REDACT_TEXT {
+            return Err(bad(format!(
+                "“text” is longer than {MAX_REDACT_TEXT} bytes"
+            )));
+        }
+        k.clone_into(&mut opts.keywords);
+    }
+    let style = app.settings.style_for(Tool::Blur);
+    crate::ocr_ui::smart_redact(&mut app.editor, &style, opts).map_err(bad)?;
+    ok()
+}
+
 fn zoom_by(app: &mut PeektureApp, f: f32) {
     if let Some(t) = app.editor.tab_mut() {
         t.view.zoom = (t.view.zoom * f).clamp(0.05, 16.0);
@@ -1050,6 +1086,16 @@ const APP: &[AppCommand] = &[
         params: "{}",
         enabled: has_doc,
         run: smart_redact,
+        dialog: None,
+    },
+    AppCommand {
+        id: "image.redact",
+        label: "Redact",
+        menu: "",
+        keys: &[],
+        params: r#"{"emails":bool,"phones":bool,"cards":bool,"ips":bool,"urls":bool,"text":"custom text"}"#,
+        enabled: has_doc,
+        run: redact,
         dialog: None,
     },
     AppCommand {

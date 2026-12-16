@@ -160,6 +160,7 @@ fn every_command_survives_junk() {
         "file.exit",
         "edit.grabText",
         "image.smartRedact",
+        "image.redact",
     ];
     let junk = [
         json!(null),

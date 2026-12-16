@@ -214,7 +214,7 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
                 tool_properties(ui, ed, tool, &mut style);
                 if tool == Tool::Blur && ed.selected.is_none() {
                     props::header(ui, "Actions", None);
-                    crate::ocr_ui::smart_redact_panel(ui, ed, &style);
+                    crate::ocr_ui::smart_redact_panel(ui, ed);
                 }
             });
     }

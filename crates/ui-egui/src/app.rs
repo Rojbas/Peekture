@@ -2392,6 +2392,10 @@ impl eframe::App for PeektureApp {
                             });
                         });
                     panel_shadow(ctx, side.response.rect, pal.border);
+                    // The panel's Redact button is the `image.redact` command.
+                    if std::mem::take(&mut self.editor.ocr.redact_clicked) {
+                        self.invoke(ctx, "image.redact");
+                    }
                 }
                 egui::CentralPanel::no_frame().show(root, |ui| {
                     let settings = &mut self.settings;
@@ -3001,6 +3005,66 @@ mod tests {
         assert!(out.is_err());
         assert!(matches!(app.editor.drag, crate::editor::Drag::None));
         assert!(app.editor.doc().unwrap().objects.is_empty());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// `image.redact` refuses bad options; the options it is given replace
+    /// the Smart Redact panel's for that run only. No frame runs after it:
+    /// the worker would download the text recognition models.
+    #[test]
+    fn redact_takes_its_options_from_the_params_and_the_panel() {
+        use serde_json::json;
+        let (data, paths) = inbox_rig("redact-command");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        app.editor.memory = || None;
+        app.editor.open(Document::new(RgbaImage::new(40, 30)), None);
+        let nothing = json!({
+            "emails": false, "phones": false, "cards": false, "ips": false, "urls": false,
+            "text": " , ;\n",
+        });
+        for p in [
+            json!({ "emails": "yes" }),
+            json!({ "urls": 1 }),
+            json!({ "text": 5 }),
+            json!({ "text": "x".repeat(10_001) }),
+            nothing,
+        ] {
+            assert!(app.run(&ctx, "image.redact", &p).is_err(), "{p}");
+            assert!(!app.editor.ocr.is_busy(), "{p}");
+        }
+        // The longest text taken, and every option the other way round
+        // from the panel's.
+        let panel = app.editor.ocr.redact.clone();
+        let text = format!("{:<10000}", "secret");
+        let flipped = peekture_ocr::RedactOptions {
+            emails: !panel.emails,
+            phones: !panel.phones,
+            cards: !panel.cards,
+            ips: !panel.ips,
+            urls: !panel.urls,
+            keywords: text.clone(),
+        };
+        // The Blur tool's style, not the default one.
+        let mut blur = app.settings.style_for(Tool::Blur);
+        blur.intensity = 37.0;
+        app.settings.tool_styles.insert(Tool::Blur, blur.clone());
+        let p = json!({
+            "emails": flipped.emails, "phones": flipped.phones, "cards": flipped.cards,
+            "ips": flipped.ips, "urls": flipped.urls, "text": text,
+        });
+        app.run(&ctx, "image.redact", &p).unwrap();
+        let (style, queued) = app.editor.ocr.queued_redact().unwrap();
+        assert_eq!(queued, &flipped);
+        assert_eq!(style, &blur);
+        assert_eq!(app.editor.ocr.redact, panel, "the panel keeps its options");
+        let err = app.run(&ctx, "image.redact", &json!({})).unwrap_err();
+        assert!(err.to_string().contains("already running"), "{err}");
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }
