@@ -428,6 +428,15 @@ fn always(_: &PeektureApp) -> std::result::Result<(), &'static str> {
     Ok(())
 }
 
+/// The side panel's Effects and Properties: not while cropping, when the
+/// panel is empty (`cropping_leaves_the_side_panel_empty`).
+fn not_cropping(app: &PeektureApp) -> std::result::Result<(), &'static str> {
+    if app.editor.tool == Tool::Crop {
+        return Err("Not while cropping: click Crop or Cancel first.");
+    }
+    Ok(())
+}
+
 fn has_doc(app: &PeektureApp) -> std::result::Result<(), &'static str> {
     match app.editor.active {
         Some(_) => Ok(()),
@@ -1144,7 +1153,7 @@ const APP: &[AppCommand] = &[
         menu: "View",
         keys: &[],
         params: "{}",
-        enabled: always,
+        enabled: not_cropping,
         run: show_effects,
         dialog: None,
     },
@@ -1154,7 +1163,7 @@ const APP: &[AppCommand] = &[
         menu: "View",
         keys: &[],
         params: "{}",
-        enabled: always,
+        enabled: not_cropping,
         run: show_properties,
         dialog: None,
     },

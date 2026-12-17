@@ -2224,16 +2224,18 @@ fn crop_button_rects(ed: &Editor, xf: Xf, canvas: ERect) -> Vec<ERect> {
     let Some(doc) = ed.doc() else {
         return Vec::new();
     };
-    let dr = xf.rect_to_screen(doc.bounds());
+    // Under the crop box, as in the reference app (`the_crop_buttons_follow_the_crop_box`);
+    // if there is no room, inside it above the bottom handle.
+    let dr = xf.rect_to_screen(ed.crop.unwrap_or_else(|| doc.bounds()).normalized());
     let size = vec2(84.0, 30.0);
     let gap = 8.0;
-    // Under the image; if there is no room, inside it above the bottom handle.
     let below = dr.bottom() + 14.0;
     let y = if below + size.y + 10.0 <= canvas.bottom() {
         below
     } else {
         (dr.bottom() - size.y - 18.0).min(canvas.bottom() - size.y - 10.0)
-    };
+    }
+    .max(canvas.top() + 10.0);
     let x = dr
         .center()
         .x

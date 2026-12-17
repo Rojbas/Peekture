@@ -1,6 +1,6 @@
 //! Right-hand panel: Quick Styles, Tool Properties and Effects.
 
-use super::canvas::{ERASER, apply_crop, eraser_brush};
+use super::canvas::{ERASER, eraser_brush};
 use super::{Editor, props, to_texture};
 use crate::settings::{QUICK_STYLES_HEIGHT, Settings};
 use crate::theme::Palette;
@@ -64,10 +64,6 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     }
 
     match tool {
-        Tool::Crop => {
-            crop_controls(ui, ed);
-            return;
-        }
         Tool::CutOut => {
             cut_out_styles(ui, ed);
             return;
@@ -363,34 +359,6 @@ fn collapsing(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
     egui::CollapsingHeader::new(RichText::new(title).strong())
         .default_open(open)
         .show(ui, add);
-}
-
-fn crop_controls(ui: &mut Ui, ed: &mut Editor) {
-    ui.label("Drag the blue handles, or drag across the image, to choose the area to keep; then click Crop or press Enter.");
-    match ed.crop {
-        Some(r) => {
-            ui.label(format!(
-                "Selection: {} × {} at {}, {}",
-                r.width().round(),
-                r.height().round(),
-                r.min.x.round(),
-                r.min.y.round()
-            ));
-            ui.horizontal(|ui| {
-                if ui.button("Crop").clicked() {
-                    apply_crop(ed);
-                }
-                if ui.button("Cancel").clicked() {
-                    ed.crop = None;
-                }
-            });
-        }
-        None => {
-            if ui.button("Auto-trim borders").clicked() {
-                ed.invoke_with("image.trim", serde_json::Value::Null);
-            }
-        }
-    }
 }
 
 // ----------------------------------------------------------- quick styles

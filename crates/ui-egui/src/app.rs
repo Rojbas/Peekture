@@ -2115,6 +2115,10 @@ impl PeektureApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
+                // Greyed out while cropping: the panel is empty then.
+                if self.command_enabled("view.effects").is_err() {
+                    ui.disable();
+                }
                 if segment_button(
                     ui,
                     Icon::Properties,
@@ -2376,7 +2380,10 @@ impl eframe::App for PeektureApp {
                         self.guarded("Status bar", |app| app.status_bar(ui))
                     });
                 // Fixed width, like the reference app's side panel (View ▸ Side Bar).
-                if self.settings.show_side_panel {
+                // Cropping, it is gone and the canvas takes its place, as in the
+                // reference app: Crop and Cancel float under the crop box,
+                // Auto-trim is in the Image menu (`cropping_hides_the_side_panel`).
+                if self.settings.show_side_panel && self.editor.tool != Tool::Crop {
                     let side = egui::Panel::right("properties")
                         .frame(egui::Frame::new().fill(pal.panel).inner_margin(
                             egui::Margin::symmetric(crate::editor::props::PANEL_MARGIN as i8, 0),

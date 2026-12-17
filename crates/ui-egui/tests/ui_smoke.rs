@@ -403,6 +403,89 @@ fn the_crop_buttons_take_clicks_instead_of_starting_a_new_box() {
     }
 }
 
+/// Cropping, the side panel is gone (no hint, no Auto-trim: that is in the
+/// Image menu) and the canvas takes its width; Effects / Properties are
+/// greyed out, as in the reference app.
+#[test]
+fn cropping_hides_the_side_panel() {
+    let mut rig = Rig::new("crop-panel", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let tool = |rig: &mut Rig, t: &str| {
+        rig.harness
+            .state_mut()
+            .run(&ctx, "tool.select", &json!({ "tool": t }))
+            .unwrap();
+        rig.frames(t);
+    };
+    let greyed = |rig: &Rig, label: &str| {
+        rig.harness
+            .get_by_label(label)
+            .accesskit_node()
+            .is_disabled()
+    };
+    let canvas_width = |rig: &Rig| {
+        rig.harness
+            .query_all_by_label("Canvas")
+            .find_map(|n| n.accesskit_node().bounding_box())
+            .map(|b| b.x1 - b.x0)
+            .unwrap()
+    };
+    tool(&mut rig, "Arrow");
+    let beside_panel = canvas_width(&rig);
+    tool(&mut rig, "Crop");
+    let gap = canvas_width(&rig) - beside_panel;
+    assert!(
+        (gap - f64::from(peekture_ui::editor::panels::PANEL_WIDTH)).abs() < 1.0,
+        "{gap}"
+    );
+    // Not the old controls, nor the description a tool without them shows.
+    for text in [
+        "Auto-trim",
+        "Drag the blue handles",
+        "Remove unwanted areas",
+    ] {
+        assert!(span(&rig, text).is_none(), "{text}");
+    }
+    for label in ["Effects", "Properties"] {
+        assert!(greyed(&rig, label), "{label}");
+    }
+    for id in ["view.effects", "view.properties"] {
+        assert!(
+            rig.harness.state_mut().run(&ctx, id, &json!({})).is_err(),
+            "{id}"
+        );
+    }
+    tool(&mut rig, "Arrow");
+    for label in ["Effects", "Properties"] {
+        assert!(!greyed(&rig, label), "{label}");
+    }
+    for id in ["view.effects", "view.properties"] {
+        rig.harness.state_mut().run(&ctx, id, &json!({})).unwrap();
+    }
+}
+
+/// Crop and Cancel float just under the crop box, not under the image.
+#[test]
+fn the_crop_buttons_follow_the_crop_box() {
+    let mut rig = Rig::new("crop-follow", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Crop;
+    let mut at = |x: f32, y: f32, w: f32, h: f32| {
+        rig.harness.state_mut().editor_mut().crop = Some(peekture_doc::Rect::from_xywh(x, y, w, h));
+        rig.frames("crop box");
+        rig.harness
+            .query_all_by_label("Crop")
+            .filter_map(|n| n.accesskit_node().bounding_box())
+            .max_by(|a, b| a.y0.total_cmp(&b.y0))
+            .map(|b| ((b.x0 + b.x1) / 2.0, b.y0))
+            .expect("a Crop button")
+    };
+    let tall = at(50.0, 40.0, 200.0, 150.0);
+    let short = at(50.0, 40.0, 200.0, 100.0);
+    let right = at(150.0, 40.0, 200.0, 100.0);
+    assert!(short.1 < tall.1, "{short:?} {tall:?}");
+    assert!(right.0 > short.0, "{right:?} {short:?}");
+}
+
 #[test]
 fn an_arrow_drawn_past_the_edge_shows_before_the_button_is_released() {
     let mut rig = Rig::new("past-edge", false, 1.0);
