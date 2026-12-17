@@ -285,6 +285,49 @@ fn random_command_sequences_keep_their_invariants() {
     }
 }
 
+/// A file whose objects are huge or far off (no command makes them, a
+/// hostile file can) opens, renders and saves again: each of them aborted
+/// or overflowed the render, sized by the object instead of the image.
+#[test]
+fn a_file_with_huge_objects_opens_and_renders() {
+    use peekture_doc::{ObjectKind, Pt, Rect, StampKind, Style};
+    let mut doc = Document::new(RgbaImage::new(60, 40));
+    let big = Style {
+        font_size: 1e6,
+        zoom: 2.0,
+        stamp: StampKind::Question,
+        ..Style::default()
+    };
+    let huge = Rect::from_xywh(-5e5, -5e5, 1e6, 1e6);
+    for kind in [
+        ObjectKind::Arrow {
+            a: Pt::new(-3e9, -3e9),
+            b: Pt::new(-2.9e9, -2.9e9),
+        },
+        ObjectKind::Shape { rect: huge },
+        ObjectKind::Magnify { rect: huge },
+        ObjectKind::Magnify {
+            rect: Rect::from_xywh(-1e10, 0.0, 2e10, 30.0),
+        },
+        ObjectKind::Stamp { rect: huge },
+        ObjectKind::Text {
+            rect: Rect::from_xywh(0.0, 0.0, 50.0, 30.0),
+            text: "Hi".into(),
+        },
+        ObjectKind::Step {
+            center: Pt::new(30.0, 20.0),
+            number: 3,
+        },
+    ] {
+        doc.add(kind, big.clone());
+    }
+    let back = peekture_io::from_bytes(&peekture_io::to_bytes(&doc).unwrap()).unwrap();
+    assert_eq!(back.objects.len(), doc.objects.len());
+    let out = render(&back, &RenderOptions::default());
+    assert_eq!(out.image.dimensions(), (60, 40));
+    peekture_io::to_bytes(&back).unwrap();
+}
+
 #[test]
 fn corrupt_files_are_errors() {
     let mut doc = Document::new(RgbaImage::new(30, 20));

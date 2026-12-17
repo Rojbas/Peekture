@@ -25,7 +25,7 @@ pub(crate) fn draw_object(pm: &mut Pixmap, obj: &Object) {
 /// from `at` on, of a canvas `image` (width, height) in all.
 pub(crate) fn draw_object_in(pm: &mut Pixmap, obj: &Object, at: (u32, u32), image: (u32, u32)) {
     if is_layered(obj) {
-        draw_layered(pm, obj, at);
+        draw_layered(pm, obj, at, image);
     } else {
         draw_raster(pm, obj, at, image);
     }
@@ -203,6 +203,97 @@ pub(crate) fn layer_margin(obj: &Object) -> f32 {
     obj.style.width * 2.0 + 16.0 + SHADOW_OFFSET + SHADOW_BLUR as f32 * 3.0
 }
 
+/// The largest layer, in pixels, an object is drawn on whole: 64 MB. A
+/// larger one (a hostile file's arrow from -3e9 asked for 40 PB, and the
+/// allocation aborted) is drawn only where it can show: the canvas and
+/// [`LAYER_PAD`] around it (`a_huge_object_is_drawn_only_near_the_image`).
+/// There a clipped layer's curved or slanted edges can come out a few
+/// tenths of a pixel off the whole one's (tiny-skia flattens a clipped
+/// curve anew); shadows and opacity are exact.
+const LAYER_LIMIT: u64 = if cfg!(test) { 200_000 } else { 16 << 20 };
+
+/// How far past the canvas a clipped layer reaches: the drop shadow's blur
+/// reads 3 × its radius around a pixel, from 3 px away (its offset); 8 was
+/// 2 levels off (`a_huge_object_is_drawn_only_near_the_image`).
+const LAYER_PAD: f64 = (SHADOW_BLUR * 3) as f64 + SHADOW_OFFSET as f64 + 2.0;
+
+/// Where an object's layer goes on the canvas and what it is drawn from.
+pub(crate) struct LayerSpot {
+    /// The layer's top-left corner, in canvas pixels.
+    pub at: (i32, i32),
+    /// The object moved so the layer starts at the origin.
+    pub local: Object,
+    /// The layer's size when it is clipped to the canvas; `None` when it
+    /// holds the whole object ([`rasterize_layer`] sizes it).
+    pub size: Option<(u32, u32)>,
+}
+
+/// The layer of `obj` on a canvas of `image` (width, height): the whole
+/// object, as always, when that fits [`LAYER_LIMIT`] or lies within the
+/// canvas and its pad anyway; otherwise only its part within them. `None`
+/// when nothing of it can show, or its bounds are not finite (nothing was
+/// drawn for those before either).
+pub(crate) fn layer_spot(obj: &Object, (w, h): (u32, u32)) -> Option<LayerSpot> {
+    let b = obj.bounds().expand(layer_margin(obj));
+    if ![b.min.x, b.min.y, b.max.x, b.max.y]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let (ox, oy) = (b.min.x.floor(), b.min.y.floor());
+    let whole = |at: (f32, f32)| {
+        let mut local = obj.clone();
+        local.translate(Pt::new(-at.0, -at.1));
+        Some(LayerSpot {
+            at: (at.0 as i32, at.1 as i32),
+            local,
+            size: None,
+        })
+    };
+    // In f64: f32 sides of a far-reaching object lose whole pixels. A
+    // negative width inverts the bounds: such a side counts as 1 pixel
+    // (`rasterize_layer` makes it 1 wide), so the other side alone still
+    // has to fit; counted as 0, a 1e9-tall one asked for 4 GB
+    // (`an_inverted_huge_object_is_not_drawn_whole`).
+    let (x0, y0) = (f64::from(ox), f64::from(oy));
+    let (x1, y1) = (f64::from(b.max.x.ceil()), f64::from(b.max.y.ceil()));
+    // A layer away from the canvas and its pad shows nothing (its bounds
+    // hold its shadow). Decided first: a small object at x = 3e9 had its
+    // position saturate to i32::MAX, and tiny-skia panicked placing it
+    // (`a_huge_object_is_drawn_only_near_the_image`). After this, a whole
+    // layer's corner is within LAYER_LIMIT pixels of the canvas: an i32.
+    let (cx0, cy0) = (x0.max(-LAYER_PAD), y0.max(-LAYER_PAD));
+    let cx1 = x1.min(f64::from(w) + LAYER_PAD);
+    let cy1 = y1.min(f64::from(h) + LAYER_PAD);
+    if cx0 >= cx1 || cy0 >= cy1 {
+        return None;
+    }
+    let area = (x1 - x0).max(1.0) * (y1 - y0).max(1.0);
+    if area <= LAYER_LIMIT as f64 {
+        return whole((ox, oy));
+    }
+    if (cx0, cy0, cx1, cy1) == (x0, y0, x1, y1) {
+        return whole((ox, oy));
+    }
+    // Whole pixels within the canvas and its pad: exact in f32 and i32.
+    let mut local = obj.clone();
+    local.translate(Pt::new(-cx0 as f32, -cy0 as f32));
+    Some(LayerSpot {
+        at: (cx0 as i32, cy0 as i32),
+        local,
+        size: Some(((cx1 - cx0) as u32, (cy1 - cy0) as u32)),
+    })
+}
+
+/// The finished layer of a [`LayerSpot`].
+pub(crate) fn rasterize_spot(spot: &LayerSpot) -> Option<Pixmap> {
+    match spot.size {
+        None => rasterize_layer(&spot.local),
+        Some((w, h)) => rasterize_layer_sized(&spot.local, w, h, Transform::identity()),
+    }
+}
+
 /// Rasterize an object already translated so its layer starts at (0,0):
 /// object, drop shadow and opacity composited into one premultiplied pixmap.
 pub(crate) fn rasterize_layer(local: &Object) -> Option<Pixmap> {
@@ -292,15 +383,14 @@ pub(crate) fn shadow_at(scale: f32) -> (i32, usize) {
 
 /// Draw a vector object on its own layer so shadow and opacity apply to
 /// the object as a whole.
-fn draw_layered(pm: &mut Pixmap, obj: &Object, at: (u32, u32)) {
-    let b = obj.bounds().expand(layer_margin(obj));
-    let (ox, oy) = (b.min.x.floor(), b.min.y.floor());
-    let mut local = obj.clone();
-    local.translate(Pt::new(-ox, -oy));
-    if let Some(layer) = rasterize_layer(&local) {
+fn draw_layered(pm: &mut Pixmap, obj: &Object, at: (u32, u32), image: (u32, u32)) {
+    let Some(spot) = layer_spot(obj, image) else {
+        return;
+    };
+    if let Some(layer) = rasterize_spot(&spot) {
         pm.draw_pixmap(
-            (ox as i32).saturating_sub_unsigned(at.0),
-            (oy as i32).saturating_sub_unsigned(at.1),
+            spot.at.0.saturating_sub_unsigned(at.0),
+            spot.at.1.saturating_sub_unsigned(at.1),
             layer.as_ref(),
             &PixmapPaint::default(),
             Transform::identity(),
@@ -1138,43 +1228,60 @@ fn draw_magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
     let (sw, sh) = (r.width() / zoom, r.height() / zoom);
     let c = r.center();
     let (sx, sy) = (c.x - sw * 0.5, c.y - sh * 0.5);
-    let Some(mut src) = Pixmap::new(sw.ceil().max(1.0) as u32 + 2, sh.ceil().max(1.0) as u32 + 2)
-    else {
-        return;
-    };
-    src.draw_pixmap(
-        -(sx.floor() as i32),
-        -(sy.floor() as i32),
-        pm.as_ref(),
-        &PixmapPaint::default(),
-        Transform::identity(),
-        None,
-    );
     let lens = if s.shape == ShapeKind::Rectangle {
         rect_path(r)
     } else {
         ellipse_path(r)
     };
     let Some(lens) = lens else { return };
-    let Some(mut mask) = Mask::new(pm.width(), pm.height()) else {
-        return;
+    // The source: document pixels floor(s) .. floor(s) + ceil(side) + 2,
+    // only as far as `pm` holds them and 4 transparent pixels past its edge;
+    // sized by the lens it overflowed or asked for terabytes
+    // (`a_huge_magnifier_is_drawn_from_the_image`). tiny-skia antialiases
+    // the edge of the picture it draws: 4 pixels keep that edge off the
+    // image's own at any zoom from 1 (with 1, a lens across the image's
+    // edge came out up to 42 levels different;
+    // `a_magnifier_cut_to_the_image_draws_as_before`). In f64: an f32 far
+    // off loses whole pixels.
+    let span = |s: f32, side: f32, max: u32| {
+        let lo = f64::from(s).floor();
+        let hi = lo + f64::from(side).ceil().max(1.0) + 2.0;
+        let edge = f64::from(max) + 4.0;
+        (lo.clamp(-4.0, edge), hi.clamp(-4.0, edge))
     };
-    mask.fill_path(&lens, FillRule::Winding, true, Transform::identity());
-    // src pixel (0,0) is document pixel (floor(sx), floor(sy)), which must
-    // land at r.min - (sx - floor(sx)) * zoom.
-    let tx = r.min.x - (sx - sx.floor()) * zoom;
-    let ty = r.min.y - (sy - sy.floor()) * zoom;
-    pm.draw_pixmap(
-        0,
-        0,
-        src.as_ref(),
-        &PixmapPaint {
-            quality: FilterQuality::Bilinear,
-            ..Default::default()
-        },
-        Transform::from_row(zoom, 0.0, 0.0, zoom, tx, ty),
-        Some(&mask),
-    );
+    let (x0, x1) = span(sx, sw, pm.width());
+    let (y0, y1) = span(sy, sh, pm.height());
+    if x0 < x1
+        && y0 < y1
+        && let Some(mut src) = Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32)
+        && let Some(mut mask) = Mask::new(pm.width(), pm.height())
+    {
+        src.draw_pixmap(
+            -(x0 as i32),
+            -(y0 as i32),
+            pm.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        mask.fill_path(&lens, FillRule::Winding, true, Transform::identity());
+        // src pixel (0,0) is document pixel (x0, y0), which must land at
+        // r.min + (x0 - s) * zoom.
+        let z = f64::from(zoom);
+        let tx = (f64::from(r.min.x) + (x0 - f64::from(sx)) * z) as f32;
+        let ty = (f64::from(r.min.y) + (y0 - f64::from(sy)) * z) as f32;
+        pm.draw_pixmap(
+            0,
+            0,
+            src.as_ref(),
+            &PixmapPaint {
+                quality: FilterQuality::Bilinear,
+                ..Default::default()
+            },
+            Transform::from_row(zoom, 0.0, 0.0, zoom, tx, ty),
+            Some(&mask),
+        );
+    }
     if s.stroke.a > 0 && s.width > 0.0 {
         let st = Stroke {
             width: s.width.max(1.0),
@@ -1204,6 +1311,282 @@ fn box_edge_toward(r: Rect, t: Pt) -> Pt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A huge vector object is drawn only near the image (`LAYER_LIMIT`,
+    /// 200 000 pixels in tests): one far off has no layer at all (a hostile
+    /// file's arrow from -3e9 asked for 40 PB), one over the image a layer
+    /// the size of the image and its pad, whose pixels on the image are the
+    /// whole layer's: fill, opacity, and a shadow falling in from outside
+    /// (which needs the pad: 8 px came out 2 levels off).
+    #[test]
+    fn a_huge_object_is_drawn_only_near_the_image() {
+        let (w, h) = (100u32, 100u32);
+        let far = Object {
+            id: 1,
+            kind: ObjectKind::Arrow {
+                a: Pt::new(-3e9, -3e9),
+                b: Pt::new(-2.9e9, -2.9e9),
+            },
+            style: Style::default(),
+        };
+        assert!(layer_spot(&far, (w, h)).is_none());
+        let shadow = Style {
+            shadow: true,
+            ..Style::default()
+        };
+        let cases = [
+            Object {
+                id: 2,
+                kind: ObjectKind::Shape {
+                    rect: Rect::from_xywh(-600.0, -600.0, 1300.0, 1300.0),
+                },
+                style: Style {
+                    fill: Color::rgba(200, 30, 30, 255),
+                    opacity: 0.7,
+                    ..shadow.clone()
+                },
+            },
+            Object {
+                id: 3,
+                kind: ObjectKind::Shape {
+                    rect: Rect::from_xywh(-30.0, -5000.0, 16.0, 10000.0),
+                },
+                style: shadow,
+            },
+        ];
+        let on_canvas = |layer: &Pixmap, at: (i32, i32)| {
+            let mut pm = Pixmap::new(w, h).unwrap();
+            pm.fill(tiny_skia::Color::WHITE);
+            let paint = PixmapPaint::default();
+            pm.draw_pixmap(
+                at.0,
+                at.1,
+                layer.as_ref(),
+                &paint,
+                Transform::identity(),
+                None,
+            );
+            pm
+        };
+        for obj in cases {
+            let spot = layer_spot(&obj, (w, h)).unwrap();
+            let (lw, lh) = spot.size.expect("clipped");
+            let pad = 2 * LAYER_PAD as u32;
+            assert!(lw <= w + pad && lh <= h + pad, "{lw}×{lh}");
+            let clipped = on_canvas(&rasterize_spot(&spot).unwrap(), spot.at);
+            let b = obj.bounds().expand(layer_margin(&obj));
+            let (ox, oy) = (b.min.x.floor(), b.min.y.floor());
+            let mut local = obj.clone();
+            local.translate(Pt::new(-ox, -oy));
+            let whole = on_canvas(&rasterize_layer(&local).unwrap(), (ox as i32, oy as i32));
+            let diff = clipped
+                .data()
+                .iter()
+                .zip(whole.data())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max();
+            assert_eq!(diff, Some(0), "{:?}", obj.kind);
+        }
+    }
+
+    /// A huge object whose negative line width inverts one side of its
+    /// bounds still counts as huge: counted as empty it was drawn whole, on
+    /// a layer 1 × 1e9 (4 GB).
+    #[test]
+    fn an_inverted_huge_object_is_not_drawn_whole() {
+        let obj = Object {
+            id: 1,
+            kind: ObjectKind::Shape {
+                rect: Rect::from_xywh(0.0, -5e8, 10.0, 1e9),
+            },
+            style: Style {
+                width: -100.0,
+                ..Style::default()
+            },
+        };
+        assert!(layer_spot(&obj, (100, 100)).is_none_or(|s| s.size.is_some()));
+        let mut pm = Pixmap::new(100, 100).unwrap();
+        draw_object(&mut pm, &obj);
+    }
+
+    /// Text in a box billions of pixels long, drawn on its clipped layer:
+    /// glyph positions past i32 are skipped, and a box past
+    /// `MAX_TEXT_BOX_PX` is not laid out, not overflowed (panics in debug
+    /// builds, in our code and in cosmic-text's for a centred box).
+    #[test]
+    fn far_off_text_is_skipped_not_overflowed() {
+        let text = "jag\u{303} j\u{303}".to_string();
+        for kind in [
+            ObjectKind::Text {
+                rect: Rect::from_xywh(-3e9, 0.0, 3e9 + 80.0, 60.0),
+                text: text.clone(),
+            },
+            ObjectKind::Callout {
+                rect: Rect::from_xywh(-3e9, 0.0, 6e9, 60.0),
+                tail: Pt::new(50.0, 90.0),
+                text,
+                extra_tails: Vec::new(),
+            },
+        ] {
+            let obj = Object {
+                id: 1,
+                kind,
+                style: Style::default(),
+            };
+            let mut pm = Pixmap::new(100, 100).unwrap();
+            draw_object(&mut pm, &obj);
+        }
+    }
+
+    /// A magnifier's source is the part of the image under it, not a
+    /// picture the lens's size: a lens 2e10 wide overflowed, one 1e6 a side
+    /// asked for 62 GB. A lens whose source lies off the image still draws
+    /// its outline.
+    #[test]
+    fn a_huge_magnifier_is_drawn_from_the_image() {
+        let mut pm = Pixmap::new(100, 100).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        let style = Style {
+            zoom: 2.0,
+            stroke: Color::rgba(0, 0, 255, 255),
+            width: 4.0,
+            shape: ShapeKind::Rectangle,
+            ..Style::default()
+        };
+        draw_magnify(&mut pm, Rect::from_xywh(-1e10, 0.0, 2e10, 50.0), &style);
+        draw_magnify(&mut pm, Rect::from_xywh(-5e5, -5e5, 1e6, 1e6), &style);
+        let mut pm = Pixmap::new(100, 100).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        draw_magnify(
+            &mut pm,
+            Rect::from_xywh(-4e6, -4e6, 4e6 + 50.0, 4e6 + 50.0),
+            &style,
+        );
+        let px = pm.pixel(50, 25).unwrap();
+        assert_eq!((px.red(), px.green(), px.blue()), (0, 0, 255));
+    }
+
+    /// Text past `MAX_GLYPH_PX` is left out, not rasterised glyph by glyph
+    /// at its size: a file's 1e6-px text, Step label or Question stamp
+    /// asked for a terabyte each and aborted.
+    #[test]
+    fn huge_text_is_not_drawn() {
+        let big = Style {
+            font_size: 1e6,
+            ..Style::default()
+        };
+        let objs = [
+            ObjectKind::Text {
+                rect: Rect::from_xywh(0.0, 0.0, 50.0, 50.0),
+                text: "Hello".into(),
+            },
+            ObjectKind::Step {
+                center: Pt::new(50.0, 50.0),
+                number: 7,
+            },
+            ObjectKind::Stamp {
+                rect: Rect::from_xywh(-5e5, -5e5, 1e6, 1e6),
+            },
+        ];
+        for kind in objs {
+            let mut style = big.clone();
+            style.stamp = StampKind::Question;
+            let obj = Object { id: 1, kind, style };
+            let mut pm = Pixmap::new(100, 100).unwrap();
+            draw_object(&mut pm, &obj);
+        }
+    }
+
+    /// The magnifier as it was before its source was cut to the image: a
+    /// source the lens's size, drawn from wherever the lens lies.
+    fn magnify_uncut(pm: &mut Pixmap, rect: Rect, s: &Style) {
+        let r = rect.normalized();
+        let zoom = s.zoom.clamp(1.0, 8.0);
+        let (sw, sh) = (r.width() / zoom, r.height() / zoom);
+        let c = r.center();
+        let (sx, sy) = (c.x - sw * 0.5, c.y - sh * 0.5);
+        let (w, h) = (sw.ceil().max(1.0) as u32 + 2, sh.ceil().max(1.0) as u32 + 2);
+        let mut src = Pixmap::new(w, h).unwrap();
+        let (dx, dy) = (-(sx.floor() as i32), -(sy.floor() as i32));
+        let paint = PixmapPaint::default();
+        src.draw_pixmap(dx, dy, pm.as_ref(), &paint, Transform::identity(), None);
+        let lens = if s.shape == ShapeKind::Rectangle {
+            rect_path(r)
+        } else {
+            ellipse_path(r)
+        }
+        .unwrap();
+        let mut mask = Mask::new(pm.width(), pm.height()).unwrap();
+        mask.fill_path(&lens, FillRule::Winding, true, Transform::identity());
+        let tx = r.min.x - (sx - sx.floor()) * zoom;
+        let ty = r.min.y - (sy - sy.floor()) * zoom;
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..Default::default()
+        };
+        let ts = Transform::from_row(zoom, 0.0, 0.0, zoom, tx, ty);
+        pm.draw_pixmap(0, 0, src.as_ref(), &paint, ts, Some(&mask));
+        if s.stroke.a > 0 && s.width > 0.0 {
+            let st = Stroke {
+                width: s.width.max(1.0),
+                ..Default::default()
+            };
+            pm.stroke_path(
+                &lens,
+                &super::paint(s.stroke),
+                &st,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+
+    /// A magnifier whose source is cut to the image (and 4 transparent
+    /// pixels past it) draws what the lens-sized source drew, inside the
+    /// image, across its edges and with its centre past them, at any zoom
+    /// (a channel may round 1 level the other way: the source starts
+    /// elsewhere). With 1 transparent pixel, tiny-skia's antialiased edge of
+    /// the source reached the image's pixels: up to 42 levels off.
+    #[test]
+    fn a_magnifier_cut_to_the_image_draws_as_before() {
+        let (w, h) = (400u32, 300u32);
+        let mut canvas = Pixmap::new(w, h).unwrap();
+        for (i, px) in canvas.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            let v = |k: u32| ((x * k + y * 3) % 256) as u8;
+            *px = tiny_skia::PremultipliedColorU8::from_rgba(v(7), v(13), v(5), 255).unwrap();
+        }
+        for rect in [
+            Rect::from_xywh(50.3, 40.7, 120.0, 90.0),
+            Rect::from_xywh(-30.2, 250.6, 100.0, 90.0),
+            Rect::from_xywh(380.5, -20.0, 60.0, 60.0),
+            Rect::from_xywh(-61.7, -33.1, 140.0, 101.0),
+            Rect::from_xywh(330.9, 222.2, 140.0, 120.0),
+        ] {
+            for zoom in [1.0, 1.7, 2.5, 4.0, 8.0] {
+                for shape in [ShapeKind::Rectangle, ShapeKind::Ellipse] {
+                    let s = Style {
+                        zoom,
+                        shape,
+                        ..Style::default()
+                    };
+                    let (mut old, mut new) = (canvas.clone(), canvas.clone());
+                    magnify_uncut(&mut old, rect, &s);
+                    draw_magnify(&mut new, rect, &s);
+                    let diff = old
+                        .data()
+                        .iter()
+                        .zip(new.data())
+                        .map(|(a, b)| a.abs_diff(*b));
+                    let diff = diff.max();
+                    assert!(
+                        diff.is_some_and(|d| d <= 1),
+                        "{rect:?} zoom {zoom} {shape:?}: off by {diff:?}"
+                    );
+                }
+            }
+        }
+    }
 
     /// A blur, a spotlight, a magnifier and a highlighter drawn in their own
     /// frame are the pixels drawing them over the whole canvas gave (on a

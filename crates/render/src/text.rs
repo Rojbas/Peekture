@@ -111,6 +111,15 @@ pub(crate) enum TextAlign {
     Center,
 }
 
+/// The largest glyph drawn, in pixels: 64 MB of coverage for one glyph.
+/// Far above the text sizes commands allow (1000), so that a Question
+/// stamp drawn several thousand pixels tall on a large image still shows.
+const MAX_GLYPH_PX: f32 = 8192.0;
+
+/// The largest text box drawn, in pixels a side: glyph positions stay far
+/// inside i32 (far above any image, `MAX_SIDE`).
+const MAX_TEXT_BOX_PX: f32 = (1u32 << 30) as f32;
+
 /// Draw `text` inside `rect` (wrapping to its width) with the style's text
 /// color. `ts` maps document coordinates to the pixmap (a scale and a
 /// move, see [`crate::objects`]).
@@ -139,6 +148,22 @@ pub(crate) fn draw_text_color(
     ts: Transform,
 ) {
     if text.is_empty() || color.a == 0 {
+        return;
+    }
+    // Each glyph is rasterised whole at its size, not clipped to the
+    // pixmap: a file's 1e6-px text or a huge Question stamp asked for a
+    // terabyte and aborted (`huge_text_is_not_drawn`). Past the cap it is
+    // left out; commands keep text far below it (1000 at most). Decided on
+    // the document size (a smaller scale never shows what the export
+    // leaves out), and on the pixels when drawn larger.
+    let glyph_px = style.font_size.max(4.0) * ts.sx.max(1.0);
+    if !glyph_px.is_finite() || glyph_px > MAX_GLYPH_PX {
+        return;
+    }
+    // cosmic-text places glyphs in i32 pixels and overflowed on a
+    // centred box 4e9 wide (`far_off_text_is_skipped_not_overflowed`).
+    let side = rect.width().abs().max(rect.height().abs()) * ts.sx.max(1.0);
+    if !side.is_finite() || side > MAX_TEXT_BOX_PX {
         return;
     }
     let mut guard = TextEngine::global()
@@ -177,7 +202,10 @@ pub(crate) fn draw_text_color(
     let data = pm.data_mut();
     let mut put = |x: i32, y: i32, c: cosmic_text::Color| {
         let cov = c.a();
-        let (xx, yy) = (bx + x, by + y);
+        // Saturating: a text box billions of pixels long overflowed i32
+        // (`far_off_text_is_skipped_not_overflowed`); a saturated pixel lies
+        // outside the clip.
+        let (xx, yy) = (bx.saturating_add(x), by.saturating_add(y));
         if cov == 0 || xx < cx0.max(0) || xx >= cx1.min(pw) || yy < cy0.max(0) || yy >= cy1.min(ph)
         {
             return;
@@ -193,7 +221,7 @@ pub(crate) fn draw_text_color(
             let g = glyph.physical((0., run.line_y * s), s);
             let color = glyph.color_opt.unwrap_or(text_color);
             cache.with_pixels(fonts, g.cache_key, color, |x, y, c| {
-                put(g.x + x, g.y + y, c)
+                put(g.x.saturating_add(x), g.y.saturating_add(y), c)
             });
         }
     }

@@ -11,8 +11,8 @@
 //! pixels below them and are always drawn live.
 
 use crate::objects::{
-    draw_object, draw_object_in, fits_a_frame, frame, is_layered, layer_margin, rasterize_layer,
-    rasterize_layer_sized, reads_around, shadow_at,
+    draw_object, draw_object_in, fits_a_frame, frame, is_layered, layer_margin, layer_spot,
+    rasterize_layer_sized, rasterize_spot, reads_around, shadow_at,
 };
 use crate::pixels::{image_to_pixmap, pixmap_into_image};
 use crate::{RenderOptions, apply_effects};
@@ -69,6 +69,15 @@ fn layer_key(local: &Object) -> u64 {
         k => format!("{k:?}").hash(&mut h),
     }
     format!("{:?}", local.style).hash(&mut h);
+    h.finish()
+}
+
+/// The cache key of a layer: the object as drawn on it and, for one
+/// clipped to the canvas, its size.
+fn spot_key(local: &Object, size: Option<(u32, u32)>) -> u64 {
+    let mut h = DefaultHasher::new();
+    layer_key(local).hash(&mut h);
+    size.hash(&mut h);
     h.finish()
 }
 
@@ -164,7 +173,7 @@ impl RenderCache {
                 draw_object(&mut pm, obj);
                 continue;
             }
-            if let Some((ox, oy, layer)) = self.layer(obj) {
+            if let Some((ox, oy, layer)) = self.layer(obj, (doc.width(), doc.height())) {
                 pm.draw_pixmap(
                     ox,
                     oy,
@@ -263,7 +272,7 @@ impl RenderCache {
             if frame(obj, image).is_some_and(|f| !meets(f, r)) {
                 continue;
             }
-            if let Some((ox, oy, layer)) = self.layer(obj) {
+            if let Some((ox, oy, layer)) = self.layer(obj, image) {
                 pm.draw_pixmap(
                     ox.saturating_sub_unsigned(r.0),
                     oy.saturating_sub_unsigned(r.1),
@@ -292,23 +301,26 @@ impl RenderCache {
 
     /// The object's finished layer and its canvas position, reused from the
     /// cache when the object only moved by whole pixels.
-    fn layer(&mut self, obj: &Object) -> Option<(i32, i32, &Pixmap)> {
-        let (ox, oy, local) = local_object(obj);
-        let key = layer_key(&local);
+    /// A layer clipped to the canvas (`LAYER_LIMIT`) is keyed by where it
+    /// was clipped too: moved, it holds another part of the object.
+    fn layer(&mut self, obj: &Object, image: (u32, u32)) -> Option<(i32, i32, &Pixmap)> {
+        let spot = layer_spot(obj, image)?;
+        let key = spot_key(&spot.local, spot.size);
         if self.layers.get(&obj.id).is_none_or(|l| l.key != key) {
-            let pm = rasterize_layer(&local)?;
+            let pm = rasterize_spot(&spot)?;
             self.layers.insert(obj.id, CachedLayer { key, pm });
         }
         let l = self.layers.get(&obj.id)?;
-        Some((ox, oy, &l.pm))
+        Some((spot.at.0, spot.at.1, &l.pm))
     }
 
     /// The cached layer of `obj` and its canvas position, when the cache
-    /// holds one for the object as it is now.
+    /// holds the whole one for the object as it is now (a clipped one's key
+    /// never matches).
     fn cached(&self, obj: &Object) -> Option<(i32, i32, &Pixmap)> {
         let (ox, oy, local) = local_object(obj);
         let l = self.layers.get(&obj.id)?;
-        (l.key == layer_key(&local)).then_some((ox, oy, &l.pm))
+        (l.key == spot_key(&local, None)).then_some((ox, oy, &l.pm))
     }
 
     /// `objs` drawn on their own, for the screen to show above the rest of
@@ -512,6 +524,7 @@ fn local_object(obj: &Object) -> (i32, i32, Object) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::objects::rasterize_layer;
     use peekture_doc::{Color, ObjectKind, Rect, Style};
 
     #[test]
@@ -645,7 +658,9 @@ mod tests {
     /// cached layer, or within a few levels of it on edges the clip cuts.
     #[test]
     fn a_dragged_object_is_drawn_as_placed_and_only_in_view_when_large() {
-        let mut doc = Document::new(image::RgbaImage::new(10, 10));
+        // The canvas holds the arrows: their layers are whole, not clipped
+        // to it (`LAYER_LIMIT`), so the cache keeps them for the overlay.
+        let mut doc = Document::new(image::RgbaImage::new(9100, 200));
         let shadow = Style {
             shadow: true,
             ..Style::default()
@@ -653,7 +668,7 @@ mod tests {
         let arrow = |doc: &mut Document, to: f32| {
             let id = doc.add(
                 ObjectKind::Arrow {
-                    a: Pt::new(-300.0, 37.5),
+                    a: Pt::new(40.0, 37.5),
                     b: Pt::new(to, 120.0),
                 },
                 shadow.clone(),
@@ -929,6 +944,106 @@ mod tests {
             .render_region(&doc, (0, 8150, 300, 8250), 0)
             .unwrap();
         assert!(pm.data() == crop(&full, d).as_slice());
+    }
+
+    /// Huge vector objects (`LAYER_LIMIT`), over the image and far off it,
+    /// come out the same in the export, the cached canvas and a region of
+    /// it, and dragging one far off draws nothing instead of aborting.
+    #[test]
+    fn a_huge_object_is_drawn_alike_by_every_path() {
+        let mut doc = Document::new(image::RgbaImage::from_fn(100, 100, |x, y| {
+            image::Rgba([(x * 2) as u8, (y * 2) as u8, 90, 255])
+        }));
+        let shadow = Style {
+            shadow: true,
+            ..Style::default()
+        };
+        let far = doc.add(
+            ObjectKind::Arrow {
+                a: Pt::new(-3e9, -3e9),
+                b: Pt::new(-2.9e9, -2.9e9),
+            },
+            shadow.clone(),
+        );
+        doc.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(-600.0, 20.0, 1300.0, 500.0),
+            },
+            Style {
+                fill: Color::rgba(200, 30, 30, 200),
+                ..shadow.clone()
+            },
+        );
+        doc.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(-500.0, -500.0, 1100.0, 560.0),
+            },
+            Style {
+                shape: peekture_doc::ShapeKind::Ellipse,
+                ..shadow.clone()
+            },
+        );
+        doc.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(-30.0, -5000.0, 16.0, 10000.0),
+            },
+            shadow,
+        );
+        // Small but far off: its layer position overflowed i32.
+        doc.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(3e9, 3e9, 10.0, 10.0),
+            },
+            Style::default(),
+        );
+        let opts = RenderOptions::default();
+        let export = crate::render_canvas(&doc, &opts);
+        let mut cache = RenderCache::new();
+        let canvas = cache.render_canvas(&doc, &opts);
+        assert!(export.data() == canvas.data());
+        // Cached: drawn again from the clipped layers.
+        assert!(cache.render_canvas(&doc, &opts).data() == canvas.data());
+        let (d, pm) = RenderCache::new()
+            .render_region(&doc, (10, 10, 50, 50), 0)
+            .unwrap();
+        assert!(pm.data() == crop(&canvas, d).as_slice());
+        let far = doc.get(far).unwrap();
+        let view = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+        assert!(
+            cache
+                .render_overlay_in_view(&[far], 1.0, view, 4096)
+                .is_none()
+        );
+    }
+
+    /// A huge object's clipped layer is the canvas's width: on a wider
+    /// canvas (an image resized or replaced) the same object gets a layer of
+    /// the new width, not the narrower one cached for the old canvas.
+    #[test]
+    fn a_clipped_layer_follows_the_canvas_size() {
+        let opts = RenderOptions::default();
+        let mut cache = RenderCache::new();
+        for w in [100, 200] {
+            let mut doc = Document::new(image::RgbaImage::from_pixel(
+                w,
+                100,
+                image::Rgba([255, 255, 255, 255]),
+            ));
+            doc.add(
+                ObjectKind::Shape {
+                    rect: Rect::from_xywh(-600.0, 20.0, 1300.0, 500.0),
+                },
+                Style {
+                    fill: Color::rgba(200, 30, 30, 255),
+                    ..Style::default()
+                },
+            );
+            let canvas = cache.render_canvas(&doc, &opts);
+            assert!(
+                canvas.data() == crate::render_canvas(&doc, &opts).data(),
+                "{w}"
+            );
+        }
     }
 
     /// An object too large to draw on its own (`FRAME_LIMIT`, 200 000 pixels
