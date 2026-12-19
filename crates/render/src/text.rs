@@ -1,7 +1,10 @@
 //! Text shaping and rasterization (cosmic-text).
 
 use crate::pixels::blend_premul;
-use cosmic_text::{Align, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
+use cosmic_text::{
+    Align, Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, SwashCache, SwashImage,
+    Weight,
+};
 use peekture_doc::{Color, Rect, Style};
 use std::sync::{Mutex, OnceLock};
 use tiny_skia::{Pixmap, Transform};
@@ -10,7 +13,7 @@ use tiny_skia::{Pixmap, Transform};
 /// so it happens once, lazily.
 pub struct TextEngine {
     fonts: FontSystem,
-    cache: SwashCache,
+    cache: GlyphCache,
 }
 
 impl TextEngine {
@@ -19,7 +22,7 @@ impl TextEngine {
         ENGINE.get_or_init(|| {
             Mutex::new(TextEngine {
                 fonts: FontSystem::new(),
-                cache: SwashCache::new(),
+                cache: GlyphCache::new(GLYPH_CACHE_BUDGET),
             })
         })
     }
@@ -52,6 +55,76 @@ impl TextEngine {
         buffer.shape_until_scroll(&mut self.fonts, false);
         buffer
     }
+}
+
+/// The memory the glyph cache keeps, in bytes: the pixels of the cached
+/// glyphs plus [`GLYPH_ENTRY_BYTES`] each. Without a bound every glyph
+/// ever drawn (each font, size, zoom and subpixel position, up to
+/// `MAX_GLYPH_PX`) stayed until the program exited
+/// (`the_glyph_cache_stays_within_its_budget`). A 16 px glyph takes a few
+/// hundred bytes, so normal text stays far below it and keeps its hits.
+const GLYPH_CACHE_BUDGET: usize = 64 << 20;
+
+/// What a cache entry costs besides its pixels: its key and image record.
+const GLYPH_ENTRY_BYTES: usize = size_of::<CacheKey>() + size_of::<Option<SwashImage>>();
+
+/// cosmic-text's glyph cache, kept within a memory budget. A glyph that
+/// does not fit empties the cache of the others, which come back as they
+/// are drawn again; a glyph larger than the whole budget (a huge stamp)
+/// is drawn and not kept. The pixels drawn are the same either way.
+pub(crate) struct GlyphCache {
+    swash: SwashCache,
+    /// What the cached entries cost, [`glyph_entry_bytes`] summed.
+    bytes: usize,
+    budget: usize,
+}
+
+impl GlyphCache {
+    fn new(budget: usize) -> Self {
+        GlyphCache {
+            swash: SwashCache::new(),
+            bytes: 0,
+            budget,
+        }
+    }
+
+    /// [`SwashCache::with_pixels`], then keeps the cache within its budget.
+    fn with_pixels<F: FnMut(i32, i32, cosmic_text::Color)>(
+        &mut self,
+        fonts: &mut FontSystem,
+        key: CacheKey,
+        base: cosmic_text::Color,
+        f: F,
+    ) {
+        let cached = self.swash.image_cache.contains_key(&key);
+        self.swash.with_pixels(fonts, key, base, f);
+        if cached {
+            return;
+        }
+        let n = self
+            .swash
+            .image_cache
+            .get(&key)
+            .map_or(0, glyph_entry_bytes);
+        // Bounded memory: `the_glyph_cache_stays_within_its_budget`; a glyph
+        // over the budget leaves the others alone:
+        // `cached_glyphs_are_hits_and_a_glyph_over_the_budget_is_not_kept`.
+        if n > self.budget {
+            self.swash.image_cache.remove(&key);
+        } else if self.bytes.saturating_add(n) > self.budget {
+            self.swash.image_cache.retain(|k, _| *k == key);
+            // The map's slots are memory too: they shrink with it.
+            self.swash.image_cache.shrink_to_fit();
+            self.bytes = n;
+        } else {
+            self.bytes = self.bytes.saturating_add(n);
+        }
+    }
+}
+
+/// What one cached glyph costs: its pixels and [`GLYPH_ENTRY_BYTES`].
+fn glyph_entry_bytes(image: &Option<SwashImage>) -> usize {
+    GLYPH_ENTRY_BYTES.saturating_add(image.as_ref().map_or(0, |i| i.data.capacity()))
 }
 
 /// The font file the renderer uses for `style` (family, bold, italic), and
@@ -224,5 +297,125 @@ pub(crate) fn draw_text_color(
                 put(g.x.saturating_add(x), g.y.saturating_add(y), c)
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `cache` really holds, summed from its entries.
+    fn held(cache: &GlyphCache) -> usize {
+        cache
+            .swash
+            .image_cache
+            .values()
+            .map(glyph_entry_bytes)
+            .sum()
+    }
+
+    /// The glyph keys of `text` at `size` px, laid out by the global engine.
+    fn keys(eng: &mut TextEngine, text: &str, size: f32) -> Vec<CacheKey> {
+        let style = Style {
+            font_size: size,
+            ..Style::default()
+        };
+        let buffer = eng.layout(text, &style, None, Align::Left);
+        buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter())
+            .map(|g| g.physical((0.0, 0.0), 1.0).cache_key)
+            .collect()
+    }
+
+    /// Draws `key` through `cache`, returning the number of pixels drawn.
+    fn draw(cache: &mut GlyphCache, fonts: &mut FontSystem, key: CacheKey) -> usize {
+        let mut pixels = 0;
+        cache.with_pixels(fonts, key, cosmic_text::Color::rgb(0, 0, 0), |_, _, _| {
+            pixels += 1;
+        });
+        pixels
+    }
+
+    #[test]
+    fn the_glyph_cache_stays_within_its_budget() {
+        let budget = 256 << 10;
+        let mut cache = GlyphCache::new(budget);
+        let mut eng = TextEngine::global()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut drawn = 0;
+        for size in (20..300).step_by(7) {
+            for key in keys(&mut eng, "Wg", size as f32) {
+                drawn += draw(&mut cache, &mut eng.fonts, key);
+                assert!(cache.bytes <= budget, "{} bytes at {size} px", cache.bytes);
+                assert_eq!(cache.bytes, held(&cache), "at {size} px");
+            }
+        }
+        // Several budgets' worth went through it, so it did evict.
+        assert!(drawn > 4 * budget, "only {drawn} pixels drawn");
+    }
+
+    #[test]
+    fn an_evicting_cache_draws_the_same_pixels_as_an_unbounded_one() {
+        let mut eng = TextEngine::global()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut small = GlyphCache::new(32 << 10);
+        let mut unbounded = GlyphCache::new(usize::MAX);
+        let mut evictions = 0;
+        let color = cosmic_text::Color::rgb(10, 20, 30);
+        // Twice over, so the second pass draws hits from the unbounded
+        // cache and glyphs rasterised again after eviction from the small one.
+        for _ in 0..2 {
+            for size in (12..160).step_by(9) {
+                for key in keys(&mut eng, "W g\u{e9}", size as f32) {
+                    let mut a = Vec::new();
+                    let before = small.bytes;
+                    small.with_pixels(&mut eng.fonts, key, color, |x, y, c| a.push((x, y, c)));
+                    evictions += usize::from(small.bytes < before);
+                    let mut b = Vec::new();
+                    unbounded.with_pixels(&mut eng.fonts, key, color, |x, y, c| b.push((x, y, c)));
+                    assert_eq!(a, b, "at {size} px");
+                    assert_eq!(small.bytes, held(&small));
+                }
+            }
+        }
+        assert!(evictions > 2, "{evictions} evictions");
+    }
+
+    #[test]
+    fn cached_glyphs_are_hits_and_a_glyph_over_the_budget_is_not_kept() {
+        let mut eng = TextEngine::global()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut cache = GlyphCache::new(64 << 10);
+        let small = keys(&mut eng, "ab", 16.0);
+        assert_eq!(small.len(), 2);
+        for &key in &small {
+            draw(&mut cache, &mut eng.fonts, key);
+        }
+        let (bytes, entries) = (cache.bytes, cache.swash.image_cache.len());
+        assert_eq!(entries, 2);
+        // Drawn again: the same pixels, from the cache.
+        for &key in &small {
+            let fresh = draw(&mut GlyphCache::new(64 << 10), &mut eng.fonts, key);
+            assert_eq!(draw(&mut cache, &mut eng.fonts, key), fresh);
+        }
+        assert_eq!(
+            (cache.bytes, cache.swash.image_cache.len()),
+            (bytes, entries)
+        );
+        // A 400 px "W" (well over 64 KB of coverage) is drawn, not kept,
+        // and does not push the small glyphs out.
+        let big = keys(&mut eng, "W", 400.0);
+        let key = big.first().copied().expect("a glyph");
+        assert!(draw(&mut cache, &mut eng.fonts, key) > 64 << 10);
+        assert!(!cache.swash.image_cache.contains_key(&key));
+        assert_eq!(
+            (cache.bytes, cache.swash.image_cache.len()),
+            (bytes, entries)
+        );
+        assert_eq!(cache.bytes, held(&cache));
     }
 }
