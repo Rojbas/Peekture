@@ -355,7 +355,10 @@ impl Object {
                 points.iter_mut().for_each(sp);
             }
         }
-        let s = (sx + sy) * 0.5;
+        // The geometric mean, so a resize and its inverse cancel: the
+        // arithmetic one made 1920 × 1080 → 1920 × 100 → back a line 3.2 ×
+        // wider (`a_resize_and_its_inverse_keep_the_width`).
+        let s = (sx * sy).abs().sqrt();
         self.style.width *= s;
         self.style.font_size *= s;
     }
@@ -774,6 +777,40 @@ mod tests {
         let before = arrow.clone();
         arrow.align_to_pixels();
         assert_eq!(arrow, before);
+    }
+
+    #[test]
+    fn a_resize_and_its_inverse_keep_the_width() {
+        let mut line = Object {
+            id: 1,
+            kind: ObjectKind::Line {
+                a: Pt::new(10.0, 10.0),
+                b: Pt::new(500.0, 300.0),
+            },
+            style: Style {
+                width: 6.0,
+                font_size: 24.0,
+                ..Style::default()
+            },
+        };
+        // 1920 × 1080 → 1920 × 100, then back, five times.
+        for _ in 0..5 {
+            line.scale(1.0, 100.0 / 1080.0);
+            line.scale(1.0, 1080.0 / 100.0);
+        }
+        assert!(
+            (line.style.width - 6.0).abs() < 1e-3,
+            "{}",
+            line.style.width
+        );
+        assert!(
+            (line.style.font_size - 24.0).abs() < 1e-2,
+            "{}",
+            line.style.font_size
+        );
+        // An even resize still scales by its factor.
+        line.scale(2.0, 2.0);
+        assert!((line.style.width - 12.0).abs() < 1e-3);
     }
 
     #[test]
