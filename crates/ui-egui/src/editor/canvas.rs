@@ -2236,10 +2236,14 @@ fn crop_button_rects(ed: &Editor, xf: Xf, canvas: ERect) -> Vec<ERect> {
         (dr.bottom() - size.y - 18.0).min(canvas.bottom() - size.y - 10.0)
     }
     .max(canvas.top() + 10.0);
+    // Not `clamp`: on a canvas narrower than the two buttons its bounds cross
+    // and it panics. `min` then `max` pins them to the left edge instead
+    // (`the_crop_buttons_fit_a_narrow_canvas`).
     let x = dr
         .center()
         .x
-        .clamp(canvas.left() + size.x + gap, canvas.right() - size.x - gap);
+        .min(canvas.right() - size.x - gap)
+        .max(canvas.left() + size.x + gap);
     vec![
         ERect::from_min_size(pos2(x - size.x - gap / 2.0, y), size),
         ERect::from_min_size(pos2(x + gap / 2.0, y), size),
@@ -2593,6 +2597,33 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a canvas narrower than Crop and Cancel side by side (184 points),
+    /// the buttons start at its left edge, in order and apart; the placement
+    /// used to panic there.
+    #[test]
+    fn the_crop_buttons_fit_a_narrow_canvas() {
+        let mut ed = Editor::default();
+        ed.open(
+            peekture_doc::Document::new(image::RgbaImage::new(40, 30)),
+            None,
+        );
+        ed.tool = Tool::Crop;
+        let xf = Xf {
+            img_min: pos2(10.0, 10.0),
+            scale: 1.0,
+            origin: Pt::new(0.0, 0.0),
+        };
+        for width in [0.0, 60.0, 120.0, 183.0, 184.0] {
+            let canvas = ERect::from_min_size(pos2(5.0, 0.0), vec2(width, 200.0));
+            let rects = crop_button_rects(&ed, xf, canvas);
+            let [crop, cancel] = rects[..] else {
+                panic!("two buttons at {width}: {rects:?}");
+            };
+            assert!(crop.left() >= canvas.left(), "{width}: {crop:?}");
+            assert!(cancel.left() > crop.right(), "{width}: {crop:?} {cancel:?}");
+        }
+    }
 
     #[test]
     fn transparency_checks_grow_as_the_zoom_shrinks() {
