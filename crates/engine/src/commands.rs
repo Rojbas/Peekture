@@ -399,9 +399,17 @@ fn style_param(p: &Value, base: &Style) -> Result<Option<Style>> {
         return Ok(None);
     };
     let mut s: Style = merged(base, v, "style")?;
+    // Only a number the patch changes must be in range: resizing the image
+    // can leave a width or font size outside it (a 10 × enlargement makes a
+    // 50 px line 500 px wide), and such an object must still take a new
+    // colour (`a_resized_object_takes_a_style_change`).
+    let mut was = base.clone();
     let out_of_range = style_numbers(&mut s)
         .iter()
-        .any(|(x, lo, hi, _)| !(x.is_finite() && (*lo..=*hi).contains(&**x)));
+        .zip(style_numbers(&mut was))
+        .any(|((x, lo, hi, _), (old, ..))| {
+            x.to_bits() != old.to_bits() && !(x.is_finite() && (*lo..=*hi).contains(&**x))
+        });
     if out_of_range {
         return Err(bad("“style” has a value out of range"));
     }
@@ -429,6 +437,19 @@ fn style_numbers(s: &mut Style) -> [(&mut f32, f32, f32, bool); 8] {
         (&mut s.end_size, -max, max, false),
         (&mut s.dim, -max, max, false),
     ]
+}
+
+/// Bring each number of `s` into the range a style command may set
+/// (`style_numbers`); a number that is not finite takes its default. For a
+/// tool's own style: an object's style may be outside these after a resize,
+/// and must not become the style new objects are drawn with
+/// (`a_resized_objects_style_is_kept_in_range_for_the_tool` in `peekture-ui`).
+pub fn style_into_range(s: &mut Style) {
+    let mut defaults = Style::default();
+    let defaults = style_numbers(&mut defaults).map(|(d, ..)| *d);
+    for ((x, lo, hi, _), d) in style_numbers(s).into_iter().zip(defaults) {
+        *x = if x.is_finite() { x.clamp(lo, hi) } else { d };
+    }
 }
 
 /// Farthest from the origin a coordinate of an opened document may be: a
@@ -1258,6 +1279,54 @@ mod tests {
         run(&mut d, &mut h, "edit.revert", json!({})).unwrap();
         assert!(d.objects.is_empty());
         assert!(run(&mut d, &mut h, "edit.undo", json!({})).is_err());
+    }
+
+    #[test]
+    fn a_resized_object_takes_a_style_change() {
+        let (mut d, mut h) = (doc(), History::default());
+        let p = json!({ "kind": { "Text": {
+            "rect": { "min": { "x": 5, "y": 5 }, "max": { "x": 50, "y": 40 } },
+            "text": "Hi"
+        } } });
+        let id = run(&mut d, &mut h, "object.add", p).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        // What resizing the image leaves: a width and a font size outside
+        // the ranges a command may set.
+        d.objects[0].style.width = 500.0;
+        d.objects[0].style.font_size = 0.5;
+        let red = json!({ "r": 255, "g": 0, "b": 0, "a": 255 });
+        run(
+            &mut d,
+            &mut h,
+            "object.setStyle",
+            json!({ "ids": [id], "style": { "stroke": red } }),
+        )
+        .unwrap();
+        assert_eq!(d.objects[0].style.stroke.r, 255);
+        assert_eq!(d.objects[0].style.width, 500.0);
+        // The whole style sent back unchanged is no change either.
+        let whole = serde_json::to_value(&d.objects[0].style).unwrap();
+        run(
+            &mut d,
+            &mut h,
+            "object.setStyle",
+            json!({ "ids": [id], "style": whole }),
+        )
+        .unwrap();
+        // A number the patch sets is still checked.
+        for bad in [json!({ "width": 600 }), json!({ "font_size": 0.4 })] {
+            assert!(
+                run(
+                    &mut d,
+                    &mut h,
+                    "object.setStyle",
+                    json!({ "ids": [id], "style": bad })
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(d.objects[0].style.width, 500.0);
     }
 
     #[test]

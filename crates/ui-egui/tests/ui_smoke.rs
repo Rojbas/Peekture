@@ -1155,6 +1155,93 @@ fn a_property_changes_only_that_property_on_every_selected_object() {
     assert_eq!(widths, [4.0, 16.0], "the widths changed");
 }
 
+/// Selecting an object whose numbers lie outside the panel's ranges (as
+/// resizing the image leaves them) shows them without rewriting them: the
+/// width box once clamped a 60 px arrow to 40 px every frame.
+#[test]
+fn selecting_an_object_leaves_its_style_alone() {
+    let mut rig = Rig::new("select-keeps-style", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    // An opacity that shown as a percentage and read back is not itself.
+    let opacity = (500..1000)
+        .map(|i| i as f32 / 1000.0)
+        .find(|x| x * 100.0 / 100.0 != *x)
+        .unwrap();
+    let arrow = json!({
+        "kind": { "Arrow": { "a": { "x": 20, "y": 40 }, "b": { "x": 200, "y": 40 } } },
+        "style": { "width": 60, "opacity": opacity },
+    });
+    rig.harness
+        .state_mut()
+        .run(&ctx, "object.add", &arrow)
+        .unwrap();
+    rig.harness
+        .state_mut()
+        .run(&ctx, "edit.selectAll", &json!({}))
+        .unwrap();
+    let style = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        let objects = &ed.doc().unwrap().objects;
+        assert_eq!(objects.len(), 1);
+        objects[0].style.clone()
+    };
+    let before = style(&mut rig);
+    rig.harness.state_mut().editor_mut().tool = Tool::Arrow;
+    rig.frames("the arrow selected");
+    let after = style(&mut rig);
+    assert_eq!(after.width, 60.0, "the width was rewritten");
+    assert_eq!(
+        after.opacity.to_bits(),
+        before.opacity.to_bits(),
+        "the opacity was rewritten"
+    );
+    assert_eq!(after, before);
+}
+
+/// A colour change on an object that resizing made wider than the panel
+/// allows changes the object's colour, and the arrow tool remembers the
+/// style only within the ranges a command may set: the object's 600 px
+/// width would have become every new arrow's.
+#[test]
+fn a_resized_objects_style_is_kept_in_range_for_the_tool() {
+    use peekture_doc::Color;
+    let mut rig = Rig::new("resized-style-tool", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let arrow = json!({
+        "kind": { "Arrow": { "a": { "x": 20, "y": 40 }, "b": { "x": 200, "y": 40 } } },
+        "style": { "width": 60 },
+    });
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "object.add", &arrow).unwrap();
+    let (w, h) = {
+        let d = app.editor_mut().doc().unwrap();
+        (d.width(), d.height())
+    };
+    app.run(
+        &ctx,
+        "image.resize",
+        &json!({ "width": w * 10, "height": h * 10 }),
+    )
+    .unwrap();
+    app.run(&ctx, "edit.selectAll", &json!({})).unwrap();
+    app.editor_mut().tool = Tool::Arrow;
+    rig.frames("the resized arrow selected");
+    let object = |rig: &mut Rig| {
+        let objects = &rig.harness.state_mut().editor_mut().doc().unwrap().objects;
+        assert_eq!(objects.len(), 1);
+        objects[0].style.clone()
+    };
+    assert!((object(&mut rig).width - 600.0).abs() < 0.01);
+    click_lowest(&mut rig, "Color");
+    click_lowest(&mut rig, &Color::BLUE.to_hex());
+    let got = object(&mut rig);
+    assert_eq!(got.stroke.with_alpha(255), Color::BLUE);
+    assert!((got.width - 600.0).abs() < 0.01, "{}", got.width);
+    let tool = rig.harness.state_mut().settings_mut().tool_styles[&Tool::Arrow].clone();
+    assert_eq!(tool.stroke.with_alpha(255), Color::BLUE);
+    assert!(tool.width <= 400.0, "the tool took width {}", tool.width);
+}
+
 /// A drag inside an outlined shape draws a new shape there instead of
 /// grabbing the one around it (it once moved the outer shape).
 #[test]

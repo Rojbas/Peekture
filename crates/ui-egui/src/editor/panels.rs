@@ -227,7 +227,11 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     }
 
     if style != orig {
-        settings.tool_styles.insert(tool, style.clone());
+        // The tool keeps the style within the ranges a command may set: a
+        // resized object's 500 px width must not become every new arrow's.
+        let mut for_tool = style.clone();
+        peekture_engine::commands::style_into_range(&mut for_tool);
+        settings.tool_styles.insert(tool, for_tool);
         if let (Some(id), Some(i)) = (ed.selected, ed.active)
             && let Some(t) = ed.tabs.get_mut(i)
         {
@@ -1111,9 +1115,20 @@ fn planned_check(ui: &mut Ui, label: &str, planned: crate::roadmap::Planned) {
 }
 
 fn opacity_row(ui: &mut Ui, s: &mut Style) {
-    let mut pct = s.opacity * 100.0;
-    props::slider_row(ui, "Opacity", &mut pct, 5.0..=100.0, "%", true);
-    s.opacity = pct / 100.0;
+    percent_row(ui, "Opacity", &mut s.opacity, 5.0..=100.0);
+}
+
+/// A slider row showing a 0–1 number as a percentage. The number is written
+/// back only when the user changes it: `x * 100 / 100` is not always `x` in
+/// floating point, and a rounded write-back made selecting an object change
+/// its style (`selecting_an_object_leaves_its_style_alone`).
+fn percent_row(ui: &mut Ui, label: &str, x: &mut f32, range: std::ops::RangeInclusive<f32>) {
+    let was = *x * 100.0;
+    let mut pct = was;
+    props::slider_row(ui, label, &mut pct, range, "%", true);
+    if pct != was {
+        *x = pct / 100.0;
+    }
 }
 
 fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
@@ -1303,9 +1318,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
             });
             props::group_separator(ui);
-            let mut dim = s.dim * 100.0;
-            props::slider_row(ui, "Dim", &mut dim, 0.0..=100.0, "%", true);
-            s.dim = dim / 100.0;
+            percent_row(ui, "Dim", &mut s.dim, 0.0..=100.0);
             props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);
         }
         Tool::Magnify => {

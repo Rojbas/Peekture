@@ -833,6 +833,11 @@ fn value_box(
         egui::DragValue::new(v)
             .prefix(egui::Atom::grow())
             .range(range.clone())
+            // A value outside the range stays until the user changes it:
+            // resizing the image can leave a 60 px arrow, and clamping it
+            // here rewrote it to 40 px just by selecting it
+            // (`selecting_an_object_leaves_its_style_alone`).
+            .clamp_existing_to_range(false)
             .speed(step)
             .custom_formatter(|v, _| {
                 if (v - v.round()).abs() < 1e-3 {
