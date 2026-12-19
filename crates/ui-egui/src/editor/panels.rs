@@ -568,8 +568,14 @@ fn quick_styles(
         .unwrap_or_default();
     let mut all: Vec<Style> = builtin.iter().chain(custom.iter()).cloned().collect();
     // A style that is not in the list yet is shown as a faded, temporary
-    // swatch; its small "+" adds it permanently.
-    let pending = ed.edited_style_tool == Some(tool) && !all.contains(style);
+    // swatch; its small "+" adds it permanently. So is a selected object's
+    // style: one that resizing the image changed was never edited here, and
+    // could not be added (`a_selected_objects_new_style_can_be_added`).
+    // Not for an object whose tool has no Quick Styles (an image layer): its
+    // swatch would be blank.
+    let pending = (ed.edited_style_tool == Some(tool)
+        || (ed.selected.is_some() && !builtin.is_empty()))
+        && !all.contains(style);
     if pending {
         all.push(style.clone());
     }
@@ -783,6 +789,13 @@ fn quick_styles(
                                     crate::icons::Icon::Plus,
                                     Color32::WHITE,
                                 );
+                                pr.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        "Add this style to Quick Styles",
+                                    )
+                                });
                                 if pr.on_hover_text("Add this style to Quick Styles").clicked() {
                                     action = Some(Action::Keep);
                                 }

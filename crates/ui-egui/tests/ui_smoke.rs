@@ -1286,6 +1286,70 @@ fn a_resized_objects_style_is_kept_in_range_for_the_tool() {
     assert!(tool.width <= 400.0, "the tool took width {}", tool.width);
 }
 
+/// A selected object whose style is in no Quick Style shows it as a new
+/// swatch with a "+": an arrow that resizing the image made 200 px wide
+/// was never edited in the panel, and had no swatch to add.
+#[test]
+fn a_selected_objects_new_style_can_be_added() {
+    const ADD: &str = "Add this style to Quick Styles";
+    let mut rig = Rig::new("selected-style-plus", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let arrow = json!({
+        "kind": { "Arrow": { "a": { "x": 20, "y": 40 }, "b": { "x": 200, "y": 40 } } },
+    });
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "object.add", &arrow).unwrap();
+    app.run(&ctx, "edit.selectAll", &json!({})).unwrap();
+    app.editor_mut().tool = Tool::Arrow;
+    rig.frames("a default arrow selected");
+    assert_eq!(
+        rig.harness.query_all_by_label(ADD).count(),
+        0,
+        "a built-in style offered as new"
+    );
+
+    let app = rig.harness.state_mut();
+    app.run(
+        &ctx,
+        "image.resize",
+        &json!({ "width": 4000, "height": 3000 }),
+    )
+    .unwrap();
+    app.run(&ctx, "edit.selectAll", &json!({})).unwrap();
+    rig.frames("the resized arrow selected");
+    let style = rig.harness.state_mut().editor_mut().doc().unwrap().objects[0]
+        .style
+        .clone();
+    assert!(style.width > 40.0, "width {}", style.width);
+    rig.harness.get_by_label(ADD).click();
+    rig.frames("added");
+    let custom = rig.harness.state_mut().settings_mut().custom_quick_styles[&Tool::Arrow].clone();
+    assert_eq!(custom, [style]);
+    assert_eq!(rig.harness.query_all_by_label(ADD).count(), 0);
+
+    // An image layer's tool has no Quick Styles: no blank swatch to add.
+    let ed = rig.harness.state_mut().editor_mut();
+    let layer = peekture_doc::ObjectKind::Image {
+        rect: peekture_doc::Rect::from_xywh(10.0, 10.0, 50.0, 50.0),
+        pixels: std::sync::Arc::new(peekture_doc::RgbaImage::new(50, 50)),
+    };
+    let style = peekture_doc::Style {
+        width: 7.0,
+        ..Default::default()
+    };
+    let id = ed.tab_mut().unwrap().doc.add(layer, style);
+    ed.selected = Some(id);
+    ed.extra.clear();
+    ed.tool = Tool::Move;
+    rig.frames("an image layer selected");
+    assert_eq!(rig.harness.state_mut().editor_mut().selected, Some(id));
+    assert_eq!(
+        rig.harness.query_all_by_label(ADD).count(),
+        0,
+        "an image layer offered a style"
+    );
+}
+
 /// A drag inside an outlined shape draws a new shape there instead of
 /// grabbing the one around it (it once moved the outer shape).
 #[test]
