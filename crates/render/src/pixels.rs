@@ -108,6 +108,7 @@ pub(crate) fn box_blur<const C: usize>(buf: &mut [[u8; C]], w: usize, h: usize, 
     if r == 0 || w == 0 || h == 0 || buf.len() != w * h {
         return;
     }
+    let r = r.min(MAX_RADIUS);
     let mut src = buf.to_vec();
     for _ in 0..3 {
         src.copy_from_slice(buf);
@@ -115,6 +116,30 @@ pub(crate) fn box_blur<const C: usize>(buf: &mut [[u8; C]], w: usize, h: usize, 
         src.copy_from_slice(buf);
         blur_columns(&src, buf, w, h, r);
     }
+}
+
+/// Largest blur radius: the sum of a window of 255s, `255 × (2r + 1)`, and
+/// one more value added before one is taken away, still fit a `u32`. A
+/// larger one (a blur intensity of a billion, from a file or a script)
+/// overflowed the sums. Far beyond a line's length, a larger radius
+/// changes only how much its two end pixels weigh
+/// (`a_huge_radius_blurs_at_once_without_overflow`).
+const MAX_RADIUS: usize = (u32::MAX / 255 / 2 - 1) as usize;
+
+/// The window of radius `r` around `c` on a line of `n` values with its
+/// edges clamped (`n` > 0): how many times the first value counts (the part
+/// before the line), the values inside the line, and how many times the
+/// last one counts (the part after it). Found at once rather than step by
+/// step, which took as long as the radius however short the line.
+fn window_at(c: usize, r: usize, n: usize) -> (usize, std::ops::RangeInclusive<usize>, usize) {
+    let last = n.saturating_sub(1);
+    let before = r.saturating_sub(c);
+    let after = c.saturating_add(r).saturating_sub(last);
+    (
+        before,
+        c.saturating_sub(r).min(last)..=c.saturating_add(r).min(last),
+        after,
+    )
 }
 
 /// One horizontal pass: each row of `out` is the box average of the same
@@ -126,10 +151,15 @@ fn blur_rows<const C: usize>(src: &[[u8; C]], out: &mut [[u8; C]], w: usize, r: 
         .for_each(|(out, line)| {
             let at = |i: usize| line.get(i).copied().unwrap_or([0; C]);
             let mut sum = [0u32; C];
-            for k in 0..=2 * r {
-                let i = (k as isize - r as isize).clamp(0, w as isize - 1) as usize;
-                for (s, v) in sum.iter_mut().zip(at(i)) {
-                    *s += v as u32;
+            let (before, inside, after) = window_at(0, r, w);
+            for (k, n) in [(0, before), (w - 1, after)] {
+                for (s, v) in sum.iter_mut().zip(at(k)) {
+                    *s = s.saturating_add((v as u32).saturating_mul(n as u32));
+                }
+            }
+            for v in line.get(inside).unwrap_or_default() {
+                for (s, v) in sum.iter_mut().zip(v) {
+                    *s += *v as u32;
                 }
             }
             for (i, o) in out.iter_mut().enumerate() {
@@ -162,8 +192,15 @@ fn blur_columns<const C: usize>(
         .for_each(|(band, out)| {
             let y0 = band * BAND;
             let mut sums = vec![[0u32; C]; w];
-            for k in 0..=2 * r {
-                let y = (y0 as isize + k as isize - r as isize).clamp(0, h as isize - 1) as usize;
+            let (before, inside, after) = window_at(y0, r, h);
+            for (y, n) in [(0, before), (h - 1, after)] {
+                for (s, p) in sums.iter_mut().zip(row(y)) {
+                    for (s, v) in s.iter_mut().zip(p) {
+                        *s = s.saturating_add((*v as u32).saturating_mul(n as u32));
+                    }
+                }
+            }
+            for y in inside {
                 for (s, p) in sums.iter_mut().zip(row(y)) {
                     for (s, v) in s.iter_mut().zip(p) {
                         *s += *v as u32;
@@ -310,7 +347,8 @@ mod tests {
             (70, 150),
             (257, 131),
         ] {
-            for r in [1, 2, 4, 6] {
+            // Radii longer than a side: the window is found at once there.
+            for r in [1, 2, 4, 6, 140, 300] {
                 let px: Vec<[u8; 4]> = (0..w * h)
                     .map(|_| [next(), next(), next(), next()])
                     .collect();
@@ -350,6 +388,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A radius of a billion (a blur intensity from a file or a script)
+    /// took as long as the radius on every line, and overflowed the sums
+    /// beyond 8.4 million. It blurs at once: a flat region stays flat, and
+    /// any radius beyond `MAX_RADIUS` blurs as that one.
+    #[test]
+    fn a_huge_radius_blurs_at_once_without_overflow() {
+        let (w, h) = (300, 200);
+        let all = (0, 0, w, h);
+        let start = std::time::Instant::now();
+        let mut flat = vec![255u8; (w * h * 4) as usize];
+        box_blur_rgba(&mut flat, w, all, 1_000_000_000);
+        assert!(flat.iter().all(|&v| v == 255));
+        let mut seed = 0x2545_f491_u32;
+        let noise: Vec<u8> = (0..w * h * 4)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u8
+            })
+            .collect();
+        let mut huge = noise.clone();
+        box_blur_rgba(&mut huge, w, all, u32::MAX);
+        let mut largest = noise.clone();
+        box_blur_rgba(&mut largest, w, all, MAX_RADIUS as u32);
+        assert_eq!(huge, largest);
+        assert_ne!(huge, noise);
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 
     #[test]

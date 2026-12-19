@@ -382,6 +382,33 @@ mod tests {
         assert_eq!(img.get_pixel(50, 50), base.get_pixel(50, 50));
     }
 
+    /// A blur intensity of a billion, or one that is not finite, from a
+    /// document that did not come from a file (a file's is brought within
+    /// range when it opens) renders at once.
+    #[test]
+    fn a_huge_blur_intensity_renders_at_once() {
+        let mut doc = white(400, 300);
+        let rect = Rect::from_xywh(10.0, 10.0, 300.0, 200.0);
+        for blur in [
+            peekture_doc::BlurMode::Gaussian,
+            peekture_doc::BlurMode::Pixelate,
+        ] {
+            for intensity in [1e9, f32::INFINITY, f32::NAN] {
+                let style = Style {
+                    blur,
+                    intensity,
+                    ..Style::default()
+                };
+                doc.add(ObjectKind::Blur { rect }, style);
+            }
+        }
+        let start = std::time::Instant::now();
+        let img = flatten(&doc);
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        assert_only(&img, &[]);
+    }
+
     #[test]
     fn callout_text_is_clipped_to_the_box() {
         let mut doc = white(300, 300);
