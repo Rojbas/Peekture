@@ -269,12 +269,12 @@ pub struct SizeEdit {
 }
 
 impl SizeEdit {
-    pub fn new(w: u32, h: u32) -> Self {
+    pub fn new(w: u32, h: u32, lock: bool) -> Self {
         Self {
             percent: false,
             w,
             h,
-            lock: true,
+            lock,
             advanced: false,
         }
     }
@@ -284,20 +284,21 @@ fn size_state_id() -> Id {
     Id::new("image-size-popup")
 }
 
-/// Start editing a `w` × `h` image.
-pub fn reset_size(ctx: &egui::Context, w: u32, h: u32) {
-    ctx.data_mut(|d| d.insert_temp(size_state_id(), SizeEdit::new(w, h)));
+/// Start editing a `w` × `h` image, the aspect ratio locked or not as the
+/// user last left it (`the_aspect_ratio_lock_is_remembered`).
+pub fn reset_size(ctx: &egui::Context, w: u32, h: u32, lock: bool) {
+    ctx.data_mut(|d| d.insert_temp(size_state_id(), SizeEdit::new(w, h, lock)));
 }
 
 /// Image Size: Units, Width and Height with the aspect-ratio lock between
 /// them, Advanced (Resolution and Resampling, Milestone 2), Apply and
 /// Cancel. 190 px wide; 150 px tall, 206 with Advanced open. Returns the
 /// new size in pixels when Apply is pressed.
-pub fn size(ui: &Ui, anchor: Rect, w0: u32, h0: u32) -> Option<(u32, u32)> {
+pub fn size(ui: &Ui, anchor: Rect, w0: u32, h0: u32, lock: &mut bool) -> Option<(u32, u32)> {
     let ctx = ui.ctx().clone();
     let mut s = ctx
         .data(|d| d.get_temp::<SizeEdit>(size_state_id()))
-        .unwrap_or_else(|| SizeEdit::new(w0, h0));
+        .unwrap_or_else(|| SizeEdit::new(w0, h0, *lock));
     let mut out = None;
     let height = if s.advanced { 206.0 } else { 150.0 };
     card(ui, "size", anchor, vec2(190.0, height), |ui, c| {
@@ -386,6 +387,7 @@ pub fn size(ui: &Ui, anchor: Rect, w0: u32, h0: u32) -> Option<(u32, u32)> {
         }
         if lock_button(ui, c, s.lock).clicked() {
             s.lock = !s.lock;
+            *lock = s.lock;
         }
 
         // Advanced: a line with the title in the middle.

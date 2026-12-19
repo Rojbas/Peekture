@@ -932,6 +932,50 @@ fn the_zoom_and_size_popovers_open_above_their_buttons() {
     assert!(span(&rig, "Apply").is_none(), "Apply keeps the popover");
 }
 
+/// The Image Size popover's aspect-ratio lock stays as the user left it:
+/// it was locked again every time the popover opened.
+#[test]
+fn the_aspect_ratio_lock_is_remembered() {
+    let mut rig = Rig::new("size-lock", false, 1.0);
+    rig.frames("open");
+    rig.harness.get_by_label("400 x 300px").click();
+    rig.frames("size popover");
+    rig.harness.get_by_label("Keep aspect ratio").click();
+    rig.frames("unlocked");
+    assert!(!rig.harness.state_mut().settings_mut().keep_aspect_ratio);
+    // For this session only: a restart begins locked.
+    let mut reread = rig.harness.state_mut().settings_mut().clone();
+    let saved = serde_json::to_string(&reread).unwrap();
+    reread = serde_json::from_str(&saved).unwrap();
+    assert!(reread.keep_aspect_ratio, "the unlocked state was saved");
+    rig.escape();
+    rig.frames("closed");
+
+    // Open again: still unlocked, so a new width leaves the height alone.
+    rig.harness.get_by_label("400 x 300px").click();
+    rig.frames("size popover again");
+    let units = span(&rig, "Pixels").unwrap();
+    let width = egui::pos2(units.1 as f32 - 40.0, units.2 as f32 + 38.0);
+    rig.harness.hover_at(width);
+    for pressed in [true, false] {
+        rig.harness.event(egui::Event::PointerButton {
+            pos: width,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        rig.harness.step();
+    }
+    rig.harness
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    rig.harness.event(egui::Event::Text("200".into()));
+    rig.frames("typed");
+    rig.harness.get_by_label("Apply").click();
+    rig.frames("applied");
+    let doc = rig.harness.state_mut().editor_mut().doc().unwrap().clone();
+    assert_eq!((doc.width(), doc.height()), (200, 300));
+}
+
 #[test]
 fn always_shrink_to_fit_decides_how_big_images_open() {
     let mut rig = Rig::new("shrink", false, 1.0);

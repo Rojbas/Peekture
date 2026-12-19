@@ -158,6 +158,11 @@ pub struct Settings {
     pub new_image_size: [u32; 2],
     /// Canvas colour last chosen in File > New (straight RGBA).
     pub new_image_color: [u8; 4],
+    /// Resizing the image keeps its aspect ratio (the lock in the status bar's
+    /// Image Size popover and Image ▸ Resize): the last choice holds for the
+    /// session, and every start begins locked (not saved).
+    #[serde(skip, default = "locked")]
+    pub keep_aspect_ratio: bool,
     /// Height of the Quick Styles grid (dragged with the side-panel splitter).
     pub quick_styles_height: f32,
     /// Size of the Recent Captures thumbnails.
@@ -172,6 +177,11 @@ pub struct Settings {
     pub presets_version: u32,
     /// The colour popup's My Colors, in the order they were added.
     pub my_colors: Vec<Color>,
+}
+
+/// Every start begins with the aspect ratio locked.
+fn locked() -> bool {
+    true
 }
 
 /// Room between the Quick Styles and Tool Properties headers: the Theme
@@ -222,6 +232,7 @@ impl Default for Settings {
             last_export_dir: None,
             new_image_size: [1280, 720],
             new_image_color: [255, 255, 255, 255],
+            keep_aspect_ratio: true,
             quick_styles_height: QUICK_STYLES_HEIGHT,
             tray_size: TraySize::Large,
             show_side_panel: true,

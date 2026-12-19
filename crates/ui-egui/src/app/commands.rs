@@ -131,7 +131,7 @@ fn doc_dialog(id: &str) -> Option<fn(&mut PeektureApp, &Context)> {
                 app.dialog = Some(Dialog::Resize {
                     w: d.width(),
                     h: d.height(),
-                    keep: true,
+                    keep: app.settings.keep_aspect_ratio,
                     ratio: d.width() as f32 / d.height().max(1) as f32,
                 });
             }

@@ -1594,6 +1594,9 @@ impl PeektureApp {
         };
         let mut close = false;
         let mut apply: Option<DialogAction> = None;
+        // Resize's "Keep aspect ratio", remembered for the next resize
+        // (`the_aspect_ratio_lock_is_remembered`).
+        let mut keep_ratio: Option<bool> = None;
         // New Image is a window of its own; the others are drawn over the app.
         if let Dialog::NewImage { w, h, color } = dialog {
             match new_image::window(ctx, self.main_window, w, h, color) {
@@ -1666,6 +1669,7 @@ impl PeektureApp {
                         ui.end_row();
                     });
                     crate::theme::checkbox(ui, keep, "Keep aspect ratio");
+                    keep_ratio = Some(*keep);
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button("Resize").clicked() {
@@ -1942,6 +1946,9 @@ impl PeektureApp {
         if modal.is_some_and(|m| m.should_close()) {
             close = true;
         }
+        if let Some(k) = keep_ratio {
+            self.settings.keep_aspect_ratio = k;
+        }
         if close {
             self.dialog = None;
         }
@@ -2059,6 +2066,7 @@ impl PeektureApp {
         }
         self.editor.shrink_to_fit = self.settings.shrink_to_fit;
         let shrink = &mut self.settings.shrink_to_fit;
+        let keep_ratio = &mut self.settings.keep_aspect_ratio;
         ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -2093,11 +2101,11 @@ impl PeektureApp {
                 let size_open = status_popups::is_open(&ctx, Which::Size);
                 let sb = status_popups::segment(ui, None, &format!("{w} x {h}px"), 17.0, size_open);
                 if sb.clicked() {
-                    status_popups::reset_size(&ctx, w, h);
+                    status_popups::reset_size(&ctx, w, h, *keep_ratio);
                     status_popups::toggle(&ctx, Which::Size);
                 }
                 if status_popups::is_open(&ctx, Which::Size) {
-                    resize = status_popups::size(ui, sb.rect, w, h);
+                    resize = status_popups::size(ui, sb.rect, w, h, keep_ratio);
                 }
                 let w = ui.min_rect().width();
                 ui.data_mut(|d| d.insert_temp(width_id, w));
