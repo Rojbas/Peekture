@@ -10,7 +10,7 @@ use egui::{
     Shape, Stroke, StrokeKind, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use peekture_doc::{Handle, HandleId, ObjectKind, Pt, Rect, Style};
-use peekture_engine::{Tool, memory, ops};
+use peekture_engine::{Tool, ops};
 use peekture_render::RenderOptions;
 
 /// Screen ↔ document transform for the current frame.
@@ -976,19 +976,23 @@ pub fn apply_crop(ed: &mut Editor) {
         ed.crop = None;
         return;
     };
-    // The cropped image and its render. Refused, the box stays for when
-    // there is room (`a_crop_refused_for_memory_keeps_its_box`).
-    let part = memory::image_bytes(r.width().max(0.0) as u64, r.height().max(0.0) as u64);
-    if !ed.room_for(2 * part) {
-        return;
-    }
-    ed.crop = None;
-    ed.clear_selection();
-    ed.edit("Crop", |d| {
-        ops::crop(d, r);
+    // The `image.crop` command, as the user starts it: work that may slow
+    // the computer down stops to ask first, and the app shows the question
+    // (`cropping_on_the_canvas_asks_before_slow_work`). Refused for memory
+    // or waiting for the answer, the box stays for later
+    // (`a_crop_refused_for_memory_keeps_its_box`); done, the command drops
+    // it and the selection, and the view fits the new size.
+    let params = serde_json::json!({
+        "x": r.min.x,
+        "y": r.min.y,
+        "width": r.width(),
+        "height": r.height(),
     });
-    if let Some(t) = ed.tab_mut() {
-        t.view.fit_pending = true;
+    let ask = std::mem::replace(&mut ed.ask_if_slow, true);
+    let out = ed.run("image.crop", &params);
+    ed.ask_if_slow = ask;
+    if let Err(e) = out {
+        ed.set_status(e.to_string());
     }
 }
 

@@ -639,6 +639,11 @@ impl Editor {
         self.text_edit = None;
         self.crop = None;
         self.style_edit_before = None;
+        // Code that set the flag for one command (a canvas crop) did not get
+        // to clear it, and a question it left is about abandoned work
+        // (`a_panic_leaves_no_question_behind`).
+        self.ask_if_slow = false;
+        self.pending_slow = None;
         if let (Some(id), Some(doc)) = (point.tab, point.doc)
             && let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
         {
@@ -1125,6 +1130,28 @@ mod tests {
         );
         // Still usable afterwards.
         assert_eq!(ed.guarded_ui("Canvas", |_| 7), Some(7));
+    }
+
+    /// A panic between setting `ask_if_slow` for one command and clearing it
+    /// left later commands asking, and a question it left would be about
+    /// work that was abandoned.
+    #[test]
+    fn a_panic_leaves_no_question_behind() {
+        let mut ed = Editor::default();
+        ed.open(Document::new(image::RgbaImage::new(40, 30)), None);
+        let out = ed.guarded_ui("Canvas", |ed| {
+            ed.ask_if_slow = true;
+            ed.pending_slow = Some(SlowWork {
+                command: "image.crop".into(),
+                params: Value::Null,
+                message: "slow".into(),
+                need: 1,
+            });
+            panic!("boom");
+        });
+        assert!(out.is_none());
+        assert!(!ed.ask_if_slow);
+        assert!(ed.pending_slow.is_none());
     }
 
     /// A step the failed code recorded goes with the document it made: it

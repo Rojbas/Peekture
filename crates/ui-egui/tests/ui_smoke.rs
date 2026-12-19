@@ -486,6 +486,66 @@ fn the_crop_buttons_follow_the_crop_box() {
     assert!(right.0 > short.0, "{right:?} {short:?}");
 }
 
+/// A crop by Enter or the Crop button that may slow the computer down asks
+/// first, as the `image.crop` command does: the image and its box stay until
+/// Continue, which crops.
+#[test]
+fn cropping_on_the_canvas_asks_before_slow_work() {
+    fn slow() -> Option<peekture_engine::memory::MemoryStatus> {
+        Some(peekture_engine::memory::MemoryStatus {
+            available: 32 << 30,
+            physical: 512 << 20,
+            total: 8 << 30,
+        })
+    }
+    for how in ["Enter", "Crop"] {
+        let mut rig = Rig::new(&format!("crop-slow-{how}"), false, 1.0);
+        let ctx = rig.harness.ctx.clone();
+        rig.harness
+            .state_mut()
+            .run(
+                &ctx,
+                "file.newImage",
+                &json!({ "width": 4000, "height": 2500 }),
+            )
+            .unwrap();
+        // 3600 × 2500 pixels: about 72 MB to crop, past what always goes ahead.
+        let bx = peekture_doc::Rect::from_xywh(0.0, 0.0, 3600.0, 2500.0);
+        {
+            let ed = rig.harness.state_mut().editor_mut();
+            ed.memory = slow;
+            ed.tool = Tool::Crop;
+            ed.crop = Some(bx);
+        }
+        rig.frames("crop box");
+        if how == "Enter" {
+            rig.harness.key_press(egui::Key::Enter);
+        } else {
+            click_lowest(&mut rig, "Crop");
+        }
+        rig.frames(how);
+        let size = |rig: &mut Rig| {
+            let d = rig.harness.state_mut().editor_mut().doc().unwrap();
+            (d.width(), d.height())
+        };
+        assert_eq!(size(&mut rig), (4000, 2500), "{how}: cropped before asking");
+        // The question, not only the status bar's warning.
+        assert!(
+            span(&rig, "Continue").is_some() && span(&rig, "may slow down").is_some(),
+            "{how}: not asked"
+        );
+        assert_eq!(rig.harness.state_mut().editor_mut().crop, Some(bx), "{how}");
+        click_lowest(&mut rig, "Continue");
+        rig.frames("Continue");
+        assert_eq!(
+            size(&mut rig),
+            (3600, 2500),
+            "{how}: not cropped once confirmed"
+        );
+        assert_eq!(rig.harness.state_mut().editor_mut().crop, None, "{how}");
+    }
+}
+
 #[test]
 fn an_arrow_drawn_past_the_edge_shows_before_the_button_is_released() {
     let mut rig = Rig::new("past-edge", false, 1.0);

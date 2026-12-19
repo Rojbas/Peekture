@@ -2423,6 +2423,12 @@ impl eframe::App for PeektureApp {
             }
         }
 
+        // The canvas ran a command that stopped before work that may slow the
+        // computer down (a crop by Enter or the Crop button): ask, as for one
+        // started from a menu (`cropping_on_the_canvas_asks_before_slow_work`).
+        if let Some(work) = self.editor.pending_slow.take() {
+            self.dialog = Some(Dialog::SlowWork(work));
+        }
         self.guarded("Dialog", |app| app.dialogs(ctx));
         self.editor
             .guarded_ui("Text recognition", |ed| crate::ocr_ui::show(ctx, ed));
