@@ -398,17 +398,104 @@ fn style_param(p: &Value, base: &Style) -> Result<Option<Style>> {
     let Some(v) = field(p, "style") else {
         return Ok(None);
     };
-    let s: Style = merged(base, v, "style")?;
-    let sane = |x: f32, lo: f32, hi: f32| x.is_finite() && (lo..=hi).contains(&x);
-    if !(sane(s.width, 0.0, 400.0)
-        && sane(s.opacity, 0.0, 1.0)
-        && sane(s.font_size, 1.0, 1000.0)
-        && sane(s.intensity, 0.0, 1000.0)
-        && sane(s.zoom, 0.1, 64.0))
-    {
+    let mut s: Style = merged(base, v, "style")?;
+    let out_of_range = style_numbers(&mut s)
+        .iter()
+        .any(|(x, lo, hi, _)| !(x.is_finite() && (*lo..=*hi).contains(&**x)));
+    if out_of_range {
         return Err(bad("“style” has a value out of range"));
     }
     Ok(Some(s))
+}
+
+/// Each number of a style, with the range the style commands accept for
+/// it ([`style_param`] refuses a style outside these), and whether
+/// resizing the image scales it ([`Object::scale`]). A file's styles are
+/// brought into the same ranges when it opens ([`numbers_into_range`]),
+/// except that a number resizing scales may be anywhere from 0 to
+/// [`MAX_NUMBER`]: a 10 × enlargement makes a 50 px line 500 px wide, and
+/// the file saved from it keeps it so
+/// (`a_file_with_numbers_out_of_range_opens_and_saves_within_range` in
+/// `peekture-io`).
+fn style_numbers(s: &mut Style) -> [(&mut f32, f32, f32, bool); 8] {
+    let max = MAX_NUMBER as f32;
+    [
+        (&mut s.width, 0.0, 400.0, true),
+        (&mut s.opacity, 0.0, 1.0, false),
+        (&mut s.font_size, 1.0, 1000.0, true),
+        (&mut s.intensity, 0.0, 1000.0, false),
+        (&mut s.zoom, 0.1, 64.0, false),
+        (&mut s.start_size, -max, max, false),
+        (&mut s.end_size, -max, max, false),
+        (&mut s.dim, -max, max, false),
+    ]
+}
+
+/// Farthest from the origin a coordinate of an opened document may be: a
+/// thousand times the longest image side, which no real object comes near,
+/// and far enough below `f32::MAX` that moving and scaling stay finite.
+pub const MAX_COORDINATE: f32 = 1000.0 * MAX_SIDE as f32;
+
+/// Bring every number of a document read from a file into the range that
+/// commands give it: each style number into `style_numbers`' range (0 to
+/// [`MAX_NUMBER`] for the width and the font size, which resizing scales), each
+/// coordinate within [`MAX_COORDINATE`], each effect setting and the corner
+/// radius within what a command's parameters may hold. A value that is not
+/// finite takes its default (0 for a coordinate or an effect setting).
+///
+/// JSON has no infinity, but a number too big for `f32` (`1e39`) reads as
+/// one; it was saved back as `null`, and the saved file then failed to open
+/// (`a_file_with_numbers_out_of_range_opens_and_saves_within_range` in
+/// `peekture-io`).
+pub fn numbers_into_range(doc: &mut Document) {
+    fn bring(x: &mut f32, lo: f32, hi: f32, default: f32) {
+        *x = if x.is_finite() {
+            x.clamp(lo, hi)
+        } else {
+            default
+        };
+    }
+    let coordinate = |p: &mut Pt| {
+        bring(&mut p.x, -MAX_COORDINATE, MAX_COORDINATE, 0.0);
+        bring(&mut p.y, -MAX_COORDINATE, MAX_COORDINATE, 0.0);
+    };
+    let max = MAX_NUMBER as f32;
+    let setting = |x: &mut f32| bring(x, -max, max, 0.0);
+    let mut defaults = Style::default();
+    let defaults = style_numbers(&mut defaults).map(|(d, ..)| *d);
+    for o in &mut doc.objects {
+        for ((x, lo, hi, scaled), d) in style_numbers(&mut o.style).into_iter().zip(defaults) {
+            let (lo, hi) = if scaled { (0.0, max) } else { (lo, hi) };
+            bring(x, lo, hi, d);
+        }
+        o.for_each_point_mut(coordinate);
+    }
+    if let Some(r) = &mut doc.original {
+        coordinate(&mut r.min);
+        coordinate(&mut r.max);
+    }
+    setting(&mut doc.corner_radius);
+    for e in &mut doc.effects {
+        match e {
+            Effect::Border { width, .. } => setting(width),
+            Effect::Shadow { offset, blur, .. } => {
+                setting(offset);
+                setting(blur);
+            }
+            Effect::TornEdge { size, .. } => setting(size),
+            Effect::ColorAdjust {
+                brightness,
+                contrast,
+                saturation,
+            } => {
+                setting(brightness);
+                setting(contrast);
+                setting(saturation);
+            }
+            Effect::Watermark { opacity, .. } => setting(opacity),
+            Effect::Grayscale | Effect::Sepia | Effect::Invert | Effect::CaptureInfo { .. } => {}
+        }
+    }
 }
 
 // ---------------------------------------------------------- availability

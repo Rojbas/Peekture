@@ -260,6 +260,41 @@ impl Object {
         }
     }
 
+    /// Every point of the geometry (a rectangle's two corners), each in turn.
+    pub fn for_each_point_mut(&mut self, mut f: impl FnMut(&mut Pt)) {
+        match &mut self.kind {
+            ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => {
+                f(a);
+                f(b);
+            }
+            ObjectKind::Shape { rect }
+            | ObjectKind::Text { rect, .. }
+            | ObjectKind::Stamp { rect }
+            | ObjectKind::Blur { rect }
+            | ObjectKind::Spotlight { rect }
+            | ObjectKind::Magnify { rect }
+            | ObjectKind::Image { rect, .. } => {
+                f(&mut rect.min);
+                f(&mut rect.max);
+            }
+            ObjectKind::Callout {
+                rect,
+                tail,
+                extra_tails,
+                ..
+            } => {
+                f(&mut rect.min);
+                f(&mut rect.max);
+                f(tail);
+                extra_tails.iter_mut().for_each(f);
+            }
+            ObjectKind::Step { center, .. } => f(center),
+            ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
+                points.iter_mut().for_each(f);
+            }
+        }
+    }
+
     pub fn translate(&mut self, d: Pt) {
         match &mut self.kind {
             ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => {

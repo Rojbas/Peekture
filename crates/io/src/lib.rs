@@ -200,6 +200,8 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Document> {
             .ok_or_else(|| IoError::Missing(n.to_owned()))
     };
     let mut doc: Document = serde_json::from_slice(get("doc.json")?)?;
+    // Numbers too big for f32 read as infinity, which saves as `null`.
+    peekture_engine::commands::numbers_into_range(&mut doc);
     // All its images together, from their headers before any is decoded:
     // each one alone may be as large as allowed, but many such would add up
     // to many gigabytes (`a_file_whose_images_add_up_too_large_is_refused`).
@@ -468,18 +470,171 @@ mod tests {
             ),
         ];
         entries.extend(ids.iter().map(|id| (format!("img/{id}.png"), big.clone())));
+        let err = from_bytes(&container(&entries)).unwrap_err().to_string();
+        assert!(err.contains("add up"), "{err}");
+    }
+
+    /// `.peekture` bytes holding `entries`, written as [`to_bytes`] does.
+    fn container(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
         let mut file = Vec::new();
         file.extend_from_slice(MAGIC);
         file.extend_from_slice(&VERSION.to_le_bytes());
         file.extend_from_slice(&(entries.len() as u32).to_le_bytes());
-        for (name, data) in &entries {
+        for (name, data) in entries {
             file.extend_from_slice(&(name.len() as u32).to_le_bytes());
             file.extend_from_slice(name.as_bytes());
             file.extend_from_slice(&(data.len() as u64).to_le_bytes());
             file.extend_from_slice(data);
         }
-        let err = from_bytes(&file).unwrap_err().to_string();
-        assert!(err.contains("add up"), "{err}");
+        file
+    }
+
+    /// A number too big for f32 (1e39) read as infinity, was saved back as
+    /// `null`, and the saved file then failed to open. Such numbers, and
+    /// ones outside what commands allow, now open within range: a style
+    /// number in its command's range, or for the width and the font size
+    /// (which resizing scales) from 0 to 1e6 (its default when not finite), a
+    /// coordinate within `MAX_COORDINATE` (0 when not finite), an effect
+    /// setting within a parameter's range. The file saved from it opens
+    /// with the same values.
+    #[test]
+    fn a_file_with_numbers_out_of_range_opens_and_saves_within_range() {
+        use peekture_doc::Color;
+        use peekture_engine::commands::MAX_COORDINATE;
+        let mut doc = Document::new(RgbaImage::from_pixel(8, 8, image::Rgba([9, 99, 199, 255])));
+        let rect = Rect::from_xywh(1.0, 1.0, 4.0, 4.0);
+        doc.add(ObjectKind::Blur { rect }, Style::default());
+        let (a, b) = (Pt::ZERO, Pt::new(3.0, 3.0));
+        doc.add(ObjectKind::Arrow { a, b }, Style::default());
+        let (text, extra_tails) = ("x".to_owned(), vec![Pt::ZERO]);
+        let callout = ObjectKind::Callout {
+            rect,
+            tail: Pt::ZERO,
+            text,
+            extra_tails,
+        };
+        doc.add(callout, Style::default());
+        let points = vec![Pt::ZERO, Pt::new(2.0, 2.0)];
+        doc.add(ObjectKind::Pen { points }, Style::default());
+        let (center, number) = (Pt::new(2.0, 2.0), 1);
+        doc.add(ObjectKind::Step { center, number }, Style::default());
+        let color = Color::BLACK;
+        doc.effects.push(Effect::Border { width: 1.0, color });
+        doc.effects.push(Effect::ColorAdjust {
+            brightness: 0.0,
+            contrast: 0.0,
+            saturation: 0.0,
+        });
+        doc.effects.push(Effect::Shadow {
+            offset: 1.0,
+            blur: 1.0,
+            color,
+        });
+        doc.original = Some(rect);
+        let mut json = serde_json::to_value(&doc).unwrap();
+        for (at, v) in [
+            ("/objects/0/style/width", 1e39),
+            ("/objects/0/style/opacity", -1e39),
+            ("/objects/0/style/intensity", 1e9),
+            ("/objects/0/style/font_size", 3e38),
+            ("/objects/0/style/zoom", 0.0),
+            ("/objects/0/style/dim", 1e39),
+            ("/objects/0/style/start_size", -3e38),
+            ("/objects/0/kind/Blur/rect/min/x", 1e39),
+            ("/objects/0/kind/Blur/rect/max/x", 3e38),
+            ("/objects/0/kind/Blur/rect/max/y", -1e39),
+            ("/objects/1/kind/Arrow/a/x", -3e38),
+            // As a 10 × enlargement and a shrink to 3 % leave them.
+            ("/objects/1/style/width", 500.0),
+            ("/objects/1/style/font_size", 0.72),
+            ("/objects/1/style/end_size", 1e39),
+            ("/objects/2/style/width", -5.0),
+            ("/objects/3/kind/Pen/points/1/x", 1e39),
+            ("/objects/4/kind/Step/center/y", -1e39),
+            ("/effects/2/Shadow/blur", 1e39),
+            ("/effects/2/Shadow/offset", -3e38),
+            ("/original/min/y", 3e38),
+            ("/objects/2/kind/Callout/tail/x", 1e39),
+            ("/objects/2/kind/Callout/extra_tails/0/y", -1e39),
+            ("/effects/0/Border/width", 1e39),
+            ("/effects/1/ColorAdjust/contrast", -1e39),
+            ("/effects/1/ColorAdjust/brightness", 5e6),
+            ("/corner_radius", 1e39),
+            ("/original/max/x", 1e39),
+        ] {
+            *json.pointer_mut(at).expect(at) = serde_json::json!(v);
+        }
+        let entries = [
+            ("doc.json".to_owned(), serde_json::to_vec(&json).unwrap()),
+            ("base.png".to_owned(), png_bytes(&doc.base).unwrap()),
+        ];
+        let opened = from_bytes(&container(&entries)).unwrap();
+
+        let s = &opened.objects[0].style;
+        let defaults = Style::default();
+        assert_eq!(
+            [s.width, s.opacity, s.intensity, s.font_size, s.zoom],
+            [defaults.width, defaults.opacity, 1000.0, 1e6, 0.1]
+        );
+        assert_eq!([s.dim, s.start_size], [defaults.dim, -1e6]);
+        let s = &opened.objects[1].style;
+        assert_eq!(
+            [s.width, s.font_size, s.end_size],
+            [500.0, 0.72, defaults.end_size]
+        );
+        let far = MAX_COORDINATE;
+        let ObjectKind::Blur { rect } = opened.objects[0].kind else {
+            panic!("{:?}", opened.objects[0].kind);
+        };
+        assert_eq!([rect.min.x, rect.max.x, rect.max.y], [0.0, far, 0.0]);
+        let ObjectKind::Arrow { a, .. } = opened.objects[1].kind else {
+            panic!("{:?}", opened.objects[1].kind);
+        };
+        assert_eq!(a.x, -far);
+        let ObjectKind::Callout {
+            tail, extra_tails, ..
+        } = &opened.objects[2].kind
+        else {
+            panic!("{:?}", opened.objects[2].kind);
+        };
+        assert_eq!([tail.x, extra_tails[0].y], [0.0, 0.0]);
+        assert_eq!(opened.objects[2].style.width, 0.0);
+        let ObjectKind::Pen { points } = &opened.objects[3].kind else {
+            panic!("{:?}", opened.objects[3].kind);
+        };
+        assert_eq!(points[1], Pt::new(0.0, 2.0));
+        let ObjectKind::Step { center, .. } = opened.objects[4].kind else {
+            panic!("{:?}", opened.objects[4].kind);
+        };
+        assert_eq!(center, Pt::new(2.0, 0.0));
+        assert_eq!(
+            opened.effects,
+            [
+                Effect::Border { width: 0.0, color },
+                Effect::ColorAdjust {
+                    brightness: 1e6,
+                    contrast: 0.0,
+                    saturation: 0.0
+                },
+                Effect::Shadow {
+                    offset: -1e6,
+                    blur: 0.0,
+                    color
+                }
+            ]
+        );
+        assert_eq!(opened.corner_radius, 0.0);
+        assert_eq!(
+            opened.original.map(|r| (r.max.x, r.min.y)),
+            Some((0.0, far))
+        );
+        // It renders, and what is saved from it opens with the same values.
+        peekture_render::render(&opened, &Default::default());
+        let back = from_bytes(&to_bytes(&opened).unwrap()).unwrap();
+        assert_eq!(back.objects, opened.objects);
+        assert_eq!(back.effects, opened.effects);
+        assert_eq!(back.corner_radius, opened.corner_radius);
+        assert_eq!(back.original, opened.original);
     }
 
     #[test]
