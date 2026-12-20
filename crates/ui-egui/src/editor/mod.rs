@@ -355,6 +355,10 @@ pub struct Editor {
     /// the canvas takes no keys. Set by the app at the start of each frame
     /// (see `canvas_keys`).
     pub covered: bool,
+    /// The last nudge: its tab, the history right after it and the objects
+    /// it moved. A nudge that follows with nothing in between joins its undo
+    /// step (see [`Editor::nudge`]).
+    pub last_nudge: Option<(u64, peekture_engine::history::Mark, Vec<u64>)>,
 }
 
 impl Default for Editor {
@@ -403,6 +407,7 @@ impl Default for Editor {
             shrink_to_fit: true,
             canvas_size: None,
             covered: false,
+            last_nudge: None,
         }
     }
 }
@@ -698,6 +703,42 @@ impl Editor {
             t.dirty = true;
         }
         self.auto_fit_canvas();
+    }
+
+    /// Move the selection by `d` (an arrow key). Nudges in a row of the same
+    /// objects, with no other step, undo or redo in between, are one undo
+    /// step: each press was its own, so holding an arrow key for about seven
+    /// seconds pushed the whole history out (`nudges_in_a_row_are_one_undo_step`).
+    pub fn nudge(&mut self, d: Pt) {
+        let ids = self.selection();
+        let move_all = |doc: &mut Document| {
+            for id in &ids {
+                if let Some(o) = doc.get_mut(*id) {
+                    o.translate(d);
+                }
+            }
+        };
+        let joins =
+            self.tab()
+                .zip(self.last_nudge.as_ref())
+                .is_some_and(|(t, (tab, mark, last))| {
+                    *tab == t.id
+                        && *mark == t.history.mark()
+                        && *last == ids
+                        && t.history.undo_label() == Some("Nudge")
+                });
+        if joins {
+            if let Some(t) = self.tab_mut() {
+                move_all(&mut t.doc);
+                t.doc.align_to_pixels();
+                t.version += 1;
+                t.dirty = true;
+            }
+            self.auto_fit_canvas();
+        } else {
+            self.edit("Nudge", move_all);
+        }
+        self.last_nudge = self.tab().map(|t| (t.id, t.history.mark(), ids.clone()));
     }
 
     /// End the style edit in progress (a property slider, the Effects panel,
@@ -1472,6 +1513,76 @@ mod tests {
         });
         assert!(size(&ed).unwrap().0 > 400, "the canvas grew");
         assert_eq!(ed.crop, None);
+    }
+
+    /// Arrow presses in a row are one undo step; another edit, an undo or
+    /// another selection starts a new one. Each press was its own step, so
+    /// holding an arrow key pushed the whole history out.
+    #[test]
+    fn nudges_in_a_row_are_one_undo_step() {
+        let mut ed = Editor {
+            memory: || None,
+            ..Editor::default()
+        };
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        let shape = |ed: &mut Editor, x: f32| {
+            ed.tab_mut().unwrap().doc.add(
+                ObjectKind::Shape {
+                    rect: Rect::from_xywh(x, 100.0, 40.0, 40.0),
+                },
+                Style::default(),
+            )
+        };
+        let a = shape(&mut ed, 100.0);
+        let b = shape(&mut ed, 200.0);
+        let x = |ed: &Editor, id: u64| ed.doc().unwrap().get(id).unwrap().bounds().min.x;
+        let steps = |ed: &Editor| {
+            let mut h = ed.tab().unwrap().history.clone();
+            let mut d = ed.doc().unwrap().clone();
+            let mut n = 0;
+            while h.undo(&mut d).unwrap().is_some() {
+                n += 1;
+            }
+            n
+        };
+        ed.selected = Some(a);
+        for _ in 0..300 {
+            ed.nudge(Pt::new(1.0, 0.0));
+        }
+        assert_eq!(x(&ed, a), 400.0);
+        assert_eq!(steps(&ed), 1);
+        ed.undo();
+        assert_eq!(x(&ed, a), 100.0, "one undo takes back every press");
+        ed.redo();
+        assert_eq!(x(&ed, a), 400.0);
+
+        // After an undo, a new step.
+        ed.undo();
+        ed.selected = Some(a);
+        ed.nudge(Pt::new(1.0, 0.0));
+        ed.nudge(Pt::new(1.0, 0.0));
+        assert_eq!(steps(&ed), 1);
+        assert_eq!(x(&ed, a), 102.0);
+        // Another object: a new step.
+        ed.selected = Some(b);
+        ed.nudge(Pt::new(0.0, 1.0));
+        assert_eq!(steps(&ed), 2);
+        // Another edit in between: a new step.
+        ed.edit("Other", |_| {});
+        ed.nudge(Pt::new(0.0, 1.0));
+        assert_eq!(steps(&ed), 4);
+        ed.undo();
+        assert_eq!(ed.doc().unwrap().get(b).unwrap().bounds().min.y, 101.0);
+        // A Nudge back on top after an undo: still a new step, which drops
+        // the redo ("Later"), so it cannot bring back a stale state.
+        ed.redo();
+        ed.edit("Later", |_| {});
+        ed.undo();
+        assert_eq!(ed.tab().unwrap().history.undo_label(), Some("Nudge"));
+        ed.selected = Some(b);
+        ed.nudge(Pt::new(0.0, 1.0));
+        assert!(!ed.tab().unwrap().history.can_redo());
+        assert_eq!(steps(&ed), 5);
     }
 
     /// A tool change drops the box and a crop drag still drawing it: a tool

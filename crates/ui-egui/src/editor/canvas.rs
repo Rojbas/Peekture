@@ -932,14 +932,7 @@ fn handle_keys(ui: &Ui, ed: &mut Editor, keys: &CanvasKeys) {
                     Key::ArrowUp => Pt::new(0.0, -step),
                     _ => Pt::new(0.0, step),
                 };
-                let ids = ed.selection();
-                ed.edit("Nudge", |doc| {
-                    for id in ids {
-                        if let Some(o) = doc.get_mut(id) {
-                            o.translate(d);
-                        }
-                    }
-                });
+                ed.nudge(d);
             }
             _ if mods.is_none() => {
                 if let Some(t) = Tool::ALL.iter().find(|t| {
