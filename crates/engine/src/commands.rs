@@ -736,6 +736,13 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let max = f64::from(MAX_SIDE);
     let (w, h) = (w.clamp(1.0, max) as u32, h.clamp(1.0, max) as u32);
+    // The same size changes nothing: no undo step, no unsaved mark, no "may
+    // be slow" question. Apply in the Image Size popover with the size as it
+    // was recorded an empty "Resize Image" step
+    // (`resizing_to_the_same_size_changes_nothing`).
+    if (w, h) == (s.doc.width(), s.doc.height()) {
+        return Ok(size_json(s.doc));
+    }
     // Before resizing: the new pixels are allocated at once.
     if !size_allowed(u64::from(w), u64::from(h)) {
         return Err(bad(size_problem(u64::from(w), u64::from(h))));
@@ -1327,6 +1334,27 @@ mod tests {
             );
         }
         assert_eq!(d.objects[0].style.width, 500.0);
+    }
+
+    /// Resizing to the size the image has is no step: it changes nothing,
+    /// not even the original-image area a grown canvas keeps.
+    #[test]
+    fn resizing_to_the_same_size_changes_nothing() {
+        let (mut d, mut h) = (doc(), History::default());
+        let area = Rect::from_xywh(10.0, 10.0, 50.0, 50.0);
+        d.original = Some(area);
+        let mut s = Session::new(&mut d, &mut h, Vec::new());
+        execute_id(
+            &mut s,
+            "image.resize",
+            &json!({ "width": 100, "height": 80 }),
+        )
+        .unwrap();
+        execute_id(&mut s, "image.resize", &json!({ "width": 100 })).unwrap();
+        assert!(!s.changed);
+        assert!(!h.can_undo());
+        assert_eq!((d.width(), d.height()), (100, 80));
+        assert_eq!(d.original, Some(area));
     }
 
     #[test]

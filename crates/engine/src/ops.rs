@@ -24,10 +24,10 @@ pub fn crop(doc: &mut Document, rect: Rect) -> bool {
 
 /// Resample the image to `w`×`h`, scaling annotations to match.
 pub fn resize(doc: &mut Document, w: u32, h: u32) {
-    doc.original = None;
     if w == 0 || h == 0 || (w, h) == (doc.width(), doc.height()) {
         return;
     }
+    doc.original = None;
     let sx = w as f32 / doc.width() as f32;
     let sy = h as f32 / doc.height() as f32;
     let img = imageops::resize(&*doc.base, w, h, imageops::FilterType::Lanczos3);
