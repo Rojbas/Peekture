@@ -361,6 +361,31 @@ pub struct Editor {
     pub last_nudge: Option<(u64, peekture_engine::history::Mark, Vec<u64>)>,
 }
 
+/// The state beneath an open text edit (`under`, the text edit's "before")
+/// with the changes a style edit made between `was` and `now`: each object's
+/// style, the effects, the canvas colour and the corner radius. The text
+/// being typed stays out of it; it is the text edit's own step.
+fn beneath_text_edit(under: &Document, was: &Document, now: &Document) -> Document {
+    let mut out = under.clone();
+    for o in &mut out.objects {
+        if let (Some(w), Some(n)) = (was.get(o.id), now.get(o.id))
+            && w.style != n.style
+        {
+            o.style = n.style.clone();
+        }
+    }
+    if was.effects != now.effects {
+        out.effects = now.effects.clone();
+    }
+    if was.canvas_color != now.canvas_color {
+        out.canvas_color = now.canvas_color;
+    }
+    if was.corner_radius != now.corner_radius {
+        out.corner_radius = now.corner_radius;
+    }
+    out
+}
+
 impl Default for Editor {
     fn default() -> Self {
         Self {
@@ -752,16 +777,42 @@ impl Editor {
             return;
         };
         let Some(d) = self.doc() else { return };
-        let label = if d.objects != before.objects {
+        // With a text box open, the step goes beneath the text edit (as in
+        // `add_objects`): `before` holds the half-typed text, and undo went
+        // back to text that was never committed (`a_style_change_while_typing_goes_beneath_the_text`).
+        let d = if let Some(te) = &self.text_edit {
+            beneath_text_edit(&te.before, &before, d)
+        } else {
+            d.clone()
+        };
+        let under = self
+            .text_edit
+            .as_ref()
+            .map(|te| &te.before)
+            .unwrap_or(&before);
+        let label = if d.objects != under.objects {
             "Change Style"
-        } else if d.effects != before.effects || d.canvas_color != before.canvas_color {
+        } else if d.effects != under.effects || d.canvas_color != under.canvas_color {
             "Change Effects"
-        } else if d.corner_radius != before.corner_radius {
+        } else if d.corner_radius != under.corner_radius {
             "Round Corners"
         } else {
             return;
         };
-        self.commit(label, before);
+        let Some(te) = self.text_edit.as_mut() else {
+            self.commit(label, before);
+            return;
+        };
+        let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
+        let old = std::mem::replace(&mut te.before, d);
+        t.history.push(label, old, &te.before);
+        t.version += 1;
+        t.dirty = true;
+        // A shadow or a wider outline can reach past the image edge; the
+        // text edit's own end grows nothing when the text is unchanged.
+        self.auto_fit_canvas();
     }
 
     /// Add `objects` to the active document as one undo step. With a text box
@@ -1513,6 +1564,102 @@ mod tests {
         });
         assert!(size(&ed).unwrap().0 > 400, "the canvas grew");
         assert_eq!(ed.crop, None);
+    }
+
+    /// A style change while a text box is open is a step beneath the text
+    /// edit: undo takes back the text, then the style, and never shows the
+    /// half-typed text. "Change Style" was recorded from a state holding
+    /// "hel", which the second undo brought back.
+    #[test]
+    fn a_style_change_while_typing_goes_beneath_the_text() {
+        let mut ed = Editor {
+            memory: || None,
+            ..Editor::default()
+        };
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        let id = ed.tab_mut().unwrap().doc.add(
+            ObjectKind::Text {
+                rect: Rect::from_xywh(50.0, 50.0, 120.0, 40.0),
+                text: "hi".into(),
+            },
+            Style::default(),
+        );
+        let font = Style::default().font_size;
+        ed.begin_text_edit(id);
+        // Typing, as the canvas does it: the buffer, and the box live.
+        let typed = |ed: &mut Editor, s: &str| {
+            ed.text_edit.as_mut().unwrap().buffer = s.into();
+            let o = ed.tab_mut().unwrap().doc.get_mut(id).unwrap();
+            *o.text_mut().unwrap() = s.into();
+        };
+        typed(&mut ed, "hel");
+        // A font size change from the side panel.
+        ed.style_edit_before = Some(ed.doc().unwrap().clone());
+        ed.tab_mut()
+            .unwrap()
+            .doc
+            .get_mut(id)
+            .unwrap()
+            .style
+            .font_size = font + 10.0;
+        ed.end_style_edit();
+        assert!(ed.text_edit.is_some(), "the text box stays open");
+        typed(&mut ed, "hello");
+        ed.commit_text_edit();
+
+        let now = |ed: &Editor| {
+            let o = ed.doc().unwrap().get(id).unwrap();
+            (o.text().unwrap().to_owned(), o.style.font_size)
+        };
+        assert_eq!(now(&ed), ("hello".into(), font + 10.0));
+        ed.undo();
+        assert_eq!(
+            now(&ed),
+            ("hi".into(), font + 10.0),
+            "undo takes back the text"
+        );
+        ed.undo();
+        assert_eq!(now(&ed), ("hi".into(), font), "then the style");
+        assert!(!ed.tab().unwrap().history.can_undo());
+        ed.redo();
+        ed.redo();
+        assert_eq!(now(&ed), ("hello".into(), font + 10.0));
+    }
+
+    /// A shadow turned on while typing grows the canvas at once, even when
+    /// the text box then closes unchanged.
+    #[test]
+    fn a_style_change_while_typing_grows_the_canvas() {
+        let mut ed = Editor {
+            memory: || None,
+            ..Editor::default()
+        };
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        let id = ed.tab_mut().unwrap().doc.add(
+            ObjectKind::Text {
+                rect: Rect::from_xywh(280.0, 200.0, 120.0, 100.0),
+                text: "hi".into(),
+            },
+            Style {
+                shadow: false,
+                ..Style::default()
+            },
+        );
+        ed.begin_text_edit(id);
+        ed.style_edit_before = Some(ed.doc().unwrap().clone());
+        let s = &mut ed.tab_mut().unwrap().doc.get_mut(id).unwrap().style;
+        s.shadow = true;
+        s.shadow_dir = [1, 1];
+        ed.end_style_edit();
+        assert_eq!(ed.tab().unwrap().history.undo_label(), Some("Change Style"));
+        ed.commit_text_edit();
+        let d = ed.doc().unwrap();
+        assert!(
+            d.width() > 400 && d.height() > 300,
+            "{}x{}",
+            d.width(),
+            d.height()
+        );
     }
 
     /// Arrow presses in a row are one undo step; another edit, an undo or
