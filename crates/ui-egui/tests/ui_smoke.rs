@@ -932,6 +932,36 @@ fn the_zoom_and_size_popovers_open_above_their_buttons() {
     assert!(span(&rig, "Apply").is_none(), "Apply keeps the popover");
 }
 
+/// The Image Size fields take as many digits as their largest value: they
+/// stopped at five, so "100000" became 10000.
+#[test]
+fn a_size_field_takes_six_digits() {
+    let mut rig = Rig::new("size-digits", false, 1.0);
+    rig.frames("open");
+    rig.harness.get_by_label("400 x 300px").click();
+    rig.frames("size popover");
+    let units = span(&rig, "Pixels").unwrap();
+    let width = egui::pos2(units.1 as f32 - 40.0, units.2 as f32 + 38.0);
+    rig.harness.hover_at(width);
+    for pressed in [true, false] {
+        rig.harness.event(egui::Event::PointerButton {
+            pos: width,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        rig.harness.step();
+    }
+    rig.harness
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    rig.harness.event(egui::Event::Text("100000".into()));
+    rig.frames("typed");
+    // The locked height follows the whole width: 100000 × 3 / 4.
+    // (A field and its text are two nodes with the value.)
+    assert!(rig.harness.query_all_by_value("100000").next().is_some());
+    assert!(rig.harness.query_all_by_value("75000").next().is_some());
+}
+
 /// The Image Size popover's aspect-ratio lock stays as the user left it:
 /// it was locked again every time the popover opened.
 #[test]

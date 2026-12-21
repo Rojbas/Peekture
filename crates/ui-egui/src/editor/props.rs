@@ -1256,7 +1256,10 @@ pub fn number_field(
             .vertical_align(egui::Align::Center)
             .font(font)
             .text_color(ink)
-            .char_limit(5),
+            // As many digits as the largest value: a fixed 5 cut "100000"
+            // to "10000" in Image Size and New Image, whose sides go to a
+            // million (`a_size_field_takes_six_digits`).
+            .char_limit(range.end().to_string().len()),
     );
     if edit.changed() {
         buf.retain(|c| c.is_ascii_digit());
