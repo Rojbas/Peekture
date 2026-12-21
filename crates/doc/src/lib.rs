@@ -91,6 +91,26 @@ impl Effect {
             Effect::Grayscale | Effect::Sepia | Effect::Invert | Effect::ColorAdjust { .. }
         )
     }
+
+    /// Scale the sizes in pixels by `s`, as resizing the image by `s` does:
+    /// a border, a shadow or torn edges keep their size against the image.
+    /// Capture Info and Watermark already follow the image's size.
+    pub fn scale(&mut self, s: f32) {
+        match self {
+            Effect::Border { width, .. } => *width *= s,
+            Effect::Shadow { offset, blur, .. } => {
+                *offset *= s;
+                *blur *= s;
+            }
+            Effect::TornEdge { size, .. } => *size *= s,
+            Effect::Grayscale
+            | Effect::Sepia
+            | Effect::Invert
+            | Effect::ColorAdjust { .. }
+            | Effect::CaptureInfo { .. }
+            | Effect::Watermark { .. } => {}
+        }
+    }
 }
 
 /// Information about where a capture came from.

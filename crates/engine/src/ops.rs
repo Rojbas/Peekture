@@ -32,10 +32,28 @@ pub fn resize(doc: &mut Document, w: u32, h: u32) {
     let sy = h as f32 / doc.height() as f32;
     let img = imageops::resize(&*doc.base, w, h, imageops::FilterType::Lanczos3);
     doc.base = Arc::new(img);
+    // Every size in pixels follows the image, by the factor that scales the
+    // objects' widths ([`peekture_doc::Object::scale`]): left alone, a 10 ×
+    // shrink made the border, shadow, corners and blur 10 × bigger against
+    // the image (`resizing_scales_effects_corners_and_blur`).
+    let s = (sx * sy).abs().sqrt();
     for o in &mut doc.objects {
         o.scale(sx, sy);
+        if matches!(o.kind, ObjectKind::Blur { .. }) {
+            // The blur radius or pixel block; capped like a file's, so the
+            // blur stays bounded (`MAX_INTENSITY`).
+            o.style.intensity = (o.style.intensity * s).min(MAX_INTENSITY);
+        }
+    }
+    doc.corner_radius *= s;
+    for e in &mut doc.effects {
+        e.scale(s);
     }
 }
+
+/// The largest blur intensity (radius or pixel block, in pixels) a style
+/// may have: the blur's work and its sums grow with it.
+pub const MAX_INTENSITY: f32 = 1000.0;
 
 /// Grow (positive) or shrink (negative) each canvas side, filling new area
 /// with `fill`. Objects keep their place on the image.
@@ -853,6 +871,84 @@ mod tests {
 
     fn doc(w: u32, h: u32) -> Document {
         Document::new(RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 255])))
+    }
+
+    /// Resizing the image scales the corner radius, the border, shadow and
+    /// torn-edge sizes and a blur's strength with it, by the factor that
+    /// scales line widths; a blur stays within `MAX_INTENSITY`. Colour
+    /// settings and a Spotlight's dim stay as they were.
+    #[test]
+    fn resizing_scales_effects_corners_and_blur() {
+        use peekture_doc::Effect;
+        let mut d = doc(100, 80);
+        d.corner_radius = 10.0;
+        d.effects = vec![
+            Effect::Border {
+                width: 6.0,
+                color: Color::BLACK,
+            },
+            Effect::Shadow {
+                offset: 8.0,
+                blur: 16.0,
+                color: Color::BLACK,
+            },
+            Effect::TornEdge {
+                size: 14.0,
+                top: true,
+                right: false,
+                bottom: false,
+                left: false,
+            },
+            Effect::ColorAdjust {
+                brightness: 0.5,
+                contrast: 0.5,
+                saturation: 0.5,
+            },
+        ];
+        let style = |intensity| Style {
+            intensity,
+            ..Style::default()
+        };
+        let rect = Rect::from_xywh(10.0, 10.0, 20.0, 20.0);
+        let blur = d.add(ObjectKind::Blur { rect }, style(6.0));
+        let strong = d.add(ObjectKind::Blur { rect }, style(900.0));
+        let spot = d.add(ObjectKind::Spotlight { rect }, style(6.0));
+        let original = d.clone();
+
+        resize(&mut d, 400, 320);
+        assert_eq!(d.corner_radius, 40.0);
+        assert_eq!(
+            d.effects[..3],
+            [
+                Effect::Border {
+                    width: 24.0,
+                    color: Color::BLACK
+                },
+                Effect::Shadow {
+                    offset: 32.0,
+                    blur: 64.0,
+                    color: Color::BLACK
+                },
+                Effect::TornEdge {
+                    size: 56.0,
+                    top: true,
+                    right: false,
+                    bottom: false,
+                    left: false
+                },
+            ]
+        );
+        assert_eq!(d.effects[3], original.effects[3]);
+        let intensity = |d: &Document, id| d.get(id).unwrap().style.intensity;
+        assert_eq!(intensity(&d, blur), 24.0);
+        assert_eq!(intensity(&d, strong), MAX_INTENSITY);
+        assert_eq!(intensity(&d, spot), 6.0, "not a blur");
+
+        // And back: as it was (all but the capped blur).
+        resize(&mut d, 100, 80);
+        assert_eq!(d.corner_radius, original.corner_radius);
+        assert_eq!(d.effects, original.effects);
+        assert_eq!(intensity(&d, blur), 6.0);
     }
 
     /// Erases along `segments` in one stroke on a white 40×40 image.

@@ -431,7 +431,7 @@ fn style_numbers(s: &mut Style) -> [(&mut f32, f32, f32, bool); 8] {
         (&mut s.width, 0.0, 400.0, true),
         (&mut s.opacity, 0.0, 1.0, false),
         (&mut s.font_size, 1.0, 1000.0, true),
-        (&mut s.intensity, 0.0, 1000.0, false),
+        (&mut s.intensity, 0.0, ops::MAX_INTENSITY, false),
         (&mut s.zoom, 0.1, 64.0, false),
         (&mut s.start_size, -max, max, false),
         (&mut s.end_size, -max, max, false),
