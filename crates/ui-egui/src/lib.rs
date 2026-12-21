@@ -10,6 +10,7 @@ mod library_view;
 pub mod multi_select;
 pub mod ocr_ui;
 mod recovery;
+pub mod thumbs;
 
 pub use app::{
     AppEvent, Caller, CaptureLink, CommandEntry, ControlReply, ControlRequest, PeektureApp,

@@ -359,6 +359,10 @@ pub struct Editor {
     /// it moved. A nudge that follows with nothing in between joins its undo
     /// step (see [`Editor::nudge`]).
     pub last_nudge: Option<(u64, peekture_engine::history::Mark, Vec<u64>)>,
+    /// Makes the tray's and the Library's thumbnails, started on first use
+    /// ([`Editor::thumbnailer`]).
+    thumbnailer: Option<crate::thumbs::Thumbnailer>,
+    thumbnailer_tried: bool,
 }
 
 /// The state beneath an open text edit (`under`, the text edit's "before")
@@ -433,6 +437,8 @@ impl Default for Editor {
             canvas_size: None,
             covered: false,
             last_nudge: None,
+            thumbnailer: None,
+            thumbnailer_tried: false,
         }
     }
 }
@@ -728,6 +734,21 @@ impl Editor {
             t.dirty = true;
         }
         self.auto_fit_canvas();
+    }
+
+    /// The thumbnail worker, started the first time it is asked for; `None`
+    /// if its thread could not be started (no thumbnails then).
+    pub fn thumbnailer(&mut self, ctx: &egui::Context) -> Option<&crate::thumbs::Thumbnailer> {
+        if !self.thumbnailer_tried {
+            self.thumbnailer_tried = true;
+            self.thumbnailer = crate::thumbs::Thumbnailer::start(ctx, self.memory);
+        }
+        self.thumbnailer.as_ref()
+    }
+
+    /// The thumbnail worker if it was started.
+    pub fn started_thumbnailer(&self) -> Option<&crate::thumbs::Thumbnailer> {
+        self.thumbnailer.as_ref()
     }
 
     /// Move the selection by `d` (an arrow key). Nudges in a row of the same

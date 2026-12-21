@@ -24,13 +24,77 @@ pub fn crop(doc: &mut Document, rect: Rect) -> bool {
 
 /// Resample the image to `w`×`h`, scaling annotations to match.
 pub fn resize(doc: &mut Document, w: u32, h: u32) {
+    resize_with(doc, w, h, |img, w, h| {
+        imageops::resize(img, w, h, imageops::FilterType::Lanczos3)
+    });
+}
+
+/// A picture of `doc` as exported, at most `max_w` × `max_h` (never
+/// enlarged), made small rather than rendered at full size and shrunk: the
+/// document is resized first (the base by an area average, image objects to
+/// their size on it), so no full-size copy is made. The effects are those
+/// the export draws ([`peekture_render::effects_drawn`]) and count in the
+/// size. Text, arrowheads and shadows have minimum sizes, so they look a
+/// little heavier than in the export shrunk (`a_thumbnail_is_small_and_looks_like_the_export`).
+pub fn thumbnail(doc: &Document, max_w: u32, max_h: u32) -> RgbaImage {
+    let d = small_copy(doc, max_w, max_h);
+    let out = peekture_render::render(&d, &Default::default()).image;
+    // Shadows grow by a blur that is capped, so not quite in proportion.
+    let (ow, oh) = out.dimensions();
+    if ow > max_w.max(1) || oh > max_h.max(1) {
+        let k =
+            (f64::from(max_w.max(1)) / f64::from(ow)).min(f64::from(max_h.max(1)) / f64::from(oh));
+        let (kw, kh) = (
+            ((f64::from(ow) * k) as u32).max(1),
+            ((f64::from(oh) * k) as u32).max(1),
+        );
+        return imageops::thumbnail(&out, kw, kh);
+    }
+    out
+}
+
+/// The document [`thumbnail`] draws: scaled to fit, the effects the export
+/// leaves out left out, and each image object's pixels shrunk to the size
+/// it is drawn at (a pasted 4000×3000 image would otherwise be drawn from
+/// its full pixels into a thumbnail: `a_thumbnail_shrinks_image_objects`).
+fn small_copy(doc: &Document, max_w: u32, max_h: u32) -> Document {
+    let (w, h) = (doc.width(), doc.height());
+    let mut d = doc.clone();
+    d.effects = peekture_render::effects_drawn(u64::from(w), u64::from(h), &doc.effects);
+    let (fw, fh) = peekture_render::effects_size(u64::from(w), u64::from(h), &d.effects);
+    let s = (max_w.max(1) as f64 / fw.max(1) as f64)
+        .min(max_h.max(1) as f64 / fh.max(1) as f64)
+        .min(1.0);
+    let tw = ((f64::from(w) * s).round() as u32).max(1);
+    let th = ((f64::from(h) * s).round() as u32).max(1);
+    resize_with(&mut d, tw, th, imageops::thumbnail);
+    for o in &mut d.objects {
+        if let ObjectKind::Image { rect, pixels } = &mut o.kind {
+            let r = rect.normalized();
+            let iw = (r.width().ceil().max(1.0) as u32).min(pixels.width());
+            let ih = (r.height().ceil().max(1.0) as u32).min(pixels.height());
+            if (iw, ih) != pixels.dimensions() && iw > 0 && ih > 0 {
+                *pixels = Arc::new(imageops::thumbnail(&**pixels, iw, ih));
+            }
+        }
+    }
+    d
+}
+
+/// [`resize`] with the base resampled by `resample`.
+fn resize_with(
+    doc: &mut Document,
+    w: u32,
+    h: u32,
+    resample: impl FnOnce(&RgbaImage, u32, u32) -> RgbaImage,
+) {
     if w == 0 || h == 0 || (w, h) == (doc.width(), doc.height()) {
         return;
     }
     doc.original = None;
     let sx = w as f32 / doc.width() as f32;
     let sy = h as f32 / doc.height() as f32;
-    let img = imageops::resize(&*doc.base, w, h, imageops::FilterType::Lanczos3);
+    let img = resample(&doc.base, w, h);
     doc.base = Arc::new(img);
     // Every size in pixels follows the image, by the factor that scales the
     // objects' widths ([`peekture_doc::Object::scale`]): left alone, a 10 ×
@@ -871,6 +935,68 @@ mod tests {
 
     fn doc(w: u32, h: u32) -> Document {
         Document::new(RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 255])))
+    }
+
+    /// A thumbnail fits the size asked for, border included, shows what the
+    /// export shows (a red image object, a black border) and keeps no copy
+    /// of the document.
+    #[test]
+    fn a_thumbnail_is_small_and_looks_like_the_export() {
+        use peekture_doc::Effect;
+        let mut d = doc(400, 300);
+        d.effects = vec![Effect::Border {
+            width: 20.0,
+            color: Color::BLACK,
+        }];
+        // A large image object drawn small: shrunk to its place first.
+        let red = RgbaImage::from_pixel(4000, 3000, Rgba([255, 0, 0, 255]));
+        let id = paste_image(&mut d, red, Some(Pt::new(200.0, 150.0)));
+        if let Some(ObjectKind::Image { rect, .. }) = d.get_mut(id).map(|o| &mut o.kind) {
+            *rect = Rect::from_xywh(100.0, 75.0, 200.0, 150.0);
+        }
+        let t = thumbnail(&d, 80, 60);
+        let (w, h) = t.dimensions();
+        assert!(w <= 80 && h <= 60 && w >= 70, "{w}x{h}");
+        let px = |x, y| t.get_pixel(x, y).0;
+        assert_eq!(px(w / 2, h / 2), [255, 0, 0, 255], "the image object");
+        assert_eq!(px(0, 0)[..3], [0, 0, 0], "the border");
+        assert_eq!(px(w / 2, 6)[..3], [255, 255, 255], "the image");
+        assert_eq!(Arc::strong_count(&d.base), 1, "no copy kept");
+        // Never enlarged.
+        let small = doc(40, 30);
+        assert_eq!(thumbnail(&small, 80, 60).dimensions(), (40, 30));
+    }
+
+    /// An image object is drawn into the thumbnail from pixels shrunk to its
+    /// place, not from its full size.
+    #[test]
+    fn a_thumbnail_shrinks_image_objects() {
+        let mut d = doc(400, 300);
+        let red = RgbaImage::from_pixel(4000, 3000, Rgba([255, 0, 0, 255]));
+        let id = paste_image(&mut d, red, Some(Pt::new(200.0, 150.0)));
+        if let Some(ObjectKind::Image { rect, .. }) = d.get_mut(id).map(|o| &mut o.kind) {
+            *rect = Rect::from_xywh(100.0, 75.0, 200.0, 150.0);
+        }
+        let small = small_copy(&d, 80, 60);
+        let Some(ObjectKind::Image { pixels, .. }) = small.objects.last().map(|o| &o.kind) else {
+            panic!("no image object");
+        };
+        assert_eq!(pixels.dimensions(), (40, 30));
+    }
+
+    /// A border too large for the export is left out of the thumbnail too:
+    /// scaled down it fits, and would show a frame the export does not.
+    #[test]
+    fn a_thumbnail_leaves_out_what_the_export_does() {
+        use peekture_doc::Effect;
+        let mut d = doc(2000, 1000);
+        d.effects = vec![Effect::Border {
+            width: 50_000.0,
+            color: Color::BLACK,
+        }];
+        let t = thumbnail(&d, 100, 100);
+        assert_eq!(t.dimensions(), (100, 50));
+        assert_eq!(t.get_pixel(0, 0).0, [255, 255, 255, 255]);
     }
 
     /// Resizing the image scales the corner radius, the border, shadow and

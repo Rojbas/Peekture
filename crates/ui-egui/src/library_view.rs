@@ -1,20 +1,27 @@
 //! Library view: browse, search and reopen every capture.
 
-use crate::editor::to_texture;
+use crate::editor::{Editor, to_texture};
 use crate::multi_select::MultiSelect;
 use crate::theme::Palette;
+use crate::thumbs::{Key, Source};
 use egui::{
     Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui,
     pos2, vec2,
 };
+use peekture_doc::Document;
 use peekture_library::Library;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 pub struct LibraryView {
     pub query: String,
+    /// Each card's thumbnail: `None` when it could not be made (not asked
+    /// for again until the file changes).
     thumbs: HashMap<PathBuf, Option<TextureHandle>>,
+    /// Bumped when a card's file is saved, renamed or deleted, so a
+    /// thumbnail made from it before arrives out of date and is dropped.
+    generation: HashMap<PathBuf, u64>,
     /// The picked captures (click, Ctrl+click, Shift+click, Ctrl+A).
     pub selected: MultiSelect<PathBuf>,
 }
@@ -32,9 +39,58 @@ const CARD: f32 = 168.0;
 impl LibraryView {
     pub fn invalidate(&mut self, p: &PathBuf) {
         self.thumbs.remove(p);
+        *self.generation.entry(p.clone()).or_default() += 1;
     }
 
-    pub fn show(&mut self, ui: &mut Ui, lib: Option<&Library>) -> Option<LibraryAction> {
+    /// How many cards show a thumbnail.
+    pub fn thumbnails(&self) -> usize {
+        self.thumbs.values().filter(|t| t.is_some()).count()
+    }
+
+    fn key(&self, path: &Path) -> Key {
+        Key::File {
+            path: path.to_path_buf(),
+            generation: self.generation.get(path).copied().unwrap_or(0),
+        }
+    }
+
+    /// A thumbnail the worker made for the card `path`: shown, unless the
+    /// file changed since it was asked for.
+    pub fn accept(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        generation: u64,
+        img: Option<image::RgbaImage>,
+    ) {
+        if self.key(&path)
+            != (Key::File {
+                path: path.clone(),
+                generation,
+            })
+        {
+            return;
+        }
+        let tex = img.map(|img| {
+            to_texture(
+                ctx,
+                &format!("lib-{}", path.display()),
+                &img,
+                TextureOptions::LINEAR,
+            )
+        });
+        self.thumbs.insert(path, tex);
+    }
+
+    /// The Library, with `ed` for its thumbnail worker and the captures
+    /// open in it (a card whose file is open is drawn from the open copy:
+    /// no second load of a capture the editor holds).
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        lib: Option<&Library>,
+        ed: &mut Editor,
+    ) -> Option<LibraryAction> {
         let pal = Palette::get(ui.ctx());
         let mut action = None;
         let Some(lib) = lib else {
@@ -94,7 +150,11 @@ impl LibraryView {
             }
         }
         let ctx = ui.ctx().clone();
-        let mut loaded_this_frame = 0;
+        // Cards in view still without a thumbnail, in card order: the
+        // worker makes them in this order, and drops queued ones no longer in
+        // view. Loaded and drawn here, three a frame, a large capture froze
+        // the window (`the_tray_and_the_library_make_thumbnails_off_the_ui_thread`).
+        let mut wanted: Vec<PathBuf> = Vec::new();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -107,27 +167,8 @@ impl LibraryView {
                         if !ui.is_rect_visible(rect) {
                             continue;
                         }
-                        if !self.thumbs.contains_key(&path) && loaded_this_frame < 3 {
-                            loaded_this_frame += 1;
-                            let tex = peekture_io::load(&path).ok().map(|doc| {
-                                let img = peekture_render::render(&doc, &Default::default()).image;
-                                let (w, h) = img.dimensions();
-                                let s = (CARD * 1.5 / w.max(h) as f32).min(1.0);
-                                let small = image::imageops::thumbnail(
-                                    &img,
-                                    ((w as f32 * s) as u32).max(1),
-                                    ((h as f32 * s) as u32).max(1),
-                                );
-                                to_texture(
-                                    &ctx,
-                                    &format!("lib-{}", e.file),
-                                    &small,
-                                    TextureOptions::LINEAR,
-                                )
-                            });
-                            self.thumbs.insert(path.clone(), tex);
-                        } else if !self.thumbs.contains_key(&path) {
-                            ctx.request_repaint();
+                        if !self.thumbs.contains_key(&path) {
+                            wanted.push(path.clone());
                         }
                         let selected = self.selected.contains(&path);
                         resp.widget_info(|| {
@@ -240,11 +281,59 @@ impl LibraryView {
                     }
                 });
             });
+        self.request_thumbnails(&ctx, ed, &wanted);
         action
+    }
+
+    fn request_thumbnails(&self, ctx: &egui::Context, ed: &mut Editor, wanted: &[PathBuf]) {
+        let open: Vec<(PathBuf, Document)> = wanted
+            .iter()
+            .filter_map(|p| {
+                let t = ed.tabs.iter().find(|t| t.path.as_ref() == Some(p))?;
+                Some((p.clone(), t.doc.clone()))
+            })
+            .collect();
+        let Some(t) = ed.thumbnailer(ctx) else {
+            return;
+        };
+        t.retain_files(wanted);
+        let side = (CARD * 1.5) as u32;
+        for p in wanted {
+            let key = self.key(p);
+            if t.pending(&key) {
+                continue;
+            }
+            let source = match open.iter().find(|(q, _)| q == p) {
+                Some((_, doc)) => Source::Doc(doc.clone()),
+                None => Source::File(p.clone()),
+            };
+            t.request(key, source, (side, side));
+        }
     }
 }
 
 /// A dialog is open over the Library: its keys are the dialog's.
 fn modal_open(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.top_modal_layer().is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A thumbnail asked for before the card's file was saved, renamed or
+    /// deleted arrives out of date and is not shown; the one asked for
+    /// after is.
+    #[test]
+    fn a_thumbnail_from_before_a_save_is_dropped() {
+        let ctx = egui::Context::default();
+        let mut v = LibraryView::default();
+        let p = PathBuf::from("card.peekture");
+        let img = || Some(image::RgbaImage::new(4, 4));
+        v.invalidate(&p);
+        v.accept(&ctx, p.clone(), 0, img());
+        assert_eq!(v.thumbnails(), 0, "out of date");
+        v.accept(&ctx, p.clone(), 1, img());
+        assert_eq!(v.thumbnails(), 1);
+    }
 }

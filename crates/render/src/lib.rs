@@ -12,7 +12,7 @@ mod pixels;
 mod text;
 
 pub use cache::{DisplayImage, RenderCache};
-pub use effects::{apply_effects, effects_size};
+pub use effects::{apply_effects, effects_drawn, effects_size};
 pub use icon::{app_icon, app_icon_ico};
 pub use objects::{SHADOW_REACH, frame as object_frame, is_layered};
 pub use pixels::{box_blur_rgba, image_to_pixmap, pixmap_into_image, pixmap_to_image};

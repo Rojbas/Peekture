@@ -270,6 +270,11 @@ impl PeektureApp {
         &mut self.editor
     }
 
+    /// How many Library cards show a thumbnail (tests).
+    pub fn library_thumbnails(&self) -> usize {
+        self.library_view.thumbnails()
+    }
+
     pub fn settings_mut(&mut self) -> &mut Settings {
         &mut self.settings
     }
@@ -1569,6 +1574,38 @@ impl PeektureApp {
 
     // ------------------------------------------------------------- dialogs
 
+    /// Once a frame: drop queued thumbnail jobs no longer wanted (closed
+    /// captures; the Library's when it is not shown) and show the ones made.
+    fn thumbnails(&mut self, ctx: &Context) {
+        let live: Vec<u64> = self.editor.tabs.iter().map(|t| t.id).collect();
+        let library = self.view == MainView::Library;
+        let Some(t) = self.editor.started_thumbnailer() else {
+            return;
+        };
+        t.retain_tabs(&live);
+        if !library {
+            t.retain_files(&[]);
+        }
+        for (key, img) in t.finished() {
+            match key {
+                crate::thumbs::Key::Tab { id, version } => {
+                    if let Some(img) = img {
+                        crate::editor::tray::accept_thumbnail(
+                            ctx,
+                            &mut self.editor,
+                            id,
+                            version,
+                            &img,
+                        );
+                    }
+                }
+                crate::thumbs::Key::File { path, generation } => {
+                    self.library_view.accept(ctx, path, generation, img);
+                }
+            }
+        }
+    }
+
     fn dialogs(&mut self, ctx: &Context) {
         // Read before the dialog borrows `self`: what Save Changes? lists.
         let unsaved: Vec<(String, String)> = match self.dialog {
@@ -2422,7 +2459,9 @@ impl eframe::App for PeektureApp {
                 egui::CentralPanel::default().show(root, |ui| {
                     let mut action = None;
                     self.guarded("Library", |app| {
-                        action = app.library_view.show(ui, app.library.as_ref());
+                        action = app
+                            .library_view
+                            .show(ui, app.library.as_ref(), &mut app.editor);
                     });
                     if let Some(a) = action {
                         self.library_action(a);
@@ -2437,6 +2476,7 @@ impl eframe::App for PeektureApp {
         if let Some(work) = self.editor.pending_slow.take() {
             self.dialog = Some(Dialog::SlowWork(work));
         }
+        self.guarded("Thumbnails", |app| app.thumbnails(ctx));
         self.guarded("Dialog", |app| app.dialogs(ctx));
         self.editor
             .guarded_ui("Text recognition", |ed| crate::ocr_ui::show(ctx, ed));

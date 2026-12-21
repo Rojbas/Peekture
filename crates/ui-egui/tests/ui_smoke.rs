@@ -2906,3 +2906,76 @@ fn keys_wait_for_a_drag_to_end() {
         .collect();
     assert_eq!(tops, [150.0, 150.0]);
 }
+
+/// Thumbnails are made by the worker thread, not in the frame: with the
+/// worker held, a changed capture keeps its old thumbnail and a Library card
+/// shows none, however many frames pass; let go, both arrive. Drawn in the
+/// frame, a large capture froze the window while it loaded and drew.
+#[test]
+fn the_tray_and_the_library_make_thumbnails_off_the_ui_thread() {
+    use peekture_ui::thumbs::{Key, Thumbnailer};
+    use std::time::Duration;
+    fn worker(rig: &Rig) -> &Thumbnailer {
+        rig.harness.state().editor().started_thumbnailer().unwrap()
+    }
+    fn settle(rig: &mut Rig) {
+        assert!(worker(rig).wait_idle(Duration::from_secs(30)));
+        rig.frames("thumbnails");
+    }
+    let mut rig = Rig::new("thumbs", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    assert!(
+        rig.harness
+            .state_mut()
+            .editor_mut()
+            .thumbnailer(&ctx)
+            .is_some()
+    );
+    settle(&mut rig);
+    let tab = &rig.harness.state().editor().tabs[0];
+    let (id, first) = (tab.id, tab.version);
+    assert_eq!(tab.thumb.as_ref().map(|(v, _)| *v), Some(first));
+
+    // The capture changes while the worker is held.
+    worker(&rig).pause(true);
+    {
+        let ed = rig.harness.state_mut().editor_mut();
+        let tab = &mut ed.tabs[0];
+        tab.version += 1;
+        tab.thumb_updated = None;
+    }
+    rig.frames("held");
+    let tab = &rig.harness.state().editor().tabs[0];
+    assert_eq!(
+        tab.thumb.as_ref().map(|(v, _)| *v),
+        Some(first),
+        "made in the frame"
+    );
+    let next = Key::Tab {
+        id,
+        version: first + 1,
+    };
+    assert!(worker(&rig).pending(&next));
+
+    // A Library card while it is held.
+    let png = rig.data.join("card.png");
+    image::RgbaImage::from_pixel(60, 40, image::Rgba([0, 0, 255, 255]))
+        .save(&png)
+        .unwrap();
+    let paths = json!({ "paths": [png.display().to_string()] });
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "file.importToLibrary", &paths).unwrap();
+    app.run(&ctx, "view.library", &json!({})).unwrap();
+    rig.frames("library held");
+    assert_eq!(
+        rig.harness.state().library_thumbnails(),
+        0,
+        "made in the frame"
+    );
+
+    worker(&rig).pause(false);
+    settle(&mut rig);
+    assert!(rig.harness.state().library_thumbnails() >= 1);
+    let tab = &rig.harness.state().editor().tabs[0];
+    assert_eq!(tab.thumb.as_ref().map(|(v, _)| *v), Some(first + 1));
+}

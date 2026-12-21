@@ -53,6 +53,42 @@ fn fits(img: &RgbaImage, e: &Effect) -> bool {
     peekture_doc::size_allowed(w.saturating_add(dw), h.saturating_add(dh))
 }
 
+/// The effects [`apply_effects`] draws on a `w` × `h` canvas, in their
+/// order: those it leaves out for making the image too large ([`fits`]) are
+/// not in it. A smaller copy (a thumbnail) drawn with these looks like the
+/// export: the same border, scaled down, fits a small image and would show
+/// a frame the export leaves out (`a_thumbnail_leaves_out_what_the_export_does`
+/// in `peekture-engine`).
+pub fn effects_drawn(w: u64, h: u64, effects: &[Effect]) -> Vec<Effect> {
+    let mut size = (w, h);
+    let mut fit = |e: &Effect| {
+        let (dw, dh) = growth(e, size.0, size.1);
+        let next = (size.0.saturating_add(dw), size.1.saturating_add(dh));
+        let ok = peekture_doc::size_allowed(next.0, next.1);
+        if ok {
+            size = next;
+        }
+        ok
+    };
+    let frame = |e: &Effect| matches!(e, Effect::Border { .. } | Effect::Shadow { .. });
+    // The same passes as `apply_effects`: Capture Info first, then the frame.
+    let info: Vec<bool> = effects
+        .iter()
+        .map(|e| !matches!(e, Effect::CaptureInfo { .. }) || fit(e))
+        .collect();
+    let keep: Vec<bool> = effects
+        .iter()
+        .zip(info)
+        .map(|(e, ok)| ok && (!frame(e) || fit(e)))
+        .collect();
+    effects
+        .iter()
+        .zip(keep)
+        .filter(|&(_, k)| k)
+        .map(|(e, _)| e.clone())
+        .collect()
+}
+
 /// Apply `effects` to a flattened canvas. Returns the new image and where
 /// the original canvas origin ended up.
 pub fn apply_effects(

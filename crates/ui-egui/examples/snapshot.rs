@@ -408,6 +408,11 @@ fn run(args: &Args) -> Result<()> {
         }
         harness.run_steps(SETTLE_FRAMES);
     }
+    // Thumbnails are made on a worker thread: shown once it is done.
+    if let Some(t) = harness.state().editor().started_thumbnailer() {
+        t.wait_idle(std::time::Duration::from_secs(30));
+        harness.run_steps(SETTLE_FRAMES);
+    }
 
     let image = harness.render()?;
     if let Some(dir) = args.out.parent().filter(|d| !d.as_os_str().is_empty()) {

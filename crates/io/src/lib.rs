@@ -192,6 +192,18 @@ fn entries(bytes: &[u8]) -> Result<std::collections::HashMap<String, &[u8]>> {
 }
 
 pub fn from_bytes(bytes: &[u8]) -> Result<Document> {
+    from_bytes_checked(bytes, |_| true)
+}
+
+/// [`load`], decoding only when `allow` agrees to the memory it takes (the
+/// file and its images, from their headers): for work in the background,
+/// such as a Library thumbnail, which must not take the memory the open
+/// captures need.
+pub fn load_checked(path: &Path, allow: impl Fn(u64) -> bool) -> Result<Document> {
+    from_bytes_checked(&std::fs::read(path)?, allow)
+}
+
+fn from_bytes_checked(bytes: &[u8], allow: impl Fn(u64) -> bool) -> Result<Document> {
     let entries = entries(bytes)?;
     let get = |n: &str| {
         entries
@@ -218,6 +230,12 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Document> {
             "its images add up to {} megapixels; at most {} in one file",
             total / 1_000_000,
             MAX_FILE_PIXELS / 1_000_000
+        )));
+    }
+    if !allow((bytes.len() as u64).saturating_add(total.saturating_mul(4))) {
+        return Err(IoError::TooLarge(format!(
+            "its images ({} megapixels) need more memory than is free",
+            total / 1_000_000
         )));
     }
     doc.base = Arc::new(decode(get("base.png")?)?);
