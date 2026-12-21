@@ -4,7 +4,7 @@ use super::canvas::{ERASER, eraser_brush};
 use super::{Editor, props, to_texture};
 use crate::settings::{QUICK_STYLES_HEIGHT, Settings};
 use crate::theme::Palette;
-use egui::{Color32, ComboBox, RichText, Slider, TextureOptions, Ui, pos2, vec2};
+use egui::{Color32, ComboBox, RichText, TextureOptions, Ui, pos2, vec2};
 use peekture_doc::{
     ArrowCap, BlurMode, CalloutShape, Color, Effect, Object, ObjectKind, Pt, Rect, ShapeKind,
     StampKind, StepLabel, Style,
@@ -1029,45 +1029,17 @@ fn paint_cut_tile(
 
 /// "Label [colour ▾]": the same colour popup as the tools'.
 fn color_row(ui: &mut Ui, label: &str, c: &mut Color, allow_none: bool) {
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(70.0, 20.0), egui::Label::new(label));
+    props::row(ui, label, |ui| {
         props::color_button(ui, label, c, allow_none);
     });
 }
 
-fn slider(
-    ui: &mut Ui,
-    label: &str,
-    v: &mut f32,
-    range: std::ops::RangeInclusive<f32>,
-    suffix: &str,
-) {
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(70.0, 20.0), egui::Label::new(label));
-        // The slider takes what is left after the label and the value box,
-        // so the row fits the fixed-width panel.
-        ui.spacing_mut().slider_width = (ui.available_width() - 64.0).max(40.0);
-        // Only what the user drags or types is kept in the range: a value
-        // outside it (a border a resize made wider, corners rounder than a
-        // crop's half side) was pulled in as soon as it was shown
-        // (`the_effects_panel_leaves_the_settings_it_shows_alone`).
-        ui.add(
-            Slider::new(v, range)
-                .suffix(suffix)
-                .clamping(egui::SliderClamping::Edits),
-        );
-    });
-}
-
-/// [`slider`] for a value shown as a percentage of `full`: written back only
-/// when the percentage changed, as read back it may differ in the last bit.
-fn percent_slider(ui: &mut Ui, label: &str, v: &mut f32, full: f32, lo: f32) {
-    let shown = *v / full * 100.0;
-    let mut pct = shown;
-    slider(ui, label, &mut pct, lo..=100.0, "%");
-    if pct != shown {
-        *v = pct / 100.0 * full;
-    }
+/// An effect setting's row: the tools' slider row, which keeps a value
+/// outside the range (a border a resize made wider, corners rounder than a
+/// crop's half side) until the user changes it
+/// (`the_effects_panel_leaves_the_settings_it_shows_alone`).
+fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>) {
+    props::slider_row(ui, label, v, range, "px", true);
 }
 
 fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
@@ -1147,19 +1119,26 @@ fn planned_check(ui: &mut Ui, label: &str, planned: crate::roadmap::Planned) {
 }
 
 fn opacity_row(ui: &mut Ui, s: &mut Style) {
-    percent_row(ui, "Opacity", &mut s.opacity, 5.0..=100.0);
+    percent_row(ui, "Opacity", &mut s.opacity, 1.0, 5.0..=100.0);
 }
 
-/// A slider row showing a 0–1 number as a percentage. The number is written
+/// A slider row showing `x` as a percentage of `full`. The number is written
 /// back only when the user changes it: `x * 100 / 100` is not always `x` in
 /// floating point, and a rounded write-back made selecting an object change
-/// its style (`selecting_an_object_leaves_its_style_alone`).
-fn percent_row(ui: &mut Ui, label: &str, x: &mut f32, range: std::ops::RangeInclusive<f32>) {
-    let was = *x * 100.0;
+/// its style (`selecting_an_object_leaves_its_style_alone`), and showing a
+/// watermark change it (`the_effects_panel_leaves_the_settings_it_shows_alone`).
+fn percent_row(
+    ui: &mut Ui,
+    label: &str,
+    x: &mut f32,
+    full: f32,
+    range: std::ops::RangeInclusive<f32>,
+) {
+    let was = *x / full * 100.0;
     let mut pct = was;
     props::slider_row(ui, label, &mut pct, range, "%", true);
     if pct != was {
-        *x = pct / 100.0;
+        *x = pct / 100.0 * full;
     }
 }
 
@@ -1350,7 +1329,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
             });
             props::group_separator(ui);
-            percent_row(ui, "Dim", &mut s.dim, 0.0..=100.0);
+            percent_row(ui, "Dim", &mut s.dim, 1.0, 0.0..=100.0);
             props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);
         }
         Tool::Magnify => {
@@ -1411,10 +1390,9 @@ fn step_number(ui: &mut Ui, ed: &mut Editor) {
     let mut n = number;
     ui.horizontal(|ui| {
         ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Number"));
-        if ui
-            .add(egui::DragValue::new(&mut n).range(0..=999))
-            .changed()
-        {
+        // Roman numerals go to 3999; a step numbered beyond the box (the
+        // next after 999, or from a file) keeps its number until changed.
+        if ui.add(crate::theme::drag_value(&mut n, 0..=3999)).changed() && n != number {
             ed.edit("Step Number", |d| {
                 if let Some(ObjectKind::Step { number, .. }) = d.get_mut(id).map(|o| &mut o.kind) {
                     *number = n;
@@ -1450,7 +1428,7 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
         let max = (doc.width().min(doc.height()) as f32 / 2.0)
             .floor()
             .max(1.0);
-        slider(ui, "Corners", &mut radius, 0.0..=max, " px");
+        slider(ui, "Corners", &mut radius, 0.0..=max);
         color_row(ui, "Canvas", &mut canvas, true);
     });
 
@@ -1575,7 +1553,7 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                     };
                     match e {
                         Effect::Border { width, color } => {
-                            slider(ui, "Width", width, 1.0..=60.0, " px");
+                            slider(ui, "Width", width, 1.0..=60.0);
                             color_row(ui, "Color", color, false);
                         }
                         Effect::Shadow {
@@ -1583,12 +1561,13 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                             blur,
                             color,
                         } => {
-                            slider(ui, "Offset", offset, 0.0..=60.0, " px");
-                            slider(ui, "Blur", blur, 0.0..=60.0, " px");
+                            slider(ui, "Offset", offset, 0.0..=60.0);
+                            slider(ui, "Blur", blur, 0.0..=60.0);
                             color_row(ui, "Color", color, false);
-                            let mut a = f32::from(color.a);
-                            percent_slider(ui, "Opacity", &mut a, 255.0, 5.0);
-                            if a != f32::from(color.a) {
+                            let was = f32::from(color.a);
+                            let mut a = was;
+                            percent_row(ui, "Opacity", &mut a, 255.0, 5.0..=100.0);
+                            if a != was {
                                 color.a = a.round().clamp(13.0, 255.0) as u8;
                             }
                         }
@@ -1599,7 +1578,7 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                             bottom,
                             left,
                         } => {
-                            slider(ui, "Size", size, 4.0..=60.0, " px");
+                            slider(ui, "Size", size, 4.0..=60.0);
                             ui.horizontal_wrapped(|ui| {
                                 crate::theme::checkbox(ui, top, "Top");
                                 crate::theme::checkbox(ui, right, "Right");
@@ -1612,16 +1591,21 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                             contrast,
                             saturation,
                         } => {
-                            slider(ui, "Brightness", brightness, -1.0..=1.0, "");
-                            slider(ui, "Contrast", contrast, -1.0..=1.0, "");
-                            slider(ui, "Saturation", saturation, -1.0..=1.0, "");
+                            // -1 to 1, shown as -100 % to 100 %.
+                            for (label, v) in [
+                                ("Brightness", brightness),
+                                ("Contrast", contrast),
+                                ("Saturation", saturation),
+                            ] {
+                                percent_row(ui, label, v, 1.0, -100.0..=100.0);
+                            }
                         }
                         Effect::CaptureInfo { text } => {
                             ui.text_edit_singleline(text);
                         }
                         Effect::Watermark { text, opacity } => {
                             ui.text_edit_singleline(text);
-                            percent_slider(ui, "Opacity", opacity, 1.0, 5.0);
+                            percent_row(ui, "Opacity", opacity, 1.0, 5.0..=100.0);
                         }
                         _ => {}
                     }

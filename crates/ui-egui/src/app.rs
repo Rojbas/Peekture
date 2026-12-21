@@ -1688,7 +1688,7 @@ impl PeektureApp {
                     egui::Grid::new("resize").num_columns(2).show(ui, |ui| {
                         ui.label("Width");
                         if ui
-                            .add(egui::DragValue::new(w).range(1..=peekture_engine::commands::MAX_SIDE).suffix(" px"))
+                            .add(crate::theme::drag_value(w, 1..=peekture_engine::commands::MAX_SIDE).suffix(" px"))
                             .changed()
                             && *keep
                         {
@@ -1697,7 +1697,7 @@ impl PeektureApp {
                         ui.end_row();
                         ui.label("Height");
                         if ui
-                            .add(egui::DragValue::new(h).range(1..=peekture_engine::commands::MAX_SIDE).suffix(" px"))
+                            .add(crate::theme::drag_value(h, 1..=peekture_engine::commands::MAX_SIDE).suffix(" px"))
                             .changed()
                             && *keep
                         {
@@ -1732,7 +1732,7 @@ impl PeektureApp {
                             ("Bottom", &mut *b),
                         ] {
                             ui.label(name);
-                            ui.add(egui::DragValue::new(v).range(-5000..=5000).suffix(" px"));
+                            ui.add(crate::theme::drag_value(v, -5000..=5000).suffix(" px"));
                             ui.end_row();
                         }
                     });

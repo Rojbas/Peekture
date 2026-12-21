@@ -982,7 +982,7 @@ impl CaptureController {
                 ui.add_space(24.0);
                 let mut secs = self.last_delay;
                 if ui
-                    .add(egui::DragValue::new(&mut secs).range(1..=60))
+                    .add(crate::theme::drag_value(&mut secs, 1..=60))
                     .on_hover_text("Seconds to wait (1–60)")
                     .changed()
                 {

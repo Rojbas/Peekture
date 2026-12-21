@@ -1299,7 +1299,7 @@ fn the_effects_panel_leaves_the_settings_it_shows_alone() {
     ] {
         click_lowest(&mut rig, row);
         assert!(
-            rig.harness.query_by_label(setting).is_some(),
+            rig.harness.query_all_by_label(setting).next().is_some(),
             "{row}: {setting} shown"
         );
         assert_eq!(doc(&mut rig), before, "{row}");
@@ -2978,4 +2978,39 @@ fn the_tray_and_the_library_make_thumbnails_off_the_ui_thread() {
     assert!(rig.harness.state().library_thumbnails() >= 1);
     let tab = &rig.harness.state().editor().tabs[0];
     assert_eq!(tab.thumb.as_ref().map(|(v, _)| *v), Some(first + 1));
+}
+
+/// A step numbered beyond the Number box's range (the next after 999, or
+/// one from a file) keeps its number when it is selected and the box shows
+/// it: the box pulled it into its range, renumbering the step with an undo
+/// step of its own.
+#[test]
+fn a_step_number_beyond_the_box_survives_being_shown() {
+    use peekture_doc::{ObjectKind, Pt, Style};
+    let mut rig = Rig::new("step-number", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.harness.state_mut().editor_mut().edit("Add Step", |d| {
+        d.add(
+            ObjectKind::Step {
+                center: Pt::new(100.0, 100.0),
+                number: 5000,
+            },
+            Style::default(),
+        );
+    });
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "edit.selectAll", &json!({})).unwrap();
+    app.editor_mut().tool = Tool::Step;
+    rig.frames("the step selected");
+    assert!(
+        rig.harness.query_all_by_label("Number").next().is_some(),
+        "the box shown"
+    );
+    let ed = rig.harness.state_mut().editor_mut();
+    let number = ed.doc().unwrap().objects.iter().find_map(|o| match o.kind {
+        ObjectKind::Step { number, .. } => Some(number),
+        _ => None,
+    });
+    assert_eq!(number, Some(5000));
+    assert_eq!(ed.tab().unwrap().history.undo_label(), Some("Add Step"));
 }

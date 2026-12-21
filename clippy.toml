@@ -13,4 +13,8 @@ disallowed-methods = [
     { path = "egui::Checkbox::new", reason = "use theme::Checkbox" },
     { path = "egui::Checkbox::without_text", reason = "use theme::Checkbox" },
     { path = "egui::RadioButton::new", reason = "use theme::RadioButton" },
+    { path = "egui::DragValue::range", reason = "use theme::drag_value: a value outside the range must survive being shown" },
+    { path = "egui::DragValue::from_get_set", reason = "use theme::drag_value: it keeps every change in the range" },
+    { path = "egui::Slider::from_get_set", reason = "use props::slider_row: a value outside the range must survive being shown" },
+    { path = "egui::Slider::new", reason = "use props::slider_row: a value outside the range must survive being shown" },
 ]

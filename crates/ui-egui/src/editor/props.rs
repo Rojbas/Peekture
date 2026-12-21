@@ -830,14 +830,12 @@ fn value_box(
     // as in the reference app (the empty growing atom takes the room on the left).
     let resp = ui.add_sized(
         vec2(VALUE_W, ROW_HEIGHT),
-        egui::DragValue::new(v)
+        // A value outside the range stays until the user changes it:
+        // resizing the image can leave a 60 px arrow, and clamping it here
+        // rewrote it to 40 px just by selecting it
+        // (`selecting_an_object_leaves_its_style_alone`).
+        crate::theme::drag_value(v, range.clone())
             .prefix(egui::Atom::grow())
-            .range(range.clone())
-            // A value outside the range stays until the user changes it:
-            // resizing the image can leave a 60 px arrow, and clamping it
-            // here rewrote it to 40 px just by selecting it
-            // (`selecting_an_object_leaves_its_style_alone`).
-            .clamp_existing_to_range(false)
             .speed(step)
             .custom_formatter(|v, _| {
                 if (v - v.round()).abs() < 1e-3 {

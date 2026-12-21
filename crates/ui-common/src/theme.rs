@@ -275,6 +275,86 @@ impl egui::Widget for RadioButton {
     }
 }
 
+/// A number box for `v` that keeps what the user drags or types within
+/// `range`, and leaves a value already outside it alone. egui's own
+/// `DragValue::range` pulls such a value in as soon as it is shown, and
+/// reports a change: a step numbered 1000 became 999 with an undo step
+/// just by being selected (`a_step_number_beyond_the_box_survives_being_shown`),
+/// a resized border was cut down the same way. Every change is kept in
+/// `range` here: egui clamps drags and typed values, but not an arrow-key
+/// or screen-reader step, so a box with a whole step (a width at 1 px)
+/// stepped below its range (`a_number_box_steps_no_further_than_its_range`).
+/// egui writes only a changed value, so the shown one is never touched.
+/// Clippy denies `DragValue::range`, `from_get_set` and `Slider::new`
+/// elsewhere (`clippy.toml`).
+#[allow(clippy::disallowed_methods)]
+pub fn drag_value<N: egui::emath::Numeric>(
+    v: &mut N,
+    range: std::ops::RangeInclusive<N>,
+) -> egui::DragValue<'_> {
+    let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
+    let get_set = move |set: Option<f64>| {
+        if let Some(x) = set {
+            // `max`/`min`, not `clamp`: a crossed range must not panic.
+            *v = N::from_f64(x.max(lo).min(hi));
+        }
+        v.to_f64()
+    };
+    let b = egui::DragValue::from_get_set(get_set);
+    // As `DragValue::new` sets them for whole numbers.
+    let b = if N::INTEGRAL {
+        b.max_decimals(0).speed(0.25)
+    } else {
+        b
+    };
+    b.range(range).clamp_existing_to_range(false)
+}
+
+#[cfg(test)]
+mod drag_value_tests {
+    use egui::accesskit::{Action, ActionRequest, TreeId};
+
+    /// A step down from the end of the range stays at the end (egui steps
+    /// without clamping; an arrow key or a screen reader's Decrement); a
+    /// value already outside the range is left alone while shown.
+    #[test]
+    fn a_number_box_steps_no_further_than_its_range() {
+        let ctx = egui::Context::default();
+        let id = std::cell::Cell::new(None);
+        // A frame, stepping the box down once when `step`.
+        let run = |v: &mut f32, step: bool| {
+            let mut input = egui::RawInput::default();
+            if let (true, Some(target)) = (step, id.get()) {
+                input
+                    .events
+                    .push(egui::Event::AccessKitActionRequest(ActionRequest {
+                        action: Action::Decrement,
+                        target_tree: TreeId::ROOT,
+                        target_node: egui::Id::accesskit_id(&target),
+                        data: None,
+                    }));
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                id.set(Some(ui.add(super::drag_value(v, 1.0..=60.0).speed(1.0)).id));
+            });
+            // Nothing draws here: the font atlas is not uploaded.
+            out.textures_delta.clear();
+        };
+        let mut mid = 30.0;
+        run(&mut mid, false);
+        run(&mut mid, true);
+        assert_eq!(mid, 29.0, "the step reaches the box");
+        let mut secs = 1.0;
+        run(&mut secs, false);
+        run(&mut secs, true);
+        assert_eq!(secs, 1.0, "stepped below the range");
+        let mut far = 500.0;
+        run(&mut far, false);
+        run(&mut far, false);
+        assert_eq!(far, 500.0, "a value outside the range is kept while shown");
+    }
+}
+
 pub fn checkbox(
     ui: &mut egui::Ui,
     checked: &mut bool,
