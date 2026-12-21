@@ -729,9 +729,12 @@ impl Editor {
             let before = t.doc.clone();
             f(&mut t.doc);
             t.doc.align_to_pixels();
-            t.history.push(label, before, &t.doc);
-            t.version += 1;
-            t.dirty = true;
+            // Changed nothing: no step, no unsaved mark, nothing to draw
+            // anew (`History::push`).
+            if t.history.push(label, before, &t.doc) {
+                t.dirty = true;
+                t.version += 1;
+            }
         }
         self.auto_fit_canvas();
     }
@@ -828,9 +831,8 @@ impl Editor {
             return;
         };
         let old = std::mem::replace(&mut te.before, d);
-        t.history.push(label, old, &te.before);
+        t.dirty |= t.history.push(label, old, &te.before);
         t.version += 1;
-        t.dirty = true;
         // A shadow or a wider outline can reach past the image edge; the
         // text edit's own end grows nothing when the text is unchanged.
         self.auto_fit_canvas();
@@ -864,9 +866,8 @@ impl Editor {
                 te.before.objects.push(o.clone());
             }
         }
-        t.history.push(label, old, &te.before);
+        t.dirty |= t.history.push(label, old, &te.before);
         t.version += 1;
-        t.dirty = true;
         self.auto_fit_canvas();
     }
 
@@ -874,9 +875,10 @@ impl Editor {
     pub fn commit(&mut self, label: &str, before: Document) {
         if let Some(t) = self.tab_mut() {
             t.doc.align_to_pixels();
-            t.history.push(label, before, &t.doc);
+            // A drag that ended where it began: no step, no unsaved mark; the
+            // version still moves, as the live drag was drawn.
+            t.dirty |= t.history.push(label, before, &t.doc);
             t.version += 1;
-            t.dirty = true;
         }
         self.auto_fit_canvas();
     }
@@ -1736,7 +1738,7 @@ mod tests {
         ed.nudge(Pt::new(0.0, 1.0));
         assert_eq!(steps(&ed), 2);
         // Another edit in between: a new step.
-        ed.edit("Other", |_| {});
+        ed.edit("Other", |d| d.corner_radius += 1.0);
         ed.nudge(Pt::new(0.0, 1.0));
         assert_eq!(steps(&ed), 4);
         ed.undo();
@@ -1744,7 +1746,7 @@ mod tests {
         // A Nudge back on top after an undo: still a new step, which drops
         // the redo ("Later"), so it cannot bring back a stale state.
         ed.redo();
-        ed.edit("Later", |_| {});
+        ed.edit("Later", |d| d.corner_radius += 1.0);
         ed.undo();
         assert_eq!(ed.tab().unwrap().history.undo_label(), Some("Nudge"));
         ed.selected = Some(b);
@@ -1778,6 +1780,38 @@ mod tests {
         let mut ed = crop_rig(400, 300);
         canvas::apply_crop(&mut ed);
         assert_eq!(size(&ed), Some((150, 150)));
+    }
+
+    /// A box within a pixel of every edge is the whole image: Enter drops
+    /// it. It went to the crop command, which records no step for the whole
+    /// image, so the box stayed and Enter did nothing.
+    #[test]
+    fn a_crop_box_of_the_whole_image_goes_away() {
+        let mut ed = crop_rig(400, 300);
+        ed.crop = Some(Rect::new(Pt::new(0.3, 0.4), Pt::new(399.7, 299.6)));
+        canvas::apply_crop(&mut ed);
+        assert_eq!(size(&ed), Some((400, 300)));
+        assert_eq!(ed.crop, None);
+    }
+
+    /// An edit that changes nothing leaves the capture saved and the redo
+    /// step in place.
+    #[test]
+    fn an_edit_that_changes_nothing_leaves_the_capture_saved() {
+        let mut ed = Editor {
+            memory: || None,
+            ..Editor::default()
+        };
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        ed.edit("Corners", |d| d.corner_radius = 8.0);
+        ed.undo();
+        ed.tab_mut().unwrap().dirty = false;
+        ed.edit("Nothing", |_| {});
+        let before = ed.doc().unwrap().clone();
+        ed.commit("Drag", before);
+        let t = ed.tab().unwrap();
+        assert!(!t.dirty);
+        assert!(t.history.can_redo());
     }
 
     /// A crop refused for want of memory keeps its box, for when there is

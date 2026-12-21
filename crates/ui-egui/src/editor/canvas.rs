@@ -959,13 +959,16 @@ pub fn select_tool(ed: &mut Editor, t: Tool) {
 }
 
 pub fn apply_crop(ed: &mut Editor) {
-    let whole = ed.doc().map(|d| d.bounds());
+    let size = ed.doc().map(|d| (d.width(), d.height()));
     // A box under another tool is a leftover (every tool change drops it):
     // never crop with it (`a_crop_box_crops_only_under_the_crop_tool`).
-    let Some(r) = ed
-        .crop
-        .filter(|r| Some(*r) != whole && ed.tool == Tool::Crop)
-    else {
+    // A box that comes to the whole image in pixels crops nothing; the
+    // command then records nothing and would leave the box on screen
+    // (`a_crop_box_of_the_whole_image_goes_away`).
+    let Some(r) = ed.crop.filter(|r| {
+        let whole = size.is_some_and(|(w, h)| r.to_pixel_bounds(w, h) == Some((0, 0, w, h)));
+        !whole && ed.tool == Tool::Crop
+    }) else {
         ed.crop = None;
         return;
     };

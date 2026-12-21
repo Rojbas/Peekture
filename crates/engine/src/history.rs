@@ -172,8 +172,15 @@ impl History {
     }
 
     /// Record `before` as the state preceding an edit called `label`, which
-    /// made `now`.
-    pub fn push(&mut self, label: impl Into<String>, before: Document, now: &Document) {
+    /// made `now`; whether it was recorded. An edit that changed nothing is
+    /// not: it made an undo step that undid nothing and threw the redo steps
+    /// away (Canvas Size with every side 0, a crop of the whole image, a
+    /// style set to what it was: `an_edit_that_changes_nothing_is_no_step`).
+    #[must_use = "an edit that changed nothing marks nothing changed"]
+    pub fn push(&mut self, label: impl Into<String>, before: Document, now: &Document) -> bool {
+        if now.same_as(&before) {
+            return false;
+        }
         self.undo.push(Entry::new(label.into(), before));
         // Counted once the entry is there and before packing, which may
         // fail: a roll back then takes exactly this entry.
@@ -183,6 +190,7 @@ impl History {
             self.undo.remove(0);
         }
         self.settle(now);
+        true
     }
 
     /// Bytes an undo needs to unpack its state (0 when it is not packed).
@@ -631,7 +639,7 @@ mod tests {
     fn step(doc: &mut Document, h: &mut History, i: u32) {
         let before = doc.clone();
         fill(doc, i);
-        h.push(format!("fill {i}"), before, doc);
+        assert!(h.push(format!("fill {i}"), before, doc));
     }
 
     /// Each step that changes pixels kept a whole copy: with a 10 MB budget,
@@ -676,7 +684,7 @@ mod tests {
         let mut doc = big(0);
         for v in 1..=10 {
             let before = std::mem::replace(&mut doc, big(v));
-            h.push(format!("fill {v}"), before, &doc);
+            assert!(h.push(format!("fill {v}"), before, &doc));
         }
         // 4 MB each: two fit in 10 MB.
         assert_eq!(h.undo.len(), 2);
@@ -692,13 +700,13 @@ mod tests {
                 },
                 Style::default(),
             );
-            h.push("Add Step", before, &doc);
+            assert!(h.push("Add Step", before, &doc));
         }
         assert_eq!(h.undo.len(), 22);
         // The last pixel step stays however large it is.
         h.budget = 1;
         let before = std::mem::replace(&mut doc, big(99));
-        h.push("fill 99", before, &doc);
+        assert!(h.push("fill 99", before, &doc));
         assert!(h.can_undo());
         assert_eq!(h.undo(&mut doc).unwrap().as_deref(), Some("fill 99"));
     }
@@ -719,7 +727,7 @@ mod tests {
                 },
                 Style::default(),
             );
-            h.push("Add Step", before, &doc);
+            assert!(h.push("Add Step", before, &doc));
         }
         step(&mut doc, &mut h, 1);
         let packs = |h: &History| {
@@ -755,7 +763,7 @@ mod tests {
             },
             Style::default(),
         );
-        h.push("Add Step", before, &doc);
+        assert!(h.push("Add Step", before, &doc));
         step(&mut doc, &mut h, 2);
         assert_eq!(h.undo.len(), 4);
         assert!(h.undo.iter().all(|e| e.kept.live().is_none()));
@@ -900,7 +908,8 @@ mod tests {
                         "Paste"
                     }
                 };
-                h.push(label, before, &doc);
+                // A random step may change nothing (no step then).
+                let _ = h.push(label, before, &doc);
                 if ops::fit_canvas_to_objects(&mut doc).is_some() {
                     h.settle(&doc);
                 }
@@ -934,7 +943,7 @@ mod tests {
             },
             Style::default(),
         );
-        h.push("Add Step", before, &doc);
+        assert!(h.push("Add Step", before, &doc));
         assert_eq!(doc.objects.len(), 1);
         assert_eq!(h.undo(&mut doc).unwrap().as_deref(), Some("Add Step"));
         assert_eq!(doc.objects.len(), 0);
@@ -947,7 +956,7 @@ mod tests {
     fn limit_drops_oldest() {
         let mut h = History::new(2);
         for i in 0..5 {
-            h.push(format!("e{i}"), Document::default(), &Document::default());
+            assert!(h.push(format!("e{i}"), Document::default(), &changed()));
         }
         assert_eq!(h.undo_label(), Some("e4"));
         let mut d = Document::default();
@@ -956,8 +965,14 @@ mod tests {
         assert!(!h.can_undo());
     }
 
+    /// A document unlike `Document::default()`: an edit to one that changed
+    /// nothing records no step.
+    fn changed() -> Document {
+        Document::new(RgbaImage::new(2, 2))
+    }
+
     fn push(h: &mut History, label: &str) {
-        h.push(label, Document::default(), &Document::default());
+        assert!(h.push(label, Document::default(), &changed()));
     }
 
     /// A panic restore takes back the steps the failed code recorded: they

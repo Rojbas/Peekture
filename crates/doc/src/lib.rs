@@ -183,6 +183,22 @@ impl Document {
         Rect::from_xywh(0.0, 0.0, self.width() as f32, self.height() as f32)
     }
 
+    /// Whether `other` is this document unchanged: the same base pixels
+    /// (shared, not compared: copied but not altered counts as a change) and
+    /// everything else equal, image objects' pixels compared by value. A NaN
+    /// in an object or effect counts as a change; the corner radius is
+    /// compared by its bits.
+    pub fn same_as(&self, other: &Document) -> bool {
+        Arc::ptr_eq(&self.base, &other.base)
+            && self.objects == other.objects
+            && self.effects == other.effects
+            && self.corner_radius.to_bits() == other.corner_radius.to_bits()
+            && self.canvas_color == other.canvas_color
+            && self.meta == other.meta
+            && self.original == other.original
+            && self.next_id == other.next_id
+    }
+
     /// Scale everything drawn over the image by `sx` across and `sy` down,
     /// as resizing the image does: the objects' geometry and sizes, and the
     /// corner radius and effects by [`resize_factor`]. Left alone, a 10 ×

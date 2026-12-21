@@ -136,9 +136,10 @@ impl<'a> Session<'a> {
         match out {
             Ok(v) => {
                 self.doc.align_to_pixels();
-                self.history.push(label, before, self.doc);
-                self.changed = true;
-                self.resized |= size != (self.doc.width(), self.doc.height());
+                if self.history.push(label, before, self.doc) {
+                    self.changed = true;
+                    self.resized |= size != (self.doc.width(), self.doc.height());
+                }
                 Ok(v)
             }
             Err(e) => {
@@ -1360,6 +1361,49 @@ mod tests {
         assert_eq!(d.original, Some(area));
     }
 
+    /// An edit that leaves the document as it was is no step: it does not
+    /// mark the capture changed, the redo steps survive it, and the area a
+    /// grown canvas keeps stays. Canvas Size with every side 0, a crop of the
+    /// whole image, a style set to what it is, and the same size again.
+    #[test]
+    fn an_edit_that_changes_nothing_is_no_step() {
+        let (mut d, mut h) = (doc(), History::default());
+        let id = run(&mut d, &mut h, "object.add", arrow()).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let style = json!({ "ids": [id], "style": { "width": 12 } });
+        run(&mut d, &mut h, "object.setStyle", style.clone()).unwrap();
+        run(&mut d, &mut h, "edit.undo", json!({})).unwrap();
+        let area = Rect::from_xywh(10.0, 10.0, 50.0, 50.0);
+        d.original = Some(area);
+        let (w, h0) = (d.width(), d.height());
+        let width = d.objects[0].style.width;
+        let same = [
+            (
+                "image.canvasSize",
+                json!({ "left": 0, "top": 0, "right": 0, "bottom": 0 }),
+            ),
+            (
+                "image.crop",
+                json!({ "x": 0, "y": 0, "width": w, "height": h0 }),
+            ),
+            (
+                "object.setStyle",
+                json!({ "ids": [id], "style": { "width": width } }),
+            ),
+            ("image.resize", json!({ "width": w, "height": h0 })),
+        ];
+        for (cmd, p) in same {
+            let mut s = Session::new(&mut d, &mut h, Vec::new());
+            execute_id(&mut s, cmd, &p).unwrap();
+            assert!(!s.changed, "{cmd} changed the capture");
+            assert!(h.can_redo(), "{cmd} threw the redo step away");
+            assert_eq!(d.original, Some(area), "{cmd}");
+        }
+        run(&mut d, &mut h, "edit.redo", json!({})).unwrap();
+        assert_eq!(d.objects[0].style.width, 12.0);
+    }
+
     #[test]
     fn image_commands_change_size() {
         let (mut d, mut h) = (doc(), History::default());
@@ -1646,11 +1690,11 @@ mod tests {
         let err = guarded(&mut s, "Break…", |s| {
             s.doc.objects.clear();
             s.selection.clear();
-            s.history.push(
+            assert!(s.history.push(
                 "half done",
                 Document::new(peekture_doc::RgbaImage::new(1, 1)),
                 &Document::default(),
-            );
+            ));
             s.changed = true;
             panic!("boom");
         })

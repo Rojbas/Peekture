@@ -12,10 +12,15 @@ fn rgba(c: Color) -> Rgba<u8> {
 
 /// Crop the canvas to `rect`; annotations keep their place on the image.
 pub fn crop(doc: &mut Document, rect: Rect) -> bool {
-    doc.original = None;
     let Some((x, y, w, h)) = rect.to_pixel_bounds(doc.width(), doc.height()) else {
         return false;
     };
+    // The whole image: nothing to cut, and the auto-fit floor stays
+    // (`an_edit_that_changes_nothing_is_no_step`).
+    if (x, y, w, h) == (0, 0, doc.width(), doc.height()) {
+        return true;
+    }
+    doc.original = None;
     let cropped = imageops::crop_imm(&*doc.base, x, y, w, h).to_image();
     doc.base = Arc::new(cropped);
     doc.translate_objects(Pt::new(-(x as f32), -(y as f32)));
@@ -111,6 +116,9 @@ fn resize_canvas(
 ) -> bool {
     let nw = i64::from(doc.width()) + i64::from(left) + i64::from(right);
     let nh = i64::from(doc.height()) + i64::from(top) + i64::from(bottom);
+    if (left, top, right, bottom) == (0, 0, 0, 0) {
+        return false;
+    }
     // Never past the size Peekture allows: placing objects at the edge again
     // and again grew the canvas a third at a time without limit
     // (`the_canvas_never_grows_past_the_size_allowed`).

@@ -16,7 +16,7 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 | 26 | A hostile `.peekture` file can break ids, allocate without limit, or save a file that never opens again | 5 |
 | 27 | Every command deep-clones the undo history for its panic guard | 2 |
 | 28 | Log messages are lost in release builds; `crash.log` grows without limit | 2 |
-| 29 | Edits that change nothing count as edits; undoing back to the saved state still shows unsaved; unknown parameter keys are ignored | 4 |
+| 29 | Undoing back to the saved state still shows unsaved; unknown parameter keys are ignored | 3 |
 | 30 | `write_atomic`: fixed temporary name, no retry when Windows holds the file | 1 |
 | 31 | `control.json` (the control token) is not atomic and, in portable mode, may be readable by other users | 1 |
 | 32 | Wrong undo label for Remove All Effects; a failed image conversion renders blank without an error | 1 |
@@ -144,26 +144,24 @@ several days of work. Their menu entries and toolbar buttons are already in plac
     command reports `changed`. `Editor::edit` and `commit` set it unconditionally.
   - Saving clears it (`app.rs`). Undo is the `edit.undo` command, so it sets `dirty` too.
 - **What goes wrong.**
-  - (a) `object.move {"dX":5}` succeeds, moves by 0, records "Move" and marks the image
-    unsaved, so a typo in a script fails silently.
-  - (b) Releasing a slider at its start value, or clicking a tile that is already
-    selected, records an undo step.
+  - (a) `object.move {"dX":5}` succeeds and moves by 0, so a typo in a script fails
+    silently.
+  - (b) Mostly done: an edit that leaves the document as it was is no undo step and no
+    unsaved mark (`History::push` with `Document::same_as`;
+    `an_edit_that_changes_nothing_is_no_step`). Left: a live preview (a Tool Properties
+    or Effects slider, the corner-radius handle) sets the unsaved mark while it moves, so
+    dragging one away and back still shows "•" with no step. (c) fixes that too.
   - (c) Edit, save, undo, redo: the image is back at its saved state but shows "•", and
     closing it asks to save.
 - **Fix.**
   - (a) In `execute`, reject top-level keys the command's `params` doc does not name:
     parse the `"key"` names from the doc string, and skip docs that can't be parsed. 38
     is the thorough version.
-  - (b) Compare before and after in `Session::edit` and in `Editor::edit` / `commit`, and
-    don't record when they are equal. `Document` has no `PartialEq`, because the base is
-    an `Arc<RgbaImage>`: add a `same_content` method that compares objects, effects,
-    `corner_radius`, `canvas_color` and `meta` with `==`, and the base and image pixels
-    with `Arc::ptr_eq`.
   - (c) Give each history entry an id. The tab remembers the id at the top of the undo
     stack when it was saved, and is dirty when the current top differs.
 - **Test.**
-  - Engine: a no-op edit leaves the history length alone, and an unknown key is an
-    error. Add the typo case to `hostile_params_are_errors`.
+  - Engine: an unknown key is an error. Add the typo case to
+    `hostile_params_are_errors`.
   - UI: edit, save, undo, redo leaves the tab clean.
 
 ### 30 `write_atomic`
