@@ -8,7 +8,7 @@
 mod object;
 mod style;
 
-pub use object::{HandleId, Object, ObjectKind};
+pub use object::{HandleId, Object, ObjectKind, resize_factor};
 pub use style::{
     ArrowCap, BlurMode, CalloutShape, Color, PointerStyle, ShapeKind, StampKind, StepLabel, Style,
 };
@@ -181,6 +181,23 @@ impl Document {
 
     pub fn bounds(&self) -> Rect {
         Rect::from_xywh(0.0, 0.0, self.width() as f32, self.height() as f32)
+    }
+
+    /// Scale everything drawn over the image by `sx` across and `sy` down,
+    /// as resizing the image does: the objects' geometry and sizes, and the
+    /// corner radius and effects by [`resize_factor`]. Left alone, a 10 ×
+    /// shrink made the border, shadow, corners and blur 10 × bigger against
+    /// the image (`resizing_scales_effects_corners_and_blur` in
+    /// `peekture-engine`).
+    pub fn scale_sizes(&mut self, sx: f32, sy: f32) {
+        let s = resize_factor(sx, sy);
+        for o in &mut self.objects {
+            o.scale(sx, sy);
+        }
+        self.corner_radius *= s;
+        for e in &mut self.effects {
+            e.scale(s);
+        }
     }
 
     /// Adds an object on top of the stack and returns its id.

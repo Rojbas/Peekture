@@ -96,28 +96,8 @@ fn resize_with(
     let sy = h as f32 / doc.height() as f32;
     let img = resample(&doc.base, w, h);
     doc.base = Arc::new(img);
-    // Every size in pixels follows the image, by the factor that scales the
-    // objects' widths ([`peekture_doc::Object::scale`]): left alone, a 10 ×
-    // shrink made the border, shadow, corners and blur 10 × bigger against
-    // the image (`resizing_scales_effects_corners_and_blur`).
-    let s = (sx * sy).abs().sqrt();
-    for o in &mut doc.objects {
-        o.scale(sx, sy);
-        if matches!(o.kind, ObjectKind::Blur { .. }) {
-            // The blur radius or pixel block; capped like a file's, so the
-            // blur stays bounded (`MAX_INTENSITY`).
-            o.style.intensity = (o.style.intensity * s).min(MAX_INTENSITY);
-        }
-    }
-    doc.corner_radius *= s;
-    for e in &mut doc.effects {
-        e.scale(s);
-    }
+    doc.scale_sizes(sx, sy);
 }
-
-/// The largest blur intensity (radius or pixel block, in pixels) a style
-/// may have: the blur's work and its sums grow with it.
-pub const MAX_INTENSITY: f32 = 1000.0;
 
 /// Grow (positive) or shrink (negative) each canvas side, filling new area
 /// with `fill`. Objects keep their place on the image.
@@ -1001,8 +981,8 @@ mod tests {
 
     /// Resizing the image scales the corner radius, the border, shadow and
     /// torn-edge sizes and a blur's strength with it, by the factor that
-    /// scales line widths; a blur stays within `MAX_INTENSITY`. Colour
-    /// settings and a Spotlight's dim stay as they were.
+    /// scales line widths (the geometric mean of the two factors). Colour
+    /// settings and a Spotlight's intensity stay as they were.
     #[test]
     fn resizing_scales_effects_corners_and_blur() {
         use peekture_doc::Effect;
@@ -1067,14 +1047,23 @@ mod tests {
         assert_eq!(d.effects[3], original.effects[3]);
         let intensity = |d: &Document, id| d.get(id).unwrap().style.intensity;
         assert_eq!(intensity(&d, blur), 24.0);
-        assert_eq!(intensity(&d, strong), MAX_INTENSITY);
+        assert_eq!(intensity(&d, strong), 3600.0, "beyond what the panel sets");
         assert_eq!(intensity(&d, spot), 6.0, "not a blur");
 
-        // And back: as it was (all but the capped blur).
+        // And back: as it was.
         resize(&mut d, 100, 80);
         assert_eq!(d.corner_radius, original.corner_radius);
         assert_eq!(d.effects, original.effects);
         assert_eq!(intensity(&d, blur), 6.0);
+        assert_eq!(intensity(&d, strong), 900.0);
+
+        // Four times wider only: by the geometric mean, 2 (the arithmetic
+        // one gives 2.5, and a resize and its inverse would not cancel).
+        resize(&mut d, 400, 80);
+        assert_eq!(d.corner_radius, 20.0);
+        assert_eq!(intensity(&d, blur), 12.0);
+        let width = |d: &Document| d.get(spot).unwrap().style.width;
+        assert_eq!(width(&d), width(&original) * 2.0);
     }
 
     /// Erases along `segments` in one stroke on a white 40×40 image.

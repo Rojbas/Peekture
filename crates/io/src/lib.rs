@@ -592,7 +592,7 @@ mod tests {
         let defaults = Style::default();
         assert_eq!(
             [s.width, s.opacity, s.intensity, s.font_size, s.zoom],
-            [defaults.width, defaults.opacity, 1000.0, 1e6, 0.1]
+            [defaults.width, defaults.opacity, 1e6, 1e6, 0.1]
         );
         assert_eq!([s.dim, s.start_size], [defaults.dim, -1e6]);
         let s = &opened.objects[1].style;

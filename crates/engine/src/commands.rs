@@ -418,7 +418,8 @@ fn style_param(p: &Value, base: &Style) -> Result<Option<Style>> {
 
 /// Each number of a style, with the range the style commands accept for
 /// it ([`style_param`] refuses a style outside these), and whether
-/// resizing the image scales it ([`Object::scale`]). A file's styles are
+/// resizing the image scales it ([`Object::scale`]; the intensity only for
+/// a blur, where it is the radius or pixel block). A file's styles are
 /// brought into the same ranges when it opens ([`numbers_into_range`]),
 /// except that a number resizing scales may be anywhere from 0 to
 /// [`MAX_NUMBER`]: a 10 × enlargement makes a 50 px line 500 px wide, and
@@ -431,7 +432,9 @@ fn style_numbers(s: &mut Style) -> [(&mut f32, f32, f32, bool); 8] {
         (&mut s.width, 0.0, 400.0, true),
         (&mut s.opacity, 0.0, 1.0, false),
         (&mut s.font_size, 1.0, 1000.0, true),
-        (&mut s.intensity, 0.0, ops::MAX_INTENSITY, false),
+        // Any blur strength renders at once (the renderer caps the radius:
+        // `a_huge_blur_intensity_renders_at_once`), so a resized one is kept.
+        (&mut s.intensity, 0.0, 1000.0, true),
         (&mut s.zoom, 0.1, 64.0, false),
         (&mut s.start_size, -max, max, false),
         (&mut s.end_size, -max, max, false),

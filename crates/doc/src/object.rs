@@ -102,6 +102,16 @@ impl ObjectKind {
     }
 }
 
+/// The factor a size in pixels (a line width, a font size, a border, a
+/// corner radius, a blur) changes by when the image is resized by `sx`
+/// across and `sy` down: their geometric mean, so a resize and its inverse
+/// cancel. The arithmetic mean made 1920 × 1080 → 1920 × 100 → back a line
+/// 3.2 × wider (`a_resize_and_its_inverse_keep_the_width`,
+/// `resizing_scales_effects_corners_and_blur`).
+pub fn resize_factor(sx: f32, sy: f32) -> f32 {
+    (sx * sy).abs().sqrt()
+}
+
 impl Object {
     /// Most pointers a callout can have.
     pub const MAX_POINTERS: usize = 5;
@@ -325,7 +335,9 @@ impl Object {
         }
     }
 
-    /// Scale geometry about the origin (used when the image is resized).
+    /// Scale geometry about the origin (used when the image is resized),
+    /// and the sizes in pixels (width, font size, a blur's strength) by
+    /// [`resize_factor`].
     pub fn scale(&mut self, sx: f32, sy: f32) {
         let sp = |p: &mut Pt| *p = Pt::new(p.x * sx, p.y * sy);
         match &mut self.kind {
@@ -355,12 +367,14 @@ impl Object {
                 points.iter_mut().for_each(sp);
             }
         }
-        // The geometric mean, so a resize and its inverse cancel: the
-        // arithmetic one made 1920 × 1080 → 1920 × 100 → back a line 3.2 ×
-        // wider (`a_resize_and_its_inverse_keep_the_width`).
-        let s = (sx * sy).abs().sqrt();
+        let s = resize_factor(sx, sy);
         self.style.width *= s;
         self.style.font_size *= s;
+        if matches!(self.kind, ObjectKind::Blur { .. }) {
+            // The blur radius or pixel block. Only a blur's: other tools
+            // keep other things in `intensity` (the Fill tolerance).
+            self.style.intensity *= s;
+        }
     }
 
     /// Control points shown when the object is selected.
