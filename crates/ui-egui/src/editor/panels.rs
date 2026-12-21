@@ -1047,8 +1047,27 @@ fn slider(
         // The slider takes what is left after the label and the value box,
         // so the row fits the fixed-width panel.
         ui.spacing_mut().slider_width = (ui.available_width() - 64.0).max(40.0);
-        ui.add(Slider::new(v, range).suffix(suffix));
+        // Only what the user drags or types is kept in the range: a value
+        // outside it (a border a resize made wider, corners rounder than a
+        // crop's half side) was pulled in as soon as it was shown
+        // (`the_effects_panel_leaves_the_settings_it_shows_alone`).
+        ui.add(
+            Slider::new(v, range)
+                .suffix(suffix)
+                .clamping(egui::SliderClamping::Edits),
+        );
     });
+}
+
+/// [`slider`] for a value shown as a percentage of `full`: written back only
+/// when the percentage changed, as read back it may differ in the last bit.
+fn percent_slider(ui: &mut Ui, label: &str, v: &mut f32, full: f32, lo: f32) {
+    let shown = *v / full * 100.0;
+    let mut pct = shown;
+    slider(ui, label, &mut pct, lo..=100.0, "%");
+    if pct != shown {
+        *v = pct / 100.0 * full;
+    }
 }
 
 fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
@@ -1567,9 +1586,11 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                             slider(ui, "Offset", offset, 0.0..=60.0, " px");
                             slider(ui, "Blur", blur, 0.0..=60.0, " px");
                             color_row(ui, "Color", color, false);
-                            let mut pct = color.a as f32 / 2.55;
-                            slider(ui, "Opacity", &mut pct, 5.0..=100.0, "%");
-                            color.a = (pct * 2.55).round().clamp(13.0, 255.0) as u8;
+                            let mut a = f32::from(color.a);
+                            percent_slider(ui, "Opacity", &mut a, 255.0, 5.0);
+                            if a != f32::from(color.a) {
+                                color.a = a.round().clamp(13.0, 255.0) as u8;
+                            }
                         }
                         Effect::TornEdge {
                             size,
@@ -1600,9 +1621,7 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                         }
                         Effect::Watermark { text, opacity } => {
                             ui.text_edit_singleline(text);
-                            let mut pct = *opacity * 100.0;
-                            slider(ui, "Opacity", &mut pct, 5.0..=100.0, "%");
-                            *opacity = pct / 100.0;
+                            percent_slider(ui, "Opacity", opacity, 1.0, 5.0);
                         }
                         _ => {}
                     }

@@ -1242,6 +1242,77 @@ fn selecting_an_object_leaves_its_style_alone() {
     assert_eq!(after, before);
 }
 
+/// The Effects panel shows settings outside its sliders' ranges (as a resize
+/// or a crop leaves them) without rewriting them: a slider pulled them into
+/// its range as soon as it was shown, and a watermark opacity read back from
+/// its percentage changed in the last bit, a change every frame.
+#[test]
+fn the_effects_panel_leaves_the_settings_it_shows_alone() {
+    use peekture_doc::{Color, Effect};
+    let mut rig = Rig::new("effects-keep", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let opacity = (500..1000)
+        .map(|i| i as f32 / 1000.0)
+        .find(|x| x * 100.0 / 100.0 != *x)
+        .unwrap();
+    rig.harness.state_mut().editor_mut().edit("Effects", |d| {
+        d.corner_radius = 400.0;
+        d.effects = vec![
+            Effect::Border {
+                width: 120.0,
+                color: Color::rgb(0, 0, 0),
+            },
+            Effect::Shadow {
+                offset: 90.0,
+                blur: 100.0,
+                color: Color::rgba(0, 0, 0, 5),
+            },
+            Effect::TornEdge {
+                size: 2.0,
+                top: true,
+                right: false,
+                bottom: false,
+                left: false,
+            },
+            Effect::Watermark {
+                text: "x".into(),
+                opacity,
+            },
+        ];
+    });
+    let doc = |rig: &mut Rig| {
+        let d = rig.harness.state_mut().editor_mut().doc().unwrap().clone();
+        (d.corner_radius, d.effects)
+    };
+    let before = doc(&mut rig);
+    rig.harness
+        .state_mut()
+        .run(&ctx, "view.effects", &json!({}))
+        .unwrap();
+    rig.frames("effects");
+    // One row open at a time, so each fits in the panel.
+    for (row, setting) in [
+        ("Border", "Width"),
+        ("Shadow", "Offset"),
+        ("Edges", "Size"),
+        ("Watermark", "Opacity"),
+    ] {
+        click_lowest(&mut rig, row);
+        assert!(
+            rig.harness.query_by_label(setting).is_some(),
+            "{row}: {setting} shown"
+        );
+        assert_eq!(doc(&mut rig), before, "{row}");
+        click_lowest(&mut rig, row);
+    }
+    let ed = rig.harness.state_mut().editor_mut();
+    assert_eq!(
+        ed.tab().unwrap().history.undo_label(),
+        Some("Effects"),
+        "no step of its own"
+    );
+}
+
 /// A colour change on an object that resizing made wider than the panel
 /// allows changes the object's colour, and the arrow tool remembers the
 /// style only within the ranges a command may set: the object's 600 px
