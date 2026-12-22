@@ -420,8 +420,8 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
     let r = Rect::from_xywh(pad, pad, w - pad * 2.0, h - pad * 2.0);
     let kind = match tool {
         Tool::Arrow => ObjectKind::Arrow {
-            a: Pt::new(pad, h - pad),
-            b: Pt::new(w - pad, pad),
+            a: Pt::new(w - pad, pad),
+            b: Pt::new(pad, h - pad),
         },
         Tool::Line => ObjectKind::Line {
             a: Pt::new(pad, h - pad),

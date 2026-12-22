@@ -236,7 +236,7 @@ impl Tool {
         match self {
             Tool::Arrow => Style {
                 stroke: Color::RED,
-                width: 8.0,
+                width: 10.0,
                 ..base
             },
             Tool::Line => Style {
@@ -711,6 +711,13 @@ mod tests {
             assert!(row.windows(2).all(|p| p[0].intensity < p[1].intensity));
         }
         assert!(v.contains(&Tool::Blur.default_style()));
+    }
+
+    #[test]
+    fn the_default_arrow_is_a_thick_quick_style() {
+        let d = Tool::Arrow.default_style();
+        assert_eq!((d.width, d.shadow), (10.0, true));
+        assert_eq!(Tool::Arrow.quick_styles().first(), Some(&d));
     }
 
     #[test]

@@ -28,7 +28,6 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 | 14 | Callout while typing: the reference app's square frame, handles and text toolbar | 4 |
 | 24 | Highlighter: a rectangle by default (as the reference app), a toggle for freehand; default opacity 75 % | 2 |
 | 25 | Selection: ellipse, rectangle, polygon and freehand shapes; the hole left behind transparent or auto-filled, set by a slider | 6 |
-| 41 | Default arrow Quick Styles as the reference app's (ui-parity row 8b) | 2 |
 | 42 | Blue strip with × above Quick Styles hides the panel (ui-parity row 6; confirm first) | 2 |
 
 ## Engineering
@@ -355,14 +354,6 @@ several days of work. Their menu entries and toolbar buttons are already in plac
     out, M2–M7, optionally with a note in brackets);
   - every `open` row id appears here as "ui-parity row <id>";
   - gap numbers here are unique.
-
-### 41 Default arrow Quick Styles (ui-parity row 8b)
-
-- **Today.** `crates/engine/src/tools.rs`: `Tool::default_style` for Arrow is red, width 8,
-  with the default drop shadow. `quick_styles` builds the Starter rows. The tiles
-  (`editor/panels.rs`) draw arrows pointing up-right, and no tile is marked as the default.
-- **The reference app.** Default arrows about 10 wide with a drop shadow, tile previews pointing
-  down-left, and a ★ badge on the default tile.
 
 ### 42 Blue strip above Quick Styles (ui-parity row 6)
 

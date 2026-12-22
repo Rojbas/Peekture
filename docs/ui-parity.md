@@ -40,7 +40,7 @@ Found by comparing the editor with the reference app screenshot by screenshot. S
 | 6 | Blue strip with × above Quick Styles hides the panel | feature | open |
 | 7 | Cut Out: Quick Styles tiles (horizontal/vertical × straight, fade, tear, sharktooth, wave, saw; seams measured on the reference app's output, random tear), empty Tool Properties | feature | done |
 | 8a | Quick Styles show whole rows only, never a sliver of the next row; scrollbar | fix | done |
-| 8b | Default arrow styles thick (≈10) with drop shadow, pointing down-left; ★ badge on the default | feature | open |
+| 8b | Default arrow styles thick (≈10) with drop shadow, pointing down-left (no ★ badge on the default, by choice) | feature | done |
 | 9 | Theme combo white and enabled, line under the Theme row | look | done |
 | 10 | Header "?" is a white filled circle with a border | look | done |
 | 11 | Shadow tile is a 3×3 direction grid (empty = off) | feature | done |
