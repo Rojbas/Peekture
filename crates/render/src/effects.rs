@@ -239,7 +239,9 @@ fn jagged(len: u32, size: f32, seed: u64) -> Vec<f32> {
 
 fn torn_edge(img: &mut RgbaImage, size: f32, sides: [bool; 4]) {
     let (w, h) = img.dimensions();
-    let size = size.clamp(2.0, (w.min(h) as f32) * 0.25);
+    // Not `clamp`: on a side under 8 px the most is less than the least, and
+    // `clamp` panics (`a_tiny_image_can_have_torn_edges`).
+    let size = size.max(2.0).min(w.min(h) as f32 * 0.25);
     let [top, right, bottom, left] = sides;
     let cut = |img: &mut RgbaImage, x: u32, y: u32, depth: f32, dist: f32| {
         // Soft 1px anti-aliased transition.
@@ -413,4 +415,26 @@ fn watermark(img: RgbaImage, text: &str, opacity: f32) -> RgbaImage {
         Transform::identity(),
     );
     pixmap_into_image(pm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tiny_image_can_have_torn_edges() {
+        let edges = Effect::TornEdge {
+            size: 10.0,
+            top: true,
+            right: true,
+            bottom: true,
+            left: true,
+        };
+        for (w, h) in [(1, 1), (7, 7), (300, 3), (8, 8)] {
+            let img = RgbaImage::from_pixel(w, h, image::Rgba([9, 9, 9, 255]));
+            let (out, _) = apply_effects(img, 0.0, std::slice::from_ref(&edges));
+            assert_eq!(out.dimensions(), (w, h));
+            assert!(out.pixels().any(|p| p.0[3] > 0), "{w} x {h} is all gone");
+        }
+    }
 }
