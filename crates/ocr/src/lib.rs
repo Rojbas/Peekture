@@ -25,7 +25,7 @@ use std::path::Path;
 
 pub use layout::reading_order;
 pub use models::{ensure_models, models_present};
-pub use redact::{MatchKind, RedactOptions, find_redactions};
+pub use redact::{HIDING_STRENGTH, MatchKind, RedactOptions, find_redactions};
 
 /// Lines whose mean character confidence is below this are dropped. Measured
 /// on screenshots: real text scores ≥ 0.96, icons misread as text ≤ 0.71.

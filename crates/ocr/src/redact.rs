@@ -184,6 +184,14 @@ pub fn find_in_text(text: &str, opts: &RedactOptions) -> Vec<(Range<usize>, Matc
     out
 }
 
+/// The least blur radius, or pixel size, that hides text, as a part of the
+/// height of its box (`the_least_strength_hides_text`). Measured, our text
+/// recognition last reads blurred text at 0.1 and pixelated text at 0.25;
+/// this leaves room for better readers. Someone who can guess at the text and blur each
+/// guess the same way may still tell which is right: only a solid colour
+/// rules that out.
+pub const HIDING_STRENGTH: f32 = 0.5;
+
 /// Rectangles (one per matched item, covering every word it touches) to
 /// redact in the image the lines were recognized from.
 pub fn find_redactions(lines: &[TextLine], opts: &RedactOptions) -> Vec<Rect> {

@@ -151,7 +151,8 @@ pub fn grab_text_image(ed: &mut Editor, image: RgbaImage) {
 }
 
 /// Smart Redact on the capture shown: queues its text to be read; the
-/// result blurs what `opts` finds, in `style`. Says why when it cannot start.
+/// result blurs what `opts` finds, in `style` or stronger ([`hiding`]). Says
+/// why when it cannot start.
 pub fn smart_redact(ed: &mut Editor, style: &Style, opts: RedactOptions) -> Result<(), String> {
     if !opts.any() {
         return Err("Smart Redact: choose what to look for first".into());
@@ -365,17 +366,20 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
             let Some(bounds) = ed.doc().map(|d| d.bounds()) else {
                 return;
             };
-            let rects: Vec<Rect> = peekture_ocr::find_redactions(&lines, &opts)
+            let found: Vec<Rect> = peekture_ocr::find_redactions(&lines, &opts)
                 .into_iter()
-                .map(|r| r.translate(job.offset).expand(2.0).intersect(&bounds))
-                .filter(|r| !r.is_empty())
+                .map(|r| r.translate(job.offset).expand(2.0))
                 .collect();
-            let n = rects.len();
+            // Each as strong as its text needs, whole: also where the image
+            // cuts it off.
+            let blurs: Vec<_> = found
+                .into_iter()
+                .map(|r| (r.intersect(&bounds), hiding(&style, r.height())))
+                .filter(|(r, _)| !r.is_empty())
+                .map(|(rect, style)| (ObjectKind::Blur { rect }, style))
+                .collect();
+            let n = blurs.len();
             if n > 0 {
-                let blurs = rects
-                    .into_iter()
-                    .map(|r| (ObjectKind::Blur { rect: r }, style.clone()))
-                    .collect();
                 ed.add_objects("Smart Redact", blurs);
             }
             ed.set_status(match n {
@@ -385,6 +389,22 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
             });
         }
     }
+}
+
+/// `style`, but at least strong enough to hide text in a box `height` high:
+/// it is the Blur tool's, whose weaker strengths leave text readable
+/// (`smart_redact_hides_text_whatever_the_strength`).
+fn hiding(style: &Style, height: f32) -> Style {
+    let mut s = style.clone();
+    // A solid one too: its type may be changed later.
+    s.intensity = s
+        .intensity
+        .max((height * peekture_ocr::HIDING_STRENGTH).ceil());
+    // No colour at all is drawn black; a see-through one hides nothing.
+    if s.fill.a > 0 {
+        s.fill.a = 255;
+    }
+    s
 }
 
 fn result_window(ctx: &Context, ed: &mut Editor) {
@@ -603,7 +623,7 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::editor::Drag;
-    use peekture_doc::Document;
+    use peekture_doc::{BlurMode, Color, Document};
     use peekture_ocr::Word;
 
     /// An editor with one 200 × 100 capture per entry, the first active.
@@ -665,6 +685,39 @@ mod tests {
         let (queued, _) = ed.ocr.queued_redact().unwrap();
         assert_eq!(queued.shape, ShapeKind::Rectangle);
         assert_eq!(queued.intensity, 17.0);
+    }
+
+    /// The Blur tool's weaker strengths leave text readable, so Smart Redact
+    /// goes no lower than half the height of each box, nor see-through.
+    #[test]
+    fn smart_redact_hides_text_whatever_the_strength() {
+        // The email's box is 12 px high, and 16 with the margin round it. A
+        // second one is 24 high with it, of which the image shows 10.
+        let mut lines = email_line();
+        let mut cut = email_line().remove(0);
+        cut.rect = Rect::from_xywh(20.0, 92.0, 80.0, 20.0);
+        cut.words[0].rect = cut.rect;
+        lines.push(cut);
+        for blur in [BlurMode::Gaussian, BlurMode::Pixelate, BlurMode::Solid] {
+            for (chosen, used) in [(2.0, [8.0, 12.0]), (8.0, [8.0, 12.0]), (30.0, [30.0, 30.0])] {
+                let mut ed = editor(1);
+                let style = Style {
+                    blur,
+                    intensity: chosen,
+                    fill: Color::rgba(10, 20, 30, 90),
+                    ..Style::default()
+                };
+                let opts = ed.ocr.redact.clone();
+                smart_redact(&mut ed, &style, opts).unwrap();
+                let job = ed.ocr.pending.pop_front().unwrap();
+                finish(&mut ed, job, Ok(lines.clone()));
+                let objects = &ed.doc().unwrap().objects;
+                let strengths: Vec<f32> = objects.iter().map(|o| o.style.intensity).collect();
+                assert_eq!(strengths, used, "{blur:?} {chosen}");
+                let opaque = Color::rgb(10, 20, 30);
+                assert!(objects.iter().all(|o| o.style.fill == opaque));
+            }
+        }
     }
 
     #[test]

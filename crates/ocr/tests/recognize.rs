@@ -5,8 +5,10 @@
 //! `cargo test-all --target-dir <dir> -- --ignored fetch_ocr_models`
 
 use image::{Rgba, RgbaImage};
-use peekture_doc::{Color, Document, ObjectKind, Rect, Style};
-use peekture_ocr::{OcrEngine, RedactOptions, find_redactions, lines_to_text, models_present};
+use peekture_doc::{BlurMode, Color, Document, ObjectKind, Rect, Style};
+use peekture_ocr::{
+    HIDING_STRENGTH, OcrEngine, RedactOptions, find_redactions, lines_to_text, models_present,
+};
 
 fn models_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ocr-models")
@@ -284,6 +286,46 @@ fn a_redaction_covers_digits_and_leaves_the_words_beside_them() {
                     lead.1
                 );
             }
+        }
+    }
+}
+
+/// Text under a blur or pixels of the least strength Smart Redact uses is
+/// not read back, at any size; at a fifth of it, pixelated text is.
+#[test]
+fn the_least_strength_hides_text() {
+    let Some(engine) = engine() else { return };
+    for text in ["4929 1538 2047 6618", "jane.doe@example.com"] {
+        for size in [12.0, 20.0, 36.0] {
+            let clear = render_line(size, 30.0, text);
+            let (left, right) = ink_columns(&clear).expect("ink");
+            let inked = |y: &u32| (left..=right).any(|x| clear.get_pixel(x, *y).0[0] < 128);
+            let top = (0..clear.height()).find(inked).expect("ink");
+            let bottom = (0..clear.height()).rev().find(inked).expect("ink");
+            let rect = Rect::from_xywh(
+                left as f32,
+                top as f32,
+                (right + 1 - left) as f32,
+                (bottom + 1 - top) as f32,
+            )
+            .expand(2.0);
+            let read = |blur, part: f32| {
+                let mut doc = Document::new(clear.clone());
+                let style = Style {
+                    blur,
+                    intensity: (rect.height() * part).ceil(),
+                    ..Style::default()
+                };
+                doc.add(ObjectKind::Blur { rect }, style);
+                let lines = engine.recognize(&peekture_render::flatten(&doc));
+                lines_to_text(&lines.expect("recognize"))
+            };
+            for blur in [BlurMode::Gaussian, BlurMode::Pixelate] {
+                let left = read(blur, HIDING_STRENGTH);
+                assert!(left.trim().is_empty(), "{blur:?} {size}: read {left:?}");
+            }
+            let weak = read(BlurMode::Pixelate, HIDING_STRENGTH / 5.0);
+            assert!(!weak.trim().is_empty(), "{size}: the check reads nothing");
         }
     }
 }
