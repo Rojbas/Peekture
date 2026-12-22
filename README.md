@@ -40,7 +40,7 @@ Effects/Properties switch; Recent Captures tray)
   Library
 - Light and dark themes
 - Scrolling and Panoramic capture
-- Grab Text (OCR) and Smart Redact (e-mails, phone numbers, cards, IPs, URLs,
+- Grab Text (OCR) and Smart Redact (e-mails, phone numbers, postal addresses, cards, IPs, URLs,
   keywords), with accented and non-Latin text (ä ö ü ß é ñ ø, Greek, Cyrillic,
   Chinese, Japanese) via PaddleOCR models on a pure-Rust runtime
 

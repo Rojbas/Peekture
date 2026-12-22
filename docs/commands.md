@@ -62,7 +62,7 @@ Run them with `peekture-cli run` (document commands) or over the control channel
 | View | Theme | `view.theme` |  | `{"theme":"light\|dark\|system"}` |
 | (scripts only) | Close (dialog) | `file.close` | Ctrl+W | `{"index":n=active,"discard":bool=false}` |
 | (scripts only) | Switch Capture | `file.switchTo` |  | `{"index":n}` |
-| (scripts only) | Redact | `image.redact` |  | `{"emails":bool,"phones":bool,"cards":bool,"ips":bool,"urls":bool,"text":"custom text"}` |
+| (scripts only) | Redact | `image.redact` |  | `{"emails":bool,"phones":bool,"cards":bool,"ips":bool,"urls":bool,"addresses":bool,"text":"custom text"}` |
 | (scripts only) | Switch to Editor | `view.editor` |  | `{}` |
 | (scripts only) | Customize Toolbar… | `toolbar.customize` |  | `{}` |
 | (scripts only) | List Commands | `app.commands` |  | `{}` |

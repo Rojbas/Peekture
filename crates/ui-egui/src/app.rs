@@ -3140,7 +3140,7 @@ mod tests {
         app.editor.open(Document::new(RgbaImage::new(40, 30)), None);
         let nothing = json!({
             "emails": false, "phones": false, "cards": false, "ips": false, "urls": false,
-            "text": " , ;\n",
+            "addresses": false, "text": " , ;\n",
         });
         for p in [
             json!({ "emails": "yes" }),
@@ -3162,6 +3162,7 @@ mod tests {
             cards: !panel.cards,
             ips: !panel.ips,
             urls: !panel.urls,
+            addresses: !panel.addresses,
             keywords: text.clone(),
         };
         // The Blur tool's style, not the default one.
@@ -3170,7 +3171,7 @@ mod tests {
         app.settings.tool_styles.insert(Tool::Blur, blur.clone());
         let p = json!({
             "emails": flipped.emails, "phones": flipped.phones, "cards": flipped.cards,
-            "ips": flipped.ips, "urls": flipped.urls, "text": text,
+            "ips": flipped.ips, "urls": flipped.urls, "addresses": flipped.addresses, "text": text,
         });
         app.run(&ctx, "image.redact", &p).unwrap();
         let (style, queued) = app.editor.ocr.queued_redact().unwrap();

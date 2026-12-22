@@ -78,6 +78,7 @@ impl Default for OcrUi {
                 emails: true,
                 phones: true,
                 cards: true,
+                addresses: true,
                 ..Default::default()
             },
             redact_clicked: false,
@@ -547,6 +548,7 @@ fn smart_redact_options(ui: &mut Ui, ed: &mut Editor) {
     let o = &mut ed.ocr.redact;
     crate::theme::checkbox(ui, &mut o.emails, "Email addresses");
     crate::theme::checkbox(ui, &mut o.phones, "Phone numbers");
+    crate::theme::checkbox(ui, &mut o.addresses, "Postal addresses");
     crate::theme::checkbox(ui, &mut o.cards, "Credit card numbers");
     crate::theme::checkbox(ui, &mut o.ips, "IP addresses");
     crate::theme::checkbox(ui, &mut o.urls, "URLs");

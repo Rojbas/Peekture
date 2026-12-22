@@ -1,7 +1,8 @@
 //! Smart Redact: find sensitive text (emails, phone numbers, card numbers,
-//! IP addresses, URLs, keywords) in OCR output and return the rectangles to
+//! IP addresses, URLs, postal addresses, keywords) in OCR output and return the rectangles to
 //! cover. Pure functions — no model needed.
 
+use crate::address;
 use crate::{TextLine, Word};
 use peekture_geom::Rect;
 use regex::{Regex, RegexBuilder};
@@ -16,6 +17,8 @@ pub struct RedactOptions {
     pub cards: bool,
     pub ips: bool,
     pub urls: bool,
+    /// Streets, and postcodes with their towns.
+    pub addresses: bool,
     /// Comma- or newline-separated words/phrases, matched case-insensitively.
     pub keywords: String,
 }
@@ -27,6 +30,7 @@ impl RedactOptions {
             || self.cards
             || self.ips
             || self.urls
+            || self.addresses
             || !self.keyword_list().is_empty()
     }
 
@@ -47,13 +51,14 @@ pub enum MatchKind {
     Card,
     Ip,
     Url,
+    Address,
     Keyword,
 }
 
 /// Compile one of the pattern literals below. They are constants, exercised by
 /// the tests, so a failure here is a programming error rather than bad input.
 #[allow(clippy::expect_used)]
-fn re(pattern: &str) -> Regex {
+pub(crate) fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("built-in pattern")
 }
 
@@ -132,7 +137,8 @@ fn is_ipv6(s: &str) -> bool {
     groups >= 2 && (s.contains("::") || s.chars().any(|c| c.is_ascii_alphabetic()) || groups == 8)
 }
 
-/// Byte ranges of sensitive items in `text`.
+/// Byte ranges of sensitive items in `text`, one line; of an address, only
+/// what is one without the lines around it (`address::across_lines`).
 pub fn find_in_text(text: &str, opts: &RedactOptions) -> Vec<(Range<usize>, MatchKind)> {
     let mut out = Vec::new();
     if opts.emails {
@@ -173,6 +179,10 @@ pub fn find_in_text(text: &str, opts: &RedactOptions) -> Vec<(Range<usize>, Matc
             }
         }
     }
+    if opts.addresses {
+        let found = address::find(text).sure.into_iter();
+        out.extend(found.map(|r| (r, MatchKind::Address)));
+    }
     for k in opts.keyword_list() {
         if let Ok(re) = RegexBuilder::new(&regex::escape(k))
             .case_insensitive(true)
@@ -196,19 +206,29 @@ pub const HIDING_STRENGTH: f32 = 0.5;
 /// redact in the image the lines were recognized from.
 pub fn find_redactions(lines: &[TextLine], opts: &RedactOptions) -> Vec<Rect> {
     let mut rects: Vec<Rect> = Vec::new();
-    for line in lines {
-        let (text, spans) = join_words(&line.words);
-        for (range, _) in find_in_text(&text, opts) {
-            let hit: Vec<&Word> = line
-                .words
-                .iter()
-                .zip(&spans)
-                .filter(|(_, s)| s.start < range.end && range.start < s.end)
-                .map(|(w, _)| w)
-                .collect();
-            let Some(first) = hit.first() else { continue };
-            let r = hit.iter().skip(1).fold(first.rect, |a, w| a.union(&w.rect));
-            push_unique(&mut rects, r);
+    let mut cover = |line: &TextLine, spans: &[Range<usize>], range: Range<usize>| {
+        let mut hit = line
+            .words
+            .iter()
+            .zip(spans)
+            .filter(|(_, s)| s.start < range.end && range.start < s.end)
+            .map(|(w, _)| w.rect);
+        if let Some(first) = hit.next() {
+            push_unique(&mut rects, hit.fold(first, |a, r| a.union(&r)));
+        }
+    };
+    let joined: Vec<_> = lines.iter().map(|l| join_words(&l.words)).collect();
+    for (line, (text, spans)) in lines.iter().zip(&joined) {
+        for (range, _) in find_in_text(text, opts) {
+            cover(line, spans, range);
+        }
+    }
+    if opts.addresses {
+        let found: Vec<_> = joined.iter().map(|(text, _)| address::find(text)).collect();
+        for (i, range) in address::across_lines(lines, &found) {
+            if let (Some(line), Some((_, spans))) = (lines.get(i), joined.get(i)) {
+                cover(line, spans, range);
+            }
         }
     }
     rects
@@ -253,6 +273,7 @@ mod tests {
             cards: true,
             ips: true,
             urls: true,
+            addresses: true,
             keywords: String::new(),
         }
     }
@@ -410,6 +431,66 @@ mod tests {
         // The phone spans four words: "+1" .. "4567".
         let w = &lines[1].words;
         assert_eq!(r[1], w[1].rect.union(&w[4].rect));
+    }
+
+    /// A town under its street is covered with it, whether or not the street
+    /// has a word that says so; not the same words elsewhere.
+    #[test]
+    fn an_address_on_two_lines_is_covered() {
+        let o = only(|o| o.addresses = true);
+        let found = |lines: &[TextLine]| find_redactions(lines, &o).len();
+        for street in ["Hauptstraße 5", "Unter den Linden 77"] {
+            let lines = [
+                line("Erika Muster", 0.0),
+                line(street, 16.0),
+                line("10117 Berlin", 32.0),
+            ];
+            let r = find_redactions(&lines, &o);
+            assert_eq!(r.len(), 2, "{street}: {r:?}");
+            assert!(r.contains(&lines[1].rect) && r.contains(&lines[2].rect));
+            assert_eq!(
+                found(&[line("10117 Berlin", 0.0), line(street, 80.0)]),
+                usize::from(street.starts_with('H'))
+            );
+        }
+        assert_eq!(
+            found(&[line("Files 12", 0.0), line("2024 January", 16.0)]),
+            0
+        );
+        assert_eq!(found(&[line("Unter den Linden 77", 0.0)]), 0);
+        for (street, town, both) in [
+            ("Unter den Linden 77", "10117 Berlin, Germany", 2),
+            ("Adresse: Unter den Linden 77", "D 10117 Berlin", 2),
+            ("12345 Elm Cir", "Springfield, IL 62704", 2),
+            ("Users 12", "20000 Downloads", 0),
+            ("12 Users", "20000 Downloads", 0),
+            ("Windows 11", "22631 Build", 0),
+            ("Level 12", "1500 Points", 0),
+            ("Block 12", "1500 Points", 0),
+            ("20000 Downloads", "30000 Views", 0),
+        ] {
+            let lines = [line(street, 0.0), line(town, 16.0)];
+            assert_eq!(found(&lines), both, "{street} / {town}");
+        }
+        // With a line between them, and in the next column.
+        let apart = [
+            line("Hauptstraße 5", 0.0),
+            line("Hinterhaus", 18.0),
+            line("10115 Berlin", 36.0),
+        ];
+        assert_eq!(found(&apart), 2);
+        let mut beside = [line("Hauptstraße 5", 0.0), line("10115 Berlin", 0.0)];
+        let w = beside[1].words.iter_mut().map(|w| &mut w.rect);
+        for r in w.chain([&mut beside[1].rect]) {
+            r.min.x += 400.0;
+            r.max.x += 400.0;
+        }
+        assert_eq!(found(&beside), 2);
+        // Four digits need a street that is surely one.
+        assert_eq!(
+            found(&[line("Dorfstrasse 5", 0.0), line("8001 Zürich", 16.0)]),
+            2
+        );
     }
 
     #[test]

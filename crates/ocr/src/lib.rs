@@ -12,6 +12,7 @@
 //! shipped with Peekture; [`OcrEngine::load`] downloads and verifies them on
 //! first use (see [`models`]).
 
+mod address;
 pub mod det;
 pub mod layout;
 pub mod models;

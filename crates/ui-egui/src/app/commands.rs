@@ -719,6 +719,7 @@ fn redact(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
         ("cards", &mut opts.cards),
         ("ips", &mut opts.ips),
         ("urls", &mut opts.urls),
+        ("addresses", &mut opts.addresses),
     ] {
         if let Some(v) = p.get(key).filter(|v| !v.is_null()) {
             *flag = v
@@ -1106,7 +1107,7 @@ const APP: &[AppCommand] = &[
         label: "Redact",
         menu: "",
         keys: &[],
-        params: r#"{"emails":bool,"phones":bool,"cards":bool,"ips":bool,"urls":bool,"text":"custom text"}"#,
+        params: r#"{"emails":bool,"phones":bool,"cards":bool,"ips":bool,"urls":bool,"addresses":bool,"text":"custom text"}"#,
         enabled: has_doc,
         run: redact,
         dialog: None,
