@@ -3154,3 +3154,203 @@ fn a_step_number_beyond_the_box_survives_being_shown() {
     assert_eq!(number, Some(5000));
     assert_eq!(ed.tab().unwrap().history.undo_label(), Some("Add Step"));
 }
+
+/// `drag_doc` with modifier keys held down.
+fn drag_doc_holding(rig: &mut Rig, mods: egui::Modifiers, from: (f32, f32), to: (f32, f32)) {
+    rig.harness.event(egui::Event::ModifiersChanged(mods));
+    drag_doc(rig, from, to);
+    let none = egui::Modifiers::NONE;
+    rig.harness.event(egui::Event::ModifiersChanged(none));
+    rig.frames("keys up");
+}
+
+/// The boxes (left, top, right, bottom) of the objects, in stacking order.
+fn object_boxes(rig: &mut Rig) -> Vec<[f32; 4]> {
+    let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+    let boxes = doc.objects.iter().map(|o| o.bounds());
+    boxes
+        .map(|r| [r.min.x, r.min.y, r.max.x, r.max.y])
+        .collect()
+}
+
+/// Two boxes over one line of text: the second takes the first one's top and
+/// bottom when it is drawn, resized or moved close to them. Alt leaves it
+/// where the pointer is.
+#[test]
+fn a_box_lines_up_with_another_one() {
+    let mut rig = Rig::new("line-up", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Blur;
+    rig.frames("blur tool");
+    drag_doc(&mut rig, (50.0, 100.0), (150.0, 130.0));
+    drag_doc(&mut rig, (200.0, 103.0), (300.0, 127.0));
+    let lined_up = vec![[50.0, 100.0, 150.0, 130.0], [200.0, 100.0, 300.0, 130.0]];
+    assert_eq!(object_boxes(&mut rig), lined_up, "drawn");
+    let guides = &rig.harness.state_mut().editor_mut().guides;
+    let at: Vec<_> = guides.iter().map(|g| (g.vertical, g.at)).collect();
+    assert_eq!(at, [(false, 100.0), (false, 130.0)]);
+
+    drag_doc(&mut rig, (250.0, 130.0), (250.0, 160.0));
+    assert_eq!(object_boxes(&mut rig)[1], [200.0, 100.0, 300.0, 160.0]);
+    drag_doc(&mut rig, (250.0, 160.0), (250.0, 133.0));
+    assert_eq!(object_boxes(&mut rig), lined_up, "resized");
+    // Close to its own top it does not fold up onto the other box's top.
+    drag_doc(&mut rig, (250.0, 130.0), (250.0, 103.0));
+    assert_eq!(object_boxes(&mut rig)[1], [200.0, 100.0, 300.0, 103.0]);
+    rig.harness.state_mut().editor_mut().undo();
+    rig.frames("undone");
+    assert_eq!(object_boxes(&mut rig), lined_up);
+
+    drag_doc(&mut rig, (230.0, 115.0), (230.0, 165.0));
+    assert_eq!(object_boxes(&mut rig)[1], [200.0, 150.0, 300.0, 180.0]);
+    drag_doc(&mut rig, (230.0, 165.0), (230.0, 118.0));
+    assert_eq!(object_boxes(&mut rig), lined_up, "moved");
+    drag_doc_holding(
+        &mut rig,
+        egui::Modifiers::ALT,
+        (230.0, 115.0),
+        (230.0, 118.0),
+    );
+    let apart = [200.0, 103.0, 300.0, 133.0];
+    assert_eq!(object_boxes(&mut rig)[1], apart);
+
+    // A click, on the box or on a handle, is not a move to the edge nearby.
+    drag_doc(&mut rig, (230.0, 118.0), (231.0, 118.0));
+    drag_doc(&mut rig, (250.0, 133.0), (250.0, 132.0));
+    assert_eq!(object_boxes(&mut rig)[1], apart);
+}
+
+/// Ctrl keeps a move on a straight line. Ctrl+click still takes the object
+/// out of the selection, but only when it is let go where it was pressed.
+#[test]
+fn ctrl_moves_in_a_straight_line() {
+    let mut rig = Rig::new("straight", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Blur;
+    rig.frames("blur tool");
+    drag_doc(&mut rig, (60.0, 80.0), (120.0, 120.0));
+    let ctrl = egui::Modifiers::COMMAND;
+    drag_doc_holding(&mut rig, ctrl, (75.0, 90.0), (155.0, 110.0));
+    assert_eq!(object_boxes(&mut rig), [[140.0, 80.0, 200.0, 120.0]]);
+    // A box whose top is close to the line it moves along does not pull it off.
+    let ed = rig.harness.state_mut().editor_mut();
+    let near = peekture_doc::Rect::from_xywh(300.0, 83.0, 40.0, 20.0);
+    let kind = peekture_doc::ObjectKind::Blur { rect: near };
+    let id = ed
+        .tab_mut()
+        .unwrap()
+        .doc
+        .add(kind, Tool::Blur.default_style());
+    drag_doc_holding(&mut rig, ctrl, (155.0, 90.0), (175.0, 95.0));
+    assert_eq!(object_boxes(&mut rig)[0], [160.0, 80.0, 220.0, 120.0]);
+    drag_doc_holding(&mut rig, ctrl, (175.0, 90.0), (155.0, 95.0));
+    rig.harness
+        .state_mut()
+        .editor_mut()
+        .tab_mut()
+        .unwrap()
+        .doc
+        .remove(id);
+    let keys = ctrl | egui::Modifiers::SHIFT;
+    drag_doc_holding(&mut rig, keys, (155.0, 90.0), (170.0, 150.0));
+    assert_eq!(object_boxes(&mut rig), [[140.0, 140.0, 200.0, 180.0]]);
+    let picked = |rig: &mut Rig| rig.harness.state_mut().editor_mut().selection().len();
+    assert_eq!(picked(&mut rig), 1, "moved, so still selected");
+    drag_doc_holding(&mut rig, ctrl, (155.0, 150.0), (156.0, 150.0));
+    assert_eq!(object_boxes(&mut rig), [[140.0, 140.0, 200.0, 180.0]]);
+    assert_eq!(picked(&mut rig), 0, "clicked, so no longer selected");
+}
+
+/// Ctrl draws a box from its centre, Shift with equal sides.
+#[test]
+fn ctrl_draws_from_the_centre_and_shift_draws_a_square() {
+    let ctrl = egui::Modifiers::COMMAND;
+    let shift = egui::Modifiers::SHIFT;
+    let mut rig = Rig::new("centre", false, 1.0);
+    for (mods, expected) in [
+        (ctrl, [160.0, 140.0, 240.0, 160.0]),
+        (ctrl | shift, [160.0, 110.0, 240.0, 190.0]),
+        (shift, [200.0, 150.0, 240.0, 190.0]),
+    ] {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.selected = None;
+        let tab = ed.tab_mut().unwrap();
+        tab.doc.objects.clear();
+        tab.version += 1;
+        ed.tool = Tool::Shape;
+        rig.frames("shape tool");
+        drag_doc_holding(&mut rig, mods, (200.0, 150.0), (240.0, 160.0));
+        assert_eq!(object_boxes(&mut rig), [expected], "{mods:?}");
+    }
+}
+
+/// The same keys on an object placed before: Ctrl resizes it around its
+/// centre, Shift in proportion, and Shift turns a line's end in steps of 45°.
+#[test]
+fn ctrl_and_shift_resize_a_placed_object() {
+    let ctrl = egui::Modifiers::COMMAND;
+    let shift = egui::Modifiers::SHIFT;
+    let mut rig = Rig::new("resize-keys", false, 1.0);
+    let place = |rig: &mut Rig, kind: peekture_doc::ObjectKind| {
+        let ed = rig.harness.state_mut().editor_mut();
+        let tab = ed.tab_mut().unwrap();
+        tab.doc.objects.clear();
+        let id = tab.doc.add(kind, Tool::Blur.default_style());
+        tab.version += 1;
+        ed.tool = Tool::Move;
+        ed.selected = Some(id);
+        rig.frames("placed");
+    };
+    let (corner, right) = ((220.0, 160.0), (220.0, 140.0));
+    let bottom = (180.0, 160.0);
+    for (mods, from, to, expected) in [
+        (ctrl, corner, (230.0, 180.0), [130.0, 100.0, 230.0, 180.0]),
+        (ctrl, right, (240.0, 150.0), [120.0, 120.0, 240.0, 160.0]),
+        (ctrl, bottom, (190.0, 170.0), [140.0, 110.0, 220.0, 170.0]),
+        (shift, right, (240.0, 150.0), [140.0, 120.0, 240.0, 160.0]),
+        // Past the centre and past the far side.
+        (ctrl, right, (130.0, 140.0), [130.0, 120.0, 230.0, 160.0]),
+        (shift, corner, (260.0, 165.0), [140.0, 120.0, 260.0, 180.0]),
+        (
+            ctrl | shift,
+            corner,
+            (240.0, 160.0),
+            [120.0, 110.0, 240.0, 170.0],
+        ),
+        (
+            ctrl | shift,
+            corner,
+            (120.0, 190.0),
+            [80.0, 90.0, 280.0, 190.0],
+        ),
+    ] {
+        let rect = peekture_doc::Rect::from_xywh(140.0, 120.0, 80.0, 40.0);
+        place(&mut rig, peekture_doc::ObjectKind::Blur { rect });
+        drag_doc_holding(&mut rig, mods, from, to);
+        assert_eq!(object_boxes(&mut rig), [expected], "{mods:?} to {to:?}");
+    }
+
+    // A stroke too, whose box is wider than its points by half the line.
+    let points = vec![
+        peekture_doc::Pt::new(100.0, 140.0),
+        peekture_doc::Pt::new(200.0, 160.0),
+    ];
+    place(&mut rig, peekture_doc::ObjectKind::Highlight { points });
+    let [_, top, x, y] = object_boxes(&mut rig)[0];
+    assert!(top < 140.0, "a stroke with a width");
+    drag_doc_holding(&mut rig, ctrl, (x, y), (x + 30.0, y + 20.0));
+    let [l, t, r, b] = object_boxes(&mut rig)[0];
+    assert!(r > x + 15.0 && b > y + 5.0, "it grew: {r} {b}");
+    assert!((l + r - 300.0).abs() < 0.1 && (t + b - 300.0).abs() < 0.1);
+
+    let (a, b) = (
+        peekture_doc::Pt::new(100.0, 150.0),
+        peekture_doc::Pt::new(200.0, 180.0),
+    );
+    place(&mut rig, peekture_doc::ObjectKind::Line { a, b });
+    drag_doc_holding(&mut rig, shift, (200.0, 180.0), (220.0, 155.0));
+    let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+    let peekture_doc::ObjectKind::Line { a: start, b: end } = doc.objects[0].kind else {
+        panic!("{:?}", doc.objects);
+    };
+    assert_eq!(start, a);
+    assert!((end.y - 150.0).abs() < 0.01 && end.x > 215.0, "{end:?}");
+}

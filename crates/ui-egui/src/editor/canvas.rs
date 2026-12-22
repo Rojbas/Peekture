@@ -2,7 +2,7 @@
 //! input into tool actions.
 
 use super::canvas_keys::CanvasKeys;
-use super::{CanvasTile, Drag, Editor, default_rect, grow_text_box};
+use super::{CanvasTile, Drag, Editor, align, default_rect, grow_text_box};
 use crate::settings::Settings;
 use crate::theme::Palette;
 use egui::{
@@ -1101,6 +1101,7 @@ fn handle_pointer(
     }
 
     if pressed && over_canvas {
+        ed.guides.clear();
         on_press(ed, settings, p, pos, xf, mods);
     } else if down && !matches!(ed.drag, Drag::None) {
         on_drag(ed, p, mods, snap_tolerance(xf, mods));
@@ -1243,12 +1244,14 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
     let Some(doc) = ed.doc() else { return };
     let before = doc.clone();
     let tol = 4.0 / xf.scale;
+    ed.pressed = Some((p, tol / 2.0));
 
     if let Some((id, handle)) = handle_at(ed, pos, xf) {
         ed.drag = if handle == HandleId::MoveBox {
             Drag::BoxMove {
                 before,
                 id,
+                start: p,
                 last: p,
             }
         } else if handle == HandleId::AddTail {
@@ -1294,19 +1297,22 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
         Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight | Tool::GrabText
     );
     if let (true, Some(id)) = (grabs_objects, hit) {
-        if mods.shift || mods.command {
+        let picks = mods.shift || mods.command;
+        // Taken out of the selection only when let go in place: Ctrl may be
+        // the start of a move in a straight line.
+        let deselect = picks && ed.is_selected(id);
+        if picks && !deselect {
             ed.toggle_select(id);
-            if !ed.is_selected(id) {
-                return;
-            }
         } else if !ed.is_selected(id) {
             ed.select_only(id);
         }
         ed.drag = Drag::Move {
             before,
             id,
+            start: p,
             last: p,
             moved: false,
+            deselect,
         };
         return;
     }
@@ -1400,8 +1406,10 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             ed.drag = Drag::Move {
                 before,
                 id: new_id,
+                start: p,
                 last: p,
                 moved: true,
+                deselect: false,
             };
         }
         Tool::Pen | Tool::Highlight => {
@@ -1469,7 +1477,8 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
 /// Screen distance (points) within which an edge snaps to the image border.
 const SNAP_DISTANCE: f32 = 6.0;
 
-/// The border snap distance in document pixels; Alt switches it off.
+/// The snap distance (to the border and to other objects) in document
+/// pixels; Alt switches it off.
 fn snap_tolerance(xf: Xf, mods: Modifiers) -> f32 {
     if mods.alt {
         0.0
@@ -1484,15 +1493,15 @@ fn image_area(d: &peekture_doc::Document) -> Rect {
     d.original.unwrap_or_else(|| d.bounds())
 }
 
-/// `v` on a whole pixel, or `inset` inside the border (`lo` or `hi`) when it is
-/// within `tol` of the border or of that position.
-fn snap_coord(v: f32, lo: f32, hi: f32, tol: f32, inset: f32) -> f32 {
+/// `inset` inside the border (`lo` or `hi`) when `v` is within `tol` of the
+/// border or of that position.
+fn border_coord(v: f32, lo: f32, hi: f32, tol: f32, inset: f32) -> Option<f32> {
     if tol > 0.0 && v >= lo - tol && v <= lo + inset + tol {
-        lo + inset
+        Some(lo + inset)
     } else if tol > 0.0 && v <= hi + tol && v >= hi - inset - tol {
-        hi - inset
+        Some(hi - inset)
     } else {
-        v.round()
+        None
     }
 }
 
@@ -1500,15 +1509,32 @@ fn snap_coord(v: f32, lo: f32, hi: f32, tol: f32, inset: f32) -> f32 {
 /// within `tol` of it. Further out it is free, so objects can still extend
 /// past the image. With `tol` 0 it only goes to whole pixels.
 fn snap_to_border(p: Pt, area: Rect, tol: f32) -> Pt {
-    snap_corner(p, area, tol, 0.0)
+    snap_corner(p, area.center(), area, &[], tol, 0.0)
 }
 
 /// Like [`snap_to_border`] for the corner of a shape whose outline reaches
-/// `outset` outside its rectangle: the outline's outer side lands on the border.
-fn snap_corner(p: Pt, area: Rect, tol: f32, outset: f32) -> Pt {
+/// `outset` outside its rectangle: the outline's outer side lands on the
+/// border, or else on an edge of one of `others`. `fixed` is the corner
+/// across: snapping never turns the shape over it, nor leaves less than 3 px,
+/// which counts as nothing drawn (`Object::is_degenerate`;
+/// `a_thin_box_does_not_snap_onto_itself`).
+fn snap_corner(p: Pt, fixed: Pt, area: Rect, others: &[Rect], tol: f32, outset: f32) -> Pt {
+    let axis = |v: f32, fixed: f32, lo: f32, hi: f32, vertical: bool| {
+        let side = if v >= fixed { 1.0 } else { -1.0 };
+        let fits = |to: &f32| (to - fixed) * side >= 3.0;
+        border_coord(v, lo, hi, tol, outset)
+            .filter(fits)
+            .unwrap_or_else(|| {
+                let to = align::edges(others, vertical)
+                    .map(|e| e - side * outset)
+                    .filter(fits)
+                    .map(|to| to - v);
+                (v + align::closest(to, tol).unwrap_or(0.0)).round()
+            })
+    };
     Pt::new(
-        snap_coord(p.x, area.min.x, area.max.x, tol, outset),
-        snap_coord(p.y, area.min.y, area.max.y, tol, outset),
+        axis(p.x, fixed.x, area.min.x, area.max.x, true),
+        axis(p.y, fixed.y, area.min.y, area.max.y, false),
     )
 }
 
@@ -1518,20 +1544,26 @@ fn snap_cut(p: Pt, d: &peekture_doc::Document) -> Pt {
     snap_to_border(clamp_to(p, d), d.bounds(), 0.0)
 }
 
-/// How far to move `r` so that an edge close to the border of `area` lies on it.
-fn snap_rect_offset(r: Rect, area: Rect, tol: f32) -> Pt {
-    let axis = |min: f32, max: f32, lo: f32, hi: f32| {
-        if (min - lo).abs() <= tol {
+/// How far to move `r` so that an edge close to the border of `area` lies on
+/// it, or else one close to an edge of `others`.
+fn snap_rect_offset(r: Rect, area: Option<Rect>, others: &[Rect], tol: f32) -> Pt {
+    let axis = |min: f32, max: f32, border: Option<(f32, f32)>, vertical: bool| {
+        if let Some((lo, _)) = border
+            && (min - lo).abs() <= tol
+        {
             lo - min
-        } else if (max - hi).abs() <= tol {
+        } else if let Some((_, hi)) = border
+            && (max - hi).abs() <= tol
+        {
             hi - max
         } else {
-            0.0
+            let to = align::edges(others, vertical).flat_map(|e| [e - min, e - max]);
+            align::closest(to, tol).unwrap_or(0.0)
         }
     };
     Pt::new(
-        axis(r.min.x, r.max.x, area.min.x, area.max.x),
-        axis(r.min.y, r.max.y, area.min.y, area.max.y),
+        axis(r.min.x, r.max.x, area.map(|a| (a.min.x, a.max.x)), true),
+        axis(r.min.y, r.max.y, area.map(|a| (a.min.y, a.max.y)), false),
     )
 }
 
@@ -1615,6 +1647,44 @@ fn snap45(a: Pt, b: Pt) -> Pt {
     a + Pt::new(snapped.cos(), snapped.sin()) * len
 }
 
+/// `p` on the horizontal or the vertical line through `start`, whichever is
+/// closer.
+fn on_axis(start: Pt, p: Pt) -> Pt {
+    let d = p - start;
+    if d.x.abs() >= d.y.abs() {
+        Pt::new(p.x, start.y)
+    } else {
+        Pt::new(start.x, p.y)
+    }
+}
+
+/// The corner near `p` of a box with `fixed` across (or in its centre) and
+/// the proportions of `r`, on whole pixels.
+fn in_proportion(fixed: Pt, p: Pt, r: Rect) -> Pt {
+    let d = p - fixed;
+    let (w, h) = (r.width().max(1.0), r.height().max(1.0));
+    let k = (d.x.abs() / w).max(d.y.abs() / h);
+    let q = fixed + Pt::new(k * w * d.x.signum(), k * h * d.y.signum());
+    Pt::new(q.x.round(), q.y.round())
+}
+
+/// `r` with the side or corner `h` at `p` and the one across mirrored, so
+/// that the centre stays.
+fn resized_around_center(r: Rect, h: Handle, p: Pt) -> Rect {
+    let across = match h {
+        Handle::TopLeft => Handle::BottomRight,
+        Handle::Top => Handle::Bottom,
+        Handle::TopRight => Handle::BottomLeft,
+        Handle::Right => Handle::Left,
+        Handle::BottomRight => Handle::TopLeft,
+        Handle::Bottom => Handle::Top,
+        Handle::BottomLeft => Handle::TopRight,
+        Handle::Left => Handle::Right,
+    };
+    r.drag_handle(h, p)
+        .drag_handle(across, r.center() * 2.0 - p)
+}
+
 fn square_from(start: Pt, p: Pt) -> Pt {
     let d = p - start;
     let s = d.x.abs().max(d.y.abs());
@@ -1640,12 +1710,36 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
             add_created(ed, before, kind, style, start);
         }
     }
+    if matches!(
+        ed.drag,
+        Drag::Move { .. } | Drag::Handle { .. } | Drag::BoxMove { .. }
+    ) && let Some((at, far)) = ed.pressed
+    {
+        if p.distance(at) < far {
+            return;
+        }
+        ed.pressed = None;
+    }
     let Some(i) = ed.active else { return };
     let group = ed.selection();
     let Some(tab) = ed.tabs.get_mut(i) else {
         return;
     };
     let area = image_area(&tab.doc);
+    // The boxes of the objects that stay where they are: what the dragged one
+    // lines up with. With Alt, none.
+    let dragged = match &ed.drag {
+        Drag::Create { id, .. } | Drag::Handle { id, .. } => Some(*id),
+        Drag::Move { id, .. } if group.len() < 2 || !group.contains(id) => Some(*id),
+        _ => None,
+    };
+    let others: Vec<Rect> = match dragged {
+        Some(id) if snap > 0.0 => (tab.doc.objects.iter())
+            .filter(|o| o.id != id)
+            .filter_map(align::outline)
+            .collect(),
+        _ => Vec::new(),
+    };
     match &mut ed.drag {
         Drag::Create { id, start, .. } => {
             let start = *start;
@@ -1688,21 +1782,30 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                         }
                     }
                     ObjectKind::Stamp { rect } => {
-                        *rect = Rect::from_points(start, square_from(start, p))
+                        let q = square_from(start, p);
+                        let from = if mods.command { start * 2.0 - q } else { start };
+                        *rect = Rect::from_points(from, q);
                     }
                     ObjectKind::Shape { rect }
                     | ObjectKind::Text { rect, .. }
                     | ObjectKind::Blur { rect }
                     | ObjectKind::Spotlight { rect }
                     | ObjectKind::Magnify { rect } => {
-                        // Whole pixels, and onto the image border when close to it.
-                        let start = snap_corner(start, area, snap, outset);
-                        let q = if mods.shift {
-                            square_from(start, p)
+                        // Whole pixels, and onto the image border or in line
+                        // with another object when close to it. Shift keeps the
+                        // sides equal; Ctrl grows the box from its centre.
+                        let start = if mods.command {
+                            Pt::new(start.x.round(), start.y.round())
                         } else {
-                            snap_corner(p, area, snap, outset)
+                            snap_corner(start, p, area, &others, snap, outset)
                         };
-                        *rect = Rect::from_points(start, q);
+                        let q = if mods.shift {
+                            square_from(start, Pt::new(p.x.round(), p.y.round()))
+                        } else {
+                            snap_corner(p, start, area, &others, snap, outset)
+                        };
+                        let from = if mods.command { start * 2.0 - q } else { start };
+                        *rect = Rect::from_points(from, q);
                     }
                     _ => {}
                 }
@@ -1710,10 +1813,15 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
             }
         }
         Drag::Move {
-            id, last, moved, ..
+            id,
+            start,
+            last,
+            moved,
+            ..
         } => {
+            let to = if mods.command { on_axis(*start, p) } else { p };
             // Whole-pixel steps keep the object's cached layer valid.
-            let raw = p - *last;
+            let raw = to - *last;
             let mut d = Pt::new(raw.x.round(), raw.y.round());
             // Drag the whole multi-selection when the grabbed object is part of it.
             let ids = if group.contains(id) {
@@ -1721,13 +1829,22 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
             } else {
                 vec![*id]
             };
-            // A single shape sticks to the image border while it is close.
-            // `last` follows the snapped position, so the pointer pulls it
-            // free again once it has moved further than the snap distance.
+            // A single object lines up with others, and a shape sticks to the
+            // image border, while it is close; not off a straight line. `last`
+            // follows the snapped position, so the pointer pulls it free again
+            // once it has moved further than the snap distance.
             if let [only] = ids[..]
-                && let Some(r) = tab.doc.get(only).and_then(snap_rect)
+                && let Some(o) = tab.doc.get(only)
+                && let Some(r) = snap_rect(o).or_else(|| align::outline(o))
             {
-                d = d + snap_rect_offset(r.translate(d), area, snap);
+                let border = snap_rect(o).map(|_| area);
+                let s = snap_rect_offset(r.translate(d), border, &others, snap);
+                if !mods.command || to.y == start.y {
+                    d.x += s.x.round();
+                }
+                if !mods.command || to.x == start.x {
+                    d.y += s.y.round();
+                }
             }
             if d != Pt::ZERO {
                 for oid in ids {
@@ -1741,8 +1858,11 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                 *last = *last + d;
             }
         }
-        Drag::BoxMove { id, last, .. } => {
-            let raw = p - *last;
+        Drag::BoxMove {
+            id, start, last, ..
+        } => {
+            let to = if mods.command { on_axis(*start, p) } else { p };
+            let raw = to - *last;
             let d = Pt::new(raw.x.round(), raw.y.round());
             if let Some(ObjectKind::Callout { rect, .. }) =
                 tab.doc.get_mut(*id).map(|o| &mut o.kind)
@@ -1755,10 +1875,42 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
         Drag::Handle { before, id, handle } => {
             if let Some(o) = tab.doc.get_mut(*id) {
                 let rect_handle = matches!(handle, HandleId::Rect(_));
-                let p = if rect_handle && snap_rect(o).is_some() {
-                    snap_corner(p, area, snap, o.outline_outset())
-                } else {
+                let was = before.get(*id).and_then(|o| o.frame());
+                let mut around = None;
+                let p = if let (HandleId::Rect(h), Some(r)) = (*handle, was) {
+                    // The corner across from the handle.
+                    let left = matches!(h, Handle::Left | Handle::TopLeft | Handle::BottomLeft);
+                    let top = matches!(h, Handle::Top | Handle::TopLeft | Handle::TopRight);
+                    let fixed = if mods.command {
+                        r.center()
+                    } else {
+                        Pt::new(
+                            if left { r.max.x } else { r.min.x },
+                            if top { r.max.y } else { r.min.y },
+                        )
+                    };
+                    let side = matches!(
+                        h,
+                        Handle::Left | Handle::Right | Handle::Top | Handle::Bottom
+                    );
+                    let p = if mods.shift && !side {
+                        in_proportion(fixed, p, r)
+                    } else if snap_rect(o).is_some() {
+                        snap_corner(p, fixed, area, &others, snap, o.outline_outset())
+                    } else {
+                        p
+                    };
+                    if mods.command {
+                        around = Some(resized_around_center(r, h, p));
+                    }
                     p
+                } else {
+                    match &o.kind {
+                        ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } if mods.shift => {
+                            snap45(if *handle == HandleId::Start { *b } else { *a }, p)
+                        }
+                        _ => p,
+                    }
                 };
                 // A box from the object as the drag began, not as last drawn:
                 // past the edge the handle does not move, the box grows the
@@ -1768,7 +1920,11 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                 if rect_handle && let Some(start) = before.get(*id) {
                     o.kind = start.kind.clone();
                 }
-                o.drag_handle(*handle, p);
+                if let Some(r) = around {
+                    o.set_frame(r);
+                } else {
+                    o.drag_handle(*handle, p);
+                }
                 tab.version += 1;
             }
         }
@@ -1821,6 +1977,19 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
         Drag::Marquee { cur, .. } | Drag::SelectBox { cur, .. } => *cur = p,
         Drag::Pan | Drag::None | Drag::Pending { .. } => {}
     }
+    // Only for what snaps: text is resized freely, and stamps and callouts
+    // are drawn freely.
+    let created = matches!(ed.drag, Drag::Create { .. });
+    let moved = matches!(ed.drag, Drag::Move { .. });
+    ed.guides = dragged
+        .and_then(|id| tab.doc.get(id))
+        .filter(|o| {
+            let text = matches!(o.kind, ObjectKind::Text { .. });
+            moved || snap_rect(o).is_some() || (created && text)
+        })
+        .and_then(align::outline)
+        .map(|r| align::guides(r, &others))
+        .unwrap_or_default();
 }
 
 thread_local! {
@@ -1882,8 +2051,16 @@ fn on_release(ed: &mut Editor) {
                 ed.begin_text_edit(id);
             }
         }
-        Drag::Move { before, moved, .. } => {
-            if moved {
+        Drag::Move {
+            before,
+            id,
+            moved,
+            deselect,
+            ..
+        } => {
+            if deselect && !moved {
+                ed.toggle_select(id);
+            } else if moved {
                 ed.commit("Move", before);
             }
         }
@@ -2070,6 +2247,31 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
             }
         }
         _ => {}
+    }
+
+    // Where the dragged object lines up with others.
+    if matches!(
+        ed.drag,
+        Drag::Create { .. } | Drag::Move { .. } | Drag::Handle { .. }
+    ) {
+        for g in &ed.guides {
+            let at = |along| {
+                xf.to_screen(if g.vertical {
+                    Pt::new(g.at, along)
+                } else {
+                    Pt::new(along, g.at)
+                })
+            };
+            let past = if g.vertical {
+                vec2(0.0, 8.0)
+            } else {
+                vec2(8.0, 0.0)
+            };
+            painter.line_segment(
+                [at(g.from) - past, at(g.to) + past],
+                Stroke::new(1.0, pal.capture_red),
+            );
+        }
     }
 
     // Secondary selected objects: outline only.
@@ -2800,24 +3002,79 @@ mod tests {
         );
     }
 
+    /// A box a few pixels high, near an edge past its other side or on it:
+    /// it used to turn over or shrink to nothing.
+    #[test]
+    fn a_thin_box_does_not_snap_onto_itself() {
+        let y = |v: f32, fixed: f32, edge: f32| {
+            let other = Rect::new(Pt::new(300.0, edge), Pt::new(400.0, edge + 90.0));
+            let (p, fixed) = (Pt::new(200.0, v), Pt::new(100.0, fixed));
+            snap_corner(p, fixed, AREA, &[other], 5.0, 0.0).y
+        };
+        assert_eq!(y(108.0, 100.0, 105.0), 105.0);
+        assert_eq!(y(103.0, 100.0, 98.0), 103.0, "past the other side");
+        assert_eq!(y(105.0, 100.0, 101.0), 105.0, "on the other side");
+        // The same at the image's border, at 2.
+        assert_eq!(y(6.0, 12.0, 300.0), 2.0);
+        assert_eq!(y(6.0, 2.0, 300.0), 6.0);
+    }
+
+    /// The outer side of a 6 px outline lies on the other object's edge; the
+    /// image border wins over an object.
+    #[test]
+    fn an_outlined_shape_lines_up_by_its_outer_side() {
+        let other = Rect::from_xywh(300.0, 100.0, 50.0, 504.0);
+        let at = |p| snap_corner(p, Pt::new(200.0, 300.0), AREA, &[other], 5.0, 3.0);
+        assert_eq!(at(Pt::new(295.0, 101.0)), Pt::new(297.0, 103.0));
+        assert_eq!(at(Pt::new(250.0, 601.0)).y, 599.0);
+    }
+
     #[test]
     fn an_outlined_shape_snaps_with_its_outline_on_the_border() {
         // A 6 px outline reaches 3 px outside the rectangle.
         assert_eq!(
-            snap_corner(Pt::new(3.0, 600.0), AREA, 5.0, 3.0),
+            snap_corner(
+                Pt::new(3.0, 600.0),
+                Pt::new(200.0, 300.0),
+                AREA,
+                &[],
+                5.0,
+                3.0
+            ),
             Pt::new(5.0, 599.0)
         );
         // The pointer may be anywhere from the border to the snapped position.
         assert_eq!(
-            snap_corner(Pt::new(-3.0, 607.0), AREA, 5.0, 3.0),
+            snap_corner(
+                Pt::new(-3.0, 607.0),
+                Pt::new(200.0, 300.0),
+                AREA,
+                &[],
+                5.0,
+                3.0
+            ),
             Pt::new(5.0, 599.0)
         );
         assert_eq!(
-            snap_corner(Pt::new(10.0, 594.0), AREA, 5.0, 3.0),
+            snap_corner(
+                Pt::new(10.0, 594.0),
+                Pt::new(200.0, 300.0),
+                AREA,
+                &[],
+                5.0,
+                3.0
+            ),
             Pt::new(5.0, 599.0)
         );
         assert_eq!(
-            snap_corner(Pt::new(11.0, 593.0), AREA, 5.0, 3.0),
+            snap_corner(
+                Pt::new(11.0, 593.0),
+                Pt::new(200.0, 300.0),
+                AREA,
+                &[],
+                5.0,
+                3.0
+            ),
             Pt::new(11.0, 593.0)
         );
     }
@@ -2826,13 +3083,16 @@ mod tests {
     fn a_moved_shape_sticks_to_the_nearest_edge() {
         let r = Rect::from_xywh(5.0, 100.0, 200.0, 498.0);
         // Left edge 3 px inside, bottom edge 4 px short of the image border.
-        assert_eq!(snap_rect_offset(r, AREA, 5.0), Pt::new(-3.0, 4.0));
+        assert_eq!(
+            snap_rect_offset(r, Some(AREA), &[], 5.0),
+            Pt::new(-3.0, 4.0)
+        );
         // Not close to anything.
         let free = Rect::from_xywh(50.0, 50.0, 100.0, 100.0);
-        assert_eq!(snap_rect_offset(free, AREA, 5.0), Pt::ZERO);
+        assert_eq!(snap_rect_offset(free, Some(AREA), &[], 5.0), Pt::ZERO);
         // Well past the border: left alone, so shapes can extend beyond it.
         let beyond = Rect::from_xywh(700.0, 50.0, 200.0, 100.0);
-        assert_eq!(snap_rect_offset(beyond, AREA, 5.0), Pt::ZERO);
+        assert_eq!(snap_rect_offset(beyond, Some(AREA), &[], 5.0), Pt::ZERO);
     }
 
     #[test]

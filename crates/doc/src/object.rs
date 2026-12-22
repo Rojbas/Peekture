@@ -438,8 +438,54 @@ impl Object {
         }
     }
 
+    /// The box the resize handles are on: a callout's without its pointers.
+    pub fn frame(&self) -> Option<Rect> {
+        match &self.kind {
+            ObjectKind::Shape { rect }
+            | ObjectKind::Text { rect, .. }
+            | ObjectKind::Callout { rect, .. }
+            | ObjectKind::Stamp { rect }
+            | ObjectKind::Blur { rect }
+            | ObjectKind::Spotlight { rect }
+            | ObjectKind::Magnify { rect }
+            | ObjectKind::Image { rect, .. } => Some(rect.normalized()),
+            ObjectKind::Pen { .. } | ObjectKind::Highlight { .. } => Some(self.bounds()),
+            ObjectKind::Arrow { .. } | ObjectKind::Line { .. } | ObjectKind::Step { .. } => None,
+        }
+    }
+
+    /// Resize the object to the box `to`, which may be turned over (max
+    /// before min): a stroke is then mirrored.
+    pub fn set_frame(&mut self, to: Rect) {
+        let from = self.bounds();
+        match &mut self.kind {
+            ObjectKind::Shape { rect }
+            | ObjectKind::Text { rect, .. }
+            | ObjectKind::Callout { rect, .. }
+            | ObjectKind::Stamp { rect }
+            | ObjectKind::Blur { rect }
+            | ObjectKind::Spotlight { rect }
+            | ObjectKind::Magnify { rect }
+            | ObjectKind::Image { rect, .. } => *rect = to,
+            ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
+                let (w, h) = (from.width().max(1.0), from.height().max(1.0));
+                for q in points.iter_mut() {
+                    let tx = (q.x - from.min.x) / w;
+                    let ty = (q.y - from.min.y) / h;
+                    *q = Pt::new(to.min.x + tx * to.width(), to.min.y + ty * to.height());
+                }
+            }
+            ObjectKind::Arrow { .. } | ObjectKind::Line { .. } | ObjectKind::Step { .. } => {}
+        }
+    }
+
     pub fn drag_handle(&mut self, id: HandleId, p: Pt) {
-        let old_bounds = self.bounds();
+        if let HandleId::Rect(h) = id {
+            if let Some(r) = self.frame() {
+                self.set_frame(r.drag_handle(h, p));
+            }
+            return;
+        }
         match (&mut self.kind, id) {
             (ObjectKind::Arrow { a, .. } | ObjectKind::Line { a, .. }, HandleId::Start) => *a = p,
             (ObjectKind::Arrow { b, .. } | ObjectKind::Line { b, .. }, HandleId::End) => *b = p,
@@ -482,31 +528,6 @@ impl Object {
             (ObjectKind::Callout { rect, .. }, HandleId::MoveBox) => {
                 let r = rect.normalized();
                 *rect = r.translate(p - Object::move_box_handle(&r));
-            }
-            (ObjectKind::Callout { rect, .. }, HandleId::Rect(h)) => {
-                *rect = rect.normalized().drag_handle(h, p);
-            }
-            (
-                ObjectKind::Shape { rect }
-                | ObjectKind::Text { rect, .. }
-                | ObjectKind::Stamp { rect }
-                | ObjectKind::Blur { rect }
-                | ObjectKind::Spotlight { rect }
-                | ObjectKind::Magnify { rect }
-                | ObjectKind::Image { rect, .. },
-                HandleId::Rect(h),
-            ) => *rect = rect.normalized().drag_handle(h, p),
-            (ObjectKind::Pen { points } | ObjectKind::Highlight { points }, HandleId::Rect(h)) => {
-                let new_bounds = old_bounds.drag_handle(h, p);
-                let (ow, oh) = (old_bounds.width().max(1.0), old_bounds.height().max(1.0));
-                for q in points.iter_mut() {
-                    let tx = (q.x - old_bounds.min.x) / ow;
-                    let ty = (q.y - old_bounds.min.y) / oh;
-                    *q = Pt::new(
-                        new_bounds.min.x + tx * new_bounds.width(),
-                        new_bounds.min.y + ty * new_bounds.height(),
-                    );
-                }
             }
             _ => {}
         }

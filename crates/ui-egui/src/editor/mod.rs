@@ -1,6 +1,7 @@
 //! The Editor: open captures ("tabs" shown in the Recent Captures tray),
 //! the active tool, selection and in-progress interactions.
 
+pub mod align;
 pub mod canvas;
 pub mod canvas_keys;
 pub mod color_picker;
@@ -156,8 +157,14 @@ pub enum Drag {
     Move {
         before: Document,
         id: u64,
+        /// Where the pointer was pressed: Ctrl keeps the move on a straight
+        /// line from here.
+        start: Pt,
         last: Pt,
         moved: bool,
+        /// Pressed with Ctrl or Shift on an object that was selected already:
+        /// it leaves the selection when let go without having moved.
+        deselect: bool,
     },
     Handle {
         before: Document,
@@ -168,6 +175,7 @@ pub enum Drag {
     BoxMove {
         before: Document,
         id: u64,
+        start: Pt,
         last: Pt,
     },
     Stroke {
@@ -345,6 +353,13 @@ pub struct Editor {
     /// Additional selected objects (multi-select with Shift/Ctrl or a selection box).
     pub extra: Vec<u64>,
     pub drag: Drag,
+    /// The edges the dragged object shares with others, shown as lines.
+    pub guides: Vec<align::Guide>,
+    /// Where the pointer was pressed, and how far (document px) it has to go
+    /// from there before it moves or resizes anything: a click that moved an
+    /// object to the edge next to it was no click
+    /// (`a_box_lines_up_with_another_one`). `None` once it went that far.
+    pub pressed: Option<(Pt, f32)>,
     pub text_edit: Option<TextEditState>,
     pub crop: Option<Rect>,
     pub cut_vertical: bool,
@@ -463,6 +478,8 @@ impl Default for Editor {
             ocr: Default::default(),
             shrink_to_fit: true,
             canvas_size: None,
+            guides: Vec::new(),
+            pressed: None,
             covered: false,
             last_nudge: None,
             thumbnailer: None,

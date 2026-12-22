@@ -1822,6 +1822,10 @@ impl PeektureApp {
                                         ("Ctrl+wheel", "Zoom"),
                                         ("Space+drag, middle drag", "Pan"),
                                         ("Shift while drawing", "Constrain angle / square"),
+                                        ("Shift while resizing", "Constrain angle / keep proportions"),
+                                        ("Ctrl while drawing or resizing", "Keep a box's center in place"),
+                                        ("Ctrl while moving", "Move in a straight line"),
+                                        ("Alt while dragging", "No snapping to edges"),
                                         ("Enter / Esc", "Apply / cancel crop"),
                                     ]
                                     .map(|(k, d)| (k.to_owned(), d.to_owned())),
