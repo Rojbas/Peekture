@@ -16,7 +16,7 @@ use crate::editor::{Editor, canvas};
 use crate::library_view::{LibraryAction, LibraryView};
 use crate::recovery::{Recovered, Recovery};
 use crate::roadmap;
-use crate::settings::{CaptureMode, Owner, Paths, Settings, ShareTarget};
+use crate::settings::{CaptureMode, Owner, Paths, QUICK_STYLES_HEIGHT, Settings, ShareTarget};
 use crate::theme::{self, Palette, ThemeChoice};
 pub use commands::{Caller, Entry as CommandEntry, catalogue};
 pub use control::{ControlReply, ControlRequest};
@@ -2487,6 +2487,15 @@ impl eframe::App for PeektureApp {
                     // The panel's Redact button is the `image.redact` command.
                     if std::mem::take(&mut self.editor.ocr.redact_clicked) {
                         self.invoke(ctx, "image.redact");
+                    }
+                    // Its button was not drawn: the header above it is
+                    // dragged all the way down. Bring it back up.
+                    if self.editor.ocr.show_redact
+                        && self.settings.quick_styles_height != QUICK_STYLES_HEIGHT
+                        && !ctx.input(|i| i.pointer.any_click())
+                    {
+                        self.settings.quick_styles_height = QUICK_STYLES_HEIGHT;
+                        ctx.request_repaint();
                     }
                 }
                 egui::CentralPanel::no_frame().show(root, |ui| {

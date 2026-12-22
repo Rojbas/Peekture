@@ -125,7 +125,8 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     // (cut off, not moved) and pushes the Select All band down.
     let width = ui.max_rect().width();
     let avail = (ui.available_height() - props::HEADER_HEIGHT).max(0.0);
-    let room = splitter_room(settings.quick_styles_height, avail);
+    let band_height = actions_height(tool);
+    let room = splitter_room(settings.quick_styles_height, avail, band_height);
     let dragged = settings.quick_styles_height != QUICK_STYLES_HEIGHT;
     let top = ui.cursor().top();
     // A child that does not grow the panel: what does not fit is cut off,
@@ -189,9 +190,9 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     let band = egui::Rect::from_min_size(
         pos2(
             below.left(),
-            (below.bottom() - SELECT_ALL_BAND).max(below.top()),
+            (below.bottom() - band_height).max(below.top()),
         ),
-        vec2(width, SELECT_ALL_BAND),
+        vec2(width, band_height),
     );
     let props_area =
         egui::Rect::from_min_max(below.min + vec2(0.0, 6.0), pos2(below.right(), band.top()));
@@ -208,10 +209,6 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             .show(&mut ui, |ui| {
                 ui.set_max_width(props_area.width());
                 tool_properties(ui, ed, tool, &mut style);
-                if tool == Tool::Blur && ed.selected.is_none() {
-                    props::header(ui, "Actions", None);
-                    crate::ocr_ui::smart_redact_panel(ui, ed);
-                }
             });
     }
     if below.height() >= 1.0 {
@@ -220,7 +217,11 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         let clip = below.expand2(vec2(props::PANEL_MARGIN, 0.0));
         ui.set_clip_rect(ui.clip_rect().intersect(clip));
         ui.spacing_mut().item_spacing = spacing;
-        select_all_band(&mut ui, ed, tool, band);
+        if tool == Tool::Blur {
+            blur_actions(&mut ui, ed);
+        } else {
+            select_all_band(&mut ui, ed, tool, band);
+        }
     }
     if style != before_props {
         ed.edited_style_tool = Some(tool);
@@ -265,6 +266,38 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
 /// top and the button in its middle (the reference app's band is 90 px).
 const SELECT_ALL_BAND: f32 = 90.0;
 
+/// Room between the buttons under the Actions header.
+const ACTIONS_GAP: f32 = 12.0;
+/// Room above them, and as much below.
+const ACTIONS_PADDING: f32 = 18.0;
+
+/// Height of the band at the panel's bottom: Select All, or the Blur tool's
+/// Actions (a header and two buttons).
+fn actions_height(tool: Tool) -> f32 {
+    if tool == Tool::Blur {
+        props::HEADER_HEIGHT + 2.0 * (ACTIONS_PADDING + SELECT_ALL_HEIGHT) + ACTIONS_GAP
+    } else {
+        SELECT_ALL_BAND
+    }
+}
+
+/// The Blur tool's Actions: Smart Redact, which opens its options, over
+/// Select All.
+fn blur_actions(ui: &mut Ui, ed: &mut Editor) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    props::header(ui, "Actions", None);
+    ui.add_space(ACTIONS_PADDING - props::HEADER_GAP);
+    ui.vertical_centered(|ui| {
+        let can = ed.active.is_some() && !ed.ocr.is_busy();
+        let icon = crate::icons::Icon::SmartRedact;
+        let button = action_button(ui, "Smart Redact", icon, can)
+            .on_hover_text("Find text in the image, such as email addresses, and blur it");
+        crate::ocr_ui::smart_redact_popup(&button, ed, can);
+        ui.add_space(ACTIONS_GAP);
+        select_all_of_kind(ui, ed, Tool::Blur);
+    });
+}
+
 /// The Select All band: its top line runs panel edge to edge.
 fn select_all_band(ui: &mut Ui, ed: &mut Editor, tool: Tool, band: egui::Rect) {
     let pal = Palette::get(ui.ctx());
@@ -293,7 +326,8 @@ fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
         .unwrap_or_default();
     let all_selected = !ids.is_empty() && ids.iter().all(|id| ed.is_selected(*id));
     let label = format!("Select All ({})", tool.name());
-    if select_all_button(ui, &label, !ids.is_empty() && !all_selected)
+    let icon = crate::icons::Icon::Stack;
+    if action_button(ui, &label, icon, !ids.is_empty() && !all_selected)
         .on_hover_text(format!("Select every {} to edit them at once", tool.name()))
         .clicked()
     {
@@ -307,8 +341,13 @@ fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
 const SELECT_ALL_HEIGHT: f32 = 34.0;
 
 /// The reference app's Select All button: white, bordered and lifted by a soft shadow,
-/// with stacked cards before its bold label.
-fn select_all_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
+/// with an icon before its bold label; Smart Redact's is the same.
+fn action_button(
+    ui: &mut Ui,
+    label: &str,
+    icon: crate::icons::Icon,
+    enabled: bool,
+) -> egui::Response {
     let pal = crate::theme::Palette::get(ui.ctx());
     let sense = if enabled {
         egui::Sense::click()
@@ -344,9 +383,9 @@ fn select_all_button(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response 
         .size()
         .x;
     let left = rect.center().x - (16.0 + 8.0 + text_w) / 2.0;
-    let icon =
+    let at =
         egui::Rect::from_center_size(egui::pos2(left + 8.0, rect.center().y), vec2(16.0, 16.0));
-    crate::icons::paint(p, icon, crate::icons::Icon::Stack, color);
+    crate::icons::paint(p, at, icon, color);
     props::bold_text(
         p,
         egui::pos2(left + 24.0, rect.center().y),
@@ -438,9 +477,14 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
             s.stroke = Color::TRANSPARENT;
             ObjectKind::Shape { rect: r }
         }
-        Tool::Blur => ObjectKind::Blur {
-            rect: Rect::from_xywh(w * 0.12, h * 0.15, w * 0.76, h * 0.7),
-        },
+        Tool::Blur => {
+            // As on an area 90 px high: at full strength the stronger ones
+            // are one flat colour on something this small.
+            s.intensity = style.intensity * h / 90.0;
+            ObjectKind::Blur {
+                rect: Rect::from_xywh(w * 0.12, h * 0.15, w * 0.76, h * 0.7),
+            }
+        }
         Tool::Spotlight => ObjectKind::Spotlight {
             rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), w * 0.24, h * 0.26),
         },
@@ -541,10 +585,11 @@ const PROPERTIES_MIN_HEIGHT: f32 = 150.0;
 /// Room between the Quick Styles and Tool Properties headers, out of
 /// `avail`: as dragged (`stored`), from none (the headers touch) to all of
 /// it (no properties). Until the splitter is dragged, a short panel shrinks
-/// it so the properties keep their room.
-fn splitter_room(stored: f32, avail: f32) -> f32 {
+/// it so the properties keep their room above the band, `band` high.
+fn splitter_room(stored: f32, avail: f32, band: f32) -> f32 {
     if stored == QUICK_STYLES_HEIGHT {
-        stored.min((avail - PROPERTIES_MIN_HEIGHT).max(0.0))
+        let keep = PROPERTIES_MIN_HEIGHT + band - SELECT_ALL_BAND;
+        stored.min((avail - keep).max(0.0))
     } else {
         stored.clamp(0.0, avail)
     }
@@ -1300,20 +1345,22 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             opacity_row(ui, s);
         }
         Tool::Blur => {
-            props::row(ui, "Type", |ui| {
-                for (k, n) in [
-                    (BlurMode::Gaussian, "Blur"),
-                    (BlurMode::Pixelate, "Pixelate"),
-                    (BlurMode::Solid, "Solid"),
-                ] {
-                    ui.selectable_value(&mut s.blur, k, n);
+            props::tile_row(ui, |ui| {
+                let was = s.blur;
+                props::blur_tile(ui, &mut s.blur);
+                // Solid covers in black; there is no colour to choose.
+                if s.blur != was && s.blur == BlurMode::Solid {
+                    s.fill = Color::BLACK;
                 }
+                props::shape_tile(
+                    ui,
+                    "Shape",
+                    &mut s.shape,
+                    &[ShapeKind::Rectangle, ShapeKind::Ellipse],
+                );
             });
-            if s.blur == BlurMode::Solid {
-                props::tile_row(ui, |ui| {
-                    props::color_tile(ui, "Color", &mut s.fill, Solid, false)
-                });
-            } else {
+            if s.blur != BlurMode::Solid {
+                props::group_separator(ui);
                 props::slider_row(ui, "Intensity", &mut s.intensity, 2.0..=60.0, "", true);
             }
         }
@@ -1721,12 +1768,15 @@ mod tests {
     #[test]
     fn the_splitter_goes_all_the_way_up_and_down() {
         // As dragged, from the headers touching to the panel's bottom.
-        assert_eq!(splitter_room(176.0, 500.0), 176.0);
-        assert_eq!(splitter_room(0.0, 500.0), 0.0);
-        assert_eq!(splitter_room(900.0, 500.0), 500.0);
+        assert_eq!(splitter_room(176.0, 500.0, SELECT_ALL_BAND), 176.0);
+        assert_eq!(splitter_room(0.0, 500.0, SELECT_ALL_BAND), 0.0);
+        assert_eq!(splitter_room(900.0, 500.0, SELECT_ALL_BAND), 500.0);
         // Not dragged yet: a short panel keeps room for the properties.
         let d = QUICK_STYLES_HEIGHT;
-        assert_eq!(splitter_room(d, 900.0), d);
-        assert_eq!(splitter_room(d, 300.0), 300.0 - PROPERTIES_MIN_HEIGHT);
+        assert_eq!(splitter_room(d, 900.0, SELECT_ALL_BAND), d);
+        assert_eq!(
+            splitter_room(d, 300.0, SELECT_ALL_BAND),
+            300.0 - PROPERTIES_MIN_HEIGHT
+        );
     }
 }

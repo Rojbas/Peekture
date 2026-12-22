@@ -2678,10 +2678,7 @@ fn the_redact_button_is_the_redact_command() {
         .run(&ctx, "tool.select", &json!({ "tool": "Blur" }))
         .unwrap();
     rig.frames("blur tool");
-    rig.harness
-        .get_by_role_and_label(Role::Button, "Redact")
-        .scroll_to_me();
-    rig.frames("scrolled");
+    open_smart_redact(&mut rig);
     // Smart Redact asks how much memory is free first.
     rig.harness.state_mut().editor_mut().memory = || panic!("memory (test)");
     rig.harness
@@ -2702,6 +2699,122 @@ fn the_redact_button_is_the_redact_command() {
     rig.harness.state_mut().editor_mut().memory = || None;
 }
 
+/// Clicks the Blur panel's Smart Redact button, which shows its options.
+fn open_smart_redact(rig: &mut Rig) {
+    use egui::accesskit::Role;
+    rig.harness
+        .get_by_role_and_label(Role::Button, "Smart Redact")
+        .click();
+    rig.frames("Smart Redact options");
+}
+
+/// The Blur panel: Type and Shape side by side over the strength, then the
+/// Actions, Smart Redact over Select All, with the options of Smart Redact
+/// shown only once asked for: by its button, or by the menu command, also
+/// with the side panel hidden.
+#[test]
+fn the_blur_panel_has_two_tiles_and_two_actions() {
+    use egui::accesskit::Role;
+    for scale in [1.0, 1.5] {
+        let mut rig = Rig::new(&format!("blur-panel-{scale}"), false, scale);
+        let ctx = rig.harness.ctx.clone();
+        let run = |rig: &mut Rig, id: &str, p: serde_json::Value| {
+            rig.harness.state_mut().run(&ctx, id, &p).unwrap();
+            rig.frames(id);
+        };
+        run(&mut rig, "tool.select", json!({ "tool": "Blur" }));
+        // The lowest one: the toolbar has a Shape button too.
+        let at = |rig: &Rig, label: &str| {
+            rig.harness
+                .query_all_by_role_and_label(Role::Button, label)
+                .map(|n| n.rect())
+                .max_by(|a, b| a.min.y.total_cmp(&b.min.y))
+                .unwrap()
+        };
+        let options = |rig: &Rig| rig.harness.query_by_label("Email addresses").is_some();
+        let (kind, shape) = (at(&rig, "Type"), at(&rig, "Shape"));
+        assert_eq!(kind.min.y, shape.min.y);
+        assert!(kind.max.x < shape.min.x);
+        let (redact, all) = (at(&rig, "Smart Redact"), at(&rig, "Select All (Blur)"));
+        assert_eq!((redact.min.x, redact.size()), (all.min.x, all.size()));
+        assert!(shape.max.y < redact.min.y && redact.max.y < all.min.y);
+        // As much room under the buttons as over them; the canvas ends where
+        // the panel does.
+        let header = rig.harness.get_by_label("Actions").rect();
+        let panel_end = rig.harness.get_by_label("Canvas").rect().max.y;
+        let (over, under) = (redact.min.y - header.max.y, panel_end - all.max.y);
+        assert!((over - under).abs() < 1.0, "{over} over, {under} under");
+
+        assert!(!options(&rig), "shown unasked");
+        open_smart_redact(&mut rig);
+        assert!(options(&rig), "the button");
+        rig.harness.key_press(egui::Key::Escape);
+        rig.frames("Escape");
+        assert!(!options(&rig), "Escape");
+
+        run(&mut rig, "view.sideBar", json!({}));
+        assert!(rig.harness.query_by_label("Smart Redact").is_none());
+        run(&mut rig, "image.smartRedact", json!({}));
+        assert!(options(&rig), "the menu command");
+        rig.harness.key_press(egui::Key::Escape);
+        rig.frames("Escape");
+        // With the Actions dragged out of sight, and from the Library.
+        rig.harness.state_mut().settings_mut().quick_styles_height = 5000.0;
+        rig.frames("header down");
+        assert!(rig.harness.query_by_label("Smart Redact").is_none());
+        run(&mut rig, "view.library", json!({}));
+        run(&mut rig, "image.smartRedact", json!({}));
+        assert!(options(&rig), "the menu command, button out of sight");
+        rig.harness.key_press(egui::Key::Escape);
+        rig.frames("Escape");
+        assert!(!options(&rig), "opened again by itself");
+
+        // The tiles set the tool's style.
+        rig.harness
+            .get_by_role_and_label(Role::Button, "Type")
+            .click();
+        rig.frames("Type");
+        rig.harness
+            .get_by_role_and_label(Role::Button, "Pixelate")
+            .click();
+        rig.frames("Pixelate");
+        rig.harness
+            .query_all_by_role_and_label(Role::Button, "Shape")
+            .max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+            .unwrap()
+            .click();
+        rig.frames("Shape");
+        rig.harness
+            .get_by_role_and_label(Role::Button, "Ellipse")
+            .click();
+        rig.frames("Ellipse");
+        drag_doc(&mut rig, (100.0, 100.0), (200.0, 180.0));
+        let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+        let drawn = &doc.objects.last().unwrap();
+        assert!(matches!(drawn.kind, peekture_doc::ObjectKind::Blur { .. }));
+        assert_eq!(drawn.style.blur, peekture_doc::BlurMode::Pixelate);
+        assert_eq!(drawn.style.shape, peekture_doc::ShapeKind::Ellipse);
+
+        // Solid covers in black, whatever colour an older style had, with
+        // no colour to choose.
+        let settings = rig.harness.state_mut().settings_mut();
+        let mut white = settings.style_for(Tool::Blur);
+        white.fill = peekture_doc::Color::WHITE;
+        settings.tool_styles.insert(Tool::Blur, white);
+        rig.harness.state_mut().editor_mut().clear_selection();
+        rig.frames("nothing selected");
+        for label in ["Type", "Solid"] {
+            rig.harness
+                .get_by_role_and_label(Role::Button, label)
+                .click();
+            rig.frames(label);
+        }
+        let style = rig.harness.state_mut().settings_mut().style_for(Tool::Blur);
+        assert_eq!(style.fill, peekture_doc::Color::BLACK);
+        assert!(rig.harness.query_by_label("Color").is_none());
+    }
+}
+
 fn custom_text_grows_at(scale: f32, height: f32) {
     use egui::accesskit::Role;
     let mut rig = Rig::new(&format!("redact-custom-{scale}-{height}"), false, scale);
@@ -2712,6 +2825,7 @@ fn custom_text_grows_at(scale: f32, height: f32) {
         .run(&ctx, "tool.select", &json!({ "tool": "Blur" }))
         .unwrap();
     rig.frames("blur tool");
+    open_smart_redact(&mut rig);
     // How tall the box looks: from the label above it to the Redact button
     // under it (the text edit inside moves and keeps growing when the box
     // scrolls).
@@ -2729,10 +2843,6 @@ fn custom_text_grows_at(scale: f32, height: f32) {
         ((), button.rect().min.y - top)
     };
     let label = "Custom text (one per line or comma-separated):";
-    rig.harness
-        .get_by_role_and_label(Role::MultilineTextInput, label)
-        .scroll_to_me();
-    rig.frames("scrolled");
     rig.harness
         .get_by_role_and_label(Role::MultilineTextInput, label)
         .focus();

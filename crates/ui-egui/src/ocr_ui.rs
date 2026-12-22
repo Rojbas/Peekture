@@ -9,7 +9,7 @@ use crate::editor::{Editor, props};
 use crate::theme::Palette;
 use egui::{Context, RichText, Ui};
 use image::RgbaImage;
-use peekture_doc::{ObjectKind, Pt, Rect, Style};
+use peekture_doc::{ObjectKind, Pt, Rect, ShapeKind, Style};
 use peekture_engine::ops;
 use peekture_ocr::{OcrEngine, RedactOptions, TextLine};
 use std::collections::VecDeque;
@@ -52,6 +52,8 @@ pub struct OcrUi {
     /// The panel's Redact button was clicked: the app runs the
     /// `image.redact` command after the side panel, as a button is a command.
     pub redact_clicked: bool,
+    /// Open the Smart Redact options when the Blur panel is next drawn.
+    pub show_redact: bool,
     worker: Option<Worker>,
     /// Jobs waiting to be sent to the worker (queued from places without a
     /// `Context`), oldest first.
@@ -79,6 +81,7 @@ impl Default for OcrUi {
                 ..Default::default()
             },
             redact_clicked: false,
+            show_redact: false,
             worker: None,
             pending: VecDeque::new(),
             in_flight: 0,
@@ -169,7 +172,12 @@ pub fn smart_redact(ed: &mut Editor, style: &Style, opts: RedactOptions) -> Resu
     };
     let kind = JobKind::Redact {
         tab,
-        style: style.clone(),
+        // Whole boxes: an ellipse leaves the ends of the text readable
+        // (`smart_redact_covers_whole_boxes`).
+        style: Style {
+            shape: ShapeKind::Rectangle,
+            ..style.clone()
+        },
         opts,
     };
     ed.ocr.pending.push_back(Job {
@@ -488,15 +496,34 @@ fn models_note(ui: &mut Ui, ed: &Editor) {
 /// Lines the Smart Redact custom text box grows to before it scrolls.
 const CUSTOM_ROWS: f32 = 8.0;
 
-/// "Smart Redact" section of the Blur tool's properties: find sensitive
-/// text and cover it with blur objects in the Blur tool's style.
-pub fn smart_redact_panel(ui: &mut Ui, ed: &mut Editor) {
-    ui.add_space(8.0);
-    props::header(
-        ui,
-        "Smart Redact",
-        Some("Find text in the image and blur it automatically."),
-    );
+/// The options of Smart Redact, over its button: find sensitive text and
+/// cover it with blur objects in the Blur tool's style.
+pub fn smart_redact_popup(button: &egui::Response, ed: &mut Editor, can: bool) {
+    let ctx = &button.ctx;
+    // Asked for by the menu: not in the frame of a click, which would close
+    // it again as a click beside it.
+    if ed.ocr.show_redact {
+        if ctx.input(|i| i.pointer.any_click()) {
+            ctx.request_repaint();
+        } else {
+            ed.ocr.show_redact = false;
+            if can {
+                egui::Popup::open_id(ctx, egui::Popup::default_response_id(button));
+            }
+        }
+    }
+    // Not a menu, whose buttons look like plain text.
+    egui::Popup::from_toggle_button_response(button)
+        .align(egui::RectAlign::TOP)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(button.rect.width());
+            smart_redact_options(ui, ed);
+        });
+}
+
+fn smart_redact_options(ui: &mut Ui, ed: &mut Editor) {
+    ui.label("Find in the image and blur:");
     let o = &mut ed.ocr.redact;
     crate::theme::checkbox(ui, &mut o.emails, "Email addresses");
     crate::theme::checkbox(ui, &mut o.phones, "Phone numbers");
@@ -547,6 +574,7 @@ pub fn smart_redact_panel(ui: &mut Ui, ed: &mut Editor) {
     let can = o.any() && !ed.ocr.is_busy() && ed.active.is_some();
     if ui.add_enabled(can, egui::Button::new("Redact")).clicked() {
         ed.ocr.redact_clicked = true;
+        ui.close();
     }
     models_note(ui, ed);
 }
@@ -620,6 +648,23 @@ mod tests {
 
     fn status(ed: &Editor) -> &str {
         ed.status.as_ref().map_or("", |(s, _)| s.as_str())
+    }
+
+    /// The Blur tool may draw ellipses; Smart Redact covers its boxes to the
+    /// corners all the same, or the ends of the text stay readable.
+    #[test]
+    fn smart_redact_covers_whole_boxes() {
+        let mut ed = editor(1);
+        let style = Style {
+            shape: ShapeKind::Ellipse,
+            intensity: 17.0,
+            ..Style::default()
+        };
+        let opts = ed.ocr.redact.clone();
+        smart_redact(&mut ed, &style, opts).unwrap();
+        let (queued, _) = ed.ocr.queued_redact().unwrap();
+        assert_eq!(queued.shape, ShapeKind::Rectangle);
+        assert_eq!(queued.intensity, 17.0);
     }
 
     #[test]

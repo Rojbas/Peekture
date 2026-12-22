@@ -569,38 +569,20 @@ impl Tool {
                 fill: c,
                 ..d.clone()
             }),
-            Tool::Blur => vec![
-                Style {
-                    blur: BlurMode::Gaussian,
-                    intensity: 6.0,
-                    ..d.clone()
-                },
-                Style {
-                    blur: BlurMode::Gaussian,
-                    intensity: 14.0,
-                    ..d.clone()
-                },
-                Style {
-                    blur: BlurMode::Pixelate,
-                    intensity: 8.0,
-                    ..d.clone()
-                },
-                Style {
-                    blur: BlurMode::Pixelate,
-                    intensity: 16.0,
-                    ..d.clone()
-                },
-                Style {
-                    blur: BlurMode::Solid,
-                    fill: Color::BLACK,
-                    ..d.clone()
-                },
-                Style {
-                    blur: BlurMode::Solid,
-                    fill: Color::WHITE,
-                    ..d.clone()
-                },
-            ],
+            // A row of blurs, softer and softer, and a row of pixel sizes,
+            // coarser and coarser. The second blur is the tool's default.
+            Tool::Blur => [
+                (BlurMode::Gaussian, [5.0, 10.0, 18.0, 30.0]),
+                (BlurMode::Pixelate, [6.0, 10.0, 16.0, 26.0]),
+            ]
+            .into_iter()
+            .flat_map(|(blur, strengths)| strengths.map(|i| (blur, i)))
+            .map(|(blur, intensity)| Style {
+                blur,
+                intensity,
+                ..d.clone()
+            })
+            .collect(),
             Tool::Highlight => [
                 Color::YELLOW,
                 Color::GREEN,
@@ -718,6 +700,17 @@ mod tests {
         for t in [Tool::Line, Tool::Pen, Tool::Shape, Tool::Text, Tool::Step] {
             assert_eq!(t.quick_styles().len() % 4, 0, "{t:?}");
         }
+    }
+
+    #[test]
+    fn blur_quick_styles_are_a_row_of_blurs_and_a_row_of_pixel_sizes() {
+        let v = Tool::Blur.quick_styles();
+        assert_eq!(v.len(), 8);
+        for (row, mode) in v.chunks(4).zip([BlurMode::Gaussian, BlurMode::Pixelate]) {
+            assert!(row.iter().all(|s| s.blur == mode));
+            assert!(row.windows(2).all(|p| p[0].intensity < p[1].intensity));
+        }
+        assert!(v.contains(&Tool::Blur.default_style()));
     }
 
     #[test]

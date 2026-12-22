@@ -127,8 +127,9 @@ The layout, sizes and colours measured above still apply.
 | Tools | Arrow up-right, "T" on a card (Text), bubble with three dots (Callout), square and circle overlapping (Shape), peeling sticker with a star (Stamp), drop (Fill), square with a move cross at its corner (Move), dashed frame with handles (Selection), scissors (Cut Out), pencil, marker, numbered list (Step), magnifier with +, sparkle wand |
 | Left group | Library 2 × 2 tiles, Assets cube, Capture viewfinder corners round a red dot, Create tinted square with + |
 | Centre | Favorites heart, Undo/Redo as turning arrows with open heads |
-| Panel and status bar | Select All dashed frame round objects, Effects sparkles, Properties sliders, Tag outline |
+| Panel and status bar | Select All dashed frame round objects, Smart Redact text line partly covered with a sparkle, Effects sparkles, Properties sliders, Tag outline |
 | Cut Out Quick Styles | the two parts tinted with the accent, the cut edges in the accent, no frame; Fade fades the parts out towards the cut; Tear shows uneven teeth opening like a ripped sheet (the real tear is random and too fine at tile size) |
+| Blur panel | Quick Styles: a row of 4 blurs, softer and softer, over a row of 4 pixel sizes; Type (blur, pixelate, solid) and Shape (rectangle, ellipse) tiles over Intensity; Actions: Smart Redact, its options in a popover, over Select All |
 
 ## Menus
 

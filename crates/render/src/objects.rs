@@ -1163,6 +1163,10 @@ fn draw_blur(pm: &mut Pixmap, rect: Rect, s: &Style) {
     let Some(bounds) = rect.to_pixel_bounds(w, h) else {
         return;
     };
+    if s.shape == ShapeKind::Ellipse {
+        draw_blur_ellipse(pm, rect, bounds, s);
+        return;
+    }
     match s.blur {
         BlurMode::Gaussian => {
             box_blur_rgba(pm.data_mut(), w, bounds, s.intensity.max(1.0) as u32);
@@ -1179,6 +1183,67 @@ fn draw_blur(pm: &mut Pixmap, rect: Rect, s: &Style) {
             }
         }
     }
+}
+
+/// A blur in the shape of the ellipse in `rect`: `bounds`, its pixels
+/// (x, y, width, height) on `pm`, are blurred as a rectangle would be, in a
+/// copy, and the ellipse is filled with that.
+fn draw_blur_ellipse(pm: &mut Pixmap, rect: Rect, bounds: (u32, u32, u32, u32), s: &Style) {
+    let Some(path) = ellipse_path(rect.normalized()) else {
+        return;
+    };
+    let fill = |pm: &mut Pixmap, p: &Paint| {
+        pm.fill_path(&path, p, FillRule::Winding, Transform::identity(), None);
+    };
+    if s.blur == BlurMode::Solid {
+        let col = if s.fill.a > 0 { s.fill } else { Color::BLACK };
+        fill(pm, &paint(col));
+        return;
+    }
+    let (x, y, w, h) = bounds;
+    let Some(mut area) = Pixmap::new(w, h) else {
+        return;
+    };
+    let (x, y) = (x as i32, y as i32);
+    area.draw_pixmap(
+        x.saturating_neg(),
+        y.saturating_neg(),
+        pm.as_ref(),
+        &PixmapPaint {
+            blend_mode: BlendMode::Source,
+            ..Default::default()
+        },
+        Transform::identity(),
+        None,
+    );
+    let all = (0, 0, w, h);
+    if s.blur == BlurMode::Pixelate {
+        pixelate_rgba(area.data_mut(), w, all, s.intensity.max(2.0) as u32);
+    } else {
+        // In place: `box_blur_rgba` would copy the area once more.
+        let pixels = area.data_mut().as_chunks_mut::<4>().0;
+        box_blur(
+            pixels,
+            w as usize,
+            h as usize,
+            s.intensity.max(1.0) as usize,
+        );
+    }
+    let p = Paint {
+        // Instead of what is there, not over it: a blur is see-through where
+        // the image is, and the sharp pixels showed through.
+        blend_mode: BlendMode::Source,
+        shader: tiny_skia::Pattern::new(
+            area.as_ref(),
+            tiny_skia::SpreadMode::Pad,
+            FilterQuality::Nearest,
+            1.0,
+            Transform::from_translate(x as f32, y as f32),
+        ),
+        anti_alias: true,
+        ..Default::default()
+    };
+    fill(pm, &p);
 }
 
 fn draw_spotlight(pm: &mut Pixmap, rect: Rect, s: &Style) {
@@ -1683,6 +1748,72 @@ mod tests {
 }
 
 #[cfg(test)]
+mod blur_shape {
+    use super::*;
+
+    /// An elliptical blur is the rectangular one inside its ellipse, and
+    /// leaves the corners of its box as they were.
+    #[test]
+    fn an_elliptical_blur_keeps_to_its_ellipse() {
+        for opaque in [true, false] {
+            keeps_to_its_ellipse(opaque);
+        }
+    }
+
+    /// On a canvas with nothing see-through, or one of dark marks on nothing.
+    fn keeps_to_its_ellipse(opaque: bool) {
+        let mut canvas = Pixmap::new(120, 90).unwrap();
+        let pixels = canvas.data_mut().as_chunks_mut::<4>().0;
+        for (i, px) in pixels.iter_mut().enumerate() {
+            let (x, y) = (i % 120, i / 120);
+            let v = if (x / 3 + y / 3) % 2 == 0 { 230 } else { 20 };
+            *px = match opaque {
+                true => [v, (x * 2) as u8, (y * 2) as u8, 255],
+                false if v > 100 => [0, 0, 0, 255],
+                false => [0; 4],
+            };
+        }
+        let rect = Rect::from_xywh(20.0, 10.0, 80.0, 60.0);
+        for blur in [BlurMode::Gaussian, BlurMode::Pixelate, BlurMode::Solid] {
+            let draw = |shape| {
+                let mut pm = canvas.clone();
+                let style = Style {
+                    blur,
+                    shape,
+                    intensity: 8.0,
+                    ..Style::default()
+                };
+                let kind = ObjectKind::Blur { rect };
+                draw_object(&mut pm, &Object { id: 1, kind, style });
+                pm
+            };
+            let (round, square) = (draw(ShapeKind::Ellipse), draw(ShapeKind::Rectangle));
+            for y in 0..90u32 {
+                for x in 0..120u32 {
+                    let dx = (x as f32 + 0.5 - 60.0) / 40.0;
+                    let dy = (y as f32 + 0.5 - 40.0) / 30.0;
+                    let d = (dx * dx + dy * dy).sqrt();
+                    let want = match d {
+                        d if d < 0.95 => &square,
+                        d if d > 1.05 => &canvas,
+                        _ => continue, // the antialiased edge
+                    };
+                    let (got, want) = (round.pixel(x, y).unwrap(), want.pixel(x, y).unwrap());
+                    let near = |a: u8, b: u8| a.abs_diff(b) <= 1;
+                    assert!(
+                        near(got.red(), want.red())
+                            && near(got.green(), want.green())
+                            && near(got.blue(), want.blue())
+                            && near(got.alpha(), want.alpha()),
+                        "{blur:?} at {x},{y}: {got:?}, not {want:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod large {
     use super::*;
 
@@ -1713,15 +1844,22 @@ mod large {
         let rect = Rect::from_xywh(10.3, 7500.6, 280.0, 1000.0);
         let style = Style {
             dim: 0.5,
-            shape: ShapeKind::Ellipse,
             intensity: 6.0,
             ..Style::default()
         };
-        for kind in [ObjectKind::Spotlight { rect }, ObjectKind::Blur { rect }] {
+        let blur = ObjectKind::Blur { rect };
+        for (kind, shape) in [
+            (ObjectKind::Spotlight { rect }, ShapeKind::Ellipse),
+            (blur.clone(), ShapeKind::Ellipse),
+            (blur, ShapeKind::Rectangle),
+        ] {
             let obj = Object {
                 id: 1,
                 kind,
-                style: style.clone(),
+                style: Style {
+                    shape,
+                    ..style.clone()
+                },
             };
             assert!(!fits_a_frame(frame(&obj, (w, h)).unwrap()));
             let mut old = canvas.clone();

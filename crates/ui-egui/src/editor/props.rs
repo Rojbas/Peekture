@@ -7,7 +7,7 @@ use crate::theme::Palette;
 use egui::{
     Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
-use peekture_doc::{ArrowCap, CalloutShape, Color, ShapeKind};
+use peekture_doc::{ArrowCap, BlurMode, CalloutShape, Color, ShapeKind};
 
 pub const TILE: egui::Vec2 = egui::Vec2::new(47.0, 47.0);
 /// Side of the square option cells in dropdowns.
@@ -29,6 +29,8 @@ fn to32(c: Color) -> Color32 {
 /// Side panel margin; header bands reach over it to the panel edges.
 pub const PANEL_MARGIN: f32 = 10.0;
 pub const HEADER_HEIGHT: f32 = 34.0;
+/// Room a [`header`] leaves below itself.
+pub const HEADER_GAP: f32 = 6.0;
 
 /// A header band across the whole panel with a centered title (like
 /// The reference app's panel headers) and an optional help text behind a "?" button.
@@ -43,7 +45,7 @@ pub fn header(ui: &mut Ui, title: &str, help: Option<&str>) {
         help_mark(ui, q);
         r.on_hover_text(help);
     }
-    ui.add_space(6.0);
+    ui.add_space(HEADER_GAP);
 }
 
 /// A [`header`] with a "+" button at its right end; true when clicked.
@@ -494,13 +496,54 @@ pub fn shape_tile_named(
     kind: &mut ShapeKind,
     options: &[(ShapeKind, &str)],
 ) {
+    choice_tile(ui, caption, kind, options, |p, r, k, ink| {
+        paint_shape(p, r, k, Stroke::new(1.5, ink));
+    });
+}
+
+/// What the Blur tool does to the pixels: soft, in blocks, or covered.
+pub fn blur_tile(ui: &mut Ui, mode: &mut BlurMode) {
+    let options = [
+        (BlurMode::Gaussian, "Blur"),
+        (BlurMode::Pixelate, "Pixelate"),
+        (BlurMode::Solid, "Solid"),
+    ];
+    choice_tile(ui, "Type", mode, &options, |p, r, k, ink| match k {
+        BlurMode::Gaussian => {
+            // A spot fading out: discs of the same faint ink on each other.
+            for i in 1..=6 {
+                let radius = r.width() / 2.0 * i as f32 / 6.0;
+                p.circle_filled(r.center(), radius, ink.gamma_multiply(0.22));
+            }
+        }
+        BlurMode::Pixelate => {
+            let side = r.width() / 3.0;
+            for (i, tone) in [0.25, 0.8, 0.45, 0.9, 0.5, 0.2, 0.4, 0.25, 0.7]
+                .into_iter()
+                .enumerate()
+            {
+                let at = vec2((i % 3) as f32, (i / 3) as f32) * side;
+                let cell = Rect::from_min_size(r.min + at, vec2(side, side));
+                p.rect_filled(cell, 0, ink.gamma_multiply(tone));
+            }
+        }
+        BlurMode::Solid => {
+            p.rect_filled(r, 0, ink);
+        }
+    });
+}
+
+/// A tile showing one of `options`, each drawn by `paint`; a click opens
+/// them all to choose from.
+fn choice_tile<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    caption: &str,
+    value: &mut T,
+    options: &[(T, &str)],
+    paint: impl Fn(&egui::Painter, Rect, T, Color32),
+) {
     let (resp, r) = tile_frame(ui, caption, caption);
-    paint_shape(
-        ui.painter(),
-        r,
-        *kind,
-        Stroke::new(1.5, ui.visuals().text_color()),
-    );
+    paint(ui.painter(), r, *value, ui.visuals().text_color());
     egui::Popup::menu(&resp)
         .align(egui::RectAlign::BOTTOM)
         .show(|ui| {
@@ -510,7 +553,7 @@ pub fn shape_tile_named(
                     re.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *name)
                     });
-                    let sel = *k == *kind;
+                    let sel = *k == *value;
                     ui.painter().rect_filled(
                         rr,
                         4,
@@ -522,14 +565,9 @@ pub fn shape_tile_named(
                             tile_bg(ui)
                         },
                     );
-                    paint_shape(
-                        ui.painter(),
-                        rr.shrink(7.0),
-                        *k,
-                        Stroke::new(1.5, ui.visuals().text_color()),
-                    );
+                    paint(ui.painter(), rr.shrink(7.0), *k, ui.visuals().text_color());
                     if re.on_hover_text(*name).clicked() {
-                        *kind = *k;
+                        *value = *k;
                         ui.close();
                     }
                 }

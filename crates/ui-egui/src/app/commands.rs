@@ -696,6 +696,10 @@ fn select_tool(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
 fn smart_redact(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     canvas::select_tool(&mut app.editor, Tool::Blur);
     app.right_tab = RightTab::Properties;
+    // Its options are over a button in the Editor's side panel.
+    app.view = MainView::Editor;
+    app.settings.show_side_panel = true;
+    app.editor.ocr.show_redact = true;
     ok()
 }
 

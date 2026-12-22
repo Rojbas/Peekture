@@ -38,6 +38,8 @@ pub enum Icon {
     Timer,
     /// A dashed frame round an object (Select All).
     Stack,
+    /// A line of text partly covered, with a sparkle (Smart Redact).
+    SmartRedact,
     /// A clock with an arrow running back round it (Hide Recent).
     History,
     Cursor,
@@ -258,6 +260,13 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
             dashed_rect(&pen, 0.06, 0.06, 0.94, 0.94);
             pen.rect_duo(0.24, 0.24, 0.56, 0.56, r);
             pen.circle_duo(0.62, 0.62, 0.15);
+        }
+        Icon::SmartRedact => {
+            pen.line(&[(0.08, 0.24), (0.52, 0.24)]);
+            pen.rect_fill(0.08, 0.42, 0.62, 0.66, 1, color);
+            pen.line(&[(0.72, 0.54), (0.92, 0.54)]);
+            pen.line(&[(0.08, 0.84), (0.74, 0.84)]);
+            sparkle(&pen, 0.8, 0.22, 0.17);
         }
         Icon::More => {
             for x in [0.2, 0.5, 0.8] {
