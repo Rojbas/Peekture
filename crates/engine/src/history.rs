@@ -85,15 +85,18 @@ struct Entry {
     label: String,
     doc: Document,
     kept: Kept,
+    /// The id of the state `doc` is (see [`History::state`]).
+    state: u64,
 }
 
 impl Entry {
-    fn new(label: String, mut doc: Document) -> Self {
+    fn new(label: String, mut doc: Document, state: u64) -> Self {
         let base = std::mem::replace(&mut doc.base, placeholder());
         Self {
             label,
             doc,
             kept: Kept::Live(base),
+            state,
         }
     }
 
@@ -123,6 +126,7 @@ enum Side {
 pub struct Mark {
     pushes: u64,
     moves: u64,
+    state: u64,
 }
 
 #[derive(Clone)]
@@ -133,6 +137,10 @@ pub struct History {
     /// [`History::roll_back_to`].
     pushes: u64,
     moves: u64,
+    /// See [`History::state`].
+    state: u64,
+    /// The last id given to a state; none is given twice.
+    last_state: u64,
     limit: usize,
     /// [`PIXEL_BUDGET`], smaller in tests.
     budget: u64,
@@ -163,6 +171,8 @@ impl History {
             redo: Vec::new(),
             pushes: 0,
             moves: 0,
+            state: 0,
+            last_state: 0,
             limit: limit.max(1),
             budget: pixels,
             live_budget: live,
@@ -176,12 +186,12 @@ impl History {
     /// not: it made an undo step that undid nothing and threw the redo steps
     /// away (Canvas Size with every side 0, a crop of the whole image, a
     /// style set to what it was: `an_edit_that_changes_nothing_is_no_step`).
-    #[must_use = "an edit that changed nothing marks nothing changed"]
     pub fn push(&mut self, label: impl Into<String>, before: Document, now: &Document) -> bool {
         if now.same_as(&before) {
             return false;
         }
-        self.undo.push(Entry::new(label.into(), before));
+        self.undo.push(Entry::new(label.into(), before, self.state));
+        self.touch();
         // Counted once the entry is there and before packing, which may
         // fail: a roll back then takes exactly this entry.
         self.pushes += 1;
@@ -191,6 +201,26 @@ impl History {
         }
         self.settle(now);
         true
+    }
+
+    /// The id of the state the document is in. Undo and redo bring a state's
+    /// id back with it, so a capture is unsaved exactly when this is not the
+    /// id it was saved at (`undoing_to_the_saved_state_is_not_unsaved`).
+    pub fn state(&self) -> u64 {
+        self.state
+    }
+
+    /// The document changed without a step of its own (a live preview, a
+    /// nudge joining the last one): it is in a new state.
+    pub fn touch(&mut self) {
+        self.last_state += 1;
+        self.state = self.last_state;
+    }
+
+    /// The document is back in `state`, an id [`History::state`] gave, or
+    /// the step pushed next starts there: a live preview ended.
+    pub fn return_to(&mut self, state: u64) {
+        self.state = state;
     }
 
     /// Bytes an undo needs to unpack its state (0 when it is not packed).
@@ -231,13 +261,15 @@ impl History {
         let Some(e) = self.stack_mut(side).pop() else {
             return Ok(None);
         };
+        let left = std::mem::replace(&mut self.state, e.state);
         let (label, doc) = e.into_doc(base);
         let now = std::mem::replace(current, doc);
         let other = match side {
             Side::Undo => Side::Redo,
             Side::Redo => Side::Undo,
         };
-        self.stack_mut(other).push(Entry::new(label.clone(), now));
+        self.stack_mut(other)
+            .push(Entry::new(label.clone(), now, left));
         self.settle(current);
         Ok(Some(label))
     }
@@ -252,9 +284,11 @@ impl History {
         let base = live_base(self.undo.first())?;
         self.moves += 1;
         let mut steps = std::mem::take(&mut self.undo).into_iter();
-        let Some((first_label, start)) = steps.next().map(|e| e.into_doc(base)) else {
+        let Some(first) = steps.next() else {
             return Ok(0);
         };
+        let left = std::mem::replace(&mut self.state, first.state);
+        let (first_label, start) = first.into_doc(base);
         // Step i's redo entry holds the state after it: the state before
         // step i + 1, or the current one after the last step.
         let mut labels = vec![first_label];
@@ -263,7 +297,8 @@ impl History {
             labels.push(std::mem::take(&mut e.label));
             afters.push(e);
         }
-        afters.push(Entry::new(String::new(), std::mem::replace(current, start)));
+        let now = std::mem::replace(current, start);
+        afters.push(Entry::new(String::new(), now, left));
         let n = afters.len();
         for (mut e, label) in afters.into_iter().zip(labels).rev() {
             e.label = label;
@@ -302,6 +337,7 @@ impl History {
         Mark {
             pushes: self.pushes,
             moves: self.moves,
+            state: self.state,
         }
     }
 
@@ -315,6 +351,9 @@ impl History {
     /// runs in panic recovery, which is not guarded itself.
     pub fn roll_back_to(&mut self, mark: Mark) -> bool {
         if self.moves != mark.moves {
+            // The document goes back to the mark all the same, a state no
+            // entry here is known to hold: a new one, so it counts as unsaved.
+            self.touch();
             return false;
         }
         let added = self.pushes.saturating_sub(mark.pushes);
@@ -322,6 +361,7 @@ impl History {
         self.undo.truncate(self.undo.len().saturating_sub(added));
         // Back to the mark's count, so an outer mark still holds.
         self.pushes = mark.pushes;
+        self.state = mark.state;
         true
     }
 
@@ -909,7 +949,7 @@ mod tests {
                     }
                 };
                 // A random step may change nothing (no step then).
-                let _ = h.push(label, before, &doc);
+                h.push(label, before, &doc);
                 if ops::fit_canvas_to_objects(&mut doc).is_some() {
                     h.settle(&doc);
                 }
@@ -973,6 +1013,25 @@ mod tests {
 
     fn push(h: &mut History, label: &str) {
         assert!(h.push(label, Document::default(), &changed()));
+    }
+
+    /// Taking steps back brings back the state's id; when an undo ran since,
+    /// the state is one no entry is known to hold, so it gets a new id.
+    #[test]
+    fn a_roll_back_restores_the_state() {
+        let mut h = History::new(200);
+        push(&mut h, "a");
+        let (mark, at) = (h.mark(), h.state());
+        push(&mut h, "b");
+        assert_ne!(h.state(), at);
+        assert!(h.roll_back_to(mark));
+        assert_eq!(h.state(), at);
+        push(&mut h, "c");
+        let later = h.state();
+        h.undo(&mut Document::default()).unwrap();
+        assert_eq!(h.state(), at);
+        assert!(!h.roll_back_to(mark));
+        assert!(h.state() != at && h.state() != later);
     }
 
     /// A panic restore takes back the steps the failed code recorded: they

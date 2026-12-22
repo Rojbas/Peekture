@@ -195,7 +195,7 @@ impl Recovery {
         // Every frame: the newest state, for the end of the session.
         {
             let mut unsaved = lock(&self.shared.unsaved);
-            for t in tabs.iter().filter(|t| t.dirty) {
+            for t in tabs.iter().filter(|t| t.unsaved()) {
                 if unsaved.get(&t.id).is_none_or(|u| u.0 != t.version) {
                     let u = (
                         t.version,
@@ -206,7 +206,7 @@ impl Recovery {
                     unsaved.insert(t.id, u);
                 }
             }
-            unsaved.retain(|id, _| tabs.iter().any(|t| t.dirty && t.id == *id));
+            unsaved.retain(|id, _| tabs.iter().any(|t| t.unsaved() && t.id == *id));
         }
         if !now && self.last.is_some_and(|t| t.elapsed() < INTERVAL) {
             return;
@@ -214,7 +214,7 @@ impl Recovery {
         self.last = Some(Instant::now());
         let Some(jobs) = &self.jobs else { return };
         let mut keep = Vec::new();
-        for t in tabs.iter().filter(|t| t.dirty) {
+        for t in tabs.iter().filter(|t| t.unsaved()) {
             keep.push(t.id);
             if self.written.get(&t.id) == Some(&t.version) {
                 continue;
@@ -429,7 +429,7 @@ mod tests {
 
     fn tab(w: u32) -> Tab {
         let mut t = Tab::new(Document::new(image::RgbaImage::new(w, 4)), None);
-        t.dirty = true;
+        t.mark_unsaved();
         t
     }
 
@@ -447,7 +447,7 @@ mod tests {
         let file = dir.join(format!("{}.peekture", tabs[1].id));
         wait_for("recovery files", || file.with_extension("json").exists());
         // Saving the first tab drops its file.
-        tabs[0].dirty = false;
+        tabs[0].mark_saved();
         crashed.tick(&tabs, true);
         let first = dir.join(format!("{}.peekture", tabs[0].id));
         wait_for("removal", || !first.exists());

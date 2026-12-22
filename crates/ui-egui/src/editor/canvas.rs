@@ -2470,7 +2470,9 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, img_rect: ERect, scale: f32) {
         .on_hover_cursor(CursorIcon::ResizeHorizontal);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, "Corner radius"));
     if resp.drag_started() {
-        ed.style_edit_before = ed.doc().cloned();
+        // A new drag, whatever an earlier one left.
+        ed.end_style_edit();
+        ed.begin_style_edit();
     }
     if resp.dragged()
         && room_for_first_object(ed)
@@ -2481,8 +2483,7 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, img_rect: ERect, scale: f32) {
             && t.doc.corner_radius != r
         {
             t.doc.corner_radius = r;
-            t.version += 1;
-            t.dirty = true;
+            t.previewed();
         }
     }
     if resp.drag_stopped() {

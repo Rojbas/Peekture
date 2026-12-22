@@ -57,7 +57,9 @@ pub struct Tab {
     pub history: History,
     /// File backing this tab (library `.peekture` or a user file).
     pub path: Option<PathBuf>,
-    pub dirty: bool,
+    /// The state ([`History::state`]) its file holds; `None` when no file
+    /// holds any (a capture recovered after a crash).
+    saved: Option<u64>,
     /// Bumped on every change; drives re-rendering and thumbnails.
     pub version: u64,
     pub thumb: Option<(u64, TextureHandle)>,
@@ -78,7 +80,7 @@ impl Tab {
             doc,
             history: History::default(),
             path,
-            dirty: false,
+            saved: Some(History::default().state()),
             version: 1,
             thumb: None,
             thumb_updated: None,
@@ -86,6 +88,29 @@ impl Tab {
             view: ViewState::default(),
             name: None,
         }
+    }
+
+    /// The capture has changes its file does not hold. Asked of the history,
+    /// not kept as a flag: undo back to the saved state is saved again, and
+    /// so is a slider dragged away and back.
+    pub fn unsaved(&self) -> bool {
+        self.saved != Some(self.history.state())
+    }
+
+    /// Its file now holds the document as it is.
+    pub fn mark_saved(&mut self) {
+        self.saved = Some(self.history.state());
+    }
+
+    /// No file holds the document, in any state so far.
+    pub fn mark_unsaved(&mut self) {
+        self.saved = None;
+    }
+
+    /// The document changed without an undo step yet (a live preview).
+    pub fn previewed(&mut self) {
+        self.version += 1;
+        self.history.touch();
     }
 
     pub fn title(&self) -> String {
@@ -335,6 +360,8 @@ pub struct Editor {
     pub cache: CanvasCache,
     /// Snapshot taken when a continuous style edit (slider drag) began.
     pub style_edit_before: Option<Document>,
+    /// The capture and the history state that edit started from.
+    style_edit_from: Option<(u64, u64)>,
     pub status: Option<(String, Instant)>,
     /// When Copy All last put the image on the clipboard: its button shows a tick.
     pub copied_at: Option<Instant>,
@@ -426,6 +453,7 @@ impl Default for Editor {
                 renderer: Default::default(),
             },
             style_edit_before: None,
+            style_edit_from: None,
             status: None,
             copied_at: None,
             swatches: Default::default(),
@@ -589,7 +617,6 @@ impl Editor {
         let slow = s.slow;
         if changed {
             t.version += 1;
-            t.dirty = true;
         }
         if resized {
             // Undo and redo step through edits made at the zoom the user
@@ -675,6 +702,7 @@ impl Editor {
         self.text_edit = None;
         self.crop = None;
         self.style_edit_before = None;
+        self.style_edit_from = None;
         // Code that set the flag for one command (a canvas crop) did not get
         // to clear it, and a question it left is about abandoned work
         // (`a_panic_leaves_no_question_behind`).
@@ -732,7 +760,6 @@ impl Editor {
             // Changed nothing: no step, no unsaved mark, nothing to draw
             // anew (`History::push`).
             if t.history.push(label, before, &t.doc) {
-                t.dirty = true;
                 t.version += 1;
             }
         }
@@ -780,14 +807,25 @@ impl Editor {
             if let Some(t) = self.tab_mut() {
                 move_all(&mut t.doc);
                 t.doc.align_to_pixels();
-                t.version += 1;
-                t.dirty = true;
+                t.previewed();
             }
             self.auto_fit_canvas();
         } else {
             self.edit("Nudge", move_all);
         }
         self.last_nudge = self.tab().map(|t| (t.id, t.history.mark(), ids.clone()));
+    }
+
+    /// Start a style edit (see [`Self::end_style_edit`]) unless one is in
+    /// progress; its live changes are reported with [`Tab::previewed`].
+    pub fn begin_style_edit(&mut self) {
+        if self.style_edit_before.is_none()
+            && let Some(t) = self.tab()
+        {
+            let from = (t.id, t.history.state());
+            self.style_edit_before = Some(t.doc.clone());
+            self.style_edit_from = Some(from);
+        }
     }
 
     /// End the style edit in progress (a property slider, the Effects panel,
@@ -797,9 +835,19 @@ impl Editor {
     /// drag was labelled "Change Style", and a drag back to the start was an
     /// undo step that changed nothing (`the_corner_diamond_measures_the_radius_from_the_corner`).
     pub fn end_style_edit(&mut self) {
+        let from = self.style_edit_from.take();
         let Some(before) = self.style_edit_before.take() else {
             return;
         };
+        // Its step starts from the state before the live changes, and with
+        // none the capture is back in it. Only in the capture it began in:
+        // the ids of another one's states mean something else.
+        if let Some((id, state)) = from
+            && let Some(t) = self.tab_mut()
+            && t.id == id
+        {
+            t.history.return_to(state);
+        }
         let Some(d) = self.doc() else { return };
         // With a text box open, the step goes beneath the text edit (as in
         // `add_objects`): `before` holds the half-typed text, and undo went
@@ -831,7 +879,7 @@ impl Editor {
             return;
         };
         let old = std::mem::replace(&mut te.before, d);
-        t.dirty |= t.history.push(label, old, &te.before);
+        t.history.push(label, old, &te.before);
         t.version += 1;
         // A shadow or a wider outline can reach past the image edge; the
         // text edit's own end grows nothing when the text is unchanged.
@@ -866,7 +914,7 @@ impl Editor {
                 te.before.objects.push(o.clone());
             }
         }
-        t.dirty |= t.history.push(label, old, &te.before);
+        t.history.push(label, old, &te.before);
         t.version += 1;
         self.auto_fit_canvas();
     }
@@ -877,7 +925,7 @@ impl Editor {
             t.doc.align_to_pixels();
             // A drag that ended where it began: no step, no unsaved mark; the
             // version still moves, as the live drag was drawn.
-            t.dirty |= t.history.push(label, before, &t.doc);
+            t.history.push(label, before, &t.doc);
             t.version += 1;
         }
         self.auto_fit_canvas();
@@ -935,8 +983,10 @@ impl Editor {
             || self.style_edit_before.is_some()
     }
 
-    /// Commit text editing and abandon half-done drags.
+    /// End what is half done, each with its undo step: a style edit (first,
+    /// as its step goes beneath an open text box), typing, a drag.
     pub fn finish_interactions(&mut self) {
+        self.end_style_edit();
         self.commit_text_edit();
         if let Drag::Create { before, .. }
         | Drag::Move { before, .. }
@@ -1805,13 +1855,145 @@ mod tests {
         ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
         ed.edit("Corners", |d| d.corner_radius = 8.0);
         ed.undo();
-        ed.tab_mut().unwrap().dirty = false;
+        ed.tab_mut().unwrap().mark_saved();
         ed.edit("Nothing", |_| {});
         let before = ed.doc().unwrap().clone();
         ed.commit("Drag", before);
         let t = ed.tab().unwrap();
-        assert!(!t.dirty);
+        assert!(!t.unsaved());
         assert!(t.history.can_redo());
+    }
+
+    /// A capture is unsaved only while it differs from what its file holds:
+    /// undo or redo back to the saved state showed "•" and Close asked.
+    #[test]
+    fn undoing_to_the_saved_state_is_not_unsaved() {
+        let mut ed = Editor {
+            memory: || None,
+            ..Editor::default()
+        };
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        let unsaved = |ed: &Editor| ed.tab().unwrap().unsaved();
+        assert!(!unsaved(&ed), "just opened");
+        ed.edit("One", |d| d.corner_radius = 8.0);
+        assert!(unsaved(&ed));
+        ed.undo();
+        assert!(!unsaved(&ed), "back to the opened state");
+        ed.redo();
+        assert!(unsaved(&ed));
+        ed.tab_mut().unwrap().mark_saved();
+        ed.edit("Two", |d| d.corner_radius = 9.0);
+        ed.edit("Three", |d| d.corner_radius = 10.0);
+        ed.undo();
+        assert!(unsaved(&ed), "one step past the saved state");
+        ed.undo();
+        assert!(!unsaved(&ed));
+        ed.undo();
+        assert!(unsaved(&ed), "one step before it");
+        ed.redo();
+        assert!(!unsaved(&ed));
+        // Every step at once, and back one by one.
+        ed.run("edit.revert", &Value::Null).unwrap();
+        assert!(unsaved(&ed));
+        ed.redo();
+        assert!(!unsaved(&ed));
+        ed.redo();
+        assert!(unsaved(&ed));
+        // As many steps as at the save, but others.
+        ed.undo();
+        ed.undo();
+        ed.edit("Other", |d| d.corner_radius = 20.0);
+        assert!(unsaved(&ed));
+        // A recovered capture is in no file, whatever is undone.
+        ed.tab_mut().unwrap().mark_unsaved();
+        ed.undo();
+        assert!(unsaved(&ed));
+    }
+
+    /// A slider dragged away and back leaves the capture saved; it left "•"
+    /// with no step to undo. Saved halfway, the file holds the halfway state.
+    #[test]
+    fn a_live_change_taken_back_is_not_unsaved() {
+        let mut ed = Editor {
+            memory: || None,
+            ..Editor::default()
+        };
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        let drag = |ed: &mut Editor, r: f32| {
+            ed.begin_style_edit();
+            let t = ed.tab_mut().unwrap();
+            t.doc.corner_radius = r;
+            t.previewed();
+        };
+        let unsaved = |ed: &Editor| ed.tab().unwrap().unsaved();
+        drag(&mut ed, 5.0);
+        assert!(unsaved(&ed), "while it moves");
+        drag(&mut ed, 0.0);
+        ed.end_style_edit();
+        assert!(!unsaved(&ed), "taken back");
+        assert!(!ed.tab().unwrap().history.can_undo());
+
+        drag(&mut ed, 5.0);
+        ed.end_style_edit();
+        assert!(unsaved(&ed), "a step");
+        ed.undo();
+        assert!(!unsaved(&ed), "undone");
+
+        drag(&mut ed, 5.0);
+        ed.tab_mut().unwrap().mark_saved();
+        assert!(!unsaved(&ed));
+        drag(&mut ed, 0.0);
+        ed.end_style_edit();
+        assert!(unsaved(&ed), "the file holds radius 5");
+    }
+
+    /// A command or another capture during a slider drag ends it first: its
+    /// step stays in its own capture, and undo takes it back like any other.
+    /// The release found the capture back at its start and called it saved.
+    #[test]
+    fn a_held_style_edit_ends_before_what_comes_next() {
+        let mut ed = Editor {
+            memory: || None,
+            ..Editor::default()
+        };
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        let drag = |ed: &mut Editor| {
+            ed.begin_style_edit();
+            let t = ed.tab_mut().unwrap();
+            t.doc.corner_radius = 5.0;
+            t.previewed();
+        };
+        drag(&mut ed);
+        ed.undo();
+        ed.end_style_edit();
+        let t = ed.tab().unwrap();
+        assert_eq!(t.doc.corner_radius, 0.0);
+        assert!(!t.unsaved() && t.history.can_redo());
+
+        drag(&mut ed);
+        ed.open(Document::new(image::RgbaImage::new(50, 50)), None);
+        ed.end_style_edit();
+        let steps: Vec<bool> = ed.tabs.iter().map(|t| t.history.can_undo()).collect();
+        assert_eq!(steps, [true, false]);
+    }
+
+    /// A nudge that joins the last one records no step, but changes the
+    /// capture all the same.
+    #[test]
+    fn a_nudge_joining_a_saved_one_is_unsaved() {
+        let mut ed = Editor {
+            memory: || None,
+            ..Editor::default()
+        };
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        let rect = Rect::from_xywh(100.0, 100.0, 40.0, 40.0);
+        let t = ed.tab_mut().unwrap();
+        let id = t.doc.add(ObjectKind::Shape { rect }, Style::default());
+        ed.selected = Some(id);
+        ed.nudge(Pt::new(1.0, 0.0));
+        ed.tab_mut().unwrap().mark_saved();
+        ed.nudge(Pt::new(1.0, 0.0));
+        assert!(ed.tab().unwrap().unsaved());
     }
 
     /// A crop refused for want of memory keeps its box, for when there is

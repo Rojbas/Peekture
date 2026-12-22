@@ -381,23 +381,56 @@ impl PeektureApp {
     }
 
     /// Persist tab `i` if it belongs to the library (auto-save). A failure
-    /// leaves the tab dirty, so Close and Exit ask (`has_unsaved_file`).
+    /// leaves the tab unsaved, so Close and Exit ask (`has_unsaved_file`).
     fn autosave(&mut self, i: usize) {
         if let Err(e) = self.save_to_library(i) {
             log::warn!("autosave failed: {e}");
         }
     }
 
+    /// End what is half done in tab `i` before it is saved or closed.
+    /// Typing and drags change the document before they are a step in its
+    /// history, which is what tells whether it is saved: text being typed
+    /// was dropped by Close, and saving halfway and undoing after it showed a
+    /// capture as saved that its file did not hold
+    /// (`typing_counts_when_a_capture_is_saved_or_closed`).
+    ///
+    /// Returns the text being typed, for [`Self::resume_typing`].
+    fn settle(&mut self, i: usize) -> Option<u64> {
+        if self.editor.active != Some(i) {
+            return None;
+        }
+        let typing = self.editor.text_edit.as_ref().map(|te| te.id);
+        self.editor.finish_interactions();
+        typing
+    }
+
+    /// Go on typing after a save: with the text box closed but its object
+    /// selected, the next Backspace deleted the object
+    /// (`typing_counts_when_a_capture_is_saved_or_closed`).
+    fn resume_typing(&mut self, typing: Option<u64>) {
+        if let Some(id) = typing {
+            self.editor.begin_text_edit(id);
+        }
+    }
+
     /// Write tab `i` to its Library file if it has changes there; `Ok` when
     /// there is nothing to write.
     fn save_to_library(&mut self, i: usize) -> Result<(), String> {
+        let typing = self.settle(i);
+        let done = self.write_to_library(i);
+        self.resume_typing(typing);
+        done
+    }
+
+    fn write_to_library(&mut self, i: usize) -> Result<(), String> {
         let Some(tab) = self.editor.tabs.get(i) else {
             return Ok(());
         };
         let Some(path) = tab.path.clone() else {
             return Ok(());
         };
-        if !tab.dirty || !self.is_library_path(&path) {
+        if !tab.unsaved() || !self.is_library_path(&path) {
             return Ok(());
         }
         let doc = tab.doc.clone();
@@ -406,7 +439,7 @@ impl PeektureApp {
         };
         lib.update(&path, &doc).map_err(|e| e.to_string())?;
         if let Some(t) = self.editor.tabs.get_mut(i) {
-            t.dirty = false;
+            t.mark_saved();
         }
         self.library_view.invalidate(&path);
         Ok(())
@@ -436,10 +469,17 @@ impl PeektureApp {
     /// Save tab `i` as an editable `.peekture` file; the tab then belongs to it.
     fn save_to(&mut self, i: usize, path: &Path) -> Result<(), String> {
         self.guard_path(path)?;
+        let typing = self.settle(i);
+        let done = self.write_to(i, path);
+        self.resume_typing(typing);
+        done
+    }
+
+    fn write_to(&mut self, i: usize, path: &Path) -> Result<(), String> {
         let tab = self.editor.tabs.get_mut(i).ok_or("no such capture")?;
         peekture_io::save(&tab.doc, path).map_err(|e| e.to_string())?;
         tab.path = Some(path.to_path_buf());
-        tab.dirty = false;
+        tab.mark_saved();
         if !self.is_library_path(path) {
             self.settings.push_recent(path.to_path_buf());
         }
@@ -598,7 +638,7 @@ impl PeektureApp {
                     Ok(doc) => {
                         let i = self.editor.open(doc, r.path.clone());
                         if let Some(t) = self.editor.tabs.get_mut(i) {
-                            t.dirty = true;
+                            t.mark_unsaved();
                             if r.path.is_none() {
                                 t.name = Some(r.title.clone());
                             }
@@ -648,7 +688,7 @@ impl PeektureApp {
                 .position(|t| t.path.as_ref() == Some(p))
             {
                 if let Some(t) = self.editor.tabs.get_mut(i) {
-                    t.dirty = false;
+                    t.mark_saved();
                 }
                 self.editor.close(i);
             }
@@ -948,7 +988,7 @@ impl PeektureApp {
     /// instead of dropping its changes and its recovery copy
     /// (`a_library_capture_whose_autosave_failed_is_not_closed_unasked`).
     fn has_unsaved_file(&self, i: usize) -> bool {
-        self.editor.tabs.get(i).is_some_and(|t| t.dirty)
+        self.editor.tabs.get(i).is_some_and(|t| t.unsaved())
     }
 
     /// Tabs with changes no file holds (see `has_unsaved_file`).
@@ -2485,7 +2525,7 @@ impl eframe::App for PeektureApp {
             Some(t) => format!(
                 "{TITLE_PREFIX} Editor — {}{}",
                 t.title(),
-                if t.dirty { " •" } else { "" }
+                if t.unsaved() { " •" } else { "" }
             ),
             None => format!("{TITLE_PREFIX} Editor"),
         };
@@ -3146,7 +3186,7 @@ mod tests {
         // A folder where its file was: the write fails.
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        app.editor.tabs[i].dirty = true;
+        app.editor.tabs[i].mark_unsaved();
 
         app.save();
         let status = app.editor.status.as_ref().map(|s| s.0.clone());
@@ -3155,7 +3195,7 @@ mod tests {
             matches!(&app.dialog, Some(Dialog::Message(m)) if m.starts_with("Save failed")),
             "no word of the failure"
         );
-        assert!(app.editor.tabs[i].dirty);
+        assert!(app.editor.tabs[i].unsaved());
         app.dialog = None;
         assert!(app.run(&ctx, "file.save", &serde_json::json!({})).is_err());
 
@@ -3164,7 +3204,7 @@ mod tests {
         app.save();
         let status = app.editor.status.as_ref().map(|s| s.0.clone());
         assert_eq!(status.as_deref(), Some("Saved to Library"));
-        assert!(!app.editor.tabs[i].dirty);
+        assert!(!app.editor.tabs[i].unsaved());
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }
@@ -3185,7 +3225,7 @@ mod tests {
         let tabs = app.editor.tabs.len();
 
         // Saved by its autosave: closes without a question.
-        app.editor.tabs[i].dirty = true;
+        app.editor.tabs[i].mark_unsaved();
         app.autosave(i);
         assert!(!app.has_unsaved_file(i));
 
@@ -3193,7 +3233,7 @@ mod tests {
         // unsaved, and Close asks (no dialog here, so it stays open).
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        app.editor.tabs[i].dirty = true;
+        app.editor.tabs[i].mark_unsaved();
         app.close_tab(i);
         assert_eq!(app.editor.tabs.len(), tabs, "closed unasked");
         assert!(app.has_unsaved_file(i));
@@ -3203,6 +3243,73 @@ mod tests {
         app.run(&ctx, "file.close", &serde_json::json!({ "discard": true }))
             .unwrap();
         assert_eq!(app.editor.tabs.len(), tabs - 1, "discard closes it");
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Text being typed is saved with the capture, by Save and by Close,
+    /// and undoing it after a save is a change the file does not hold.
+    #[test]
+    fn typing_counts_when_a_capture_is_saved_or_closed() {
+        use peekture_doc::{ObjectKind, Rect, Style};
+        let (data, paths) = inbox_rig("save-typing");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let mut doc = Document::new(RgbaImage::new(200, 100));
+        let id = doc.add(
+            ObjectKind::Text {
+                rect: Rect::from_xywh(10.0, 10.0, 120.0, 40.0),
+                text: "Price 10".into(),
+            },
+            Style::default(),
+        );
+        let library = app.library.as_mut().unwrap().add(&doc).unwrap();
+        let own = data.join("own.peekture");
+        peekture_io::save(&doc, &own).unwrap();
+        // As the canvas does for each key typed.
+        let type_text = |app: &mut PeektureApp, s: &str| {
+            app.editor.begin_text_edit(id);
+            app.editor.text_edit.as_mut().unwrap().buffer = s.into();
+            let o = app.editor.tab_mut().unwrap().doc.get_mut(id).unwrap();
+            *o.text_mut().unwrap() = s.into();
+            app.editor.touch();
+        };
+        let in_file = |path: &Path| {
+            let doc = peekture_io::load(path).unwrap();
+            doc.get(id).unwrap().text().unwrap().to_owned()
+        };
+        for path in [library, own] {
+            app.editor.open(doc.clone(), Some(path.clone()));
+            type_text(app, "Price 99");
+            app.run(&ctx, "file.save", &serde_json::json!({})).unwrap();
+            assert_eq!(in_file(&path), "Price 99");
+            assert!(!app.editor.tab().unwrap().unsaved());
+            let typing = app.editor.text_edit.as_ref().map(|te| te.id);
+            assert_eq!(typing, Some(id), "typing goes on after a save");
+            app.editor.finish_interactions();
+            app.editor.undo();
+            let t = app.editor.tab().unwrap();
+            assert_eq!(t.doc.get(id).unwrap().text(), Some("Price 10"));
+            assert!(t.unsaved(), "the file says Price 99");
+            app.run(&ctx, "file.save", &serde_json::json!({})).unwrap();
+
+            // Closed while typing: the Library keeps it, another file asks.
+            type_text(app, "Price 50");
+            let tabs = app.editor.tabs.len();
+            let i = app.editor.active.unwrap();
+            app.close_tab(i);
+            if app.is_library_path(&path) {
+                assert_eq!(app.editor.tabs.len(), tabs - 1);
+                assert_eq!(in_file(&path), "Price 50");
+            } else {
+                assert_eq!(app.editor.tabs.len(), tabs, "closed unasked");
+                assert!(app.has_unsaved_file(i));
+            }
+        }
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }
@@ -3223,7 +3330,7 @@ mod tests {
         app.editor.open(Document::new(RgbaImage::new(60, 30)), None);
         let (b, a) = (first, first + 1);
         app.editor.activate(b);
-        app.editor.tabs[a].dirty = true;
+        app.editor.tabs[a].mark_unsaved();
         assert!(app.has_unsaved_file(a));
         app.save_and_close(a);
         assert_eq!(app.editor.tabs.len(), first + 3, "not saved, still open");

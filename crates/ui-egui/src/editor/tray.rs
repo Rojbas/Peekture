@@ -269,7 +269,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                             Color32::WHITE,
                         );
                     }
-                    if t.dirty {
+                    if t.unsaved() {
                         // Unsaved changes: the reference app's orange disc with a white ✱.
                         let c = rect.left_top() + vec2(7.0, 7.0);
                         p.circle_filled(c, 7.0, Color32::from_rgb(232, 150, 40));

@@ -16,7 +16,7 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 | 26 | A hostile `.peekture` file can break ids, allocate without limit, or save a file that never opens again | 5 |
 | 27 | Every command deep-clones the undo history for its panic guard | 2 |
 | 28 | Log messages are lost in release builds; `crash.log` grows without limit | 2 |
-| 29 | Undoing back to the saved state still shows unsaved; unknown parameter keys are ignored | 3 |
+| 29 | Unknown parameter keys are ignored | 1 |
 | 30 | `write_atomic`: fixed temporary name, no retry when Windows holds the file | 1 |
 | 31 | `control.json` (the control token) is not atomic and, in portable mode, may be readable by other users | 1 |
 | 32 | Wrong undo label for Remove All Effects; a failed image conversion renders blank without an error | 1 |
@@ -134,35 +134,16 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   `tracing-appender` (check them with `cargo deny`).
 - **Test.** Rotation with a tiny cap in a temporary folder.
 
-### 29 Edits that change nothing
+### 29 Unknown parameter keys
 
-- **Where.**
-  - `crates/engine/src/commands.rs`: `Session::edit` always calls `history.push` and sets
-    `changed = true`. `move_objects` reads `num(p, "dx")?.unwrap_or(0.0)`.
-  - `check_params` checks only numbers and nesting, never key names.
-  - `crates/ui-egui/src/editor/mod.rs`: `Editor::run` sets `Tab.dirty = true` when the
-    command reports `changed`. `Editor::edit` and `commit` set it unconditionally.
-  - Saving clears it (`app.rs`). Undo is the `edit.undo` command, so it sets `dirty` too.
-- **What goes wrong.**
-  - (a) `object.move {"dX":5}` succeeds and moves by 0, so a typo in a script fails
-    silently.
-  - (b) Mostly done: an edit that leaves the document as it was is no undo step and no
-    unsaved mark (`History::push` with `Document::same_as`;
-    `an_edit_that_changes_nothing_is_no_step`). Left: a live preview (a Tool Properties
-    or Effects slider, the corner-radius handle) sets the unsaved mark while it moves, so
-    dragging one away and back still shows "•" with no step. (c) fixes that too.
-  - (c) Edit, save, undo, redo: the image is back at its saved state but shows "•", and
-    closing it asks to save.
-- **Fix.**
-  - (a) In `execute`, reject top-level keys the command's `params` doc does not name:
-    parse the `"key"` names from the doc string, and skip docs that can't be parsed. 38
-    is the thorough version.
-  - (c) Give each history entry an id. The tab remembers the id at the top of the undo
-    stack when it was saved, and is dirty when the current top differs.
-- **Test.**
-  - Engine: an unknown key is an error. Add the typo case to
-    `hostile_params_are_errors`.
-  - UI: edit, save, undo, redo leaves the tab clean.
+- **Where.** `crates/engine/src/commands.rs`: `check_params` checks only numbers and
+  nesting, never key names. `move_objects` reads `num(p, "dx")?.unwrap_or(0.0)`.
+- **What goes wrong.** `object.move {"dX":5}` succeeds and moves by 0, so a typo in a
+  script fails silently.
+- **Fix.** In `execute`, reject top-level keys the command's `params` doc does not name:
+  parse the `"key"` names from the doc string, and skip docs that can't be parsed. 38 is
+  the thorough version.
+- **Test.** An unknown key is an error: add the typo case to `hostile_params_are_errors`.
 
 ### 30 `write_atomic`
 

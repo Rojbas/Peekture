@@ -248,7 +248,7 @@ impl PeektureApp {
                 json!({
                     "title": t.title(),
                     "path": t.path,
-                    "dirty": t.dirty,
+                    "dirty": t.unsaved(),
                     "width": t.doc.width(),
                     "height": t.doc.height(),
                     "objects": t.doc.objects.len(),

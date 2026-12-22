@@ -232,13 +232,13 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         let mut for_tool = style.clone();
         peekture_engine::commands::style_into_range(&mut for_tool);
         settings.tool_styles.insert(tool, for_tool);
+        if ed.selected.is_some() {
+            ed.begin_style_edit();
+        }
         if let (Some(id), Some(i)) = (ed.selected, ed.active)
             && let Some(t) = ed.tabs.get_mut(i)
         {
             {
-                if ed.style_edit_before.is_none() {
-                    ed.style_edit_before = Some(t.doc.clone());
-                }
                 // Apply to every selected object of the same kind. A Quick
                 // Style is a whole style and replaces each one's; a property
                 // changes only that property, each object keeping its other
@@ -255,8 +255,7 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
                         o.style = own.with_changes(&before_props, &style);
                     }
                 }
-                t.version += 1;
-                t.dirty = true;
+                t.previewed();
             }
         }
     }
@@ -1616,18 +1615,14 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
 
     // The first effect or rounding on a capture with nothing drawn on it
     // needs a rendered copy of it.
-    if (fx != fx0 || radius != r0 || canvas != c0)
-        && super::canvas::room_for_first_object(ed)
-        && let Some(t) = ed.active.and_then(|i| ed.tabs.get_mut(i))
-    {
-        if ed.style_edit_before.is_none() {
-            ed.style_edit_before = Some(t.doc.clone());
+    if (fx != fx0 || radius != r0 || canvas != c0) && super::canvas::room_for_first_object(ed) {
+        ed.begin_style_edit();
+        if let Some(t) = ed.tab_mut() {
+            t.doc.effects = fx;
+            t.doc.corner_radius = radius;
+            t.doc.canvas_color = canvas;
+            t.previewed();
         }
-        t.doc.effects = fx;
-        t.doc.corner_radius = radius;
-        t.doc.canvas_color = canvas;
-        t.version += 1;
-        t.dirty = true;
     }
 }
 
