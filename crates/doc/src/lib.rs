@@ -5,9 +5,13 @@
 //! data: no rendering, no UI. Cloning is cheap because pixel buffers are
 //! shared behind `Arc`, which is what the undo history relies on.
 
+mod callout;
 mod object;
 mod style;
 
+pub use callout::{
+    CalloutPart, CalloutTail, MAX_FOLD, MIN_FOLD, callout_fold, callout_parts, callout_text_rect,
+};
 pub use object::{HandleId, Object, ObjectKind, resize_factor};
 pub use style::{
     ArrowCap, BlurMode, CalloutShape, Color, PointerStyle, ShapeKind, StampKind, StepLabel, Style,

@@ -427,7 +427,7 @@ fn style_param(p: &Value, base: &Style) -> Result<Option<Style>> {
 /// the file saved from it keeps it so
 /// (`a_file_with_numbers_out_of_range_opens_and_saves_within_range` in
 /// `peekture-io`).
-fn style_numbers(s: &mut Style) -> [(&mut f32, f32, f32, bool); 8] {
+fn style_numbers(s: &mut Style) -> [(&mut f32, f32, f32, bool); 9] {
     let max = MAX_NUMBER as f32;
     [
         (&mut s.width, 0.0, 400.0, true),
@@ -440,6 +440,12 @@ fn style_numbers(s: &mut Style) -> [(&mut f32, f32, f32, bool); 8] {
         (&mut s.start_size, -max, max, false),
         (&mut s.end_size, -max, max, false),
         (&mut s.dim, -max, max, false),
+        (
+            &mut s.fold,
+            peekture_doc::MIN_FOLD,
+            peekture_doc::MAX_FOLD,
+            false,
+        ),
     ]
 }
 

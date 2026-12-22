@@ -3,8 +3,9 @@
 use crate::pixels::{box_blur, box_blur_rgba, image_to_pixmap, pixelate_rgba};
 use crate::text::{TextAlign, draw_text, draw_text_color};
 use peekture_doc::{
-    ArrowCap, BlurMode, CalloutShape, Color, Object, ObjectKind, PointerStyle, Pt, Rect, ShapeKind,
-    StampKind, Style,
+    ArrowCap, BlurMode, CalloutPart, CalloutShape, CalloutTail, Color, Object, ObjectKind,
+    PointerStyle, Pt, Rect, ShapeKind, StampKind, Style, callout_fold, callout_parts,
+    callout_text_rect,
 };
 use tiny_skia::{
     BlendMode, FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap,
@@ -769,58 +770,15 @@ fn arrow_shape(pm: &mut Pixmap, a: Pt, b: Pt, s: &Style, ts: Transform) {
 
 fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style, ts: Transform) {
     let r = rect.normalized();
-    let tail = tails.first().copied().unwrap_or_else(|| r.center());
-    let c = r.center();
-    let mut parts: Vec<Path> = Vec::new();
-    match s.callout {
-        CalloutShape::Rounded => parts.extend(rounded_rect_path(
-            r,
-            (r.width().min(r.height()) * 0.2).min(18.0),
-        )),
-        CalloutShape::Rectangle => parts.extend(rect_path(r)),
-        CalloutShape::Oval => parts.extend(ellipse_path(r)),
-        CalloutShape::Pill => parts.extend(rounded_rect_path(r, r.width().min(r.height()) * 0.5)),
-        CalloutShape::Arrow => {
-            // Box plus an arrow point on the side facing the pointer.
-            parts.extend(rect_path(r));
-            let d = tail - c;
-            let point = if d.x.abs() >= d.y.abs() {
-                let (edge, sign) = if d.x >= 0.0 {
-                    (r.max.x, 1.0)
-                } else {
-                    (r.min.x, -1.0)
-                };
-                let len = r.height() * 0.55;
-                polygon(&[
-                    Pt::new(edge, r.min.y - r.height() * 0.12),
-                    Pt::new(edge + sign * len, c.y),
-                    Pt::new(edge, r.max.y + r.height() * 0.12),
-                ])
-            } else {
-                let (edge, sign) = if d.y >= 0.0 {
-                    (r.max.y, 1.0)
-                } else {
-                    (r.min.y, -1.0)
-                };
-                let len = r.width().min(r.height() * 1.5) * 0.45;
-                polygon(&[
-                    Pt::new(r.min.x - r.width() * 0.06, edge),
-                    Pt::new(c.x, edge + sign * len),
-                    Pt::new(r.max.x + r.width() * 0.06, edge),
-                ])
-            };
-            parts.extend(point);
-        }
-    }
-    if s.callout != CalloutShape::Arrow && s.pointer == PointerStyle::Wedge {
-        let half = (r.width().min(r.height()) * 0.18).max(6.0);
-        for &t in tails {
-            if !r.contains(t) {
-                let n = (t - c).normalized().perp() * half;
-                parts.extend(polygon(&[c + n, t, c - n]));
-            }
-        }
-    }
+    let parts: Vec<Path> = callout_parts(r, tails, s)
+        .iter()
+        .filter_map(|part| match part {
+            CalloutPart::Box(r, radius) => rounded_rect_path(*r, *radius),
+            CalloutPart::Oval(r) => ellipse_path(*r),
+            CalloutPart::Polygon(points) => polygon(points),
+        })
+        .collect();
+    let fold = callout_fold(r, s);
     // The body (every part, merged) and the outline around it are each
     // drawn opaque, then put down with their colours' alphas: a see-through
     // callout shows its box and pointers as one shape, outlined once
@@ -841,21 +799,35 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
     for path in &parts {
         body.fill_path(path, &body_paint, FillRule::Winding, ts, None);
     }
+    if s.fill.a > 0
+        && let Some(flap) = fold.and_then(|f| polygon(&f))
+    {
+        // The back of the page: the colour, a little darker.
+        let dim = |c: u8| (u16::from(c) * 4 / 5) as u8;
+        let c = opaque(s.fill);
+        let back = Color::rgb(dim(c.r), dim(c.g), dim(c.b));
+        body.fill_path(&flap, &paint(back), FillRule::Winding, ts, None);
+    }
     let has_outline = s.stroke.a > 0 && s.width > 0.0;
+    // A whisper's outline is always broken.
+    let broken = Style {
+        dashed: s.dashed || s.callout == CalloutShape::Whisper,
+        ..s.clone()
+    };
     if has_outline {
         let st = Stroke {
             width: (s.width * 2.0).max(0.5),
-            ..stroke_for(s)
+            ..stroke_for(&broken)
         };
         for path in &parts {
             outline.stroke_path(path, &paint(opaque(s.stroke)), &st, ts, None);
         }
     }
-    if s.callout != CalloutShape::Arrow && s.pointer == PointerStyle::Arrow {
+    if s.callout.tail() == CalloutTail::Wedge && s.pointer == PointerStyle::Arrow {
         // Arrow pointers: from the box edge to each tip, in the bubble
         // colour (part of the body), or the outline's when it has none.
         let color = if s.fill.a > 0 { s.fill } else { s.stroke };
-        let width = (r.width().min(r.height()) * 0.07).clamp(3.0, 12.0);
+        let width = Object::callout_arrow_width(r);
         let arrow = Style {
             stroke: color,
             width,
@@ -878,12 +850,21 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
         }
     }
     put_over(pm, &body, s.fill.a, &outline, s.stroke.a);
-    let pad = 8.0 + s.width * 0.5;
-    let inner = if s.callout == CalloutShape::Oval {
-        Rect::from_center(c, r.width() * 0.35, r.height() * 0.35)
-    } else {
-        r.expand(-pad)
-    };
+    if has_outline && let Some([a, corner, b]) = fold {
+        let mut pb = PathBuilder::new();
+        pb.move_to(a.x, a.y);
+        pb.line_to(corner.x, corner.y);
+        pb.line_to(b.x, b.y);
+        if let Some(edge) = pb.finish() {
+            // Its ends stop at the outline, which may be see-through.
+            let st = Stroke {
+                line_cap: LineCap::Butt,
+                ..stroke_for(s)
+            };
+            pm.stroke_path(&edge, &paint(s.stroke), &st, ts, None);
+        }
+    }
+    let inner = callout_text_rect(r, tails, s);
     draw_text(pm, text, inner, s, TextAlign::Center, ts);
 }
 

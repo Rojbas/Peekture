@@ -9,7 +9,7 @@ use egui::{
     Align2, Color32, CursorIcon, FontId, Id, Key, Modifiers, Order, Pos2, Rect as ERect, Sense,
     Shape, Stroke, StrokeKind, TextureOptions, Ui, Vec2, pos2, vec2,
 };
-use peekture_doc::{Handle, HandleId, ObjectKind, Pt, Rect, Style};
+use peekture_doc::{CalloutTail, Handle, HandleId, ObjectKind, Pt, Rect, Style};
 use peekture_engine::{Tool, ops};
 use peekture_render::RenderOptions;
 
@@ -1153,15 +1153,19 @@ fn handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(u64, HandleId)> {
     let obj = ed.selected_object()?;
     obj.handles()
         .into_iter()
-        .find(|(h, hp)| {
-            let r = if *h == HandleId::MoveBox {
+        .filter_map(|(h, hp)| {
+            let r = if h == HandleId::MoveBox {
                 HANDLE_RADIUS + 7.0
             } else {
                 HANDLE_RADIUS + 3.0
             };
-            handle_screen_pos(obj, *h, *hp, xf).distance(pos) <= r
+            let d = handle_screen_pos(obj, h, hp, xf).distance(pos);
+            (d <= r).then_some((d, h))
         })
-        .map(|(h, _)| (obj.id, h))
+        // The nearest: a large fold's diamond is close to the bottom handle
+        // (`a_page_callout_is_drawn_like_a_box_and_its_fold_is_dragged`).
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, h)| (obj.id, h))
 }
 
 /// The crop box: the one being edited, or the whole image while the Crop tool
@@ -1183,6 +1187,7 @@ fn resize_cursor(h: HandleId) -> CursorIcon {
     match h {
         HandleId::MoveBox => CursorIcon::Move,
         HandleId::AddTail => CursorIcon::PointingHand,
+        HandleId::Fold => CursorIcon::ResizeHorizontal,
         HandleId::Rect(Handle::TopLeft | Handle::BottomRight) => CursorIcon::ResizeNwSe,
         HandleId::Rect(Handle::TopRight | Handle::BottomLeft) => CursorIcon::ResizeNeSw,
         HandleId::Rect(Handle::Left | Handle::Right) => CursorIcon::ResizeHorizontal,
@@ -1753,7 +1758,15 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                         // The pointer tip stays where the drag started; the
                         // bubble follows the cursor in the drag direction.
                         *tail = start;
-                        if p.distance(start) < 8.0 {
+                        if o.style.callout.tail() == CalloutTail::None {
+                            // Nothing to point at: drawn from corner to
+                            // corner, like a shape. The tip is for when it
+                            // is given a shape that points.
+                            let q = if mods.shift { square_from(start, p) } else { p };
+                            let from = if mods.command { start * 2.0 - q } else { start };
+                            *rect = Rect::from_points(from, q);
+                            *tail = tip_below(rect);
+                        } else if p.distance(start) < 8.0 {
                             *rect = Rect::new(start, start); // treated as a click on release
                         } else {
                             // The box spans the far half of the drag, so it grows as
@@ -2012,6 +2025,11 @@ pub fn eraser_brush(s: &Style) -> ops::EraserBrush {
     }
 }
 
+/// Where the pointer of a callout with box `r` points until it is moved.
+fn tip_below(r: &Rect) -> Pt {
+    Pt::new(r.min.x + r.width() * 0.25, r.max.y + r.height() * 0.5)
+}
+
 fn on_release(ed: &mut Editor) {
     match std::mem::replace(&mut ed.drag, Drag::None) {
         Drag::Create { before, id, start } => {
@@ -2021,8 +2039,12 @@ fn on_release(ed: &mut Editor) {
             o.normalize();
             let mut needs_text = false;
             if o.is_degenerate()
-                || (matches!(o.kind, ObjectKind::Text { .. } | ObjectKind::Callout { .. })
-                    && o.bounds().width() < 12.0)
+                || match (&o.kind, o.frame()) {
+                    (ObjectKind::Text { .. }, _) => o.bounds().width() < 12.0,
+                    // One without a pointer may be drawn flat: no box to type in.
+                    (ObjectKind::Callout { .. }, Some(r)) => r.width() < 12.0 || r.height() < 12.0,
+                    _ => false,
+                }
             {
                 let style = o.style.clone();
                 match &mut o.kind {
@@ -2032,6 +2054,10 @@ fn on_release(ed: &mut Editor) {
                     ObjectKind::Callout { rect, tail, .. } => {
                         *rect = default_rect(Tool::Callout, start, &style);
                         *tail = start;
+                        if style.callout.tail() == CalloutTail::None {
+                            *rect = rect.translate(Pt::new(0.0, start.y - rect.min.y));
+                            *tail = tip_below(rect);
+                        }
                     }
                     ObjectKind::Stamp { rect } => *rect = default_rect(Tool::Stamp, start, &style),
                     _ => {
@@ -2310,6 +2336,18 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
                     Color32::from_rgb(255, 200, 0),
                     Stroke::new(1.0, Color32::BLACK),
                 );
+            } else if h == HandleId::Fold {
+                let d = HANDLE_RADIUS + 1.0;
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        sp - vec2(0.0, d),
+                        sp + vec2(d, 0.0),
+                        sp + vec2(0.0, d),
+                        sp - vec2(d, 0.0),
+                    ],
+                    Color32::from_rgb(255, 200, 0),
+                    Stroke::new(1.0, Color32::BLACK),
+                ));
             } else if h == HandleId::AddTail {
                 painter.circle(
                     sp,
@@ -2501,10 +2539,18 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
                 };
             (rect.normalized().expand(-pad), false)
         }
-        ObjectKind::Callout { rect, .. } => (
-            rect.normalized().expand(-(8.0 + obj.style.width * 0.5)),
-            true,
-        ),
+        ObjectKind::Callout {
+            rect,
+            tail,
+            extra_tails,
+            ..
+        } => {
+            let tails = peekture_doc::Object::callout_tails(rect, *tail, extra_tails, &obj.style);
+            (
+                peekture_doc::callout_text_rect(*rect, &tails, &obj.style),
+                true,
+            )
+        }
         _ => return,
     };
     let sr = xf.rect_to_screen(r);
@@ -2551,7 +2597,8 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
         0.0
     };
     let lead = (line_height - natural) / 2.0;
-    let sr_text = ERect::from_min_max(sr.min + vec2(0.0, drop + lead), sr.max);
+    let top = (sr.min.y + drop + lead).min(sr.max.y - 1.0);
+    let sr_text = ERect::from_min_max(pos2(sr.min.x, top), sr.max);
     egui::Area::new(Id::new(("peekture-text-edit", id)))
         .order(Order::Foreground)
         .fixed_pos(sr_text.min)

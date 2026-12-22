@@ -567,6 +567,7 @@ mod tests {
             ("/objects/1/style/font_size", 0.72),
             ("/objects/1/style/end_size", 1e39),
             ("/objects/2/style/width", -5.0),
+            ("/objects/2/style/fold", 1e9),
             ("/objects/3/kind/Pen/points/1/x", 1e39),
             ("/objects/4/kind/Step/center/y", -1e39),
             ("/effects/2/Shadow/blur", 1e39),
@@ -617,6 +618,7 @@ mod tests {
         };
         assert_eq!([tail.x, extra_tails[0].y], [0.0, 0.0]);
         assert_eq!(opened.objects[2].style.width, 0.0);
+        assert_eq!(opened.objects[2].style.fold, peekture_doc::MAX_FOLD);
         let ObjectKind::Pen { points } = &opened.objects[3].kind else {
             panic!("{:?}", opened.objects[3].kind);
         };

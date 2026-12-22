@@ -3259,6 +3259,86 @@ fn ctrl_moves_in_a_straight_line() {
     assert_eq!(picked(&mut rig), 0, "clicked, so no longer selected");
 }
 
+/// A callout shape without a pointer, picked from the Shape list, is drawn
+/// from corner to corner (one with a pointer: its tip stays where the drag
+/// began), and the diamond on a page's bottom edge sets how large its folded
+/// corner is.
+#[test]
+fn a_page_callout_is_drawn_like_a_box_and_its_fold_is_dragged() {
+    let mut rig = Rig::new("page", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Callout;
+    rig.frames("callout tool");
+    // The panel's tile, not the Shape tool.
+    let tile = {
+        let nodes = rig.harness.query_all_by_label("Shape");
+        let boxes = nodes.filter_map(|n| n.accesskit_node().bounding_box());
+        let b = boxes.max_by(|a, b| a.x0.total_cmp(&b.x0)).unwrap();
+        egui::pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0)
+    };
+    for pressed in [true, false] {
+        rig.harness.hover_at(tile);
+        rig.harness.event(egui::Event::PointerButton {
+            pos: tile,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        rig.harness.step();
+    }
+    rig.frames("shapes");
+    rig.harness.get_by_label("Folded Page").click();
+    rig.frames("page");
+    drag_doc(&mut rig, (60.0, 60.0), (260.0, 160.0));
+    assert_eq!(object_boxes(&mut rig), [[60.0, 60.0, 260.0, 160.0]]);
+    {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.text_edit = None;
+        ed.tool = Tool::Move;
+        ed.selected = ed.doc().unwrap().objects.first().map(|o| o.id);
+    }
+    rig.frames("selected");
+    let fold = |rig: &mut Rig| {
+        let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+        doc.objects[0].style.fold
+    };
+    assert_eq!(fold(&mut rig), 0.25);
+    drag_doc(&mut rig, (235.0, 160.0), (220.0, 150.0));
+    assert!((fold(&mut rig) - 0.4).abs() < 0.02, "{}", fold(&mut rig));
+    assert_eq!(object_boxes(&mut rig), [[60.0, 60.0, 260.0, 160.0]]);
+    // Never so large that it takes over the page.
+    drag_doc(&mut rig, (220.0, 160.0), (70.0, 160.0));
+    assert_eq!(fold(&mut rig), 0.45);
+
+    // On a narrow page the diamond is close to the bottom handle and is
+    // still what is dragged there.
+    {
+        let ed = rig.harness.state_mut().editor_mut();
+        let tab = ed.tab_mut().unwrap();
+        if let peekture_doc::ObjectKind::Callout { rect, .. } = &mut tab.doc.objects[0].kind {
+            *rect = peekture_doc::Rect::from_xywh(60.0, 60.0, 80.0, 100.0);
+        }
+        tab.version += 1;
+    }
+    rig.frames("narrow");
+    drag_doc(&mut rig, (104.0, 160.0), (120.0, 160.0));
+    assert!((fold(&mut rig) - 0.25).abs() < 0.02, "{}", fold(&mut rig));
+    assert_eq!(object_boxes(&mut rig), [[60.0, 60.0, 140.0, 160.0]]);
+
+    // Drawn too flat to type in, it gets the default size.
+    {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.selected = None;
+        let tab = ed.tab_mut().unwrap();
+        tab.doc.objects.clear();
+        tab.version += 1;
+        ed.tool = Tool::Callout;
+    }
+    rig.frames("callout tool again");
+    drag_doc(&mut rig, (60.0, 60.0), (260.0, 63.0));
+    rig.frames("typing");
+    assert_eq!(object_boxes(&mut rig), [[60.0, 60.0, 260.0, 140.0]]);
+}
+
 /// Ctrl draws a box from its centre, Shift with equal sides.
 #[test]
 fn ctrl_draws_from_the_centre_and_shift_draws_a_square() {

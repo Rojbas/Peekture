@@ -99,6 +99,32 @@ pub enum CalloutShape {
     Pill,
     /// Box with an arrow point instead of a tail.
     Arrow,
+    /// With a curved pointer.
+    RoundedBent,
+    RectangleBent,
+    /// Box whose pointer comes out of a corner.
+    Corner,
+    /// Oval with a dashed outline.
+    Whisper,
+    Cloud,
+    /// With a row of bubbles as the pointer.
+    CloudThought,
+    OvalThought,
+    RoundedThought,
+    /// Box coming to a point.
+    PointedBox,
+    NotchedArrow,
+    DoubleArrow,
+    /// Without a pointer.
+    RoundedBox,
+    RectangleBox,
+    OvalBox,
+    CloudBox,
+    /// Page with its corner folded over ([`Style::fold`]).
+    Page,
+    /// Star with many points; `Shout` has a pointer too.
+    Burst,
+    Shout,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -275,6 +301,8 @@ pub struct Style {
     /// Number of pointers a new callout starts with (1 or 2).
     pub callout_tails: u8,
     pub pointer: PointerStyle,
+    /// Size of a page callout's folded corner, as a part of its shorter side.
+    pub fold: f32,
     pub blur: BlurMode,
     /// Blur radius / pixel block size.
     pub intensity: f32,
@@ -315,6 +343,7 @@ impl Default for Style {
             callout: CalloutShape::Rounded,
             callout_tails: 1,
             pointer: PointerStyle::Wedge,
+            fold: 0.25,
             blur: BlurMode::Gaussian,
             intensity: 12.0,
             dim: 0.6,
@@ -365,6 +394,7 @@ impl Style {
             callout,
             callout_tails,
             pointer,
+            fold,
             blur,
             intensity,
             dim,
@@ -402,6 +432,7 @@ impl Style {
             callout,
             callout_tails,
             pointer,
+            fold,
             blur,
             intensity,
             dim,

@@ -275,7 +275,7 @@ fn main() -> Result<()> {
                             b: Pt::new(x + cw - 15.0, y + 15.0),
                         },
                         T::Shape => K::Shape { rect: r },
-                        T::Callout if s.callout == peekture_doc::CalloutShape::Arrow => {
+                        T::Callout if s.callout.tail() == peekture_doc::CalloutTail::Direction => {
                             K::Callout {
                                 rect: Rect::from_xywh(x + 12.0, y + 20.0, cw * 0.55, ch * 0.5),
                                 tail: Pt::new(x + cw - 5.0, y + ch * 0.5),

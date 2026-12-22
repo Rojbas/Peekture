@@ -494,7 +494,7 @@ impl Tool {
                         pointer: PointerStyle::Arrow,
                         ..filled(c)
                     }),
-                    // Outlined box (the nearest we draw to a folded page).
+                    // Outlined box.
                     row(&|c| Style {
                         callout: CalloutShape::Rectangle,
                         ..outlined(c)
@@ -502,6 +502,19 @@ impl Tool {
                     // Oval.
                     row(&|c| Style {
                         callout: CalloutShape::Oval,
+                        ..filled(c)
+                    }),
+                    // Folded page, thought and burst.
+                    row(&|c| Style {
+                        callout: CalloutShape::Page,
+                        ..filled(c)
+                    }),
+                    row(&|c| Style {
+                        callout: CalloutShape::CloudThought,
+                        ..outlined(c)
+                    }),
+                    row(&|c| Style {
+                        callout: CalloutShape::Burst,
                         ..filled(c)
                     }),
                 ]
@@ -696,7 +709,7 @@ mod tests {
     #[test]
     fn starter_sets_have_full_rows() {
         assert_eq!(Tool::Arrow.quick_styles().len(), 12);
-        assert_eq!(Tool::Callout.quick_styles().len(), 36);
+        assert_eq!(Tool::Callout.quick_styles().len(), 48);
         for t in [Tool::Line, Tool::Pen, Tool::Shape, Tool::Text, Tool::Step] {
             assert_eq!(t.quick_styles().len() % 4, 0, "{t:?}");
         }

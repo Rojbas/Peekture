@@ -7,7 +7,7 @@ use crate::theme::Palette;
 use egui::{
     Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
-use peekture_doc::{ArrowCap, BlurMode, CalloutShape, Color, ShapeKind};
+use peekture_doc::{ArrowCap, BlurMode, CalloutShape, CalloutTail, Color, ShapeKind};
 
 pub const TILE: egui::Vec2 = egui::Vec2::new(47.0, 47.0);
 /// Side of the square option cells in dropdowns.
@@ -575,76 +575,110 @@ fn choice_tile<T: Copy + PartialEq>(
         });
 }
 
+/// Columns of the list of callout shapes.
+const CALLOUT_COLUMNS: usize = 4;
+
+/// The callout shapes, drawn by the renderer in the text colour at the
+/// size of an option (`OPT`), for the shape's tile and list.
+fn callout_pictures(ui: &Ui) -> Vec<egui::TextureHandle> {
+    let ink = ui.visuals().text_color();
+    let ppp = ui.ctx().pixels_per_point();
+    // One set at a time: a change of theme or scale replaces it.
+    type Pictures = ((Color32, u32), Vec<egui::TextureHandle>);
+    let id = egui::Id::new("callout-pictures");
+    let look = (ink, ppp.to_bits());
+    if let Some((_, done)) = ui
+        .data(|d| d.get_temp::<Pictures>(id))
+        .filter(|(l, _)| *l == look)
+    {
+        return done;
+    }
+    let side = (CALLOUT_PICTURE * ppp).round();
+    let pictures: Vec<_> = CalloutShape::ALL
+        .into_iter()
+        .map(|k| {
+            let style = peekture_doc::Style {
+                callout: k,
+                stroke: Color::rgb(ink.r(), ink.g(), ink.b()),
+                fill: Color::TRANSPARENT,
+                width: 1.3 * ppp,
+                shadow: false,
+                ..Default::default()
+            };
+            let at = |x: f32, y: f32| peekture_doc::Pt::new(x * side, y * side);
+            let (min, max, tail) = match k.tail() {
+                CalloutTail::None | CalloutTail::Direction => {
+                    let point = if k == CalloutShape::Arrow { 0.6 } else { 0.92 };
+                    (at(0.08, 0.2), at(point, 0.8), at(0.99, 0.5))
+                }
+                CalloutTail::Bent | CalloutTail::Bubbles => {
+                    (at(0.08, 0.06), at(0.92, 0.54), at(0.12, 0.94))
+                }
+                _ => (at(0.08, 0.1), at(0.92, 0.66), at(0.2, 0.92)),
+            };
+            let o = peekture_doc::Object {
+                id: 0,
+                kind: peekture_doc::ObjectKind::Callout {
+                    rect: peekture_doc::Rect::new(min, max),
+                    tail,
+                    text: String::new(),
+                    extra_tails: Vec::new(),
+                },
+                style,
+            };
+            let image = peekture_render::render_style_swatch(&o, side as u32, side as u32);
+            super::to_texture(ui.ctx(), k.name(), &image, egui::TextureOptions::LINEAR)
+        })
+        .collect();
+    ui.data_mut(|d| d.insert_temp::<Pictures>(id, (look, pictures.clone())));
+    pictures
+}
+
+/// Side of a picture of a callout shape, in points.
+const CALLOUT_PICTURE: f32 = 30.0;
+
 pub fn callout_tile(ui: &mut Ui, kind: &mut CalloutShape) {
     let (resp, r) = tile_frame(ui, "Shape", "callout-shape");
-    let ink = ui.visuals().text_color();
-    let paint = |p: &egui::Painter, r: Rect, k: CalloutShape| {
-        let s = Stroke::new(1.5, ink);
-        let body = Rect::from_min_max(r.min, pos2(r.max.x, r.max.y - r.height() * 0.3));
-        match k {
-            CalloutShape::Rounded => {
-                p.rect_stroke(body, 5, s, StrokeKind::Inside);
-            }
-            CalloutShape::Rectangle => {
-                p.rect_stroke(body, 0, s, StrokeKind::Inside);
-            }
-            CalloutShape::Oval => {
-                p.add(Shape::ellipse_stroke(body.center(), body.size() / 2.0, s));
-            }
-            CalloutShape::Pill => {
-                p.rect_stroke(body, body.height() / 2.0, s, StrokeKind::Inside);
-            }
-            CalloutShape::Arrow => {
-                let b = Rect::from_min_max(r.min, pos2(r.max.x - r.width() * 0.3, r.max.y));
-                p.add(Shape::closed_line(
-                    vec![
-                        b.left_top(),
-                        b.right_top(),
-                        pos2(b.max.x, r.min.y - 2.0),
-                        pos2(r.max.x, r.center().y),
-                        pos2(b.max.x, r.max.y + 2.0),
-                        b.right_bottom(),
-                        b.left_bottom(),
-                    ],
-                    s,
-                ));
-                return;
-            }
+    let pictures = callout_pictures(ui);
+    let paint = |p: &egui::Painter, at: egui::Pos2, k: CalloutShape| {
+        let i = CalloutShape::ALL.iter().position(|a| *a == k);
+        if let Some(t) = i.and_then(|i| pictures.get(i)) {
+            let size = vec2(CALLOUT_PICTURE, CALLOUT_PICTURE);
+            let r = Rect::from_center_size(at, size);
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            p.image(t.id(), r, uv, Color32::WHITE);
         }
-        let t0 = pos2(body.min.x + body.width() * 0.25, body.max.y);
-        p.line_segment([t0, pos2(body.min.x + body.width() * 0.15, r.max.y)], s);
     };
-    paint(ui.painter(), r, *kind);
+    paint(ui.painter(), r.center(), *kind);
     egui::Popup::menu(&resp)
         .align(egui::RectAlign::BOTTOM)
         .show(|ui| {
-            ui.horizontal(|ui| {
-                for k in [
-                    CalloutShape::Rounded,
-                    CalloutShape::Rectangle,
-                    CalloutShape::Oval,
-                    CalloutShape::Pill,
-                    CalloutShape::Arrow,
-                ] {
-                    let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
-                    ui.painter().rect_filled(
-                        rr,
-                        4,
-                        if k == *kind {
+            egui::Grid::new("callout-shapes")
+                .spacing(vec2(4.0, 4.0))
+                .show(ui, |ui| {
+                    for (i, k) in CalloutShape::ALL.into_iter().enumerate() {
+                        let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
+                        re.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, k.name())
+                        });
+                        let back = if k == *kind {
                             Palette::get(ui.ctx()).accent_soft
                         } else if re.hovered() {
-                            Color32::from_gray(150)
+                            Palette::get(ui.ctx()).hover
                         } else {
                             tile_bg(ui)
-                        },
-                    );
-                    paint(ui.painter(), rr.shrink(7.0), k);
-                    if re.on_hover_text(format!("{k:?}")).clicked() {
-                        *kind = k;
-                        ui.close();
+                        };
+                        ui.painter().rect_filled(rr, 4, back);
+                        paint(ui.painter(), rr.center(), k);
+                        if re.on_hover_text(k.name()).clicked() {
+                            *kind = k;
+                            ui.close();
+                        }
+                        if (i + 1) % CALLOUT_COLUMNS == 0 {
+                            ui.end_row();
+                        }
                     }
-                }
-            });
+                });
         });
 }
 

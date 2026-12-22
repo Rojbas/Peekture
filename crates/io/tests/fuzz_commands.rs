@@ -132,6 +132,8 @@ fn params(r: &mut Rng, id: &str, doc: &Document) -> Value {
             "ids": ids(r, doc),
             "style": {
                 "width": r.num(0, 40), "opacity": 0.5,
+                "callout": r.pick(&peekture_doc::CalloutShape::ALL), "callout_tails": r.num(1, 2),
+                "pointer": r.pick(&["Wedge", "Arrow"]), "fold": 0.3,
                 "step_label": r.pick(&["Numbers", "UpperLetters", "LowerLetters", "UpperRoman", "LowerRoman"]),
                 "step_shape": r.pick(&["Ellipse", "Rectangle", "RoundedRectangle", "Triangle"]),
             },

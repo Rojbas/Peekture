@@ -1,4 +1,5 @@
-use crate::style::{ArrowCap, CalloutShape, PointerStyle, ShapeKind, Style};
+use crate::callout::{CalloutTail, callout_bounds, callout_fold, callout_hit, fold_at};
+use crate::style::{ArrowCap, ShapeKind, Style};
 use image::RgbaImage;
 use peekture_geom::{Handle, Pt, Rect, bounds_of, distance_to_polyline, distance_to_segment};
 use serde::{Deserialize, Serialize};
@@ -80,6 +81,8 @@ pub enum HandleId {
     AddTail,
     /// Moves a callout's box while its tail tip stays put.
     MoveBox,
+    /// Sets how large the folded corner of a page callout is.
+    Fold,
 }
 
 impl ObjectKind {
@@ -116,10 +119,17 @@ impl Object {
     /// Most pointers a callout can have.
     pub const MAX_POINTERS: usize = 5;
 
-    /// All pointer tips of a callout. A style asking for two pointers on a
+    /// The pointer tips a callout shows: none for a shape that does not
+    /// point (its `tail` is kept for when it gets another shape), one for an
+    /// arrow. A style asking for two pointers on a
     /// callout without explicit extra ones gets a second tip mirrored across
     /// the box's vertical center line.
     pub fn callout_tails(rect: &Rect, tail: Pt, extra: &[Pt], style: &Style) -> Vec<Pt> {
+        match style.callout.tail() {
+            CalloutTail::None => return Vec::new(),
+            CalloutTail::Direction => return vec![tail],
+            _ => {}
+        }
         let mut v = vec![tail];
         if extra.is_empty() && style.callout_tails >= 2 {
             let c = rect.normalized().center();
@@ -128,6 +138,12 @@ impl Object {
             v.extend(extra.iter().take(Self::MAX_POINTERS - 1).copied());
         }
         v
+    }
+
+    /// Width of the line of an arrow pointer ([`crate::PointerStyle::Arrow`])
+    /// of a callout with box `r`.
+    pub fn callout_arrow_width(r: Rect) -> f32 {
+        (r.width().min(r.height()) * 0.07).clamp(3.0, 12.0)
     }
 
     /// Where the move-box handle of a callout sits (centered above the box).
@@ -207,9 +223,10 @@ impl Object {
                 tail,
                 extra_tails,
                 ..
-            } => Object::callout_tails(rect, *tail, extra_tails, &self.style)
-                .iter()
-                .fold(rect.normalized(), |b, t| b.union(&Rect::new(*t, *t))),
+            } => {
+                let tails = Object::callout_tails(rect, *tail, extra_tails, &self.style);
+                callout_bounds(*rect, &tails, &self.style)
+            }
             ObjectKind::Step { center, .. } => {
                 let r = match self.style.step_shape {
                     ShapeKind::Rectangle | ShapeKind::RoundedRectangle => {
@@ -253,7 +270,7 @@ impl Object {
                 ..
             } => {
                 let tails = Self::callout_tails(rect, *tail, extra_tails, &self.style);
-                callout_hit(rect.normalized(), &tails, &self.style, p, tol)
+                callout_hit(*rect, &tails, &self.style, p, tol)
             }
             ObjectKind::Shape { rect } => {
                 // A filled shape is picked anywhere on it; an outline only on
@@ -396,11 +413,17 @@ impl Object {
                     .map(|(h, p)| (HandleId::Rect(*h), *p))
                     .collect();
                 let tails = Object::callout_tails(rect, *tail, extra_tails, &self.style);
+                v.extend(callout_fold(*rect, &self.style).map(|[.., end]| (HandleId::Fold, end)));
+                if tails.is_empty() {
+                    return v;
+                }
                 v.push((HandleId::Tail, *tail));
                 for (i, t) in tails.iter().enumerate().skip(1) {
                     v.push((HandleId::TailN(i as u8 - 1), *t));
                 }
-                if tails.len() < Self::MAX_POINTERS {
+                if tails.len() < Self::MAX_POINTERS
+                    && self.style.callout.tail() != CalloutTail::Direction
+                {
                     // The canvas places this dot next to the last pointer on screen.
                     let last = *tails.last().unwrap_or(tail);
                     v.push((HandleId::AddTail, last + Pt::new(14.0, 0.0)));
@@ -525,6 +548,9 @@ impl Object {
                     extra_tails.push(p);
                 }
             }
+            (ObjectKind::Callout { rect, .. }, HandleId::Fold) => {
+                self.style.fold = fold_at(*rect, p);
+            }
             (ObjectKind::Callout { rect, .. }, HandleId::MoveBox) => {
                 let r = rect.normalized();
                 *rect = r.translate(p - Object::move_box_handle(&r));
@@ -617,21 +643,23 @@ fn arrow_bounds(a: Pt, b: Pt, s: &Style) -> Rect {
     r
 }
 
+/// Signed distance from `p` to a box whose corners are rounded by `rad`.
+pub(crate) fn rounded_box_distance(r: Rect, rad: f32, p: Pt) -> f32 {
+    let c = r.center();
+    let qx = (p.x - c.x).abs() - (r.width() * 0.5 - rad);
+    let qy = (p.y - c.y).abs() - (r.height() * 0.5 - rad);
+    Pt::new(qx.max(0.0), qy.max(0.0)).length() + qx.max(qy).min(0.0) - rad
+}
+
 /// Signed distance from `p` to the outline of a shape drawn in `r`: negative
 /// inside, positive outside. Mirrors the renderer's `shape_path`.
-fn shape_distance(r: Rect, kind: ShapeKind, p: Pt) -> f32 {
+pub(crate) fn shape_distance(r: Rect, kind: ShapeKind, p: Pt) -> f32 {
     let c = r.center();
     let (hx, hy) = (r.width() * 0.5, r.height() * 0.5);
     let (dx, dy) = ((p.x - c.x).abs(), (p.y - c.y).abs());
-    // A box with half sides `hx`, `hy` and corners rounded by `rad`.
-    let rounded_box = |rad: f32| {
-        let qx = dx - (hx - rad);
-        let qy = dy - (hy - rad);
-        Pt::new(qx.max(0.0), qy.max(0.0)).length() + qx.max(qy).min(0.0) - rad
-    };
     match kind {
-        ShapeKind::Rectangle => rounded_box(0.0),
-        ShapeKind::RoundedRectangle => rounded_box(Object::rounded_corner_radius(r)),
+        ShapeKind::Rectangle => rounded_box_distance(r, 0.0, p),
+        ShapeKind::RoundedRectangle => rounded_box_distance(r, Object::rounded_corner_radius(r), p),
         ShapeKind::Ellipse => {
             // The usual first-order estimate (the implicit function over its
             // gradient): exact on the outline and close within a few pixels
@@ -654,77 +682,30 @@ fn shape_distance(r: Rect, kind: ShapeKind, p: Pt) -> f32 {
             let edge = distance_to_segment(p, t[0], t[1])
                 .min(distance_to_segment(p, t[1], t[2]))
                 .min(distance_to_segment(p, t[2], t[0]));
-            if in_triangle(p, t, 0.0) { -edge } else { edge }
+            if in_polygon(p, &t, 0.0) { -edge } else { edge }
         }
     }
 }
 
-/// Whether `p` is inside the triangle, or within `tol` of its edges.
-fn in_triangle(p: Pt, t: [Pt; 3], tol: f32) -> bool {
-    let side = |a: Pt, b: Pt| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
-    let d = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
-    let inside = d.iter().all(|v| *v >= 0.0) || d.iter().all(|v| *v <= 0.0);
+/// Whether `p` is inside the closed polygon, or within `tol` of its edges.
+pub(crate) fn in_polygon(p: Pt, points: &[Pt], tol: f32) -> bool {
+    let ends = points.iter().skip(1).chain(points.first());
+    let mut inside = false;
+    for (a, b) in points.iter().zip(ends) {
+        if distance_to_segment(p, *a, *b) <= tol {
+            return true;
+        }
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y) {
+            inside = !inside;
+        }
+    }
     inside
-        || distance_to_segment(p, t[0], t[1]) <= tol
-        || distance_to_segment(p, t[1], t[2]) <= tol
-        || distance_to_segment(p, t[2], t[0]) <= tol
-}
-
-/// Whether `p` is on a callout: its box or one of its pointers, not the empty
-/// corners of the bounding box around them. Mirrors the renderer's `draw_callout`.
-fn callout_hit(r: Rect, tails: &[Pt], s: &Style, p: Pt, tol: f32) -> bool {
-    if r.expand(tol + s.width * 0.5).contains(p) {
-        return true;
-    }
-    let c = r.center();
-    if s.callout == CalloutShape::Arrow {
-        // The box carries one arrow point on the side facing the first tail.
-        let d = tails.first().map_or(Pt::ZERO, |t| *t - c);
-        let point = if d.x.abs() >= d.y.abs() {
-            let (edge, sign) = if d.x >= 0.0 {
-                (r.max.x, 1.0)
-            } else {
-                (r.min.x, -1.0)
-            };
-            [
-                Pt::new(edge, r.min.y - r.height() * 0.12),
-                Pt::new(edge + sign * r.height() * 0.55, c.y),
-                Pt::new(edge, r.max.y + r.height() * 0.12),
-            ]
-        } else {
-            let (edge, sign) = if d.y >= 0.0 {
-                (r.max.y, 1.0)
-            } else {
-                (r.min.y, -1.0)
-            };
-            let len = r.width().min(r.height() * 1.5) * 0.45;
-            [
-                Pt::new(r.min.x - r.width() * 0.06, edge),
-                Pt::new(c.x, edge + sign * len),
-                Pt::new(r.max.x + r.width() * 0.06, edge),
-            ]
-        };
-        return in_triangle(p, point, tol);
-    }
-    let side = r.width().min(r.height());
-    tails
-        .iter()
-        .filter(|t| !r.contains(**t))
-        .any(|&t| match s.pointer {
-            PointerStyle::Wedge => {
-                let n = (t - c).normalized().perp() * (side * 0.18).max(6.0);
-                in_triangle(p, [c + n, t, c - n], tol)
-            }
-            // A thin arrow from the box to the tip, three line widths across at its head.
-            PointerStyle::Arrow => {
-                distance_to_segment(p, c, t) <= (side * 0.07).clamp(3.0, 12.0) * 1.8 + tol
-            }
-        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::style::{CalloutShape, PointerStyle};
 
     #[test]
     fn an_outline_is_picked_on_its_line_and_a_filled_shape_anywhere() {

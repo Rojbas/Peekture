@@ -6,7 +6,7 @@ use crate::settings::{QUICK_STYLES_HEIGHT, Settings};
 use crate::theme::Palette;
 use egui::{Color32, ComboBox, RichText, TextureOptions, Ui, pos2, vec2};
 use peekture_doc::{
-    ArrowCap, BlurMode, CalloutShape, Color, Effect, Object, ObjectKind, Pt, Rect, ShapeKind,
+    ArrowCap, BlurMode, CalloutTail, Color, Effect, Object, ObjectKind, Pt, Rect, ShapeKind,
     StampKind, StepLabel, Style,
 };
 use peekture_engine::Tool;
@@ -432,7 +432,7 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
             rect: Rect::from_xywh(4.0, 8.0, w - 8.0, h - 12.0),
             text: "Aa".into(),
         },
-        Tool::Callout if s.callout == CalloutShape::Arrow => ObjectKind::Callout {
+        Tool::Callout if s.callout.tail() == CalloutTail::Direction => ObjectKind::Callout {
             rect: Rect::from_xywh(w * 0.1, h * 0.22, w * 0.55, h * 0.56),
             tail: Pt::new(w, h * 0.5),
             text: "A".into(),
@@ -1269,7 +1269,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             props::group_separator(ui);
             font_controls(ui, ed, s);
             props::slider_row(ui, "Outline Width", &mut s.width, 0.0..=20.0, "", true);
-            if s.callout != CalloutShape::Arrow {
+            if s.callout.tail() == CalloutTail::Wedge {
                 props::group_separator(ui);
                 props::row(ui, "Pointer Style", |ui| {
                     props::pointer_picker(ui, &mut s.pointer)
