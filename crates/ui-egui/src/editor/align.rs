@@ -19,13 +19,13 @@ pub fn outline(o: &Object) -> Option<Rect> {
     match &o.kind {
         ObjectKind::Shape { rect }
         | ObjectKind::Text { rect, .. }
-        | ObjectKind::Callout { rect, .. } => Some(rect.normalized().expand(o.outline_outset())),
-        ObjectKind::Blur { rect }
+        | ObjectKind::Callout { rect, .. }
         | ObjectKind::Spotlight { rect }
-        | ObjectKind::Magnify { rect }
-        | ObjectKind::Stamp { rect }
-        | ObjectKind::Image { rect, .. } => Some(rect.normalized()),
-        ObjectKind::Step { .. } => Some(o.bounds()),
+        | ObjectKind::Magnify { rect } => Some(rect.normalized().expand(o.outline_outset())),
+        ObjectKind::Blur { rect } | ObjectKind::Stamp { rect } | ObjectKind::Image { rect, .. } => {
+            Some(rect.normalized())
+        }
+        ObjectKind::Step { .. } => Some(o.outer_bounds()),
         ObjectKind::Arrow { .. }
         | ObjectKind::Line { .. }
         | ObjectKind::Pen { .. }

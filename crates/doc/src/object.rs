@@ -216,14 +216,23 @@ impl Object {
     }
 
     /// How far an outline reaches outside the object's rectangle. It is
-    /// centred on the edge; for shapes the renderer also keeps its outer side
-    /// on whole pixels.
+    /// centred on the edge; for shapes, spotlights and magnifiers the renderer also keeps its outer side
+    /// on whole pixels. A callout's is all outside.
     pub fn outline_outset(&self) -> f32 {
         let visible = self.style.stroke.a > 0 && self.style.width > 0.0;
         match self.kind {
-            ObjectKind::Shape { .. } if visible => (self.style.width.max(0.5) / 2.0).floor(),
-            ObjectKind::Text { .. } | ObjectKind::Callout { .. } if visible => {
-                self.style.width / 2.0
+            ObjectKind::Shape { .. }
+            | ObjectKind::Spotlight { .. }
+            | ObjectKind::Magnify { .. }
+                if visible =>
+            {
+                (self.style.width.max(0.5) / 2.0).floor()
+            }
+            ObjectKind::Text { .. } if visible => self.style.width / 2.0,
+            ObjectKind::Callout { .. } if visible => self.style.width,
+            // Drawn at half the width, on a filled badge only.
+            ObjectKind::Step { .. } if visible && self.style.fill.a > 0 => {
+                (self.style.width * 0.5).max(1.0) / 2.0
             }
             _ => 0.0,
         }
@@ -269,6 +278,8 @@ impl Object {
 
     pub fn hit_test(&self, p: Pt, tol: f32) -> bool {
         let half = self.style.width * 0.5 + tol;
+        // With the outline outside a box or badge.
+        let outer = self.outline_outset() + tol;
         match &self.kind {
             ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => {
                 distance_to_segment(p, *a, *b) <= half.max(tol * 2.0)
@@ -278,15 +289,15 @@ impl Object {
             }
             ObjectKind::Step { center, .. } => match self.style.step_shape {
                 ShapeKind::Rectangle | ShapeKind::RoundedRectangle => {
-                    let h = Self::step_half_side(&self.style) + tol;
+                    let h = Self::step_half_side(&self.style) + outer;
                     Rect::from_center(*center, h, h).contains(p)
                 }
-                _ => center.distance(p) <= Self::step_radius(&self.style) + tol,
+                _ => center.distance(p) <= Self::step_radius(&self.style) + outer,
             },
             ObjectKind::Spotlight { rect } => {
                 // Only the outline is grabbable, the inside stays clickable.
                 let r = rect.normalized();
-                r.expand(tol).contains(p) && !r.expand(-tol * 2.0).contains(p)
+                r.expand(outer).contains(p) && !r.expand(-tol * 2.0).contains(p)
             }
             ObjectKind::Callout {
                 rect,
@@ -308,7 +319,7 @@ impl Object {
                     d.abs() <= half
                 }
             }
-            _ => self.bounds().expand(tol).contains(p),
+            _ => self.bounds().expand(outer).contains(p),
         }
     }
 
@@ -425,7 +436,14 @@ impl Object {
         }
     }
 
-    /// Control points shown when the object is selected.
+    /// [`Object::bounds`] with the outline: what the frame of a selected
+    /// object runs along.
+    pub fn outer_bounds(&self) -> Rect {
+        self.bounds().expand(self.outline_outset())
+    }
+
+    /// Control points shown when the object is selected. Those that resize it
+    /// are on the outer side of its outline.
     pub fn handles(&self) -> Vec<(HandleId, Pt)> {
         match &self.kind {
             ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => {
@@ -439,6 +457,7 @@ impl Object {
             } => {
                 let mut v: Vec<_> = rect
                     .normalized()
+                    .expand(self.outline_outset())
                     .handles()
                     .iter()
                     .map(|(h, p)| (HandleId::Rect(*h), *p))
@@ -469,7 +488,7 @@ impl Object {
             }
             ObjectKind::Step { .. } => Vec::new(),
             _ => self
-                .bounds()
+                .outer_bounds()
                 .handles()
                 .iter()
                 .map(|(h, p)| (HandleId::Rect(*h), *p))
@@ -497,7 +516,8 @@ impl Object {
         }
     }
 
-    /// The box the resize handles are on: a callout's without its pointers.
+    /// The box that is resized: a callout's without its pointers. The handles
+    /// are on the outer side of the outline around it.
     pub fn frame(&self) -> Option<Rect> {
         match &self.kind {
             ObjectKind::Shape { rect }
@@ -546,6 +566,8 @@ impl Object {
         }
     }
 
+    /// Move a handle to `p`. One that resizes puts the edge itself there, not
+    /// the outer side of the outline.
     pub fn drag_handle(&mut self, id: HandleId, p: Pt) {
         if let HandleId::Rect(h) = id {
             if let Some(r) = self.frame() {

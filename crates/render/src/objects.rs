@@ -1250,6 +1250,8 @@ fn draw_spotlight(pm: &mut Pixmap, rect: Rect, s: &Style) {
         );
     }
     if s.stroke.a > 0 && s.width > 0.0 {
+        // Its outer side on whole pixels, as a shape's (`draw_shape`).
+        let r = r.expand(-(s.width.max(0.5) / 2.0).fract());
         let outline = if s.shape == ShapeKind::Ellipse {
             ellipse_path(r)
         } else {
@@ -1273,12 +1275,14 @@ fn draw_magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
     let (sw, sh) = (r.width() / zoom, r.height() / zoom);
     let c = r.center();
     let (sx, sy) = (c.x - sw * 0.5, c.y - sh * 0.5);
-    let lens = if s.shape == ShapeKind::Rectangle {
-        rect_path(r)
-    } else {
-        ellipse_path(r)
+    let path = |r: Rect| {
+        if s.shape == ShapeKind::Rectangle {
+            rect_path(r)
+        } else {
+            ellipse_path(r)
+        }
     };
-    let Some(lens) = lens else { return };
+    let Some(lens) = path(r) else { return };
     // The source: document pixels floor(s) .. floor(s) + ceil(side) + 2,
     // only as far as `pm` holds them and 4 transparent pixels past its edge;
     // sized by the lens it overflowed or asked for terabytes
@@ -1332,7 +1336,10 @@ fn draw_magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
             width: s.width.max(1.0),
             ..Default::default()
         };
-        pm.stroke_path(&lens, &paint(s.stroke), &st, Transform::identity(), None);
+        // Its outer side on whole pixels, as a shape's (`draw_shape`).
+        if let Some(edge) = path(r.expand(-(st.width / 2.0).fract())) {
+            pm.stroke_path(&edge, &paint(s.stroke), &st, Transform::identity(), None);
+        }
     }
 }
 

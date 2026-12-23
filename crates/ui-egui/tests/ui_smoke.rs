@@ -3428,6 +3428,106 @@ fn ctrl_draws_from_the_centre_and_shift_draws_a_square() {
     }
 }
 
+/// A thick outline is part of what is resized: the handles are on its outer
+/// side, and that side follows the pointer.
+#[test]
+fn the_outer_side_of_the_outline_is_dragged() {
+    use peekture_doc::{Color, ObjectKind, Pt, Rect, Style};
+    let mut rig = Rig::new("outer-side", false, 1.0);
+    let rect = Rect::from_xywh(100.0, 100.0, 100.0, 60.0);
+    let callout = ObjectKind::Callout {
+        rect,
+        tail: Pt::new(120.0, 220.0),
+        text: String::new(),
+        extra_tails: Vec::new(),
+    };
+    for (kind, outset) in [
+        (ObjectKind::Shape { rect }, 10.0),
+        (ObjectKind::Spotlight { rect }, 10.0),
+        (callout, 20.0),
+    ] {
+        let ed = rig.harness.state_mut().editor_mut();
+        let tab = ed.tab_mut().unwrap();
+        tab.doc.objects.clear();
+        let style = Style {
+            width: 20.0,
+            stroke: Color::RED,
+            ..Style::default()
+        };
+        let id = tab.doc.add(kind, style);
+        tab.version += 1;
+        ed.tool = Tool::Move;
+        ed.select_only(id);
+        rig.frames("placed");
+        let from = (200.0 + outset, 160.0 + outset);
+        drag_doc(&mut rig, from, (from.0 + 40.0, from.1 + 30.0));
+        let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+        let o = &doc.objects[0];
+        let (outer, frame) = (o.outline_outset(), o.frame().unwrap());
+        assert_eq!(outer, outset, "{}", o.kind.name());
+        assert_eq!(frame, Rect::from_xywh(100.0, 100.0, 140.0, 90.0));
+    }
+}
+
+/// The frame of a selected object is where its outline ends on the picture,
+/// at odd widths too, and the outline is part of what a click picks.
+#[test]
+fn the_outline_ends_where_its_frame_is() {
+    use peekture_doc::{CalloutShape, Color, Document, ObjectKind, Pt, Rect, Style};
+    let rect = Rect::from_xywh(40.0, 40.0, 60.0, 40.0);
+    let callout = ObjectKind::Callout {
+        rect,
+        tail: Pt::new(70.0, 60.0),
+        text: String::new(),
+        extra_tails: Vec::new(),
+    };
+    let center = Pt::new(70.0, 60.0);
+    for kind in [
+        ObjectKind::Shape { rect },
+        ObjectKind::Spotlight { rect },
+        ObjectKind::Magnify { rect },
+        callout,
+        ObjectKind::Step { center, number: 1 },
+    ] {
+        for width in [1.0, 2.0, 3.0, 7.0, 12.0] {
+            let white = image::Rgba([255, 255, 255, 255]);
+            let mut doc = Document::new(image::RgbaImage::from_pixel(140, 120, white));
+            let style = Style {
+                width,
+                stroke: Color::RED,
+                fill: Color::WHITE,
+                shape: peekture_doc::ShapeKind::Rectangle,
+                step_shape: peekture_doc::ShapeKind::Rectangle,
+                callout: CalloutShape::RectangleBox,
+                shadow: false,
+                dim: 0.0,
+                font_size: 30.0,
+                ..Style::default()
+            };
+            let id = doc.add(kind.clone(), style);
+            let o = doc.get(id).unwrap();
+            let outer = o.outer_bounds();
+            let what = format!("{} {width}", kind.name());
+            let out = peekture_render::flatten(&doc);
+            let red = |p: &image::Rgba<u8>| p.0[1] < 200;
+            let left = out
+                .enumerate_pixels()
+                .filter(|(_, _, p)| red(p))
+                .map(|(x, ..)| x);
+            let left = left.min().unwrap() as f32;
+            assert!(
+                (left - outer.min.x).abs() <= 1.0,
+                "{what}: {left} {outer:?}"
+            );
+            // A stroke 1 px wide is a hairline, blurred over two.
+            if !matches!(kind, ObjectKind::Step { .. }) && width > 1.0 {
+                assert_eq!(left, outer.min.x, "{what}");
+            }
+            assert!(o.hit_test(Pt::new(outer.min.x + 0.1, 60.0), 0.1), "{what}");
+        }
+    }
+}
+
 /// The same keys on an object placed before: Ctrl resizes it around its
 /// centre, Shift in proportion, and Shift turns a line's end in steps of 45°.
 #[test]

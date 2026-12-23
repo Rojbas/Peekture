@@ -1125,7 +1125,7 @@ fn handle_pointer(
 fn handle_screen_pos(obj: &peekture_doc::Object, h: HandleId, hp: Pt, xf: Xf) -> Pos2 {
     match (&obj.kind, h) {
         (ObjectKind::Callout { rect, .. }, HandleId::MoveBox) => {
-            let r = rect.normalized();
+            let r = rect.normalized().expand(obj.outline_outset());
             xf.to_screen(Pt::new(r.center().x, r.min.y)) - vec2(0.0, 22.0)
         }
         (
@@ -1152,8 +1152,9 @@ fn handle_screen_pos(obj: &peekture_doc::Object, h: HandleId, hp: Pt, xf: Xf) ->
         {
             // As far ahead of the point at every zoom: clear of the resize
             // handle there.
-            let way = (hp - rect.normalized().center()).normalized() * TIP_AHEAD;
-            xf.to_screen(hp - way) + vec2(way.x, way.y)
+            let way = (hp - rect.normalized().center()).normalized();
+            let edge = hp - way * (TIP_AHEAD - obj.outline_outset());
+            xf.to_screen(edge) + vec2(way.x, way.y) * TIP_AHEAD
         }
         _ => xf.to_screen(hp),
     }
@@ -1582,6 +1583,18 @@ fn snap_rect_offset(r: Rect, area: Option<Rect>, others: &[Rect], tol: f32) -> P
     )
 }
 
+/// Where an edge is whose outline, reaching `outset` outside it, ends at `p`;
+/// `fixed` is the corner across. Within the outline of that corner it leaves
+/// 3 px, or the box was 0 wide all the way past it
+/// (`a_box_narrower_than_its_outline_keeps_a_side`).
+fn without_outline(p: Pt, fixed: Pt, outset: f32) -> Pt {
+    let axis = |v: f32, fixed: f32| {
+        let d = v - fixed;
+        v - d.signum() * outset.min((d.abs() - 3.0).max(0.0))
+    };
+    Pt::new(axis(p.x, fixed.x), axis(p.y, fixed.y))
+}
+
 /// The visible rectangle (outline included) of the box-shaped objects that
 /// snap to the image border.
 fn snap_rect(o: &peekture_doc::Object) -> Option<Rect> {
@@ -1924,10 +1937,18 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                         h,
                         Handle::Left | Handle::Right | Handle::Top | Handle::Bottom
                     );
+                    // The handle is on the outer side of the outline: that
+                    // side snaps.
+                    let outset = o.outline_outset();
+                    let snaps = snap_rect(o).is_some() && !(mods.shift && !side);
+                    let p = if snaps {
+                        snap_corner(p, fixed, area, &others, snap, 0.0)
+                    } else {
+                        p
+                    };
+                    let p = without_outline(p, fixed, outset);
                     let p = if mods.shift && !side {
                         in_proportion(fixed, p, r)
-                    } else if snap_rect(o).is_some() {
-                        snap_corner(p, fixed, area, &others, snap, o.outline_outset())
                     } else {
                         p
                     };
@@ -2336,7 +2357,7 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
             if let Some(o) = doc.get(*id) {
                 dashed_rect(
                     painter,
-                    xf.rect_to_screen(o.bounds()).expand(2.0),
+                    xf.rect_to_screen(o.outer_bounds()).expand(0.5),
                     accent,
                     Color32::WHITE,
                 );
@@ -2354,7 +2375,7 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
             ObjectKind::Arrow { .. } | ObjectKind::Line { .. } | ObjectKind::Callout { .. }
         );
         if !is_line {
-            let b = xf.rect_to_screen(o.bounds()).expand(2.0);
+            let b = xf.rect_to_screen(o.outer_bounds()).expand(0.5);
             dashed_rect(painter, b, accent, Color32::WHITE);
         }
         for (h, hp) in o.handles() {
@@ -2881,6 +2902,15 @@ mod tests {
     /// On a canvas narrower than Crop and Cancel side by side (184 points),
     /// the buttons start at its left edge, in order and apart; the placement
     /// used to panic there.
+    #[test]
+    fn a_box_narrower_than_its_outline_keeps_a_side() {
+        let at = |x: f32| without_outline(Pt::new(x, 200.0), Pt::new(100.0, 100.0), 10.0).x;
+        assert_eq!(
+            [150.0, 110.0, 103.0, 101.0, 90.0, 60.0].map(at),
+            [140.0, 103.0, 103.0, 101.0, 97.0, 70.0]
+        );
+    }
+
     #[test]
     fn the_crop_buttons_fit_a_narrow_canvas() {
         let mut ed = Editor::default();

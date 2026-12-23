@@ -176,7 +176,12 @@ pub fn fit_canvas_growth(doc: &Document) -> Option<(i32, i32, i32, i32)> {
             // Exactly what is visible: the object with its outline, plus
             // its drop shadow on the sides the shadow falls towards. No
             // spare margin, so an object on the border leaves the canvas alone.
-            let mut r = o.bounds().expand(o.outline_outset());
+            // A spotlight or magnifier on the border keeps the canvas as it
+            // is: its outline may be cut off.
+            let mut r = match o.kind {
+                ObjectKind::Spotlight { .. } | ObjectKind::Magnify { .. } => o.bounds(),
+                _ => o.outer_bounds(),
+            };
             if o.style.shadow {
                 let [dx, dy] = o.style.shadow_dir;
                 let reach = peekture_render::SHADOW_REACH;

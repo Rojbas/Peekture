@@ -581,7 +581,8 @@ impl CalloutPart {
 /// empty corners of the bounding box around them.
 pub(crate) fn callout_hit(rect: Rect, tails: &[Pt], s: &Style, p: Pt, tol: f32) -> bool {
     let r = rect.normalized();
-    let reach = tol + s.width * 0.5;
+    // The outline is outside the parts.
+    let reach = tol + if s.stroke.a > 0 { s.width } else { 0.0 };
     if callout_parts(r, tails, s).iter().any(|c| c.hit(p, reach)) {
         return true;
     }
