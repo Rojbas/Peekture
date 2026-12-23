@@ -417,7 +417,9 @@ fn beneath_text_edit(under: &Document, was: &Document, now: &Document) -> Docume
         if let (Some(w), Some(n)) = (was.get(o.id), now.get(o.id))
             && w.style != n.style
         {
+            let old = o.style.clone();
             o.set_style(n.style.clone());
+            grow_restyled_text_box(o, &old);
         }
     }
     if was.effects != now.effects {
@@ -865,6 +867,18 @@ impl Editor {
         {
             t.history.return_to(state);
         }
+        // A thicker outline or larger text needs a higher text box: now, not
+        // on the way, as it does not shrink again when the slider goes back
+        // (`a_text_box_grows_when_its_outline_is_set`). The new style alone
+        // makes the undo step; a touch of the history here made the capture
+        // unsaved after undo.
+        if let Some(t) = self.tab_mut() {
+            for o in &mut t.doc.objects {
+                if let Some(b) = before.get(o.id) {
+                    grow_restyled_text_box(o, &b.style);
+                }
+            }
+        }
         let Some(d) = self.doc() else { return };
         // With a text box open, the step goes beneath the text edit (as in
         // `add_objects`): `before` holds the half-typed text, and undo went
@@ -1232,19 +1246,7 @@ impl Editor {
 
 pub use peekture_engine::tools::tool_for_kind;
 
-/// Make a Text box tall enough for its text.
-pub fn grow_text_box(obj: &mut Object) {
-    let style = obj.style.clone();
-    if let ObjectKind::Text { rect, text } = &mut obj.kind {
-        let r = rect.normalized();
-        let (_, h) = peekture_render::measure_text(text, &style, Some((r.width() - 8.0).max(10.0)));
-        if h + 8.0 > r.height() {
-            *rect = Rect::new(r.min, Pt::new(r.max.x, r.min.y + h + 10.0));
-        }
-    }
-    // Callouts keep their size: text that does not fit is clipped until the
-    // box is resized.
-}
+pub use peekture_engine::ops::{grow_restyled_text_box, grow_text_box};
 
 /// Default size for click-to-create objects.
 pub fn default_rect(kind_tool: Tool, at: Pt, style: &Style) -> Rect {
@@ -1277,6 +1279,40 @@ pub fn to_texture(
 mod tests {
     use super::*;
     use peekture_render::{RenderCache, RenderOptions};
+
+    #[test]
+    fn a_text_box_grows_when_its_outline_is_set() {
+        let mut ed = Editor::default();
+        ed.open(Document::new(peekture_doc::RgbaImage::new(400, 300)), None);
+        let rect = Rect::from_xywh(20.0, 20.0, 200.0, 50.0);
+        let text = String::from("Hello");
+        let style = Style {
+            font_size: 28.0,
+            width: 1.0,
+            ..Style::default()
+        };
+        let mut id = 0;
+        ed.edit("Add", |d| {
+            id = d.add(ObjectKind::Text { rect, text }, style)
+        });
+        ed.tab_mut().unwrap().mark_saved();
+        ed.begin_style_edit();
+        for (width, grows) in [(20.0, false), (1.0, false), (20.0, true)] {
+            ed.tab_mut().unwrap().doc.get_mut(id).unwrap().style.width = width;
+            if grows {
+                ed.end_style_edit();
+            }
+            let o = ed.doc().unwrap().get(id).unwrap();
+            assert_eq!(o.bounds() == rect, !grows);
+        }
+        let o = ed.doc().unwrap().get(id).unwrap();
+        let area = Object::text_area(&o.bounds(), &o.style);
+        assert!(area.height() >= 28.0, "{area:?}");
+        assert_eq!((o.bounds().min, o.bounds().max.x), (rect.min, rect.max.x));
+        ed.undo();
+        assert!(!ed.tab().unwrap().unsaved());
+        assert_eq!(ed.doc().unwrap().get(id).unwrap().bounds(), rect);
+    }
 
     #[test]
     fn a_panic_mid_drag_restores_the_document() {

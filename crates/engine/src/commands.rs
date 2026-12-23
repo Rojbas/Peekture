@@ -905,7 +905,9 @@ fn set_style(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Change Style", |d| {
         for (id, st) in ids.iter().zip(styles) {
             if let Some(o) = d.get_mut(*id) {
+                let old = o.style.clone();
                 o.set_style(st);
+                ops::grow_restyled_text_box(o, &old);
             }
         }
         Ok(())

@@ -239,6 +239,7 @@ fn from_bytes_checked(bytes: &[u8], allow: impl Fn(u64) -> bool) -> Result<Docum
         )));
     }
     doc.base = Arc::new(decode(get("base.png")?)?);
+    doc.take_outlines_inside();
     for o in &mut doc.objects {
         let id = o.id;
         if let ObjectKind::Image { pixels, .. } = &mut o.kind {
@@ -768,6 +769,32 @@ mod tests {
         assert_eq!(back.objects, doc.objects);
         assert_eq!(*back.base, *doc.base);
         assert_eq!(back.effects, doc.effects);
+    }
+
+    /// A file from before outlines lay inside their boxes opens looking as it
+    /// did, and one saved since is left alone.
+    #[test]
+    fn an_old_files_outlines_are_taken_inside() {
+        let rect = peekture_doc::Rect::from_xywh(10.0, 10.0, 30.0, 20.0);
+        let mut doc = Document::default();
+        let style = peekture_doc::Style {
+            width: 8.0,
+            ..Default::default()
+        };
+        doc.add(ObjectKind::Shape { rect }, style.clone());
+        // Up to the border of the image, which is known once it is decoded.
+        doc.base = Arc::new(RgbaImage::new(70, 50));
+        let all = doc.bounds();
+        doc.add(ObjectKind::Spotlight { rect: all }, style);
+        let mut bytes = to_bytes(&doc).unwrap();
+        assert_eq!(from_bytes(&bytes).unwrap().objects[0].bounds(), rect);
+        // The same length, so the entry's stays right.
+        let (new, old) = (b"\"outlines_inside\": true", b"\"outlines_inside\":false");
+        let at = bytes.windows(new.len()).position(|w| w == new).unwrap();
+        bytes[at..at + new.len()].copy_from_slice(old);
+        let opened = from_bytes(&bytes).unwrap();
+        assert_eq!(opened.objects[0].bounds(), rect.expand(4.0));
+        assert_eq!(opened.objects[1].bounds(), all);
     }
 
     #[test]

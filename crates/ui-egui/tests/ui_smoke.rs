@@ -3442,8 +3442,8 @@ fn the_outer_side_of_the_outline_is_dragged() {
         extra_tails: Vec::new(),
     };
     for (kind, outset) in [
-        (ObjectKind::Shape { rect }, 10.0),
-        (ObjectKind::Spotlight { rect }, 10.0),
+        (ObjectKind::Shape { rect }, 0.0),
+        (ObjectKind::Spotlight { rect }, 0.0),
         (callout, 20.0),
     ] {
         let ed = rig.harness.state_mut().editor_mut();
@@ -3470,9 +3470,10 @@ fn the_outer_side_of_the_outline_is_dragged() {
 }
 
 /// The frame of a selected object is where its outline ends on the picture,
-/// at odd widths too, and the outline is part of what a click picks.
+/// at odd widths too, and the outline is part of what a click picks. A box
+/// stays where it was placed at any width: its outline grows inwards.
 #[test]
-fn the_outline_ends_where_its_frame_is() {
+fn a_thicker_outline_grows_inwards() {
     use peekture_doc::{CalloutShape, Color, Document, ObjectKind, Pt, Rect, Style};
     let rect = Rect::from_xywh(40.0, 40.0, 60.0, 40.0);
     let callout = ObjectKind::Callout {
@@ -3486,6 +3487,10 @@ fn the_outline_ends_where_its_frame_is() {
         ObjectKind::Shape { rect },
         ObjectKind::Spotlight { rect },
         ObjectKind::Magnify { rect },
+        ObjectKind::Text {
+            rect,
+            text: String::new(),
+        },
         callout,
         ObjectKind::Step { center, number: 1 },
     ] {
@@ -3508,6 +3513,9 @@ fn the_outline_ends_where_its_frame_is() {
             let o = doc.get(id).unwrap();
             let outer = o.outer_bounds();
             let what = format!("{} {width}", kind.name());
+            if !matches!(kind, ObjectKind::Callout { .. } | ObjectKind::Step { .. }) {
+                assert_eq!(outer, rect, "{what}");
+            }
             let out = peekture_render::flatten(&doc);
             let red = |p: &image::Rgba<u8>| p.0[1] < 200;
             let left = out

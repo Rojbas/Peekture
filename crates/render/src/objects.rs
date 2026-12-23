@@ -406,11 +406,17 @@ fn draw_vector(pm: &mut Pixmap, obj: &Object, ts: Transform) {
         ObjectKind::Shape { rect } => draw_shape(pm, *rect, s, ts),
         ObjectKind::Text { rect, text } => {
             let r = rect.normalized();
-            if let Some(path) = rect_path(r) {
-                fill_and_stroke(pm, &path, s, ts);
+            let (line, stroke) = line_inside(r, s);
+            if let Some(path) = rect_path(line) {
+                if s.fill.a > 0 {
+                    pm.fill_path(&path, &paint(s.fill), FillRule::Winding, ts, None);
+                }
+                if let Some(stroke) = stroke {
+                    pm.stroke_path(&path, &paint(s.stroke), &stroke, ts, None);
+                }
             }
-            let pad = 4.0 + if s.stroke.a > 0 { s.width * 0.5 } else { 0.0 };
-            draw_text(pm, text, r.expand(-pad), s, TextAlign::TopLeft, ts);
+            let area = Object::text_area(rect, s);
+            draw_text(pm, text, area, s, TextAlign::TopLeft, ts);
         }
         ObjectKind::Callout {
             rect,
@@ -476,15 +482,6 @@ fn stroke_for(s: &Style) -> Stroke {
     st
 }
 
-fn fill_and_stroke(pm: &mut Pixmap, path: &Path, s: &Style, ts: Transform) {
-    if s.fill.a > 0 {
-        pm.fill_path(path, &paint(s.fill), FillRule::Winding, ts, None);
-    }
-    if s.stroke.a > 0 && s.width > 0.0 {
-        pm.stroke_path(path, &paint(s.stroke), &stroke_for(s), ts, None);
-    }
-}
-
 /// The rectangle with its edges moved to the nearest pixel boundaries, so
 /// straight edges cover whole pixels instead of blending with what is below.
 fn pixel_aligned(r: Rect) -> Rect {
@@ -503,27 +500,24 @@ fn pixel_aligned(r: Rect) -> Rect {
     out
 }
 
-/// Fill and outline a shape on the pixel grid. The outline is centred on the
-/// shape's edge; with an odd width that would put its two sides in the middle
-/// of a pixel, so the outline path moves inwards by the odd half pixel.
+/// Fill and outline a shape on the pixel grid, the outline inside `rect`.
 fn draw_shape(pm: &mut Pixmap, rect: Rect, s: &Style, ts: Transform) {
     let r = pixel_aligned(rect);
+    let (line, stroke) = line_inside(r, s);
+    let path = shape_path(line, s.shape);
     if s.fill.a > 0
-        && let Some(path) = shape_path(r, s.shape)
+        && let Some(path) = &path
     {
-        pm.fill_path(&path, &paint(s.fill), FillRule::Winding, ts, None);
+        pm.fill_path(path, &paint(s.fill), FillRule::Winding, ts, None);
     }
-    if s.stroke.a > 0 && s.width > 0.0 {
-        let stroke = stroke_for(s);
-        let inset = (stroke.width / 2.0).fract();
+    if let Some(stroke) = stroke {
         if s.shape == ShapeKind::Rectangle && !s.dashed && !s.dotted {
             // A solid rectangle outline is the area between two rectangles.
             // Filling it is exact; a stroked path is antialiased as a
             // hairline at small widths and never lands on whole pixels.
-            let outer = r.expand(stroke.width / 2.0 - inset);
-            let inner = outer.expand(-stroke.width);
+            let inner = r.expand(-stroke.width);
             let mut pb = PathBuilder::new();
-            if let Some(o) = sk_rect(outer) {
+            if let Some(o) = sk_rect(r) {
                 pb.push_rect(o);
             }
             if inner.width() > 0.0
@@ -535,10 +529,25 @@ fn draw_shape(pm: &mut Pixmap, rect: Rect, s: &Style, ts: Transform) {
             if let Some(ring) = pb.finish() {
                 pm.fill_path(&ring, &paint(s.stroke), FillRule::EvenOdd, ts, None);
             }
-        } else if let Some(path) = shape_path(r.expand(-inset), s.shape) {
+        } else if let Some(path) = path {
             pm.stroke_path(&path, &paint(s.stroke), &stroke, ts, None);
         }
     }
+}
+
+/// The outline of `s`, when it has one, and the box its middle runs along to
+/// lie wholly inside `r`, the outer side on the edge. What is filled is that
+/// box too: filled up to `r`, corners showed outside the outline's round ones
+/// (`a_fill_stays_within_its_outline`). It is no thicker than fills `r`: past
+/// the middle it came out on the far side.
+fn line_inside(r: Rect, s: &Style) -> (Rect, Option<Stroke>) {
+    if s.stroke.a == 0 || s.width <= 0.0 {
+        return (r, None);
+    }
+    let mut stroke = stroke_for(s);
+    let short = r.width().min(r.height());
+    stroke.width = stroke.width.min(short / 2.0).max(0.5);
+    (r.expand(-stroke.width / 2.0), Some(stroke))
 }
 
 fn sk_rect(r: Rect) -> Option<tiny_skia::Rect> {
@@ -1227,7 +1236,8 @@ fn draw_blur_ellipse(pm: &mut Pixmap, rect: Rect, bounds: (u32, u32, u32, u32), 
 }
 
 fn draw_spotlight(pm: &mut Pixmap, rect: Rect, s: &Style) {
-    let r = rect.normalized();
+    // Dimmed up to the middle of the outline.
+    let (r, stroke) = line_inside(rect.normalized(), s);
     let full = Rect::from_xywh(0.0, 0.0, pm.width() as f32, pm.height() as f32);
     let mut pb = PathBuilder::new();
     if let Some(fr) = sk_rect(full) {
@@ -1249,9 +1259,7 @@ fn draw_spotlight(pm: &mut Pixmap, rect: Rect, s: &Style) {
             None,
         );
     }
-    if s.stroke.a > 0 && s.width > 0.0 {
-        // Its outer side on whole pixels, as a shape's (`draw_shape`).
-        let r = r.expand(-(s.width.max(0.5) / 2.0).fract());
+    if let Some(stroke) = stroke {
         let outline = if s.shape == ShapeKind::Ellipse {
             ellipse_path(r)
         } else {
@@ -1261,7 +1269,7 @@ fn draw_spotlight(pm: &mut Pixmap, rect: Rect, s: &Style) {
             pm.stroke_path(
                 &path,
                 &paint(s.stroke),
-                &stroke_for(s),
+                &stroke,
                 Transform::identity(),
                 None,
             );
@@ -1331,13 +1339,17 @@ fn draw_magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
             Some(&mask),
         );
     }
-    if s.stroke.a > 0 && s.width > 0.0 {
+    // At least 1 px wide, and inside at that width.
+    let at_least = Style {
+        width: if s.width > 0.0 { s.width.max(1.0) } else { 0.0 },
+        ..s.clone()
+    };
+    if let (line, Some(st)) = line_inside(r, &at_least) {
         let st = Stroke {
-            width: s.width.max(1.0),
+            width: st.width,
             ..Default::default()
         };
-        // Its outer side on whole pixels, as a shape's (`draw_shape`).
-        if let Some(edge) = path(r.expand(-(st.width / 2.0).fract())) {
+        if let Some(edge) = path(line) {
             pm.stroke_path(&edge, &paint(s.stroke), &st, Transform::identity(), None);
         }
     }
@@ -1514,8 +1526,75 @@ mod tests {
             Rect::from_xywh(-4e6, -4e6, 4e6 + 50.0, 4e6 + 50.0),
             &style,
         );
-        let px = pm.pixel(50, 25).unwrap();
+        let px = pm.pixel(48, 25).unwrap();
         assert_eq!((px.red(), px.green(), px.blue()), (0, 0, 255));
+    }
+
+    /// Outlined boxes of every kind stay inside their rectangle, and what
+    /// they are filled with inside their outline, also where it is round;
+    /// one thicker than the box fills it.
+    #[test]
+    fn a_fill_stays_within_its_outline() {
+        let rect = Rect::from_xywh(20.0, 20.0, 240.0, 200.0);
+        let text = ObjectKind::Text {
+            rect,
+            text: String::new(),
+        };
+        let shapes = [
+            ShapeKind::Rectangle,
+            ShapeKind::RoundedRectangle,
+            ShapeKind::Ellipse,
+            ShapeKind::Triangle,
+        ];
+        let mut kinds: Vec<_> = shapes.map(|k| (ObjectKind::Shape { rect }, k)).into();
+        kinds.push((text, ShapeKind::Rectangle));
+        for (kind, shape) in kinds {
+            for width in [6.0, 20.0, 41.0, 300.0] {
+                let style = Style {
+                    width,
+                    shape,
+                    fill: Color::rgb(0, 0, 255),
+                    stroke: Color::rgb(255, 0, 0),
+                    shadow: false,
+                    ..Style::default()
+                };
+                let what = format!("{} {shape:?} {width}", kind.name());
+                let kind = kind.clone();
+                let mut pm = Pixmap::new(280, 240).unwrap();
+                draw_object(&mut pm, &Object { id: 1, kind, style });
+                let at = |x: u32, y: u32| pm.pixel(x, y).unwrap();
+                for y in 0..240 {
+                    let inside = (20..220).contains(&y);
+                    let drawn = |x: &u32| at(*x, y).alpha() > 0;
+                    let (first, last) = ((0..280).find(drawn), (0..280).rev().find(drawn));
+                    if let (Some(a), Some(b)) = (first, last) {
+                        assert!(inside && a >= 20 && b < 260, "{what}: row {y}, {a} to {b}");
+                        // The outermost pixels are the outline's.
+                        assert_eq!(at(a, y).blue(), 0, "{what}: fill at {a}, {y}");
+                        assert_eq!(at(b, y).blue(), 0, "{what}: fill at {b}, {y}");
+                    }
+                }
+                let middle = at(140, 140);
+                let fills = width > 200.0;
+                assert_eq!(middle.red() == 255, fills, "{what}: the middle");
+            }
+        }
+    }
+
+    /// Nothing outside the outline of a spotlight stays bright.
+    #[test]
+    fn an_outlined_spotlight_dims_up_to_its_outline() {
+        let mut pm = Pixmap::new(280, 240).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        let style = Style {
+            width: 20.0,
+            stroke: Color::rgb(255, 0, 0),
+            ..Style::default()
+        };
+        draw_spotlight(&mut pm, Rect::from_xywh(20.0, 20.0, 240.0, 200.0), &style);
+        let corner = pm.pixel(21, 21).unwrap();
+        assert!(corner.green() < 255, "{corner:?}");
+        assert_eq!(pm.pixel(140, 120).unwrap().green(), 255);
     }
 
     /// Text past `MAX_GLYPH_PX` is left out, not rasterised glyph by glyph
@@ -1579,12 +1658,18 @@ mod tests {
         let ts = Transform::from_row(zoom, 0.0, 0.0, zoom, tx, ty);
         pm.draw_pixmap(0, 0, src.as_ref(), &paint, ts, Some(&mask));
         if s.stroke.a > 0 && s.width > 0.0 {
+            let (line, st) = line_inside(r, s);
             let st = Stroke {
-                width: s.width.max(1.0),
+                width: st.unwrap().width,
                 ..Default::default()
             };
+            let edge = if s.shape == ShapeKind::Rectangle {
+                rect_path(line)
+            } else {
+                ellipse_path(line)
+            };
             pm.stroke_path(
-                &lens,
+                &edge.unwrap(),
                 &super::paint(s.stroke),
                 &st,
                 Transform::identity(),

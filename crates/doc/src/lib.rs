@@ -145,6 +145,10 @@ pub struct Document {
     /// the whole canvas). Auto-fit never shrinks the canvas below it.
     #[serde(default)]
     pub original: Option<Rect>,
+    /// Whether outlines lie inside their rectangles; files from before that
+    /// lack it ([`Document::take_outlines_inside`]).
+    #[serde(default)]
+    outlines_inside: bool,
     next_id: u64,
 }
 
@@ -172,7 +176,20 @@ impl Document {
             canvas_color: Color::TRANSPARENT,
             meta: CaptureMeta::default(),
             original: None,
+            outlines_inside: true,
             next_id: 1,
+        }
+    }
+
+    /// Brings a document from before outlines lay inside their rectangles up
+    /// to date; it looks the same, but for text in a box too low for its
+    /// outline and an outline that was cut off at the border.
+    pub fn take_outlines_inside(&mut self) {
+        if !std::mem::replace(&mut self.outlines_inside, true) {
+            let canvas = self.bounds();
+            for o in &mut self.objects {
+                o.take_outline_inside(canvas);
+            }
         }
     }
 

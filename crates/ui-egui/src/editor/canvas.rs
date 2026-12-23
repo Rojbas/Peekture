@@ -1509,42 +1509,33 @@ fn image_area(d: &peekture_doc::Document) -> Rect {
     d.original.unwrap_or_else(|| d.bounds())
 }
 
-/// `inset` inside the border (`lo` or `hi`) when `v` is within `tol` of the
-/// border or of that position.
-fn border_coord(v: f32, lo: f32, hi: f32, tol: f32, inset: f32) -> Option<f32> {
-    if tol > 0.0 && v >= lo - tol && v <= lo + inset + tol {
-        Some(lo + inset)
-    } else if tol > 0.0 && v <= hi + tol && v >= hi - inset - tol {
-        Some(hi - inset)
-    } else {
-        None
-    }
+/// The border (`lo` or `hi`) that `v` is within `tol` of.
+fn border_coord(v: f32, lo: f32, hi: f32, tol: f32) -> Option<f32> {
+    [lo, hi]
+        .into_iter()
+        .find(|b| tol > 0.0 && (v - b).abs() <= tol)
 }
 
 /// A point on whole pixels that sticks to the border of `area` when it is
 /// within `tol` of it. Further out it is free, so objects can still extend
 /// past the image. With `tol` 0 it only goes to whole pixels.
 fn snap_to_border(p: Pt, area: Rect, tol: f32) -> Pt {
-    snap_corner(p, area.center(), area, &[], tol, 0.0)
+    snap_corner(p, area.center(), area, &[], tol)
 }
 
-/// Like [`snap_to_border`] for the corner of a shape whose outline reaches
-/// `outset` outside its rectangle: the outline's outer side lands on the
-/// border, or else on an edge of one of `others`. `fixed` is the corner
+/// Like [`snap_to_border`] for the corner of a box: it lands on the border,
+/// or else on an edge of one of `others`. `fixed` is the corner
 /// across: snapping never turns the shape over it, nor leaves less than 3 px,
 /// which counts as nothing drawn (`Object::is_degenerate`;
 /// `a_thin_box_does_not_snap_onto_itself`).
-fn snap_corner(p: Pt, fixed: Pt, area: Rect, others: &[Rect], tol: f32, outset: f32) -> Pt {
+fn snap_corner(p: Pt, fixed: Pt, area: Rect, others: &[Rect], tol: f32) -> Pt {
     let axis = |v: f32, fixed: f32, lo: f32, hi: f32, vertical: bool| {
         let side = if v >= fixed { 1.0 } else { -1.0 };
         let fits = |to: &f32| (to - fixed) * side >= 3.0;
-        border_coord(v, lo, hi, tol, outset)
+        border_coord(v, lo, hi, tol)
             .filter(fits)
             .unwrap_or_else(|| {
-                let to = align::edges(others, vertical)
-                    .map(|e| e - side * outset)
-                    .filter(fits)
-                    .map(|to| to - v);
+                let to = align::edges(others, vertical).filter(fits).map(|to| to - v);
                 (v + align::closest(to, tol).unwrap_or(0.0)).round()
             })
     };
@@ -1595,14 +1586,14 @@ fn without_outline(p: Pt, fixed: Pt, outset: f32) -> Pt {
     Pt::new(axis(p.x, fixed.x), axis(p.y, fixed.y))
 }
 
-/// The visible rectangle (outline included) of the box-shaped objects that
+/// The rectangle (the outline is inside it) of the box-shaped objects that
 /// snap to the image border.
 fn snap_rect(o: &peekture_doc::Object) -> Option<Rect> {
     match &o.kind {
         ObjectKind::Shape { rect }
         | ObjectKind::Blur { rect }
         | ObjectKind::Spotlight { rect }
-        | ObjectKind::Magnify { rect } => Some(rect.normalized().expand(o.outline_outset())),
+        | ObjectKind::Magnify { rect } => Some(rect.normalized()),
         _ => None,
     }
 }
@@ -1772,7 +1763,6 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
         Drag::Create { id, start, .. } => {
             let start = *start;
             if let Some(o) = tab.doc.get_mut(*id) {
-                let outset = o.outline_outset();
                 match &mut o.kind {
                     ObjectKind::Arrow { b, .. } | ObjectKind::Line { b, .. } => {
                         *b = if mods.shift { snap45(start, p) } else { p };
@@ -1841,12 +1831,12 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                         let start = if mods.command {
                             Pt::new(start.x.round(), start.y.round())
                         } else {
-                            snap_corner(start, p, area, &others, snap, outset)
+                            snap_corner(start, p, area, &others, snap)
                         };
                         let q = if mods.shift {
                             square_from(start, Pt::new(p.x.round(), p.y.round()))
                         } else {
-                            snap_corner(p, start, area, &others, snap, outset)
+                            snap_corner(p, start, area, &others, snap)
                         };
                         let from = if mods.command { start * 2.0 - q } else { start };
                         *rect = Rect::from_points(from, q);
@@ -1942,7 +1932,7 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                     let outset = o.outline_outset();
                     let snaps = snap_rect(o).is_some() && !(mods.shift && !side);
                     let p = if snaps {
-                        snap_corner(p, fixed, area, &others, snap, 0.0)
+                        snap_corner(p, fixed, area, &others, snap)
                     } else {
                         p
                     };
@@ -2581,15 +2571,7 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
     };
     let (r, centered) = match &obj.kind {
         // The renderer's padding, so the text sits where it will be drawn.
-        ObjectKind::Text { rect, .. } => {
-            let pad = 4.0
-                + if obj.style.stroke.a > 0 {
-                    obj.style.width * 0.5
-                } else {
-                    0.0
-                };
-            (rect.normalized().expand(-pad), false)
-        }
+        ObjectKind::Text { rect, .. } => (peekture_doc::Object::text_area(rect, &obj.style), false),
         ObjectKind::Callout {
             rect,
             tail,
@@ -3116,7 +3098,7 @@ mod tests {
         let y = |v: f32, fixed: f32, edge: f32| {
             let other = Rect::new(Pt::new(300.0, edge), Pt::new(400.0, edge + 90.0));
             let (p, fixed) = (Pt::new(200.0, v), Pt::new(100.0, fixed));
-            snap_corner(p, fixed, AREA, &[other], 5.0, 0.0).y
+            snap_corner(p, fixed, AREA, &[other], 5.0).y
         };
         assert_eq!(y(108.0, 100.0, 105.0), 105.0);
         assert_eq!(y(103.0, 100.0, 98.0), 103.0, "past the other side");
@@ -3126,64 +3108,13 @@ mod tests {
         assert_eq!(y(6.0, 2.0, 300.0), 6.0);
     }
 
-    /// The outer side of a 6 px outline lies on the other object's edge; the
-    /// image border wins over an object.
+    /// The image border wins over an object.
     #[test]
-    fn an_outlined_shape_lines_up_by_its_outer_side() {
+    fn a_corner_lands_on_an_edge_or_else_the_border() {
         let other = Rect::from_xywh(300.0, 100.0, 50.0, 504.0);
-        let at = |p| snap_corner(p, Pt::new(200.0, 300.0), AREA, &[other], 5.0, 3.0);
-        assert_eq!(at(Pt::new(295.0, 101.0)), Pt::new(297.0, 103.0));
-        assert_eq!(at(Pt::new(250.0, 601.0)).y, 599.0);
-    }
-
-    #[test]
-    fn an_outlined_shape_snaps_with_its_outline_on_the_border() {
-        // A 6 px outline reaches 3 px outside the rectangle.
-        assert_eq!(
-            snap_corner(
-                Pt::new(3.0, 600.0),
-                Pt::new(200.0, 300.0),
-                AREA,
-                &[],
-                5.0,
-                3.0
-            ),
-            Pt::new(5.0, 599.0)
-        );
-        // The pointer may be anywhere from the border to the snapped position.
-        assert_eq!(
-            snap_corner(
-                Pt::new(-3.0, 607.0),
-                Pt::new(200.0, 300.0),
-                AREA,
-                &[],
-                5.0,
-                3.0
-            ),
-            Pt::new(5.0, 599.0)
-        );
-        assert_eq!(
-            snap_corner(
-                Pt::new(10.0, 594.0),
-                Pt::new(200.0, 300.0),
-                AREA,
-                &[],
-                5.0,
-                3.0
-            ),
-            Pt::new(5.0, 599.0)
-        );
-        assert_eq!(
-            snap_corner(
-                Pt::new(11.0, 593.0),
-                Pt::new(200.0, 300.0),
-                AREA,
-                &[],
-                5.0,
-                3.0
-            ),
-            Pt::new(11.0, 593.0)
-        );
+        let at = |p| snap_corner(p, Pt::new(200.0, 300.0), AREA, &[other], 5.0);
+        assert_eq!(at(Pt::new(295.0, 101.0)), Pt::new(300.0, 100.0));
+        assert_eq!(at(Pt::new(250.0, 601.0)).y, 602.0);
     }
 
     #[test]

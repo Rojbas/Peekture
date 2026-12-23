@@ -2,7 +2,7 @@
 //! place; callers record history before calling.
 
 use image::{Rgba, RgbaImage, imageops};
-use peekture_doc::{Color, Document, ObjectKind, Pt, Rect, Style};
+use peekture_doc::{Color, Document, Object, ObjectKind, Pt, Rect, Style};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -176,12 +176,7 @@ pub fn fit_canvas_growth(doc: &Document) -> Option<(i32, i32, i32, i32)> {
             // Exactly what is visible: the object with its outline, plus
             // its drop shadow on the sides the shadow falls towards. No
             // spare margin, so an object on the border leaves the canvas alone.
-            // A spotlight or magnifier on the border keeps the canvas as it
-            // is: its outline may be cut off.
-            let mut r = match o.kind {
-                ObjectKind::Spotlight { .. } | ObjectKind::Magnify { .. } => o.bounds(),
-                _ => o.outer_bounds(),
-            };
+            let mut r = o.outer_bounds();
             if o.style.shadow {
                 let [dx, dy] = o.style.shadow_dir;
                 let reach = peekture_render::SHADOW_REACH;
@@ -904,6 +899,39 @@ pub fn paste_image(doc: &mut Document, img: RgbaImage, at: Option<Pt>) -> u64 {
     )
 }
 
+/// How high a text box must be for its text, inside its outline and the
+/// padding; `None` for other objects.
+fn text_box_height(o: &Object, style: &Style) -> Option<f32> {
+    let ObjectKind::Text { rect, text } = &o.kind else {
+        return None;
+    };
+    let width = Object::text_area(rect, style).width().max(10.0);
+    let (_, h) = peekture_render::measure_text(text, style, Some(width));
+    Some(h + 2.0 * Object::text_padding(style))
+}
+
+/// Make a Text box tall enough for its text. Callouts keep their size: text
+/// that does not fit is clipped until the box is resized.
+pub fn grow_text_box(o: &mut Object) {
+    let Some(high) = text_box_height(o, &o.style) else {
+        return;
+    };
+    if let ObjectKind::Text { rect, .. } = &mut o.kind {
+        let r = rect.normalized();
+        if high > r.height() {
+            *rect = Rect::new(r.min, Pt::new(r.max.x, r.min.y + high + 2.0));
+        }
+    }
+}
+
+/// [`grow_text_box`] after the style was `old`, when the new one needs more
+/// room: another colour leaves a box alone that was too low before.
+pub fn grow_restyled_text_box(o: &mut Object, old: &Style) {
+    if o.style != *old && text_box_height(o, &o.style) > text_box_height(o, old) {
+        grow_text_box(o);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1180,7 +1208,7 @@ mod tests {
             assert_eq!(fit_canvas_to_objects(&mut d), expected, "shadow {dir:?}");
         }
 
-        // An outline reaches outside the rectangle, so the rectangle stops short.
+        // An outline lies inside the rectangle.
         let mut d = doc(100, 100);
         let outlined = Style {
             width: 6.0,
@@ -1188,11 +1216,42 @@ mod tests {
         };
         d.add(
             ObjectKind::Shape {
-                rect: Rect::from_xywh(3.0, 3.0, 94.0, 94.0),
+                rect: Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
             },
             outlined,
         );
         assert_eq!(fit_canvas_to_objects(&mut d), None);
+    }
+
+    /// Also in a low box, where the text is drawn nearer to the edge than its
+    /// padding: it lay on the outline.
+    #[test]
+    fn a_text_box_grows_for_a_style_that_needs_more_room() {
+        let style = |width, stroke| Style {
+            font_size: 12.0,
+            width,
+            stroke,
+            ..Style::default()
+        };
+        let thin = style(1.0, Color::RED);
+        let text = |high: f32| Object {
+            id: 1,
+            kind: ObjectKind::Text {
+                rect: Rect::from_xywh(10.0, 10.0, 200.0, high),
+                text: "Hello".into(),
+            },
+            style: thin.clone(),
+        };
+        let mut o = text(40.0);
+        o.style = style(20.0, Color::RED);
+        grow_restyled_text_box(&mut o, &thin);
+        let area = Object::text_area(&o.bounds(), &o.style);
+        assert_eq!(area.min, Pt::new(34.0, 34.0), "clear of the outline");
+        assert!(area.height() > 12.0);
+        let mut low = text(12.0);
+        low.style = style(1.0, Color::BLUE);
+        grow_restyled_text_box(&mut low, &thin);
+        assert_eq!(low.bounds().height(), 12.0);
     }
 
     #[test]

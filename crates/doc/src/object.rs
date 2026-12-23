@@ -215,26 +215,79 @@ impl Object {
         }
     }
 
-    /// How far an outline reaches outside the object's rectangle. It is
-    /// centred on the edge; for shapes, spotlights and magnifiers the renderer also keeps its outer side
-    /// on whole pixels. A callout's is all outside.
+    /// How far an outline reaches outside the object's rectangle. That of a
+    /// shape, spotlight, magnifier or text box lies inside it: a thicker one
+    /// grows inwards and the object stays where it was placed
+    /// (`a_thicker_outline_grows_inwards`). A callout's is all outside, off
+    /// its text.
     pub fn outline_outset(&self) -> f32 {
         let visible = self.style.stroke.a > 0 && self.style.width > 0.0;
         match self.kind {
-            ObjectKind::Shape { .. }
-            | ObjectKind::Spotlight { .. }
-            | ObjectKind::Magnify { .. }
-                if visible =>
-            {
-                (self.style.width.max(0.5) / 2.0).floor()
-            }
-            ObjectKind::Text { .. } if visible => self.style.width / 2.0,
             ObjectKind::Callout { .. } if visible => self.style.width,
             // Drawn at half the width, on a filled badge only.
             ObjectKind::Step { .. } if visible && self.style.fill.a > 0 => {
                 (self.style.width * 0.5).max(1.0) / 2.0
             }
             _ => 0.0,
+        }
+    }
+
+    /// Room between the edge of a text box and its text, on each side.
+    pub fn text_padding(style: &Style) -> f32 {
+        4.0 + if style.stroke.a > 0 { style.width } else { 0.0 }
+    }
+
+    /// Where the text of a text box goes: for the renderer, typing and
+    /// `grow_text_box` alike. In a box too small for the padding and a line
+    /// of text, the text comes first, up to half the box.
+    pub fn text_area(rect: &Rect, style: &Style) -> Rect {
+        let r = rect.normalized();
+        let pad = |side: f32| {
+            let line = (style.font_size * 1.25).min(side * 0.5);
+            Self::text_padding(style).min((side - line) * 0.5).max(0.0)
+        };
+        let (x, y) = (pad(r.width()), pad(r.height()));
+        Rect::new(
+            Pt::new(r.min.x + x, r.min.y + y),
+            Pt::new(r.max.x - x, r.max.y - y),
+        )
+    }
+
+    /// Files once had these outlines centred on the edge of the rectangle:
+    /// grown by the outer half, the object looks as it did. A spotlight or
+    /// magnifier up to the border of the `canvas` had its outline cut off
+    /// there; it stays on it, or the canvas would grow.
+    pub(crate) fn take_outline_inside(&mut self, canvas: Rect) {
+        if self.style.stroke.a == 0 || self.style.width <= 0.0 {
+            return;
+        }
+        let half = self.style.width.max(0.5) / 2.0;
+        let cut = matches!(
+            self.kind,
+            ObjectKind::Spotlight { .. } | ObjectKind::Magnify { .. }
+        );
+        let (rect, by) = match &mut self.kind {
+            ObjectKind::Shape { rect }
+            | ObjectKind::Spotlight { rect }
+            | ObjectKind::Magnify { rect } => (rect, half.floor()),
+            ObjectKind::Text { rect, .. } => (rect, half),
+            _ => return,
+        };
+        let old = rect.normalized();
+        *rect = old.expand(by);
+        if cut {
+            let keep = |new: f32, old: f32, border: f32, way: f32| {
+                let inside = (border - old) * way >= 0.0;
+                if inside && (new - border) * way > 0.0 {
+                    border
+                } else {
+                    new
+                }
+            };
+            rect.min.x = keep(rect.min.x, old.min.x, canvas.min.x, -1.0);
+            rect.min.y = keep(rect.min.y, old.min.y, canvas.min.y, -1.0);
+            rect.max.x = keep(rect.max.x, old.max.x, canvas.max.x, 1.0);
+            rect.max.y = keep(rect.max.y, old.max.y, canvas.max.y, 1.0);
         }
     }
 
@@ -297,7 +350,8 @@ impl Object {
             ObjectKind::Spotlight { rect } => {
                 // Only the outline is grabbable, the inside stays clickable.
                 let r = rect.normalized();
-                r.expand(outer).contains(p) && !r.expand(-tol * 2.0).contains(p)
+                let line = (self.style.width + tol).max(tol * 2.0);
+                r.expand(outer).contains(p) && !r.expand(-line).contains(p)
             }
             ObjectKind::Callout {
                 rect,
@@ -313,11 +367,7 @@ impl Object {
                 // its line, so another shape can be drawn inside it
                 // (`an_outline_is_picked_on_its_line_and_a_filled_shape_anywhere`).
                 let d = shape_distance(rect.normalized(), self.style.shape, p);
-                if self.style.fill.a > 0 {
-                    d <= half
-                } else {
-                    d.abs() <= half
-                }
+                d <= tol && (self.style.fill.a > 0 || d >= -(self.style.width + tol))
             }
             _ => self.bounds().expand(outer).contains(p),
         }
@@ -805,9 +855,9 @@ mod tests {
             let filled = shape(kind, Color::BLUE);
             assert!(!outline.hit_test(middle, tol), "{kind:?}: the middle");
             assert!(filled.hit_test(middle, tol), "{kind:?}: filled middle");
-            // The bottom edge is on every shape's outline, the line's half
-            // width plus the tolerance either side of it.
-            for y in [220.0, 213.0, 226.0] {
+            // The bottom edge is on every shape's outline: the line inside
+            // it, plus the tolerance either side.
+            for y in [220.0, 211.0, 223.0] {
                 assert!(outline.hit_test(Pt::new(200.0, y), tol), "{kind:?} at {y}");
             }
             assert!(
@@ -942,6 +992,37 @@ mod tests {
             line.bounds(),
             Rect::new(Pt::new(97.0, 47.0), Pt::new(303.0, 53.0))
         );
+    }
+
+    /// An object from before outlines lay inside covers what it did.
+    #[test]
+    fn an_old_outline_is_taken_inside_once() {
+        let rect = Rect::from_xywh(40.0, 40.0, 60.0, 40.0);
+        let mut doc = crate::Document::default();
+        let style = Style {
+            width: 7.0,
+            ..Style::default()
+        };
+        doc.add(ObjectKind::Shape { rect }, style.clone());
+        doc.add(ObjectKind::Blur { rect }, style);
+        doc.outlines_inside = false;
+        for _ in 0..2 {
+            doc.take_outlines_inside();
+            assert_eq!(doc.objects[0].bounds(), rect.expand(3.0));
+            assert_eq!(doc.objects[1].bounds(), rect);
+        }
+        // Up to the border, or past it.
+        let size = doc.bounds();
+        let style = doc.objects[0].style.clone();
+        doc.objects.clear();
+        let past = Rect::new(Pt::new(-9.0, 1.0), size.max);
+        doc.add(ObjectKind::Spotlight { rect: size }, style.clone());
+        doc.add(ObjectKind::Magnify { rect: past }, style);
+        doc.outlines_inside = false;
+        doc.take_outlines_inside();
+        assert_eq!(doc.objects[0].bounds(), size);
+        let grown = Rect::new(Pt::new(-12.0, 0.0), size.max);
+        assert_eq!(doc.objects[1].bounds(), grown);
     }
 
     /// An arrow callout is turned by its handle and by nothing else, and the
