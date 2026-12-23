@@ -1358,7 +1358,14 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             });
             if s.blur != BlurMode::Solid {
                 props::group_separator(ui);
-                props::slider_row(ui, "Intensity", &mut s.intensity, 2.0..=60.0, "", true);
+                props::slider_row(
+                    ui,
+                    "Intensity",
+                    &mut s.intensity,
+                    2.0..=crate::ocr_ui::MAX_BLUR,
+                    "",
+                    true,
+                );
             }
         }
         Tool::Spotlight => {

@@ -392,14 +392,16 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
     }
 }
 
-/// `style`, but at least strong enough to hide text in a box `height` high:
-/// it is the Blur tool's, whose weaker strengths leave text readable
+/// `style`, the Blur tool's, but at the highest strength, whatever the tool's
+/// is: weaker ones leave text readable. Larger still for text so large that
+/// this would not hide it, in a box `height` high
 /// (`smart_redact_hides_text_whatever_the_strength`).
 fn hiding(style: &Style, height: f32) -> Style {
     let mut s = style.clone();
     // A solid one too: its type may be changed later.
     s.intensity = s
         .intensity
+        .max(MAX_BLUR)
         .max((height * peekture_ocr::HIDING_STRENGTH).ceil());
     // No colour at all is drawn black; a see-through one hides nothing.
     if s.fill.a > 0 {
@@ -407,6 +409,9 @@ fn hiding(style: &Style, height: f32) -> Style {
     }
     s
 }
+
+/// The highest strength the Blur tool's slider goes to.
+pub const MAX_BLUR: f32 = 60.0;
 
 fn result_window(ctx: &Context, ed: &mut Editor) {
     let Some(text) = &mut ed.ocr.result else {
@@ -689,19 +694,23 @@ mod tests {
         assert_eq!(queued.intensity, 17.0);
     }
 
-    /// The Blur tool's weaker strengths leave text readable, so Smart Redact
-    /// goes no lower than half the height of each box, nor see-through.
+    /// Smart Redact covers at the highest strength, or half the height of a
+    /// box if that is more, and never see-through.
     #[test]
     fn smart_redact_hides_text_whatever_the_strength() {
-        // The email's box is 12 px high, and 16 with the margin round it. A
-        // second one is 24 high with it, of which the image shows 10.
+        // The second box is 164 px high with the margin round it, of which the
+        // image shows 10.
         let mut lines = email_line();
         let mut cut = email_line().remove(0);
-        cut.rect = Rect::from_xywh(20.0, 92.0, 80.0, 20.0);
+        cut.rect = Rect::from_xywh(20.0, 92.0, 80.0, 160.0);
         cut.words[0].rect = cut.rect;
         lines.push(cut);
         for blur in [BlurMode::Gaussian, BlurMode::Pixelate, BlurMode::Solid] {
-            for (chosen, used) in [(2.0, [8.0, 12.0]), (8.0, [8.0, 12.0]), (30.0, [30.0, 30.0])] {
+            for (chosen, used) in [
+                (2.0, [60.0, 82.0]),
+                (30.0, [60.0, 82.0]),
+                (90.0, [90.0, 90.0]),
+            ] {
                 let mut ed = editor(1);
                 let style = Style {
                     blur,
