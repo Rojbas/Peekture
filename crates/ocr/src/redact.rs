@@ -5,7 +5,8 @@
 use crate::address;
 use crate::{TextLine, Word};
 use peekture_geom::Rect;
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -19,7 +20,7 @@ pub struct RedactOptions {
     pub urls: bool,
     /// Streets, and postcodes with their towns.
     pub addresses: bool,
-    /// Comma- or newline-separated words/phrases, matched case-insensitively.
+    /// Comma- or newline-separated words/phrases, found whole and in any case.
     pub keywords: String,
 }
 
@@ -137,9 +138,144 @@ fn is_ipv6(s: &str) -> bool {
     groups >= 2 && (s.contains("::") || s.chars().any(|c| c.is_ascii_alphabetic()) || groups == 8)
 }
 
+/// The letters `c` is compared as: without case, and with every Turkish i
+/// (I, ı, İ, i) alike, as OCR and people mix them up. By way of the capital,
+/// which ς and σ share; ß is SS.
+fn fold(c: char) -> impl Iterator<Item = char> {
+    c.to_uppercase()
+        .flat_map(char::to_lowercase)
+        // The dot of İ, which is a letter of its own once in lower case.
+        .filter(|c| *c != '\u{307}')
+}
+
+/// Scripts that write words with nothing between them, or (Korean) with
+/// endings attached: a name there has letters right beside it.
+fn runs_on(c: char) -> bool {
+    matches!(c,
+        '\u{0e00}'..='\u{0eff}' // Thai, Lao
+        | '\u{1000}'..='\u{109f}' // Burmese
+        | '\u{1100}'..='\u{11ff}' // Korean
+        | '\u{1780}'..='\u{17ff}' // Khmer
+        | '\u{3005}'..='\u{3007}' // Chinese, Japanese
+        | '\u{3040}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7af}' // Korean
+        | '\u{f900}'..='\u{faff}'
+        | '\u{20000}'..='\u{3ffff}')
+}
+
+/// Whether `a` and `b`, side by side, are inside one word or one number.
+/// A digit beside a letter is not: "jane85" has the name "jane" in it. Nor is
+/// a capital after a small letter: OCR loses spaces, and "JohnSmith" has the
+/// name "Smith" in it (`keywords_are_found_in_words_run_together`).
+fn same_word(a: char, b: char) -> bool {
+    let letter = |c: char| c.is_alphabetic() || ('\u{300}'..='\u{36f}').contains(&c);
+    let joined = a.is_lowercase() && b.is_uppercase();
+    (letter(a) && letter(b) && !joined && !runs_on(a) && !runs_on(b))
+        || (a.is_numeric() && b.is_numeric())
+}
+
+/// The custom words and phrases, ready to look for in many lines. Built once
+/// for all of them: a regex per word and line froze the window for minutes
+/// with a long list (`thousands_of_keywords_are_quick`).
+///
+/// A word is found whatever its case, but not inside another word (Ann in
+/// "Annual"), and a phrase whatever space is between its words, even none,
+/// as OCR may lose or add some.
+struct Keywords {
+    /// By their first letter, each folded, with ' ' for a space.
+    by_first: HashMap<char, Vec<Vec<char>>>,
+}
+
+impl Keywords {
+    fn new(opts: &RedactOptions) -> Self {
+        // A set: a word given twice is looked for once.
+        let words: BTreeSet<Vec<char>> = opts
+            .keyword_list()
+            .into_iter()
+            .map(|k| {
+                let parts: Vec<&str> = k.split_whitespace().collect();
+                parts.join(" ").chars().flat_map(fold).collect()
+            })
+            .collect();
+        let mut by_first: HashMap<char, Vec<Vec<char>>> = HashMap::new();
+        for w in words {
+            if let Some(&first) = w.first() {
+                by_first.entry(first).or_default().push(w);
+            }
+        }
+        Self { by_first }
+    }
+
+    /// Byte ranges of the words in `text`; they may overlap.
+    fn find(&self, text: &str) -> Vec<Range<usize>> {
+        if self.by_first.is_empty() {
+            return Vec::new();
+        }
+        let letters: Vec<Letter> = text
+            .char_indices()
+            .flat_map(|(i, c)| {
+                fold(c).map(move |folded| Letter {
+                    folded,
+                    drawn: c,
+                    at: i..i + c.len_utf8(),
+                })
+            })
+            .collect();
+        let mut out = Vec::new();
+        let mut before: Option<char> = None;
+        for (i, l) in letters.iter().enumerate() {
+            let starts = before.is_none_or(|b| !same_word(b, l.drawn));
+            before = Some(l.drawn);
+            let Some(words) = self.by_first.get(&l.folded).filter(|_| starts) else {
+                continue;
+            };
+            let rest = letters.get(i..).unwrap_or_default();
+            out.extend(
+                words
+                    .iter()
+                    .filter_map(|w| Some(l.at.start..match_end(w, rest)?)),
+            );
+        }
+        out
+    }
+}
+
+/// A letter of the text: as it is compared, as it is, and its bytes.
+struct Letter {
+    folded: char,
+    drawn: char,
+    at: Range<usize>,
+}
+
+/// Where `word` ends in the text when `letters`, from there on, start with it
+/// and it does not go on.
+fn match_end(word: &[char], letters: &[Letter]) -> Option<usize> {
+    let mut left = letters.iter().peekable();
+    let mut last: Option<&Letter> = None;
+    for w in word {
+        if *w == ' ' {
+            while left.next_if(|l| l.folded.is_whitespace()).is_some() {}
+        } else {
+            last = Some(left.next_if(|l| l.folded == *w)?);
+        }
+    }
+    let last = last?;
+    let goes_on = left
+        .peek()
+        .is_some_and(|next| same_word(last.drawn, next.drawn));
+    (!goes_on).then_some(last.at.end)
+}
+
 /// Byte ranges of sensitive items in `text`, one line; of an address, only
 /// what is one without the lines around it (`address::across_lines`).
-pub fn find_in_text(text: &str, opts: &RedactOptions) -> Vec<(Range<usize>, MatchKind)> {
+/// `keywords` are those of `opts`.
+fn find_in_text(
+    text: &str,
+    opts: &RedactOptions,
+    keywords: &Keywords,
+) -> Vec<(Range<usize>, MatchKind)> {
     let mut out = Vec::new();
     if opts.emails {
         out.extend(EMAIL.find_iter(text).map(|m| (m.range(), MatchKind::Email)));
@@ -183,14 +319,8 @@ pub fn find_in_text(text: &str, opts: &RedactOptions) -> Vec<(Range<usize>, Matc
         let found = address::find(text).sure.into_iter();
         out.extend(found.map(|r| (r, MatchKind::Address)));
     }
-    for k in opts.keyword_list() {
-        if let Ok(re) = RegexBuilder::new(&regex::escape(k))
-            .case_insensitive(true)
-            .build()
-        {
-            out.extend(re.find_iter(text).map(|m| (m.range(), MatchKind::Keyword)));
-        }
-    }
+    let words = keywords.find(text).into_iter();
+    out.extend(words.map(|r| (r, MatchKind::Keyword)));
     out
 }
 
@@ -218,8 +348,9 @@ pub fn find_redactions(lines: &[TextLine], opts: &RedactOptions) -> Vec<Rect> {
         }
     };
     let joined: Vec<_> = lines.iter().map(|l| join_words(&l.words)).collect();
+    let keywords = Keywords::new(opts);
     for (line, (text, spans)) in lines.iter().zip(&joined) {
-        for (range, _) in find_in_text(text, opts) {
+        for (range, _) in find_in_text(text, opts, &keywords) {
             cover(line, spans, range);
         }
     }
@@ -279,7 +410,7 @@ mod tests {
     }
 
     fn kinds(text: &str, opts: &RedactOptions) -> Vec<(String, MatchKind)> {
-        find_in_text(text, opts)
+        find_in_text(text, opts, &Keywords::new(opts))
             .into_iter()
             .map(|(r, k)| (text.get(r).unwrap().to_string(), k))
             .collect()
@@ -415,6 +546,102 @@ mod tests {
                 .is_empty()
         );
         assert!(!RedactOptions::default().any());
+    }
+
+    /// What the custom `words` find in `text`.
+    fn custom(words: &str, text: &str) -> Vec<String> {
+        let o = only(|o| o.keywords = words.into());
+        kinds(text, &o).into_iter().map(|(s, _)| s).collect()
+    }
+
+    /// A custom word is not found inside another one, but beside anything
+    /// that is no part of its word.
+    #[test]
+    fn keywords_are_whole_words() {
+        for text in ["Annual", "Joann", "JoAnne", "Änn", "Anné", "Ann\u{301}"] {
+            assert!(custom("Ann", text).is_empty(), "{text}");
+        }
+        for text in [
+            "Ann",
+            "(ann)",
+            "Ann's",
+            "ann_smith",
+            "x-Ann:",
+            "Ann2024",
+            "7ANN",
+        ] {
+            assert_eq!(custom("Ann", text).len(), 1, "{text}");
+        }
+        assert_eq!(custom("Ann", "Annual Ann, ann"), ["Ann", "ann"]);
+        assert!(custom("4711", "14711 47110").is_empty());
+        // Entries that begin or end with a sign.
+        assert_eq!(custom("C++", "a C++ and C++11"), ["C++", "C++"]);
+        assert_eq!(custom("@ann", "x@ann @anna"), ["@ann"]);
+        assert_eq!(custom("$5", "$5 US$5 $50"), ["$5", "$5"]);
+        assert_eq!(custom("--", "a--b"), ["--"]);
+        // Entries that share letters are each found.
+        assert_eq!(
+            custom("Ann Smith, Ann, Smith Street", "Ann Smith Street"),
+            ["Ann", "Ann Smith", "Smith Street"]
+        );
+        // No spaces between words in these.
+        assert_eq!(custom("田中", "担当は田中さん"), ["田中"]);
+    }
+
+    /// OCR may lose the space.
+    #[test]
+    fn keywords_are_found_in_words_run_together() {
+        assert_eq!(custom("smith", "JohnSmith"), ["Smith"]);
+        assert_eq!(custom("John", "JohnSmith"), ["John"]);
+        assert_eq!(custom("password", "UserPassword:x"), ["Password"]);
+    }
+
+    #[test]
+    fn keywords_match_in_any_case_and_with_any_turkish_i() {
+        for word in ["ısı", "ISI", "isi", "İSİ"] {
+            for text in ["ısı", "ISI", "isi", "İSİ", "I\u{307}SI\u{307}"] {
+                assert_eq!(custom(word, text).len(), 1, "{word} in {text}");
+            }
+        }
+        assert_eq!(custom("DIYARBAKIR", "Diyarbakır'da"), ["Diyarbakır"]);
+        assert_eq!(custom("müller", "MÜLLER"), ["MÜLLER"]);
+        assert_eq!(custom("Weißbach", "WEISSBACH"), ["WEISSBACH"]);
+        assert_eq!(custom("νίκος", "ΝΊΚΟΣ"), ["ΝΊΚΟΣ"]);
+    }
+
+    #[test]
+    fn keyword_phrases_match_with_any_space() {
+        for text in ["Project X", "project   x", "Project\u{a0}\tX", "ProjectX"] {
+            assert_eq!(custom("Project X", text), [text]);
+            assert_eq!(custom("Project \t X", text), [text]);
+        }
+        assert!(custom("Project X", "Project Xy").is_empty());
+        assert!(custom("ProjectX", "Project X").is_empty());
+        // Every word of it is covered.
+        let lines = [line("the Project X plan", 0.0)];
+        let o = only(|o| o.keywords = "project x".into());
+        let w = &lines[0].words;
+        assert_eq!(find_redactions(&lines, &o), [w[1].rect.union(&w[2].rect)]);
+    }
+
+    /// A long list is made ready once, not for every line: minutes with the
+    /// window frozen.
+    #[test]
+    fn thousands_of_keywords_are_quick() {
+        let words: Vec<String> = (0..5000).map(|i| format!("name{i}")).collect();
+        let o = only(|o| o.keywords = words.join("\n"));
+        let lines: Vec<TextLine> = (0..2000)
+            .map(|i| line(&format!("row {i} of name{i}"), i as f32 * 20.0))
+            .collect();
+        let start = std::time::Instant::now();
+        assert_eq!(find_redactions(&lines, &o).len(), 2000);
+        let took = start.elapsed();
+        assert!(took.as_secs() < 10, "{took:?}");
+    }
+
+    #[test]
+    fn a_keyword_given_twice_is_looked_for_once() {
+        assert_eq!(custom("ann, Ann\nANN;ann", "Ann"), ["Ann"]);
     }
 
     #[test]

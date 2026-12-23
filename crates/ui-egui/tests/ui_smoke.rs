@@ -2834,7 +2834,7 @@ fn custom_text_grows_at(scale: f32, height: f32) {
             .harness
             .get_by_role_and_label(
                 Role::Label,
-                "Custom text (one per line or comma-separated):",
+                "Custom text (whole words, one per line or comma-separated):",
             )
             .rect()
             .min
@@ -2842,7 +2842,7 @@ fn custom_text_grows_at(scale: f32, height: f32) {
         let button = rig.harness.get_by_role_and_label(Role::Button, "Redact");
         ((), button.rect().min.y - top)
     };
-    let label = "Custom text (one per line or comma-separated):";
+    let label = "Custom text (whole words, one per line or comma-separated):";
     rig.harness
         .get_by_role_and_label(Role::MultilineTextInput, label)
         .focus();

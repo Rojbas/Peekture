@@ -9,23 +9,35 @@ use crate::editor::{Editor, props};
 use crate::theme::Palette;
 use egui::{Context, RichText, Ui};
 use image::RgbaImage;
-use peekture_doc::{ObjectKind, Pt, Rect, ShapeKind, Style};
+use peekture_doc::{Document, Object, ObjectKind, Pt, Rect, ShapeKind, Style};
 use peekture_engine::ops;
 use peekture_ocr::{OcrEngine, RedactOptions, TextLine};
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 enum JobKind {
     GrabText,
-    Redact {
-        /// The capture's [`crate::editor::Tab::id`], not its position: closing
-        /// a tab moves the others (`a_redact_result_for_a_closed_capture_is_dropped`).
-        tab: u64,
-        style: Style,
-        opts: RedactOptions,
-    },
+    Redact(Box<Redact>),
 }
+
+/// A Smart Redact waiting for its text to be read.
+struct Redact {
+    /// The capture's [`crate::editor::Tab::id`], not its position: closing
+    /// a tab moves the others (`a_redact_result_for_a_closed_capture_is_dropped`).
+    tab: u64,
+    style: Style,
+    opts: RedactOptions,
+    /// The document as it was read (see [`still_shows`]).
+    seen: Document,
+    /// Which reading this is, from 1 up to [`MAX_READINGS`].
+    reading: u8,
+}
+
+/// How often Smart Redact reads an image that keeps changing meanwhile
+/// before it gives up (`smart_redact_gives_up_on_an_image_that_keeps_changing`).
+const MAX_READINGS: u8 = 3;
 
 struct Job {
     kind: JobKind,
@@ -161,6 +173,23 @@ pub fn smart_redact(ed: &mut Editor, style: &Style, opts: RedactOptions) -> Resu
     if ed.ocr.is_busy() {
         return Err("Text recognition is already running".into());
     }
+    // Whole boxes: an ellipse leaves the ends of the text readable
+    // (`smart_redact_covers_whole_boxes`).
+    let style = Style {
+        shape: ShapeKind::Rectangle,
+        ..style.clone()
+    };
+    read_to_redact(ed, style, opts, 1)
+}
+
+/// Queues the text of the capture shown to be read for Smart Redact, for the
+/// `reading`th time. Says why when it cannot.
+fn read_to_redact(
+    ed: &mut Editor,
+    style: Style,
+    opts: RedactOptions,
+    reading: u8,
+) -> Result<(), String> {
     // The whole image is flattened first (two copies while converted).
     if !ed.room_for(3 * ed.image_bytes()) {
         return Err(ed
@@ -168,26 +197,47 @@ pub fn smart_redact(ed: &mut Editor, style: &Style, opts: RedactOptions) -> Resu
             .as_ref()
             .map_or_else(|| "Not enough memory".into(), |(s, _)| s.clone()));
     }
-    let (Some(tab), Some((image, offset))) = (ed.tab().map(|t| t.id), region_image(ed, None))
-    else {
+    let (Some((tab, seen)), Some((image, offset))) = (
+        ed.tab().map(|t| (t.id, t.doc.clone())),
+        region_image(ed, None),
+    ) else {
         return Err("No image is open.".into());
     };
-    let kind = JobKind::Redact {
-        tab,
-        // Whole boxes: an ellipse leaves the ends of the text readable
-        // (`smart_redact_covers_whole_boxes`).
-        style: Style {
-            shape: ShapeKind::Rectangle,
-            ..style.clone()
-        },
-        opts,
-    };
     ed.ocr.pending.push_back(Job {
-        kind,
+        kind: JobKind::Redact(Box::new(Redact {
+            tab,
+            style,
+            opts,
+            seen,
+            reading,
+        })),
         image,
         offset,
     });
     Ok(())
+}
+
+/// Whether the text read in `seen` is still where it was in `now`: the same
+/// pixels, and every object as it was, in the same order. A moved or removed
+/// object may have carried or covered text. Objects drawn since count for
+/// nothing, or a user who goes on annotating would never get a result
+/// (`an_annotation_does_not_read_the_image_again`), except those that show
+/// pixels of their own: a pasted image, a magnifier. One that makes the canvas
+/// larger, if only by its shadow, has the image read again. Nor does the text
+/// box `typing` count: it may be typed in for as long as readings are made
+/// (`typing_does_not_read_the_image_again`).
+fn still_shows(seen: &Document, now: &Document, typing: Option<u64>) -> bool {
+    let read = |o: &&Object| Some(o.id) != typing;
+    let mut left = seen.objects.iter().filter(read).peekable();
+    for o in now.objects.iter().filter(read) {
+        let as_read = left.next_if(|s| *s == o).is_some();
+        match o.kind {
+            ObjectKind::Image { .. } | ObjectKind::Magnify { .. } if !as_read => return false,
+            _ => {}
+        }
+    }
+    // Pixels by value: undo may bring back a copy.
+    left.next().is_none() && (Arc::ptr_eq(&seen.base, &now.base) || *seen.base == *now.base)
 }
 
 fn spawn_worker(ctx: &Context, models_dir: PathBuf) -> std::io::Result<Worker> {
@@ -227,8 +277,36 @@ fn spawn_worker(ctx: &Context, models_dir: PathBuf) -> std::io::Result<Worker> {
     })
 }
 
-/// Per-frame: dispatch queued jobs, collect results, show the Grab Text window.
+/// Per-frame: collect results, dispatch queued jobs, show the Grab Text window.
 pub fn show(ctx: &Context, ed: &mut Editor) {
+    let msgs: Vec<Msg> = ed
+        .ocr
+        .worker
+        .as_ref()
+        .map(|w| w.rx.try_iter().collect())
+        .unwrap_or_default();
+    for m in msgs {
+        match m {
+            Msg::Progress(p) => ed.ocr.busy = Some(p),
+            Msg::Done(job, res) => {
+                ed.ocr.in_flight = ed.ocr.in_flight.saturating_sub(1);
+                if ed.ocr.in_flight == 0 {
+                    ed.ocr.busy = None;
+                }
+                deliver(ed, job, res);
+            }
+        }
+    }
+    settle_held(ed);
+    // After the results: one that has its image read again queues that here,
+    // and nothing asks for another frame to send it in
+    // (`a_changed_image_is_sent_to_be_read_again_at_once`).
+    dispatch(ctx, ed);
+    result_window(ctx, ed);
+}
+
+/// Send the queued jobs to the worker, starting it for the first one.
+fn dispatch(ctx: &Context, ed: &mut Editor) {
     while let Some(job) = ed.ocr.pending.pop_front() {
         let dir = ed.ocr.models_dir.clone();
         let w = match ed.ocr.worker.take() {
@@ -262,26 +340,6 @@ pub fn show(ctx: &Context, ed: &mut Editor) {
         }
         ed.ocr.in_flight += 1;
     }
-    let msgs: Vec<Msg> = ed
-        .ocr
-        .worker
-        .as_ref()
-        .map(|w| w.rx.try_iter().collect())
-        .unwrap_or_default();
-    for m in msgs {
-        match m {
-            Msg::Progress(p) => ed.ocr.busy = Some(p),
-            Msg::Done(job, res) => {
-                ed.ocr.in_flight = ed.ocr.in_flight.saturating_sub(1);
-                if ed.ocr.in_flight == 0 {
-                    ed.ocr.busy = None;
-                }
-                deliver(ed, job, res);
-            }
-        }
-    }
-    settle_held(ed);
-    result_window(ctx, ed);
 }
 
 /// What the spinner says while a Smart Redact result waits.
@@ -291,8 +349,8 @@ const WAITING: &str = "Smart Redact waits for the edit in progress to end";
 /// Text (which does not change the document) shows at once.
 fn deliver(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
     match job.kind {
-        // Only its offset is used now: the image copy goes while it waits.
-        JobKind::Redact { .. } => {
+        // Its image is not used any more: it goes while the result waits.
+        JobKind::Redact(_) => {
             let job = Job {
                 image: RgbaImage::new(0, 0),
                 ..job
@@ -355,7 +413,14 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
             }
             ed.ocr.focus_result = true;
         }
-        JobKind::Redact { tab, style, opts } => {
+        JobKind::Redact(redact) => {
+            let Redact {
+                tab,
+                style,
+                opts,
+                seen,
+                reading,
+            } = *redact;
             if ed.tab().map(|t| t.id) != Some(tab) {
                 ed.set_status(if ed.tabs.iter().any(|t| t.id == tab) {
                     "Smart Redact: another capture is shown, nothing redacted"
@@ -364,9 +429,38 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
                 });
                 return;
             }
-            let Some(bounds) = ed.doc().map(|d| d.bounds()) else {
+            let Some(doc) = ed.doc() else {
                 return;
             };
+            let bounds = doc.bounds();
+            // Cropped, turned, resized, undone, … since: the boxes would land
+            // beside the text, which stayed readable under "redacted 1 item"
+            // (`a_changed_image_is_read_again_before_it_is_redacted`).
+            let typing = ed.text_edit.as_ref().map(|te| te.id);
+            // Read before it was typed in further: what it says now is not.
+            let unread = typing.is_some_and(|id| {
+                let read = seen.get(id);
+                read.is_some() && read != doc.get(id)
+            });
+            if !still_shows(&seen, doc, typing) {
+                // Maybe the last copy of the old image: gone before memory is
+                // looked for.
+                drop(seen);
+                let status = if reading >= MAX_READINGS {
+                    "Smart Redact: nothing redacted, the image kept changing. \
+                     Click Redact again."
+                        .to_string()
+                } else {
+                    match read_to_redact(ed, style, opts, reading.saturating_add(1)) {
+                        Ok(()) => "Smart Redact: the image changed, reading it again".to_string(),
+                        Err(e) => {
+                            format!("Smart Redact: nothing redacted, the image changed. {e}")
+                        }
+                    }
+                };
+                ed.set_status(status);
+                return;
+            }
             let found: Vec<Rect> = peekture_ocr::find_redactions(&lines, &opts)
                 .into_iter()
                 .map(|r| r.translate(job.offset).expand(2.0))
@@ -383,11 +477,15 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
             if n > 0 {
                 ed.add_objects("Smart Redact", blurs);
             }
-            ed.set_status(match n {
+            let mut said = match n {
                 0 => "Smart Redact: nothing found to redact".to_string(),
                 1 => "Smart Redact: redacted 1 item".to_string(),
                 n => format!("Smart Redact: redacted {n} items"),
-            });
+            };
+            if unread {
+                said.push_str(" (the text being typed was not checked)");
+            }
+            ed.set_status(said);
         }
     }
 }
@@ -557,7 +655,7 @@ fn smart_redact_options(ui: &mut Ui, ed: &mut Editor) {
     crate::theme::checkbox(ui, &mut o.cards, "Credit card numbers");
     crate::theme::checkbox(ui, &mut o.ips, "IP addresses");
     crate::theme::checkbox(ui, &mut o.urls, "URLs");
-    let label = ui.label("Custom text (one per line or comma-separated):");
+    let label = ui.label("Custom text (whole words, one per line or comma-separated):");
     // A framed box that grows a line at a time as entries are added, up to
     // `CUSTOM_ROWS` lines, then scrolls.
     // Text rows are whole pixels high: round the same way, or eight lines
@@ -612,7 +710,7 @@ impl OcrUi {
     /// worker.
     pub fn queued_redact(&self) -> Option<(&Style, &RedactOptions)> {
         self.pending.iter().find_map(|j| match &j.kind {
-            JobKind::Redact { style, opts, .. } => Some((style, opts)),
+            JobKind::Redact(r) => Some((&r.style, &r.opts)),
             JobKind::GrabText => None,
         })
     }
@@ -630,8 +728,9 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::editor::Drag;
-    use peekture_doc::{BlurMode, Color, Document};
+    use peekture_doc::{BlurMode, Color};
     use peekture_ocr::Word;
+    use serde_json::json;
 
     /// An editor with one 200 × 100 capture per entry, the first active.
     fn editor(captures: usize) -> Editor {
@@ -1033,6 +1132,234 @@ mod tests {
         };
         deliver(&mut ed, job, Ok(email_line()));
         assert_eq!(ed.ocr.result.as_deref(), Some("jane@example.com"));
+        assert!(!ed.ocr.is_busy());
+    }
+
+    /// An editor with one white 200 × 100 capture, a black block where
+    /// [`email_line`] has its text: no turn or flip looks the same.
+    fn marked_editor() -> Editor {
+        let image = RgbaImage::from_fn(200, 100, |x, y| {
+            let ink = (20..100).contains(&x) && (30..42).contains(&y);
+            let v = if ink { 0 } else { 255 };
+            image::Rgba([v, v, v, 255])
+        });
+        let mut ed = Editor::default();
+        ed.open(Document::new(image), None);
+        ed
+    }
+
+    /// A shadow near the edge would grow the canvas, a change of the image.
+    fn no_shadow() -> Style {
+        Style {
+            shadow: false,
+            ..Style::default()
+        }
+    }
+
+    fn total_blurs(ed: &Editor) -> usize {
+        ed.tabs.iter().map(|t| blurs(&t.doc)).sum()
+    }
+
+    /// The image changed while its text was read: the boxes of the old image
+    /// are not put on the new one, which is read in its turn.
+    #[test]
+    fn a_changed_image_is_read_again_before_it_is_redacted() {
+        let crop = json!({ "x": 10, "y": 20, "width": 150, "height": 70 });
+        for (change, params) in [
+            ("image.crop", crop.clone()),
+            ("image.rotate", json!({})),
+            ("image.resize", json!({ "width": 400 })),
+            // The same size, the text elsewhere.
+            ("image.flipHorizontal", json!({})),
+        ] {
+            let mut ed = marked_editor();
+            let job = start_redact(&mut ed);
+            // Options changed since the click are not for this redaction.
+            ed.ocr.redact.emails = false;
+            ed.run(change, &params).unwrap();
+            // Also when nothing was found in the old image.
+            deliver(&mut ed, job, Ok(Vec::new()));
+            settle_held(&mut ed);
+            assert_eq!(total_blurs(&ed), 0, "{change}");
+            assert_eq!(
+                status(&ed),
+                "Smart Redact: the image changed, reading it again",
+                "{change}"
+            );
+            assert!(ed.ocr.queued_redact().unwrap().1.emails);
+            let again = ed.ocr.pending.pop_front().unwrap();
+            assert!(again.image == *ed.doc().unwrap().base, "{change}");
+            answer(&mut ed, again);
+            assert_eq!(total_blurs(&ed), 1, "{change}");
+            assert!(!ed.ocr.is_busy());
+        }
+
+        // Undone before the result came.
+        let mut ed = marked_editor();
+        ed.run("image.crop", &crop).unwrap();
+        let job = start_redact(&mut ed);
+        ed.undo();
+        answer(&mut ed, job);
+        assert_eq!(total_blurs(&ed), 0);
+        assert!(ed.ocr.is_busy(), "read again");
+    }
+
+    /// The text of an object is read too: moved or gone, its box would lie
+    /// beside it or uncover what was beneath.
+    #[test]
+    fn a_moved_or_removed_object_is_read_again() {
+        for remove in [false, true] {
+            let mut ed = marked_editor();
+            let rect = Rect::from_xywh(20.0, 60.0, 100.0, 30.0);
+            let text = "jane@example.com".into();
+            let kind = ObjectKind::Text { rect, text };
+            let id = ed.tab_mut().unwrap().doc.add(kind, no_shadow());
+            let job = start_redact(&mut ed);
+            ed.edit("Move", |d| {
+                if remove {
+                    d.remove(id);
+                } else if let Some(o) = d.get_mut(id) {
+                    o.translate(Pt::new(30.0, 0.0));
+                }
+            });
+            answer(&mut ed, job);
+            assert_eq!(total_blurs(&ed), 0, "removed: {remove}");
+            assert_eq!(ed.ocr.pending.len(), 1, "removed: {remove}");
+        }
+    }
+
+    /// Going on annotating while the text is read costs no new reading, nor
+    /// does a change taken back; a magnifier does, as it shows text again.
+    #[test]
+    fn an_annotation_does_not_read_the_image_again() {
+        let rect = Rect::from_xywh(120.0, 60.0, 40.0, 20.0);
+        let mut ed = marked_editor();
+        let style = no_shadow();
+        let doc = &mut ed.tab_mut().unwrap().doc;
+        doc.add(ObjectKind::Shape { rect }, style.clone());
+        let job = start_redact(&mut ed);
+        ed.edit("Add Shape", |d| {
+            // One above what was there, one beneath.
+            d.add(ObjectKind::Shape { rect }, style.clone());
+            let id = d.add(ObjectKind::Shape { rect }, style.clone());
+            d.send_to_back(id);
+        });
+        // The same pixels in a new copy.
+        let before = ed.doc().unwrap().base.clone();
+        ed.tab_mut().unwrap().doc.base = Arc::new((*before).clone());
+        answer(&mut ed, job);
+        assert_eq!(status(&ed), "Smart Redact: redacted 1 item");
+        assert!(!ed.ocr.is_busy());
+
+        let pixels = Arc::new(RgbaImage::new(4, 4));
+        for kind in [
+            ObjectKind::Magnify { rect },
+            ObjectKind::Image { rect, pixels },
+        ] {
+            let mut ed = marked_editor();
+            let job = start_redact(&mut ed);
+            ed.edit("Add", |d| {
+                d.add(kind, style.clone());
+            });
+            answer(&mut ed, job);
+            assert_eq!(total_blurs(&ed), 0);
+            assert_eq!(ed.ocr.pending.len(), 1);
+        }
+    }
+
+    /// The canvas puts each letter into the document as it is typed. Of a box
+    /// that was read, the new text was not: that is said.
+    #[test]
+    fn typing_does_not_read_the_image_again() {
+        let mut ed = marked_editor();
+        let kind = ObjectKind::Text {
+            rect: Rect::from_xywh(120.0, 60.0, 60.0, 20.0),
+            text: "hi".into(),
+        };
+        let id = ed.tab_mut().unwrap().doc.add(kind, no_shadow());
+        let job = start_redact(&mut ed);
+        ed.begin_text_edit(id);
+        if let Some(o) = ed.tab_mut().unwrap().doc.get_mut(id)
+            && let ObjectKind::Text { text, .. } = &mut o.kind
+        {
+            *text = "hello".into();
+        }
+        answer(&mut ed, job);
+        assert_eq!(
+            status(&ed),
+            "Smart Redact: redacted 1 item (the text being typed was not checked)"
+        );
+        assert!(!ed.ocr.is_busy());
+    }
+
+    /// Three readings, each of an image changed meanwhile: it stops, and says
+    /// that nothing is redacted.
+    #[test]
+    fn smart_redact_gives_up_on_an_image_that_keeps_changing() {
+        let mut ed = marked_editor();
+        let mut job = start_redact(&mut ed);
+        for _ in 0..2 {
+            ed.run("image.rotate", &json!({})).unwrap();
+            answer(&mut ed, job);
+            job = ed.ocr.pending.pop_front().expect("read again");
+        }
+        ed.run("image.rotate", &json!({})).unwrap();
+        answer(&mut ed, job);
+        assert!(!ed.ocr.is_busy());
+        assert_eq!(total_blurs(&ed), 0);
+        assert_eq!(
+            status(&ed),
+            "Smart Redact: nothing redacted, the image kept changing. Click Redact again."
+        );
+    }
+
+    /// No memory to read the changed image: said, and nothing redacted.
+    #[test]
+    fn a_changed_image_too_large_to_read_again_is_said() {
+        let mut ed = Editor::default();
+        ed.memory = || None;
+        // Three copies are more than the memory check lets through unasked.
+        ed.open(Document::new(RgbaImage::new(3000, 2000)), None);
+        let job = start_redact(&mut ed);
+        ed.run("image.rotate", &json!({})).unwrap();
+        ed.memory = || {
+            Some(peekture_engine::memory::MemoryStatus {
+                available: 1 << 20,
+                physical: 1 << 20,
+                total: 8 << 30,
+            })
+        };
+        answer(&mut ed, job);
+        assert_eq!(total_blurs(&ed), 0);
+        assert!(!ed.ocr.is_busy());
+        let said = "Smart Redact: nothing redacted, the image changed. This needs";
+        assert!(status(&ed).starts_with(said), "{}", status(&ed));
+    }
+
+    /// The new reading goes to the worker in the frame that asks for it: with
+    /// no spinner drawn (in the Library) no other frame may follow.
+    #[test]
+    fn a_changed_image_is_sent_to_be_read_again_at_once() {
+        let ctx = Context::default();
+        let mut ed = marked_editor();
+        // The test is the worker.
+        let (tx, jobs) = channel();
+        let (answers, rx) = channel();
+        ed.ocr.worker = Some(Worker { tx, rx });
+        let opts = ed.ocr.redact.clone();
+        smart_redact(&mut ed, &Style::default(), opts).unwrap();
+        show(&ctx, &mut ed);
+        let job = jobs.try_recv().expect("sent");
+        ed.run("image.rotate", &json!({})).unwrap();
+        answers.send(Msg::Done(job, Ok(email_line()))).unwrap();
+        show(&ctx, &mut ed);
+        let again = jobs.try_recv().expect("sent again in the same frame");
+        assert_eq!((again.image.width(), again.image.height()), (100, 200));
+        assert!(ed.ocr.is_busy());
+        assert!(spinner_text(&ed.ocr).is_some());
+        answers.send(Msg::Done(again, Ok(email_line()))).unwrap();
+        show(&ctx, &mut ed);
+        assert_eq!(total_blurs(&ed), 1);
         assert!(!ed.ocr.is_busy());
     }
 }

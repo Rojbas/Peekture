@@ -704,8 +704,7 @@ fn smart_redact(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> 
 }
 
 /// Longest custom text `image.redact` takes, so a caller cannot hand it
-/// megabytes. Each entry is still compiled for every line of text read, on
-/// the UI thread: thousands of short entries take seconds (backlog #75).
+/// megabytes: the entries are looked for on the UI thread.
 const MAX_REDACT_TEXT: usize = 10_000;
 
 /// Smart Redact now: reads the text of the capture shown and blurs what it
