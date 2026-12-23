@@ -753,6 +753,10 @@ impl Editor {
 
     /// The active document as it was before the interaction in progress.
     fn interaction_start(&self) -> Option<Document> {
+        self.before_interaction().cloned()
+    }
+
+    fn before_interaction(&self) -> Option<&Document> {
         let from_drag = match &self.drag {
             Drag::Pending { before, .. }
             | Drag::Create { before, .. }
@@ -767,7 +771,6 @@ impl Editor {
             .or(self.text_edit.as_ref().map(|t| &t.before))
             .or(self.style_edit_before.as_ref())
             .or(self.tab().map(|t| &t.doc))
-            .cloned()
     }
 
     /// Apply an undoable edit to the active document.
@@ -1012,6 +1015,23 @@ impl Editor {
         !matches!(self.drag, Drag::None)
             || self.text_edit.is_some()
             || self.style_edit_before.is_some()
+    }
+
+    /// The capture ([`Tab::id`]) an edit in progress has changed so far.
+    /// Typing is no step in the history until it ends, so [`Tab::unsaved`]
+    /// does not see it; crash recovery asks here too, without ending the edit
+    /// (`text_being_typed_has_a_recovery_copy`). Cheap enough for every
+    /// frame: images are compared by their `Arc`, not by their pixels.
+    pub fn half_done(&self) -> Option<u64> {
+        // Not an eraser stroke: it changes the pixels in place, and the copy
+        // recovery holds would make each dab copy the whole image. It counts
+        // once let go (`an_eraser_stroke_is_not_half_done`).
+        if !self.edit_in_progress() || matches!(self.drag, Drag::Erase { .. }) {
+            return None;
+        }
+        let t = self.tab()?;
+        let before = self.before_interaction()?;
+        (!t.doc.same_as(before)).then_some(t.id)
     }
 
     /// End what is half done, each with its undo step: a style edit (first,
@@ -2028,6 +2048,37 @@ mod tests {
         ed.end_style_edit();
         let steps: Vec<bool> = ed.tabs.iter().map(|t| t.history.can_undo()).collect();
         assert_eq!(steps, [true, false]);
+    }
+
+    /// The copy crash recovery holds of a half-done capture would make each
+    /// dab of the eraser copy the image: a stroke is left out until it ends.
+    #[test]
+    fn an_eraser_stroke_is_not_half_done() {
+        let mut ed = Editor {
+            memory: || None,
+            ..Editor::default()
+        };
+        ed.open(Document::new(image::RgbaImage::new(40, 30)), None);
+        let id = ed.tab().unwrap().id;
+        let before = ed.doc().unwrap().clone();
+        let stroke = peekture_engine::ops::EraseStroke::new(&before);
+        ed.tab_mut().unwrap().doc.corner_radius = 5.0;
+        let last = Pt::new(1.0, 1.0);
+        ed.drag = Drag::Erase {
+            before: before.clone(),
+            last,
+            stroke,
+        };
+        assert_eq!(ed.half_done(), None);
+        // Any other drag counts once it changed something.
+        ed.drag = Drag::Create {
+            before,
+            id: 1,
+            start: last,
+        };
+        assert_eq!(ed.half_done(), Some(id));
+        ed.tab_mut().unwrap().doc.corner_radius = 0.0;
+        assert_eq!(ed.half_done(), None);
     }
 
     /// A nudge that joins the last one records no step, but changes the

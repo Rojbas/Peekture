@@ -655,7 +655,7 @@ impl PeektureApp {
         }
         if let Some(rec) = &mut self.recovery {
             // Their new recovery files are written before the old ones go.
-            rec.tick(&self.editor.tabs, true);
+            rec.tick(&self.editor.tabs, self.editor.half_done(), true);
             rec.forget(&found);
         }
         Ok((done, failed))
@@ -1016,6 +1016,19 @@ impl PeektureApp {
         } else {
             self.editor
                 .set_status("Not every capture was saved, so Peekture stays open.");
+        }
+    }
+
+    /// Every frame: recovery copies of what no file holds. Not during an eraser
+    /// stroke: the copy shares its pixels with the capture, so each dab would
+    /// first copy the whole image
+    /// (`an_eraser_stroke_does_not_copy_the_image_at_each_dab`).
+    fn keep_recovery(&mut self) {
+        if matches!(self.editor.drag, crate::editor::Drag::Erase { .. }) {
+            return;
+        }
+        if let Some(r) = &mut self.recovery {
+            r.tick(&self.editor.tabs, self.editor.half_done(), false);
         }
     }
 
@@ -2262,7 +2275,7 @@ impl eframe::App for PeektureApp {
     /// unsaved captures are kept for File ▸ Recover.
     fn on_exit(&mut self) {
         if let Some(r) = self.recovery.take() {
-            r.end_unconfirmed(&self.editor.tabs);
+            r.end_unconfirmed(&self.editor.tabs, self.editor.half_done());
         }
     }
 
@@ -2285,9 +2298,7 @@ impl eframe::App for PeektureApp {
         if let Some(e) = self.capture.error.take() {
             self.dialog = Some(Dialog::Message(format!("Capture failed: {e}")));
         }
-        if let Some(r) = &mut self.recovery {
-            r.tick(&self.editor.tabs, false);
-        }
+        self.keep_recovery();
     }
 
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -3324,6 +3335,80 @@ mod tests {
                 assert!(app.has_unsaved_file(i));
             }
         }
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Windows signs the user out while text is being typed in a capture
+    /// saved before: the text is in the copy written then.
+    #[test]
+    fn text_being_typed_survives_the_end_of_the_session() {
+        use peekture_doc::{ObjectKind, Rect, Style};
+        let (data, paths) = inbox_rig("typing-session-end");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let app = harness.state_mut();
+        let mut doc = Document::new(RgbaImage::new(200, 100));
+        let id = doc.add(
+            ObjectKind::Text {
+                rect: Rect::from_xywh(10.0, 10.0, 120.0, 60.0),
+                text: "Price 10".into(),
+            },
+            Style::default(),
+        );
+        let path = app.library.as_mut().unwrap().add(&doc).unwrap();
+        app.editor.open(doc, Some(path));
+        app.editor.begin_text_edit(id);
+        // As the canvas does for each key typed.
+        app.editor.text_edit.as_mut().unwrap().buffer = "Price 99".into();
+        let t = app.editor.tab_mut().unwrap();
+        *t.doc.get_mut(id).unwrap().text_mut().unwrap() = "Price 99".into();
+        app.editor.touch();
+        harness.step();
+        let app = harness.state();
+        assert!(app.editor.text_edit.is_some(), "still typing");
+        let name = format!("{}.peekture", app.editor.tab().unwrap().id);
+        (app.recovery.as_ref().unwrap().at_session_end())();
+        let copy = std::fs::read_dir(data.join("recovery"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path().join(&name))
+            .find(|p| p.exists())
+            .unwrap();
+        let copy = peekture_io::load(&copy).unwrap();
+        assert_eq!(copy.get(id).unwrap().text(), Some("Price 99"));
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn an_eraser_stroke_does_not_copy_the_image_at_each_dab() {
+        let (data, paths) = inbox_rig("erase-recovery");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let app = harness.state_mut();
+        app.editor.open(Document::new(RgbaImage::new(40, 30)), None);
+        app.editor.tab_mut().unwrap().mark_unsaved();
+        app.keep_recovery();
+        let before = app.editor.doc().unwrap().clone();
+        let stroke = ops::EraseStroke::new(&before);
+        app.editor.drag = crate::editor::Drag::Erase {
+            before,
+            last: peekture_doc::Pt::new(1.0, 1.0),
+            stroke,
+        };
+        let dab = |app: &mut PeektureApp| {
+            let t = app.editor.tab_mut().unwrap();
+            t.version += 1;
+            std::ptr::from_ref(std::sync::Arc::make_mut(&mut t.doc.base))
+        };
+        let first = dab(app);
+        app.keep_recovery();
+        assert_eq!(dab(app), first, "the image was copied");
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

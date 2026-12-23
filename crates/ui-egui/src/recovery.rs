@@ -1,7 +1,8 @@
-//! Crash recovery: every few seconds each capture with unsaved changes is
-//! written to `<data>/recovery/<session>/<tab id>.peekture`, next to a small
-//! JSON file naming where it came from. A clean exit removes the session
-//! folder; one left behind by a crash is offered by File ▸ Recover….
+//! Crash recovery: every few seconds each capture with unsaved changes (text
+//! still being typed included) is written to
+//! `<data>/recovery/<session>/<tab id>.peekture`, next to a small JSON file
+//! naming where it came from. A clean exit removes the session folder; one
+//! left behind by a crash is offered by File ▸ Recover….
 //!
 //! A worker thread does the writing (encoding a large capture takes a while)
 //! and touches `alive` regularly, so a second Peekture running at the same
@@ -84,6 +85,14 @@ struct Shared {
     /// Set once the end of the session wrote its files: the worker writes
     /// nothing more, so no older copy still queued replaces a newer one.
     ended: std::sync::atomic::AtomicBool,
+}
+
+/// Whether `t` gets a recovery copy: it has changes no file holds, or an edit
+/// in progress (`editing`, [`crate::editor::Editor::half_done`]) changed it.
+/// Typing is no step in the history until it ends, so a crash lost the text
+/// typed in a capture saved before (`text_being_typed_has_a_recovery_copy`).
+fn needs_copy(t: &Tab, editing: Option<u64>) -> bool {
+    t.unsaved() || editing == Some(t.id)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -190,12 +199,13 @@ impl Recovery {
     }
 
     /// Write changed captures and drop the files of saved or closed ones;
-    /// at most every [`INTERVAL`] unless `now`.
-    pub fn tick(&mut self, tabs: &[Tab], now: bool) {
+    /// at most every [`INTERVAL`] unless `now`. `editing`: the capture an edit
+    /// in progress has changed ([`crate::editor::Editor::half_done`]).
+    pub fn tick(&mut self, tabs: &[Tab], editing: Option<u64>, now: bool) {
         // Every frame: the newest state, for the end of the session.
         {
             let mut unsaved = lock(&self.shared.unsaved);
-            for t in tabs.iter().filter(|t| t.unsaved()) {
+            for t in tabs.iter().filter(|t| needs_copy(t, editing)) {
                 if unsaved.get(&t.id).is_none_or(|u| u.0 != t.version) {
                     let u = (
                         t.version,
@@ -206,7 +216,7 @@ impl Recovery {
                     unsaved.insert(t.id, u);
                 }
             }
-            unsaved.retain(|id, _| tabs.iter().any(|t| t.unsaved() && t.id == *id));
+            unsaved.retain(|id, _| tabs.iter().any(|t| t.id == *id && needs_copy(t, editing)));
         }
         if !now && self.last.is_some_and(|t| t.elapsed() < INTERVAL) {
             return;
@@ -214,7 +224,7 @@ impl Recovery {
         self.last = Some(Instant::now());
         let Some(jobs) = &self.jobs else { return };
         let mut keep = Vec::new();
-        for t in tabs.iter().filter(|t| t.unsaved()) {
+        for t in tabs.iter().filter(|t| needs_copy(t, editing)) {
             keep.push(t.id);
             if self.written.get(&t.id) == Some(&t.version) {
                 continue;
@@ -272,8 +282,8 @@ impl Recovery {
     /// The program ends without the Editor's own exit (macOS ends it so at
     /// log-out and shutdown): write what is queued, then what is newer
     /// ([`Self::at_session_end`]), and keep the files for the next start.
-    pub fn end_unconfirmed(mut self, tabs: &[Tab]) {
-        self.tick(tabs, false);
+    pub fn end_unconfirmed(mut self, tabs: &[Tab], editing: Option<u64>) {
+        self.tick(tabs, editing, false);
         self.jobs = None;
         if let Some(w) = self.worker.take() {
             w.join().ok();
@@ -415,6 +425,7 @@ fn remove(session: &Path, id: u64) {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use crate::editor::Editor;
 
     fn wait_for(what: &str, f: impl Fn() -> bool) {
         let start = Instant::now();
@@ -442,13 +453,13 @@ mod tests {
         let mut crashed = Recovery::start(root.clone());
         let mut tabs = vec![tab(5), tab(6)];
         tabs[1].path = Some(PathBuf::from("C:/shots/b.png"));
-        crashed.tick(&tabs, true);
+        crashed.tick(&tabs, None, true);
         let dir = crashed.session.clone();
         let file = dir.join(format!("{}.peekture", tabs[1].id));
         wait_for("recovery files", || file.with_extension("json").exists());
         // Saving the first tab drops its file.
         tabs[0].mark_saved();
-        crashed.tick(&tabs, true);
+        crashed.tick(&tabs, None, true);
         let first = dir.join(format!("{}.peekture", tabs[0].id));
         wait_for("removal", || !first.exists());
         std::mem::forget(crashed);
@@ -489,7 +500,7 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
         let mut rec = Recovery::start(root.clone());
         let mut tabs = vec![tab(5)];
-        rec.tick(&tabs, true);
+        rec.tick(&tabs, None, true);
         let dir = rec.session.clone();
         let file = |t: &Tab| dir.join(format!("{}.peekture", t.id));
         wait_for("first copy", || {
@@ -499,7 +510,7 @@ mod tests {
         tabs[0].doc = Document::new(image::RgbaImage::new(9, 4));
         tabs[0].version += 1;
         tabs.push(tab(7));
-        rec.tick(&tabs, false);
+        rec.tick(&tabs, None, false);
         (rec.at_session_end())();
         let width = |t: &Tab| peekture_io::load(&file(t)).map(|d| d.width()).ok();
         assert_eq!((width(&tabs[0]), width(&tabs[1])), (Some(9), Some(7)));
@@ -517,6 +528,56 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// Text being typed in a capture with nothing else unsaved is copied while
+    /// its box stays open, and the copy goes when the text ends as it was. It
+    /// had no copy until the box was closed, and a crash lost it.
+    #[test]
+    fn text_being_typed_has_a_recovery_copy() {
+        use peekture_doc::{ObjectKind, Rect, Style};
+        let root = std::env::temp_dir().join(format!("peekture-typing-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let mut doc = Document::new(image::RgbaImage::new(200, 100));
+        let id = doc.add(
+            ObjectKind::Text {
+                rect: Rect::from_xywh(10.0, 10.0, 120.0, 60.0),
+                text: "Price 10".into(),
+            },
+            Style::default(),
+        );
+        let mut ed = Editor::default();
+        ed.memory = || None;
+        ed.open(doc, Some(PathBuf::from("C:/shots/a.peekture")));
+        // As the canvas does for each key typed.
+        let type_text = |ed: &mut Editor, s: &str| {
+            ed.text_edit.as_mut().unwrap().buffer = s.into();
+            let o = ed.tab_mut().unwrap().doc.get_mut(id).unwrap();
+            *o.text_mut().unwrap() = s.into();
+            ed.touch();
+        };
+        let mut rec = Recovery::start(root.clone());
+        let file = rec
+            .session
+            .join(format!("{}.peekture", ed.tab().unwrap().id));
+        ed.begin_text_edit(id);
+        rec.tick(&ed.tabs, ed.half_done(), true);
+        assert!(rec.written.is_empty(), "nothing typed yet");
+
+        type_text(&mut ed, "Price 99");
+        rec.tick(&ed.tabs, ed.half_done(), true);
+        wait_for("the copy", || file.with_extension("json").exists());
+        let copy = peekture_io::load(&file).unwrap();
+        assert_eq!(copy.get(id).unwrap().text(), Some("Price 99"));
+        assert!(ed.text_edit.is_some(), "the text box stays open");
+        assert!(!ed.tab().unwrap().history.can_undo());
+
+        type_text(&mut ed, "Price 10");
+        ed.commit_text_edit();
+        rec.tick(&ed.tabs, ed.half_done(), true);
+        wait_for("removal", || !file.exists());
+        drop(rec);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// Ended without the Editor's own exit (macOS at log-out): the unsaved
     /// captures stay for the next start instead of going with the session.
     #[test]
@@ -526,8 +587,8 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
         let mut rec = Recovery::start(root.clone());
         let tabs = vec![tab(6)];
-        rec.tick(&tabs, false);
-        rec.end_unconfirmed(&tabs);
+        rec.tick(&tabs, None, false);
+        rec.end_unconfirmed(&tabs, None);
         let next = Recovery::start(root.clone());
         let found = next.find();
         assert_eq!(found.len(), 1, "{found:?}");
