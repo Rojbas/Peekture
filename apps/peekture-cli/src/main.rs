@@ -277,7 +277,7 @@ fn main() -> Result<()> {
                         T::Shape => K::Shape { rect: r },
                         T::Callout if s.callout.tail() == peekture_doc::CalloutTail::Direction => {
                             K::Callout {
-                                rect: Rect::from_xywh(x + 12.0, y + 20.0, cw * 0.55, ch * 0.5),
+                                rect: Rect::from_xywh(x + 12.0, y + 14.0, cw - 24.0, ch - 34.0),
                                 tail: Pt::new(x + cw - 5.0, y + ch * 0.5),
                                 text: "A".into(),
                                 extra_tails: Vec::new(),

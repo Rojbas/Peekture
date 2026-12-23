@@ -905,7 +905,7 @@ fn set_style(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Change Style", |d| {
         for (id, st) in ids.iter().zip(styles) {
             if let Some(o) = d.get_mut(*id) {
-                o.style = st;
+                o.set_style(st);
             }
         }
         Ok(())

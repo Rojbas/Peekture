@@ -92,28 +92,36 @@ pub enum PointerStyle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CalloutShape {
+    // The aliases are shapes of files saved before there was this list.
+    #[serde(alias = "RoundedBent")]
     Rounded,
+    #[serde(alias = "RectangleBent")]
     Rectangle,
     Oval,
     /// Box with fully rounded ends.
     Pill,
-    /// Box with an arrow point instead of a tail.
-    Arrow,
-    /// With a curved pointer.
-    RoundedBent,
-    RectangleBent,
     /// Box whose pointer comes out of a corner.
     Corner,
+    /// Box that points with a line and an arrowhead.
+    ArrowPointer,
     /// Oval with a dashed outline.
     Whisper,
     Cloud,
     /// With a row of bubbles as the pointer.
     CloudThought,
+    #[serde(alias = "RoundedThought")]
     OvalThought,
-    RoundedThought,
-    /// Box coming to a point.
-    PointedBox,
+    /// An arrow; the others differ in the back end and the shaft.
+    #[serde(alias = "PointedBox")]
+    Arrow,
     NotchedArrow,
+    /// The shaft gets thinner towards the head.
+    TaperedArrow,
+    TaperedNotchedArrow,
+    /// Tapered a little, with soft corners.
+    SoftArrow,
+    /// With a round back end.
+    RoundArrow,
     DoubleArrow,
     /// Without a pointer.
     RoundedBox,
@@ -122,9 +130,8 @@ pub enum CalloutShape {
     CloudBox,
     /// Page with its corner folded over ([`Style::fold`]).
     Page,
-    /// Star with many points; `Shout` has a pointer too.
+    #[serde(alias = "Shout")]
     Burst,
-    Shout,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -363,6 +370,13 @@ impl Style {
             fill: Color::RED,
             ..Self::default()
         }
+    }
+
+    /// Whether a callout points with a line and an arrowhead.
+    pub fn has_arrow_pointer(&self) -> bool {
+        self.callout == CalloutShape::ArrowPointer
+            || (self.callout.tail() == crate::CalloutTail::Wedge
+                && self.pointer == PointerStyle::Arrow)
     }
 
     /// `self` with the changes from `before` to `after`: each field that

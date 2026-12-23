@@ -9,7 +9,9 @@ use egui::{
     Align2, Color32, CursorIcon, FontId, Id, Key, Modifiers, Order, Pos2, Rect as ERect, Sense,
     Shape, Stroke, StrokeKind, TextureOptions, Ui, Vec2, pos2, vec2,
 };
-use peekture_doc::{CalloutTail, Handle, HandleId, ObjectKind, Pt, Rect, Style};
+use peekture_doc::{
+    CalloutTail, Handle, HandleId, Object, ObjectKind, Pt, Rect, Style, TIP_AHEAD, callout_tip,
+};
 use peekture_engine::{Tool, ops};
 use peekture_render::RenderOptions;
 
@@ -1145,6 +1147,14 @@ fn handle_screen_pos(obj: &peekture_doc::Object, h: HandleId, hp: Pt, xf: Xf) ->
             };
             xf.to_screen(last) + vec2(away * 20.0, 0.0)
         }
+        (ObjectKind::Callout { rect, .. }, HandleId::Tail)
+            if obj.style.callout.tail() == CalloutTail::Direction =>
+        {
+            // As far ahead of the point at every zoom: clear of the resize
+            // handle there.
+            let way = (hp - rect.normalized().center()).normalized() * TIP_AHEAD;
+            xf.to_screen(hp - way) + vec2(way.x, way.y)
+        }
         _ => xf.to_screen(hp),
     }
 }
@@ -1162,7 +1172,7 @@ fn handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(u64, HandleId)> {
             let d = handle_screen_pos(obj, h, hp, xf).distance(pos);
             (d <= r).then_some((d, h))
         })
-        // The nearest: a large fold's diamond is close to the bottom handle
+        // The nearest: a small fold's diamond is close to the corner's handle
         // (`a_page_callout_is_drawn_like_a_box_and_its_fold_is_dragged`).
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, h)| (obj.id, h))
@@ -1187,7 +1197,7 @@ fn resize_cursor(h: HandleId) -> CursorIcon {
     match h {
         HandleId::MoveBox => CursorIcon::Move,
         HandleId::AddTail => CursorIcon::PointingHand,
-        HandleId::Fold => CursorIcon::ResizeHorizontal,
+        HandleId::Fold => CursorIcon::ResizeNwSe,
         HandleId::Rect(Handle::TopLeft | Handle::BottomRight) => CursorIcon::ResizeNwSe,
         HandleId::Rect(Handle::TopRight | Handle::BottomLeft) => CursorIcon::ResizeNeSw,
         HandleId::Rect(Handle::Left | Handle::Right) => CursorIcon::ResizeHorizontal,
@@ -1758,14 +1768,22 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                         // The pointer tip stays where the drag started; the
                         // bubble follows the cursor in the drag direction.
                         *tail = start;
-                        if o.style.callout.tail() == CalloutTail::None {
-                            // Nothing to point at: drawn from corner to
-                            // corner, like a shape. The tip is for when it
-                            // is given a shape that points.
+                        let kind = o.style.callout.tail();
+                        if matches!(kind, CalloutTail::None | CalloutTail::Direction) {
+                            // Not from what it points at but from corner to
+                            // corner, like a shape. An arrow points right as
+                            // in the list, or left when drawn to the left.
+                            // Without a pointer the tip is for when it is
+                            // given a shape that has one.
                             let q = if mods.shift { square_from(start, p) } else { p };
                             let from = if mods.command { start * 2.0 - q } else { start };
                             *rect = Rect::from_points(from, q);
-                            *tail = tip_below(rect);
+                            *tail = if kind == CalloutTail::None {
+                                Object::tail_below(rect)
+                            } else {
+                                let way = if p.x < start.x { -1.0 } else { 1.0 };
+                                callout_tip(*rect, Pt::new(way, 0.0))
+                            };
                         } else if p.distance(start) < 8.0 {
                             *rect = Rect::new(start, start); // treated as a click on release
                         } else {
@@ -2025,11 +2043,6 @@ pub fn eraser_brush(s: &Style) -> ops::EraserBrush {
     }
 }
 
-/// Where the pointer of a callout with box `r` points until it is moved.
-fn tip_below(r: &Rect) -> Pt {
-    Pt::new(r.min.x + r.width() * 0.25, r.max.y + r.height() * 0.5)
-}
-
 fn on_release(ed: &mut Editor) {
     match std::mem::replace(&mut ed.drag, Drag::None) {
         Drag::Create { before, id, start } => {
@@ -2052,11 +2065,28 @@ fn on_release(ed: &mut Editor) {
                         *rect = default_rect(Tool::Text, start, &style)
                     }
                     ObjectKind::Callout { rect, tail, .. } => {
+                        let kind = style.callout.tail();
+                        let drawn = *rect;
                         *rect = default_rect(Tool::Callout, start, &style);
-                        *tail = start;
-                        if style.callout.tail() == CalloutTail::None {
-                            *rect = rect.translate(Pt::new(0.0, start.y - rect.min.y));
-                            *tail = tip_below(rect);
+                        if matches!(kind, CalloutTail::None | CalloutTail::Direction) {
+                            // Too flat or too narrow: the side long enough
+                            // stays as drawn, and so does the way it points.
+                            let left = kind == CalloutTail::Direction && tail.x < drawn.center().x;
+                            let across = if left { rect.width() } else { 0.0 };
+                            *rect = rect.translate(Pt::new(-across, start.y - rect.min.y));
+                            if drawn.width() >= 12.0 {
+                                (rect.min.x, rect.max.x) = (drawn.min.x, drawn.max.x);
+                            }
+                            if drawn.height() >= 12.0 {
+                                (rect.min.y, rect.max.y) = (drawn.min.y, drawn.max.y);
+                            }
+                            *tail = if kind == CalloutTail::None {
+                                Object::tail_below(rect)
+                            } else {
+                                callout_tip(*rect, Pt::new(if left { -1.0 } else { 1.0 }, 0.0))
+                            };
+                        } else {
+                            *tail = start;
                         }
                     }
                     ObjectKind::Stamp { rect } => *rect = default_rect(Tool::Stamp, start, &style),

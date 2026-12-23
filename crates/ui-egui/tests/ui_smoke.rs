@@ -3302,27 +3302,28 @@ fn a_page_callout_is_drawn_like_a_box_and_its_fold_is_dragged() {
         doc.objects[0].style.fold
     };
     assert_eq!(fold(&mut rig), 0.25);
-    drag_doc(&mut rig, (235.0, 160.0), (220.0, 150.0));
+    drag_doc(&mut rig, (85.0, 85.0), (100.0, 100.0));
     assert!((fold(&mut rig) - 0.4).abs() < 0.02, "{}", fold(&mut rig));
     assert_eq!(object_boxes(&mut rig), [[60.0, 60.0, 260.0, 160.0]]);
     // Never so large that it takes over the page.
-    drag_doc(&mut rig, (220.0, 160.0), (70.0, 160.0));
+    drag_doc(&mut rig, (100.0, 100.0), (150.0, 150.0));
     assert_eq!(fold(&mut rig), 0.45);
 
-    // On a narrow page the diamond is close to the bottom handle and is
-    // still what is dragged there.
+    // On a small page the diamond of a small fold is close to the corner's
+    // handle and is still what is dragged there.
     {
         let ed = rig.harness.state_mut().editor_mut();
         let tab = ed.tab_mut().unwrap();
         if let peekture_doc::ObjectKind::Callout { rect, .. } = &mut tab.doc.objects[0].kind {
-            *rect = peekture_doc::Rect::from_xywh(60.0, 60.0, 80.0, 100.0);
+            *rect = peekture_doc::Rect::from_xywh(60.0, 60.0, 50.0, 60.0);
         }
+        tab.doc.objects[0].style.fold = 0.1;
         tab.version += 1;
     }
-    rig.frames("narrow");
-    drag_doc(&mut rig, (104.0, 160.0), (120.0, 160.0));
-    assert!((fold(&mut rig) - 0.25).abs() < 0.02, "{}", fold(&mut rig));
-    assert_eq!(object_boxes(&mut rig), [[60.0, 60.0, 140.0, 160.0]]);
+    rig.frames("small");
+    drag_doc(&mut rig, (65.0, 65.0), (75.0, 75.0));
+    assert!((fold(&mut rig) - 0.3).abs() < 0.02, "{}", fold(&mut rig));
+    assert_eq!(object_boxes(&mut rig), [[60.0, 60.0, 110.0, 120.0]]);
 
     // Drawn too flat to type in, it gets the default size.
     {
@@ -3337,6 +3338,71 @@ fn a_page_callout_is_drawn_like_a_box_and_its_fold_is_dragged() {
     drag_doc(&mut rig, (60.0, 60.0), (260.0, 63.0));
     rig.frames("typing");
     assert_eq!(object_boxes(&mut rig), [[60.0, 60.0, 260.0, 140.0]]);
+}
+
+/// An arrow callout points the way the list shows it, not back at where the
+/// drag began: right, or left when drawn to the left, also after a
+/// drag too short for a box and when a bubble is made an arrow. It keeps its way when resized.
+#[test]
+fn an_arrow_callout_points_the_way_it_is_drawn() {
+    let mut rig = Rig::new("arrow-callout", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    // Which side of its box the tip is on: -1 left, 1 right.
+    let side = |rig: &mut Rig| {
+        let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+        let peekture_doc::ObjectKind::Callout { rect, tail, .. } = &doc.objects[0].kind else {
+            panic!("no callout");
+        };
+        let c = rect.normalized().center();
+        assert!((tail.y - c.y).abs() < 0.5, "{tail:?} {rect:?}");
+        (tail.x - c.x).signum()
+    };
+    for (shape, from, to, expected) in [
+        ("Arrow", (60.0, 60.0), (260.0, 160.0), 1.0),
+        ("NotchedArrow", (260.0, 160.0), (60.0, 60.0), -1.0),
+        ("TaperedArrow", (60.0, 160.0), (261.0, 60.0), 1.0),
+        ("SoftArrow", (100.0, 100.0), (109.0, 107.0), 1.0),
+        ("RoundArrow", (260.0, 100.0), (60.0, 104.0), -1.0),
+        ("Rounded", (60.0, 60.0), (260.0, 160.0), 1.0),
+    ] {
+        {
+            let ed = rig.harness.state_mut().editor_mut();
+            ed.text_edit = None;
+            ed.selected = None;
+            let tab = ed.tab_mut().unwrap();
+            tab.doc.objects.clear();
+            tab.version += 1;
+            ed.tool = Tool::Callout;
+        }
+        let mut style = Tool::Callout.default_style();
+        style.callout = serde_json::from_value(json!(shape)).unwrap();
+        let settings = rig.harness.state_mut().settings_mut();
+        settings.tool_styles.insert(Tool::Callout, style);
+        rig.frames("shape");
+        drag_doc(&mut rig, from, to);
+        rig.harness.state_mut().editor_mut().text_edit = None;
+        rig.frames("drawn");
+        assert_eq!(object_boxes(&mut rig).len(), 1, "{shape}");
+        let id = rig.harness.state_mut().editor_mut().doc().unwrap().objects[0].id;
+        if shape == "Rounded" {
+            let style = json!({ "ids": [id], "style": { "callout": "Arrow" } });
+            let app = rig.harness.state_mut();
+            app.run(&ctx, "object.setStyle", &style).unwrap();
+        }
+        assert_eq!(side(&mut rig), expected, "{shape}");
+        if shape == "RoundArrow" {
+            // Too flat for text: only its height is the default one.
+            assert_eq!(object_boxes(&mut rig), [[60.0, 100.0, 260.0, 180.0]]);
+        }
+        // Its box grown well past the tip.
+        let doc = &mut rig.harness.state_mut().editor_mut().tab_mut().unwrap().doc;
+        let far = peekture_doc::Pt::new(900.0, 170.0);
+        doc.objects[0].drag_handle(
+            peekture_doc::HandleId::Rect(peekture_doc::Handle::BottomRight),
+            far,
+        );
+        assert_eq!(side(&mut rig), expected, "{shape} resized");
+    }
 }
 
 /// Ctrl draws a box from its centre, Shift with equal sides.

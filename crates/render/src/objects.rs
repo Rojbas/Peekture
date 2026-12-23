@@ -3,9 +3,8 @@
 use crate::pixels::{box_blur, box_blur_rgba, image_to_pixmap, pixelate_rgba};
 use crate::text::{TextAlign, draw_text, draw_text_color};
 use peekture_doc::{
-    ArrowCap, BlurMode, CalloutPart, CalloutShape, CalloutTail, Color, Object, ObjectKind,
-    PointerStyle, Pt, Rect, ShapeKind, StampKind, Style, callout_fold, callout_parts,
-    callout_text_rect,
+    ArrowCap, BlurMode, CalloutPart, CalloutShape, Color, Object, ObjectKind, Pt, Rect, ShapeKind,
+    StampKind, Style, callout_fold, callout_parts, callout_text_rect,
 };
 use tiny_skia::{
     BlendMode, FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap,
@@ -823,7 +822,7 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
             outline.stroke_path(path, &paint(opaque(s.stroke)), &st, ts, None);
         }
     }
-    if s.callout.tail() == CalloutTail::Wedge && s.pointer == PointerStyle::Arrow {
+    if s.has_arrow_pointer() {
         // Arrow pointers: from the box edge to each tip, in the bubble
         // colour (part of the body), or the outline's when it has none.
         let color = if s.fill.a > 0 { s.fill } else { s.stroke };

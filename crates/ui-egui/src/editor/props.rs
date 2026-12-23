@@ -591,45 +591,75 @@ fn callout_pictures(ui: &Ui) -> Vec<egui::TextureHandle> {
     {
         return done;
     }
-    let side = (CALLOUT_PICTURE * ppp).round();
+    let side = (CALLOUT_PICTURE * ppp).round() as u32;
     let pictures: Vec<_> = CalloutShape::ALL
         .into_iter()
         .map(|k| {
-            let style = peekture_doc::Style {
-                callout: k,
-                stroke: Color::rgb(ink.r(), ink.g(), ink.b()),
-                fill: Color::TRANSPARENT,
-                width: 1.3 * ppp,
-                shadow: false,
-                ..Default::default()
-            };
-            let at = |x: f32, y: f32| peekture_doc::Pt::new(x * side, y * side);
-            let (min, max, tail) = match k.tail() {
-                CalloutTail::None | CalloutTail::Direction => {
-                    let point = if k == CalloutShape::Arrow { 0.6 } else { 0.92 };
-                    (at(0.08, 0.2), at(point, 0.8), at(0.99, 0.5))
-                }
-                CalloutTail::Bent | CalloutTail::Bubbles => {
-                    (at(0.08, 0.06), at(0.92, 0.54), at(0.12, 0.94))
-                }
-                _ => (at(0.08, 0.1), at(0.92, 0.66), at(0.2, 0.92)),
-            };
-            let o = peekture_doc::Object {
-                id: 0,
-                kind: peekture_doc::ObjectKind::Callout {
-                    rect: peekture_doc::Rect::new(min, max),
-                    tail,
-                    text: String::new(),
-                    extra_tails: Vec::new(),
-                },
-                style,
-            };
-            let image = peekture_render::render_style_swatch(&o, side as u32, side as u32);
+            let image = callout_picture(k, ink, side, 1.3 * ppp);
             super::to_texture(ui.ctx(), k.name(), &image, egui::TextureOptions::LINEAR)
         })
         .collect();
     ui.data_mut(|d| d.insert_temp::<Pictures>(id, (look, pictures.clone())));
     pictures
+}
+
+/// `shape` in `ink`, all of it, as large as fits `side` × `side` pixels.
+fn callout_picture(shape: CalloutShape, ink: Color32, side: u32, line: f32) -> image::RgbaImage {
+    use peekture_doc::{Object, ObjectKind, Pt, Rect, Style, callout_tip};
+    // Drawn larger and scaled down: the renderer keeps pointers and bubbles
+    // from getting too small for a canvas, not for a picture.
+    const LARGER: u32 = 4;
+    let (w, h, tail) = match shape {
+        CalloutShape::Pill => (100.0, 56.0, (24.0, 84.0)),
+        CalloutShape::Corner => (100.0, 62.0, (90.0, 90.0)),
+        CalloutShape::ArrowPointer => (100.0, 62.0, (24.0, 100.0)),
+        CalloutShape::Oval | CalloutShape::Whisper => (100.0, 76.0, (6.0, 98.0)),
+        CalloutShape::CloudThought | CalloutShape::OvalThought => (100.0, 64.0, (12.0, 92.0)),
+        CalloutShape::RoundArrow | CalloutShape::SoftArrow => (100.0, 74.0, (0.0, 0.0)),
+        CalloutShape::Page => (84.0, 100.0, (0.0, 0.0)),
+        CalloutShape::Burst | CalloutShape::DoubleArrow => (100.0, 82.0, (0.0, 0.0)),
+        k if k.tail() == CalloutTail::Direction => (100.0, 94.0, (0.0, 0.0)),
+        k if k.tail() == CalloutTail::None => (100.0, 70.0, (0.0, 0.0)),
+        _ => (100.0, 68.0, (22.0, 100.0)),
+    };
+    let rect = Rect::from_xywh(0.0, 0.0, w, h);
+    let tail = if shape.tail() == CalloutTail::Direction {
+        callout_tip(rect, Pt::new(1.0, 0.0))
+    } else {
+        Pt::new(tail.0, tail.1)
+    };
+    let mut o = Object {
+        id: 0,
+        kind: ObjectKind::Callout {
+            rect,
+            tail,
+            text: String::new(),
+            extra_tails: Vec::new(),
+        },
+        style: Style {
+            callout: shape,
+            stroke: Color::rgb(ink.r(), ink.g(), ink.b()),
+            fill: Color::TRANSPARENT,
+            width: line * LARGER as f32,
+            shadow: false,
+            ..Default::default()
+        },
+    };
+    // The outline is outside the shape, and a pixel stays free at the edge.
+    let large = (side * LARGER) as f32;
+    let room = large - 2.0 * (o.style.width + LARGER as f32);
+    let b = o.bounds();
+    let k = room / b.width().max(b.height());
+    let middle = Pt::new(large * 0.5, large * 0.5);
+    o.for_each_point_mut(|p| *p = middle + (*p - b.center()) * k);
+    let drawn = peekture_render::render_style_swatch(&o, side * LARGER, side * LARGER);
+    let filter = image::imageops::FilterType::Triangle;
+    let mut small = image::imageops::resize(&drawn, side, side, filter);
+    // Scaling mixes in the black of the empty pixels.
+    for p in small.pixels_mut() {
+        p.0 = [ink.r(), ink.g(), ink.b(), p.0[3]];
+    }
+    small
 }
 
 /// Side of a picture of a callout shape, in points.
@@ -1382,6 +1412,38 @@ pub fn pointer_picker(ui: &mut Ui, style: &mut peekture_doc::PointerStyle) {
         }
         if resp.on_hover_text(name).clicked() {
             *style = k;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All of every shape is in its picture, pointer and outline included:
+    /// nothing touches the edge, and it is large enough to see.
+    #[test]
+    fn every_callout_shape_fits_its_picture() {
+        for side in [30, 38, 45, 60] {
+            for k in CalloutShape::ALL {
+                let line = 1.3 * side as f32 / CALLOUT_PICTURE;
+                let img = callout_picture(k, Color32::BLACK, side, line);
+                let drawn = img.enumerate_pixels().filter(|(_, _, p)| p.0[3] > 40);
+                let (mut min, mut max) = ((side, side), (0, 0));
+                for (x, y, _) in drawn {
+                    min = (min.0.min(x), min.1.min(y));
+                    max = (max.0.max(x), max.1.max(y));
+                }
+                assert!(min.0 >= 1 && min.1 >= 1, "{k:?} {side}: {min:?}");
+                assert!(
+                    max.0 + 1 < side && max.1 + 1 < side,
+                    "{k:?} {side}: {max:?}"
+                );
+                assert!(
+                    max.0 - min.0 > side * 7 / 10,
+                    "{k:?} {side}: {min:?} {max:?}"
+                );
+            }
         }
     }
 }

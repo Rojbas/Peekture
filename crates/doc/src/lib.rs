@@ -10,7 +10,8 @@ mod object;
 mod style;
 
 pub use callout::{
-    CalloutPart, CalloutTail, MAX_FOLD, MIN_FOLD, callout_fold, callout_parts, callout_text_rect,
+    CalloutPart, CalloutTail, MAX_FOLD, MIN_FOLD, TIP_AHEAD, callout_fold, callout_parts,
+    callout_text_rect, callout_tip,
 };
 pub use object::{HandleId, Object, ObjectKind, resize_factor};
 pub use style::{

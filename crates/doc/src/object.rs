@@ -1,4 +1,6 @@
-use crate::callout::{CalloutTail, callout_bounds, callout_fold, callout_hit, fold_at};
+use crate::callout::{
+    CalloutTail, callout_bounds, callout_fold, callout_hit, callout_tip, facing, fold_at,
+};
 use crate::style::{ArrowCap, ShapeKind, Style};
 use image::RgbaImage;
 use peekture_geom::{Handle, Pt, Rect, bounds_of, distance_to_polyline, distance_to_segment};
@@ -144,6 +146,29 @@ impl Object {
     /// of a callout with box `r`.
     pub fn callout_arrow_width(r: Rect) -> f32 {
         (r.width().min(r.height()) * 0.07).clamp(3.0, 12.0)
+    }
+
+    /// Give the object `style`. A callout that becomes an arrow points right,
+    /// as the list of shapes shows it; one that was an arrow points at what is
+    /// below it.
+    pub fn set_style(&mut self, style: Style) {
+        let was = std::mem::replace(&mut self.style, style).callout.tail();
+        let now = self.style.callout.tail();
+        if let ObjectKind::Callout { rect, tail, .. } = &mut self.kind
+            && was != now
+        {
+            if now == CalloutTail::Direction {
+                *tail = callout_tip(*rect, Pt::new(1.0, 0.0));
+            } else if was == CalloutTail::Direction {
+                *tail = Self::tail_below(rect);
+            }
+        }
+    }
+
+    /// Where the pointer of a callout with box `rect` points until it is moved.
+    pub fn tail_below(rect: &Rect) -> Pt {
+        let r = rect.normalized();
+        Pt::new(r.min.x + r.width() * 0.25, r.max.y + r.height() * 0.5)
     }
 
     /// Where the move-box handle of a callout sits (centered above the box).
@@ -375,8 +400,14 @@ impl Object {
                 extra_tails,
                 ..
             } => {
+                // An arrow keeps its direction when the image is stretched.
+                let way = facing(*rect, *tail);
                 *rect = rect.scale(sx, sy);
-                sp(tail);
+                if self.style.callout.tail() == CalloutTail::Direction {
+                    *tail = callout_tip(*rect, way);
+                } else {
+                    sp(tail);
+                }
                 extra_tails.iter_mut().for_each(sp);
             }
             ObjectKind::Step { center, .. } => sp(center),
@@ -413,17 +444,22 @@ impl Object {
                     .map(|(h, p)| (HandleId::Rect(*h), *p))
                     .collect();
                 let tails = Object::callout_tails(rect, *tail, extra_tails, &self.style);
-                v.extend(callout_fold(*rect, &self.style).map(|[.., end]| (HandleId::Fold, end)));
+                v.extend(
+                    callout_fold(*rect, &self.style).map(|[_, corner, _]| (HandleId::Fold, corner)),
+                );
                 if tails.is_empty() {
+                    return v;
+                }
+                if self.style.callout.tail() == CalloutTail::Direction {
+                    // The handle that turns it; a drag anywhere on it moves it.
+                    v.push((HandleId::Tail, callout_tip(*rect, facing(*rect, *tail))));
                     return v;
                 }
                 v.push((HandleId::Tail, *tail));
                 for (i, t) in tails.iter().enumerate().skip(1) {
                     v.push((HandleId::TailN(i as u8 - 1), *t));
                 }
-                if tails.len() < Self::MAX_POINTERS
-                    && self.style.callout.tail() != CalloutTail::Direction
-                {
+                if tails.len() < Self::MAX_POINTERS {
                     // The canvas places this dot next to the last pointer on screen.
                     let last = *tails.last().unwrap_or(tail);
                     v.push((HandleId::AddTail, last + Pt::new(14.0, 0.0)));
@@ -482,6 +518,14 @@ impl Object {
     pub fn set_frame(&mut self, to: Rect) {
         let from = self.bounds();
         match &mut self.kind {
+            ObjectKind::Callout { rect, tail, .. }
+                if self.style.callout.tail() == CalloutTail::Direction =>
+            {
+                // An arrow keeps its direction, however far it grows.
+                let way = facing(*rect, *tail);
+                *rect = to;
+                *tail = callout_tip(to, way);
+            }
             ObjectKind::Shape { rect }
             | ObjectKind::Text { rect, .. }
             | ObjectKind::Callout { rect, .. }
@@ -512,7 +556,13 @@ impl Object {
         match (&mut self.kind, id) {
             (ObjectKind::Arrow { a, .. } | ObjectKind::Line { a, .. }, HandleId::Start) => *a = p,
             (ObjectKind::Arrow { b, .. } | ObjectKind::Line { b, .. }, HandleId::End) => *b = p,
-            (ObjectKind::Callout { tail, .. }, HandleId::Tail) => *tail = p,
+            (ObjectKind::Callout { rect, tail, .. }, HandleId::Tail) => {
+                *tail = if self.style.callout.tail() == CalloutTail::Direction {
+                    callout_tip(*rect, facing(*rect, p))
+                } else {
+                    p
+                };
+            }
             (
                 ObjectKind::Callout {
                     rect,
@@ -870,6 +920,43 @@ mod tests {
             line.bounds(),
             Rect::new(Pt::new(97.0, 47.0), Pt::new(303.0, 53.0))
         );
+    }
+
+    /// An arrow callout is turned by its handle and by nothing else, and the
+    /// bubble it becomes again points below its box. A box with a line arrow
+    /// is picked on that arrow.
+    #[test]
+    fn an_arrow_callout_keeps_its_direction() {
+        let shape = |callout| Style {
+            callout,
+            ..Style::default()
+        };
+        let mut o = Object {
+            id: 1,
+            kind: ObjectKind::Callout {
+                rect: Rect::from_xywh(100.0, 100.0, 200.0, 80.0),
+                tail: Pt::new(20.0, 400.0),
+                text: String::new(),
+                extra_tails: Vec::new(),
+            },
+            style: shape(CalloutShape::ArrowPointer),
+        };
+        assert!(o.hit_test(Pt::new(47.0, 340.0), 2.0));
+        let tip = |o: &Object| match &o.kind {
+            ObjectKind::Callout { tail, .. } => *tail,
+            _ => panic!("no callout"),
+        };
+        o.set_style(shape(CalloutShape::Arrow));
+        assert_eq!(tip(&o), Pt::new(318.0, 140.0));
+        // Dragged somewhere to the lower left, it points left.
+        o.drag_handle(HandleId::Tail, Pt::new(0.0, 230.0));
+        assert_eq!(tip(&o), Pt::new(82.0, 140.0));
+        o.drag_handle(HandleId::Rect(Handle::Left), Pt::new(20.0, 140.0));
+        assert_eq!(tip(&o), Pt::new(2.0, 140.0));
+        o.scale(0.1, 1.0);
+        assert_eq!(tip(&o), Pt::new(-16.0, 140.0));
+        o.set_style(shape(CalloutShape::Rounded));
+        assert!(tip(&o).y > 180.0);
     }
 
     #[test]

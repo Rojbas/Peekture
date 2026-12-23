@@ -417,7 +417,7 @@ fn beneath_text_edit(under: &Document, was: &Document, now: &Document) -> Docume
         if let (Some(w), Some(n)) = (was.get(o.id), now.get(o.id))
             && w.style != n.style
         {
-            o.style = n.style.clone();
+            o.set_style(n.style.clone());
         }
     }
     if was.effects != now.effects {
