@@ -630,11 +630,14 @@ fn quick_styles(
     let h = w; // square tiles
     // The style is drawn small in the middle of its tile, like the reference app.
     let inner = (w * 0.74).round();
-    let key = hash_styles(&all) ^ (w as u64).rotate_left(32);
     let ctx = ui.ctx().clone();
+    // Drawn in screen pixels: anew at another scale
+    // (`the_style_pictures_are_as_sharp_as_the_screen`).
+    let scale = ctx.pixels_per_point();
+    let key = hash_styles(&all) ^ (w as u64).rotate_left(32) ^ u64::from(scale.to_bits());
     let needs = ed.swatches.get(&tool).is_none_or(|(k, _)| *k != key);
     if needs {
-        let ppp = ctx.pixels_per_point();
+        let ppp = scale;
         let tex: Vec<_> = all
             .iter()
             .enumerate()

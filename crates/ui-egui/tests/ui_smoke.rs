@@ -3664,3 +3664,54 @@ fn a_drop_down_opens_under_its_field_as_wide_as_it() {
         assert!(rows.next().is_none(), "closed");
     });
 }
+
+/// Moved to a screen of another scale, the pictures were stretched.
+#[test]
+fn the_style_pictures_are_as_sharp_as_the_screen() {
+    let mut rig = Rig::new("swatch-scale", false, 2.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Arrow;
+    rig.frames("at 200 %");
+    let side = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.swatches[&Tool::Arrow].1[0].size()[0]
+    };
+    let before = side(&mut rig);
+    rig.harness.ctx.set_zoom_factor(0.5);
+    rig.frames("at 100 %");
+    assert_eq!(side(&mut rig) * 2, before);
+}
+
+/// The empty corner between a callout's box and its pointer's tip is not the
+/// callout: a click there ends the typing, one on the box does not.
+#[test]
+fn a_click_beside_the_pointer_ends_the_typing() {
+    use peekture_doc::{ObjectKind, Pt, Rect, Style};
+    let mut rig = Rig::new("callout-typing", false, 1.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    let tab = ed.tab_mut().unwrap();
+    tab.doc.objects.clear();
+    let kind = ObjectKind::Callout {
+        rect: Rect::from_xywh(100.0, 100.0, 160.0, 80.0),
+        tail: Pt::new(400.0, 320.0),
+        text: String::from("Hello"),
+        extra_tails: Vec::new(),
+    };
+    let id = tab.doc.add(kind, Style::default());
+    tab.version += 1;
+    ed.tool = Tool::Move;
+    ed.select_only(id);
+    ed.begin_text_edit(id);
+    rig.frames("typing");
+    // Beside the text, whose own area takes the clicks on it.
+    drag_doc(&mut rig, (130.0, 104.0), (130.0, 104.0));
+    let ed = rig.harness.state_mut().editor_mut();
+    assert!(ed.text_edit.is_some(), "a click on the box");
+    assert!(
+        ed.doc().unwrap().objects[0]
+            .bounds()
+            .contains(Pt::new(130.0, 300.0))
+    );
+    drag_doc(&mut rig, (130.0, 300.0), (130.0, 300.0));
+    let ed = rig.harness.state_mut().editor_mut();
+    assert!(ed.text_edit.is_none(), "a click beside the pointer");
+}

@@ -1248,10 +1248,9 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
     // (resize, pointer, move), finishes editing; the press then continues
     // as a normal handle drag.
     if let Some(te) = &ed.text_edit {
-        let inside = ed
-            .doc()
-            .and_then(|d| d.get(te.id))
-            .is_some_and(|o| o.bounds().contains(p));
+        let inside = ed.doc().and_then(|d| d.get(te.id)).is_some_and(|o| {
+            o.frame().is_some_and(|r| r.contains(p)) || o.hit_test(p, 4.0 / xf.scale)
+        });
         if inside && handle_at(ed, pos, xf).is_none() {
             return;
         }

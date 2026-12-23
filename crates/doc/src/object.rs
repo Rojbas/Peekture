@@ -149,18 +149,30 @@ impl Object {
     }
 
     /// Give the object `style`. A callout that becomes an arrow points right,
-    /// as the list of shapes shows it; one that was an arrow points at what is
-    /// below it.
+    /// as the list of shapes shows it; one that was an arrow points where it
+    /// did before that, unless the box covers it now, or else at what is below
+    /// it (`an_arrow_callout_remembers_where_it_pointed`).
     pub fn set_style(&mut self, style: Style) {
         let was = std::mem::replace(&mut self.style, style).callout.tail();
         let now = self.style.callout.tail();
-        if let ObjectKind::Callout { rect, tail, .. } = &mut self.kind
+        if let ObjectKind::Callout {
+            rect,
+            tail,
+            extra_tails,
+            ..
+        } = &mut self.kind
             && was != now
         {
             if now == CalloutTail::Direction {
+                // Kept with the further pointers, which an arrow does not
+                // show: they move with the box.
+                extra_tails.insert(0, *tail);
                 *tail = callout_tip(*rect, Pt::new(1.0, 0.0));
             } else if was == CalloutTail::Direction {
-                *tail = Self::tail_below(rect);
+                let before = (!extra_tails.is_empty()).then(|| extra_tails.remove(0));
+                *tail = before
+                    .filter(|t| !rect.normalized().contains(*t))
+                    .unwrap_or_else(|| Self::tail_below(rect));
             }
         }
     }
@@ -560,6 +572,9 @@ impl Object {
         match extra_tails.get(i as usize) {
             Some(t) if r.contains(*t) => {
                 extra_tails.remove(i as usize);
+                // With none left, a style of two pointers mirrors the first:
+                // the one just removed came back.
+                self.style.callout_tails = 1;
                 true
             }
             _ => false,
@@ -1060,6 +1075,82 @@ mod tests {
         assert_eq!(tip(&o), Pt::new(-16.0, 140.0));
         o.set_style(shape(CalloutShape::Rounded));
         assert!(tip(&o).y > 180.0);
+    }
+
+    fn callout(style: Style) -> Object {
+        Object {
+            id: 1,
+            kind: ObjectKind::Callout {
+                rect: Rect::from_xywh(0.0, 0.0, 200.0, 100.0),
+                tail: Pt::new(300.0, 250.0),
+                text: String::new(),
+                extra_tails: Vec::new(),
+            },
+            style,
+        }
+    }
+
+    fn pointers(o: &Object) -> Vec<Pt> {
+        match &o.kind {
+            ObjectKind::Callout {
+                rect,
+                tail,
+                extra_tails,
+                ..
+            } => Object::callout_tails(rect, *tail, extra_tails, &o.style),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_removed_second_pointer_stays_away() {
+        let mut o = callout(Style {
+            callout_tails: 2,
+            ..Style::default()
+        });
+        assert_eq!(pointers(&o).len(), 2);
+        o.drag_handle(HandleId::TailN(0), Pt::new(100.0, 50.0));
+        assert!(o.drop_pointer_if_inside(HandleId::TailN(0)));
+        assert_eq!(pointers(&o), [Pt::new(300.0, 250.0)]);
+    }
+
+    #[test]
+    fn an_arrow_callout_remembers_where_it_pointed() {
+        let as_shape = |callout, tails| Style {
+            callout,
+            callout_tails: tails,
+            ..Style::default()
+        };
+        for tails in [1, 2] {
+            let bubble = as_shape(CalloutShape::Rounded, tails);
+            let mut o = callout(bubble.clone());
+            let before = pointers(&o);
+            o.set_style(as_shape(CalloutShape::Arrow, tails));
+            assert_eq!(pointers(&o).len(), 1);
+            o.translate(Pt::new(10.0, 5.0));
+            o.set_style(bubble);
+            let moved: Vec<_> = before.iter().map(|p| *p + Pt::new(10.0, 5.0)).collect();
+            assert_eq!(pointers(&o), moved);
+        }
+        // With further pointers of its own; then with the arrow drawn out
+        // over the old tip, which would not show inside the box.
+        let bubble = as_shape(CalloutShape::Rounded, 1);
+        let mut o = callout(bubble.clone());
+        if let ObjectKind::Callout { extra_tails, .. } = &mut o.kind {
+            extra_tails.push(Pt::new(-50.0, -60.0));
+        }
+        let before = pointers(&o);
+        o.set_style(as_shape(CalloutShape::Arrow, 1));
+        o.set_style(bubble.clone());
+        assert_eq!(pointers(&o), before);
+        let mut o = callout(bubble.clone());
+        o.set_style(as_shape(CalloutShape::Arrow, 1));
+        if let ObjectKind::Callout { rect, .. } = &mut o.kind {
+            *rect = Rect::from_xywh(0.0, 0.0, 400.0, 300.0);
+        }
+        o.set_style(bubble);
+        assert_eq!(pointers(&o).len(), 1);
+        assert!(pointers(&o)[0].y > 300.0);
     }
 
     #[test]
