@@ -5,6 +5,7 @@
 //! outside drop them.
 
 use super::new_image::dialog_button;
+use crate::dropdown::dropdown;
 use crate::editor::props;
 use crate::settings::{Settings, TraySize};
 use crate::theme::{Palette, ThemeChoice};
@@ -218,24 +219,18 @@ fn general(ui: &mut Ui, prefs: &mut Prefs, facts: &Facts) {
             ThemeChoice::Dark => "Dark",
             ThemeChoice::System => "System",
         };
-        egui::ComboBox::from_id_salt("prefs-theme")
-            .width(FIELD_WIDTH)
-            .selected_text(name(prefs.theme))
-            .show_ui(ui, |ui| {
-                for t in [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark] {
-                    ui.selectable_value(&mut prefs.theme, t, name(t));
-                }
-            })
-            .response
-            .on_hover_text("System follows the Windows light / dark setting");
+        let current = name(prefs.theme);
+        dropdown(ui, "prefs-theme", current, FIELD_WIDTH, |ui| {
+            for t in [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark] {
+                ui.selectable_value(&mut prefs.theme, t, name(t));
+            }
+        })
+        .on_hover_text("System follows the Windows light / dark setting");
     });
     field_row(ui, "Language:", |ui| {
-        egui::ComboBox::from_id_salt("prefs-language")
-            .width(FIELD_WIDTH)
-            .selected_text("English")
-            .show_ui(ui, |ui| {
-                let _ = ui.selectable_label(true, "English");
-            });
+        dropdown(ui, "prefs-language", "English", FIELD_WIDTH, |ui| {
+            let _ = ui.selectable_label(true, "English");
+        });
     });
     ui.add_space(4.0);
     crate::theme::checkbox(
@@ -261,14 +256,12 @@ fn editor(ui: &mut Ui, prefs: &mut Prefs) {
     );
     field_row(ui, "Thumbnail size:", |ui| {
         ui.add_enabled_ui(prefs.show_tray, |ui| {
-            egui::ComboBox::from_id_salt("prefs-tray-size")
-                .width(FIELD_WIDTH)
-                .selected_text(prefs.tray_size.name())
-                .show_ui(ui, |ui| {
-                    for s in TraySize::ALL {
-                        ui.selectable_value(&mut prefs.tray_size, s, s.name());
-                    }
-                });
+            let current = prefs.tray_size.name();
+            dropdown(ui, "prefs-tray-size", current, FIELD_WIDTH, |ui| {
+                for s in TraySize::ALL {
+                    ui.selectable_value(&mut prefs.tray_size, s, s.name());
+                }
+            });
         });
     });
 

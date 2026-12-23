@@ -321,10 +321,12 @@ pub fn size(ui: &Ui, anchor: Rect, w0: u32, h0: u32, lock: &mut bool) -> Option<
         label(ui, 62.0, 17.5, "Units:", pal.text);
         let units = at(68.0, 8.0, 114.0, 20.0);
         let ur = units_button(ui, units, if s.percent { "Percent" } else { "Pixels" });
-        egui::Popup::menu(&ur).show(|ui| {
+        crate::dropdown::list(&ur).show(|ui| {
+            ui.style_mut().override_font_id = Some(font.clone());
+            ui.set_min_width(ui.available_width());
             let before = s.percent;
             for (percent, name) in [(false, "Pixels"), (true, "Percent")] {
-                if ui.add(theme::menu_item(name)).clicked() {
+                if ui.selectable_label(s.percent == percent, name).clicked() {
                     s.percent = percent;
                 }
             }
@@ -474,36 +476,14 @@ fn units_button(ui: &mut Ui, r: Rect, text: &str) -> Response {
     let pal = Palette::get(ui.ctx());
     let resp = ui.interact(r, Id::new("image-size-units"), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, text));
-    let fill = if resp.hovered() {
-        pal.hover
-    } else {
-        props::field_bg(ui)
-    };
-    let p = ui.painter();
-    p.rect(
-        r,
-        3,
-        fill,
-        Stroke::new(1.0, pal.border),
-        egui::StrokeKind::Inside,
-    );
-    p.text(
+    crate::dropdown::paint_field(ui, &resp);
+    ui.painter().text(
         pos2(r.left() + 8.0, r.center().y),
         Align2::LEFT_CENTER,
         text,
         FontId::proportional(12.0),
         pal.text,
     );
-    let c = pos2(r.right() - 12.0, r.center().y);
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            c + vec2(-5.0, -2.5),
-            c + vec2(5.0, -2.5),
-            c + vec2(0.0, 3.0),
-        ],
-        pal.icon,
-        Stroke::NONE,
-    ));
     resp
 }
 

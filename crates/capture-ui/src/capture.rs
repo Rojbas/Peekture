@@ -9,6 +9,7 @@
 //! [`CaptureController::overlay_active`] is true.
 
 use crate::capture_stitch::{self, Job, PanelAction, ScrollAxis};
+use crate::dropdown::{self, dropdown};
 use crate::icons::Icon;
 use crate::settings::{CaptureMode, CaptureOptions, Preset, Settings, ShareTarget};
 use crate::theme::Palette;
@@ -1199,8 +1200,8 @@ fn capture_tab(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> eg
 /// A planned entry in a list: greyed out, named with its milestone.
 fn planned_choice(ui: &mut egui::Ui, planned: crate::roadmap::Planned, name: &str) {
     let pal = Palette::get(ui.ctx());
-    let w = ui.available_width().max(150.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+    let size = vec2(ui.available_width(), dropdown::ROW);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     let text = planned.label(name);
     ui.painter().text(
         pos2(rect.left() + 30.0, rect.center().y),
@@ -1256,12 +1257,17 @@ fn icon_choice(
     selected: bool,
 ) -> egui::Response {
     let pal = Palette::get(ui.ctx());
-    let w = ui.available_width().max(150.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+    let size = vec2(ui.available_width(), dropdown::ROW);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if selected {
-        ui.painter().rect_filled(rect, 3, pal.accent_soft);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, 3, pal.hover);
+        ui.painter().rect_filled(rect, 0, pal.accent_soft);
+    } else if resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(rect, 0, pal.hover);
+    }
+    if resp.has_focus() {
+        let edge = Stroke::new(1.0, pal.accent);
+        ui.painter()
+            .rect_stroke(rect, 0, edge, egui::StrokeKind::Inside);
     }
     let r = Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(16.0, 16.0));
     if let Some(icon) = icon {
@@ -1284,14 +1290,8 @@ fn icon_choice(
 /// you go and has no Effects.
 fn capture_choices(ui: &mut egui::Ui, o: &mut CaptureOptions, tab: CaptureTab) {
     let extras = crate::roadmap::CAPTURE_EXTRAS;
-    let pal = Palette::get(ui.ctx());
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = 24.0;
-        // Lists are white with a border, as in the reference app.
-        let w = &mut ui.visuals_mut().widgets;
-        w.inactive.weak_bg_fill = pal.panel;
-        w.inactive.bg_stroke = Stroke::new(1.0, pal.border);
-        w.hovered.weak_bg_fill = pal.hover;
         egui::Grid::new("cw-grid")
             .num_columns(2)
             .min_col_width(0.0)
@@ -1303,35 +1303,30 @@ fn capture_choices(ui: &mut egui::Ui, o: &mut CaptureOptions, tab: CaptureTab) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     ui.add_enabled_ui(tab == CaptureTab::Image, |ui| {
-                        egui::ComboBox::from_id_salt("cw-sel")
-                            .width(138.0)
-                            .height(400.0)
-                            .selected_text(o.mode.name())
-                            .show_ui(ui, |ui| {
-                                for m in [
-                                    CaptureMode::Region,
-                                    CaptureMode::Window,
-                                    CaptureMode::Fullscreen,
-                                    CaptureMode::Scrolling,
-                                    CaptureMode::Panoramic,
-                                    CaptureMode::GrabText,
-                                ] {
-                                    if icon_choice(ui, Some(mode_icon(m)), m.name(), o.mode == m)
-                                        .clicked()
-                                    {
-                                        o.mode = m;
-                                        ui.close();
-                                    }
+                        dropdown(ui, "cw-sel", o.mode.name(), 138.0, |ui| {
+                            for m in [
+                                CaptureMode::Region,
+                                CaptureMode::Window,
+                                CaptureMode::Fullscreen,
+                                CaptureMode::Scrolling,
+                                CaptureMode::Panoramic,
+                                CaptureMode::GrabText,
+                            ] {
+                                if icon_choice(ui, Some(mode_icon(m)), m.name(), o.mode == m)
+                                    .clicked()
+                                {
+                                    o.mode = m;
+                                    ui.close();
                                 }
-                                ui.separator();
-                                ui.menu_button("Advanced", |ui| {
-                                    for name in
-                                        ["Object", "Multiple Area", "Menu", "Freehand", "File"]
-                                    {
-                                        extras.menu_item(ui, name, "");
-                                    }
-                                });
+                            }
+                            ui.separator();
+                            ui.menu_button("Advanced", |ui| {
+                                for name in ["Object", "Multiple Area", "Menu", "Freehand", "File"]
+                                {
+                                    extras.menu_item(ui, name, "");
+                                }
                             });
+                        });
                     })
                     .response
                     .on_disabled_hover_text(
@@ -1342,49 +1337,37 @@ fn capture_choices(ui: &mut egui::Ui, o: &mut CaptureOptions, tab: CaptureTab) {
                 ui.end_row();
                 if tab == CaptureTab::Image {
                     label(ui, "Effects:");
-                    egui::ComboBox::from_id_salt("cw-effects")
-                        .width(164.0)
-                        .height(400.0)
-                        .selected_text("None")
-                        .show_ui(ui, |ui| {
-                            ui.set_min_width(190.0);
-                            let _ = icon_choice(ui, None, "None", true);
-                            ui.separator();
-                            for name in
-                                ["Border", "Edges", "Shadow", "Caption", "Watermark", "Color"]
-                            {
-                                planned_choice(ui, extras, name);
-                            }
-                        })
-                        .response
-                        .on_hover_text("Effects added to every capture");
+                    dropdown(ui, "cw-effects", "None", 164.0, |ui| {
+                        ui.set_min_width(190.0);
+                        let _ = icon_choice(ui, None, "None", true);
+                        ui.separator();
+                        for name in ["Border", "Edges", "Shadow", "Caption", "Watermark", "Color"] {
+                            planned_choice(ui, extras, name);
+                        }
+                    })
+                    .on_hover_text("Effects added to every capture");
                     ui.end_row();
                 }
                 label(ui, "Share:");
-                egui::ComboBox::from_id_salt("cw-share")
-                    .width(164.0)
-                    .height(400.0)
-                    .selected_text(o.share.name())
-                    .show_ui(ui, |ui| {
-                        ui.set_min_width(190.0);
-                        for (s, icon) in [
-                            (ShareTarget::None, None),
-                            (ShareTarget::Clipboard, Some(Icon::Clipboard)),
-                            (ShareTarget::File, Some(Icon::Save)),
-                        ] {
-                            if icon_choice(ui, icon, s.name(), o.share == s).clicked() {
-                                o.share = s;
-                                ui.close();
-                            }
+                dropdown(ui, "cw-share", o.share.name(), 164.0, |ui| {
+                    ui.set_min_width(190.0);
+                    for (s, icon) in [
+                        (ShareTarget::None, None),
+                        (ShareTarget::Clipboard, Some(Icon::Clipboard)),
+                        (ShareTarget::File, Some(Icon::Save)),
+                    ] {
+                        if icon_choice(ui, icon, s.name(), o.share == s).clicked() {
+                            o.share = s;
+                            ui.close();
                         }
-                        ui.separator();
-                        planned_choice(ui, crate::roadmap::PRINTING, "Printer");
-                        for name in ["Program", "Email"] {
-                            planned_choice(ui, crate::roadmap::CLOUD, name);
-                        }
-                    })
-                    .response
-                    .on_hover_text("Where the capture goes as well");
+                    }
+                    ui.separator();
+                    planned_choice(ui, crate::roadmap::PRINTING, "Printer");
+                    for name in ["Program", "Email"] {
+                        planned_choice(ui, crate::roadmap::CLOUD, name);
+                    }
+                })
+                .on_hover_text("Where the capture goes as well");
                 ui.end_row();
             });
     });
@@ -2324,6 +2307,51 @@ mod tests {
             });
         }
         h.run();
+    }
+
+    /// The window is low and a list cannot leave it: a list scrolls rather
+    /// than cover its own field, and what works today shows without that.
+    #[test]
+    fn the_lists_open_clear_of_their_fields_in_the_real_window() {
+        use egui::accesskit::Role;
+        let mut h = window_rig();
+        // All-in-One picks the selection as you go: its list stays shut.
+        let fields = |h: &egui_kittest::Harness<'_, WindowRig>| -> Vec<egui::Rect> {
+            h.query_all_by_role(Role::ComboBox)
+                .map(|n| n.rect())
+                .collect()
+        };
+        let all_in_one = fields(&h);
+        click_at(&mut h, all_in_one[0].center());
+        assert!(h.query_by_label("Region").is_none());
+
+        h.state_mut().settings.capture.mode = super::CaptureMode::Region;
+        h.run();
+        let image = fields(&h);
+        assert_eq!(image.len(), 3);
+        let modes = [
+            "Region",
+            "Window",
+            "Fullscreen",
+            "Scrolling",
+            "Panoramic",
+            "Grab Text",
+        ];
+        let shares = ["None", "Clipboard", "File"];
+        for (i, rows) in [(0, &modes[..]), (1, &["None"][..]), (2, &shares[..])] {
+            let field = image[i];
+            click_at(&mut h, field.center());
+            let mut top = field.bottom();
+            for name in rows {
+                let row = h.get_by_role_and_label(Role::Button, name).rect();
+                let gap = row.top() - top;
+                assert!((0.0..=6.0).contains(&gap), "{name}: {row} under {top}");
+                top = row.bottom();
+            }
+            assert!(top <= super::WINDOW_SIZE_NO_PRESETS.y, "{top}");
+            h.key_press(egui::Key::Escape);
+            h.run();
+        }
     }
 
     #[test]

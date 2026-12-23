@@ -2,9 +2,10 @@
 
 use super::canvas::{ERASER, eraser_brush};
 use super::{Editor, props, to_texture};
+use crate::dropdown::dropdown;
 use crate::settings::{QUICK_STYLES_HEIGHT, Settings};
 use crate::theme::Palette;
-use egui::{Color32, ComboBox, RichText, TextureOptions, Ui, pos2, vec2};
+use egui::{Color32, RichText, TextureOptions, Ui, pos2, vec2};
 use peekture_doc::{
     ArrowCap, BlurMode, CalloutTail, Color, Effect, Object, ObjectKind, Pt, Rect, ShapeKind,
     StampKind, StepLabel, Style,
@@ -557,13 +558,10 @@ fn theme_row(ui: &mut Ui) {
     ui.horizontal(|ui| {
         props::field_style(ui);
         ui.label("Theme:");
-        egui::ComboBox::from_id_salt("qs-theme")
-            .width(ui.available_width())
-            .selected_text("Basic")
-            .show_ui(ui, |ui| {
-                let _ = ui.selectable_label(true, "Basic");
-                planned.menu_item(ui, "More Themes", "");
-            });
+        dropdown(ui, "qs-theme", "Basic", ui.available_width(), |ui| {
+            let _ = ui.selectable_label(true, "Basic");
+            planned.menu_item(ui, "More Themes", "");
+        });
     });
     ui.add_space(6.0);
     let pal = crate::theme::Palette::get(ui.ctx());
@@ -1096,14 +1094,13 @@ fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
     // "Font [family ▾] [text color ▾]", then the size (the reference app's order).
     props::row(ui, "Font", |ui| {
         let gap = ui.spacing().item_spacing.x;
-        ComboBox::from_id_salt("font-family")
-            .width((ui.available_width() - 46.0 - 2.0 * gap - 8.0).clamp(60.0, 200.0))
-            .selected_text(&s.font_family)
-            .show_ui(ui, |ui| {
-                for f in &ed.font_families {
-                    ui.selectable_value(&mut s.font_family, f.clone(), f);
-                }
-            });
+        let width = (ui.available_width() - 46.0 - 2.0 * gap - 8.0).clamp(60.0, 200.0);
+        let current = s.font_family.clone();
+        dropdown(ui, "font-family", &current, width, |ui| {
+            for f in &ed.font_families {
+                ui.selectable_value(&mut s.font_family, f.clone(), f);
+            }
+        });
         props::color_button(ui, "text-color", &mut s.text_color, false);
     });
     props::slider_row(ui, "Font Size", &mut s.font_size, 6.0..=160.0, "", true);
@@ -1300,14 +1297,13 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             // "Labels [A, B, C ▾] [text color ▾]", like the Font row.
             props::row(ui, "Labels", |ui| {
                 let gap = ui.spacing().item_spacing.x;
-                ComboBox::from_id_salt("step-labels")
-                    .width((ui.available_width() - 46.0 - 2.0 * gap - 8.0).clamp(60.0, 200.0))
-                    .selected_text(s.step_label.name())
-                    .show_ui(ui, |ui| {
-                        for l in StepLabel::ALL {
-                            ui.selectable_value(&mut s.step_label, l, l.name());
-                        }
-                    });
+                let width = (ui.available_width() - 46.0 - 2.0 * gap - 8.0).clamp(60.0, 200.0);
+                let current = s.step_label.name();
+                dropdown(ui, "step-labels", current, width, |ui| {
+                    for l in StepLabel::ALL {
+                        ui.selectable_value(&mut s.step_label, l, l.name());
+                    }
+                });
                 props::color_button(ui, "step-text-color", &mut s.text_color, false);
             });
             props::slider_row(ui, "Size", &mut s.font_size, 8.0..=96.0, "", true);

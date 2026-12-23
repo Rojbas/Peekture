@@ -8,4 +8,4 @@ pub mod capture;
 mod capture_stitch;
 
 // Paths the moved code uses (`crate::theme::…`).
-use peekture_ui_common::{eyedropper, icons, roadmap, settings, theme};
+use peekture_ui_common::{dropdown, eyedropper, icons, roadmap, settings, theme};

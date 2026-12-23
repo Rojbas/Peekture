@@ -4,9 +4,12 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
 
-# Our own widgets (crates/ui-common/src/theme.rs) instead of egui's, so the
+# Our own widgets (crates/ui-common/src/theme.rs, dropdown.rs) instead of egui's, so the
 # look stays consistent.
 disallowed-methods = [
+    { path = "egui::ComboBox::from_id_salt", reason = "use dropdown::dropdown" },
+    { path = "egui::ComboBox::from_label", reason = "use dropdown::dropdown" },
+    { path = "egui::ComboBox::new", reason = "use dropdown::dropdown" },
     { path = "egui::Ui::checkbox", reason = "use theme::checkbox" },
     { path = "egui::Ui::radio", reason = "use theme::radio" },
     { path = "egui::Ui::radio_value", reason = "use theme::radio_value" },

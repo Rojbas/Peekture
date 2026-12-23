@@ -4,6 +4,7 @@
 //!
 //! Nothing here knows about the Editor or the capture flow; both build on it.
 
+pub mod dropdown;
 pub mod eyedropper;
 pub mod icons;
 pub mod inbox;

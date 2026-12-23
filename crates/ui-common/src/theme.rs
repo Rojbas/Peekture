@@ -181,6 +181,19 @@ pub fn install_system_font(ctx: &Context) {
     ctx.set_fonts(fonts);
 }
 
+/// Fill of entry fields and tiles in the dark theme.
+pub const FIELD_DARK: Color32 = Color32::from_gray(58);
+
+/// Fill and border of an entry field: white with a darker border in the
+/// light theme, like the reference app's.
+pub fn field_colors(ui: &egui::Ui) -> (Color32, Color32) {
+    if ui.visuals().dark_mode {
+        (FIELD_DARK, Palette::DARK.border)
+    } else {
+        (Color32::WHITE, Color32::from_rgb(163, 169, 170))
+    }
+}
+
 /// A menu entry from "Label\tShortcut": the shortcut is drawn right-aligned
 /// in its own column (a plain tab only adds a gap).
 pub fn menu_item(text: impl Into<String>) -> egui::Button<'static> {

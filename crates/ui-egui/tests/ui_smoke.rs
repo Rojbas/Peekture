@@ -3434,3 +3434,59 @@ fn ctrl_and_shift_resize_a_placed_object() {
     assert_eq!(start, a);
     assert!((end.y - 150.0).abs() < 0.01 && end.x > 215.0, "{end:?}");
 }
+
+/// A drop-down's list opens right under its field, as wide as the field,
+/// with rows from edge to edge; a click on a row picks it and closes the
+/// list.
+#[test]
+fn a_drop_down_opens_under_its_field_as_wide_as_it() {
+    use egui::accesskit::Role;
+    each_look(|rig| {
+        let ctx = rig.harness.ctx.clone();
+        rig.harness
+            .state_mut()
+            .run(&ctx, "tool.select", &json!({ "tool": "Step" }))
+            .unwrap();
+        rig.frames("step tool");
+        let find = |rig: &Rig, value: &str| {
+            let mut all = rig.harness.query_all_by_role(Role::ComboBox);
+            all.find(|n| n.value().as_deref() == Some(value))
+                .map(|n| n.rect())
+        };
+        let names = peekture_doc::StepLabel::ALL.map(|l| l.name());
+        let field = find(rig, names[0]).expect("the Labels drop-down");
+        let click = |rig: &mut Rig, at: egui::Pos2| {
+            for pressed in [true, false] {
+                rig.harness.event(egui::Event::PointerMoved(at));
+                rig.harness.event(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                rig.harness.step();
+            }
+            rig.frames("click");
+        };
+        click(rig, field.center());
+        let mut bottom = field.bottom();
+        for name in names {
+            let row = rig.harness.get_by_role_and_label(Role::Button, name).rect();
+            assert!((row.left() - field.left()).abs() <= 2.0, "{row} {field}");
+            assert!((row.right() - field.right()).abs() <= 2.0, "{row} {field}");
+            assert!(
+                (0.0..=6.0).contains(&(row.top() - bottom)),
+                "{row} {bottom}"
+            );
+            bottom = row.bottom();
+        }
+        let second = rig
+            .harness
+            .get_by_role_and_label(Role::Button, names[1])
+            .rect();
+        click(rig, second.center());
+        assert!(find(rig, names[1]).is_some(), "picked");
+        let mut rows = rig.harness.query_all_by_label(names[2]);
+        assert!(rows.next().is_none(), "closed");
+    });
+}
