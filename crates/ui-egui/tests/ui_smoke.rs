@@ -3715,3 +3715,266 @@ fn a_click_beside_the_pointer_ends_the_typing() {
     let ed = rig.harness.state_mut().editor_mut();
     assert!(ed.text_edit.is_none(), "a click beside the pointer");
 }
+
+/// The closed drop-down showing `value`.
+fn drop_down<'a>(rig: &'a Rig, value: &str) -> Option<egui_kittest::Node<'a>> {
+    let mut all = rig
+        .harness
+        .query_all_by_role(egui::accesskit::Role::ComboBox);
+    all.find(|n| n.value().as_deref() == Some(value))
+}
+
+/// Is a list with the row `name` open?
+fn has_row(rig: &Rig, name: &'static str) -> bool {
+    let role = egui::accesskit::Role::Button;
+    let mut rows = rig.harness.query_all_by_role_and_label(role, name);
+    rows.next().is_some()
+}
+
+/// Put the keyboard on the row `name` of the open list.
+fn focus_row(rig: &mut Rig, name: &'static str) {
+    let role = egui::accesskit::Role::Button;
+    rig.harness.get_by_role_and_label(role, name).focus();
+    rig.frames(name);
+}
+
+/// A press and a release of the primary button at `at`.
+fn click_at(rig: &mut Rig, at: egui::Pos2) {
+    rig.harness.hover_at(at);
+    for pressed in [true, false] {
+        rig.harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    rig.frames("click");
+}
+
+/// Enter or Space on a row of a drop-down picks it, closes the list and
+/// gives the focus back to the field: the list stayed open.
+#[test]
+fn enter_and_space_pick_a_row_and_close_the_list() {
+    use egui::Key;
+    let mut rig = Rig::new("list-keys", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.harness.state_mut().invoke(&ctx, "edit.preferences");
+    rig.frames("Preferences");
+    drop_down(&rig, "Light").expect("the theme").focus();
+    rig.frames("focused");
+
+    // Enter opens the list and leaves it open; Tab goes to its first row.
+    rig.harness.key_press(Key::Enter);
+    rig.frames("opened");
+    assert!(has_row(&rig, "Dark"), "Enter on the field opens the list");
+    rig.harness.key_press(Key::Tab);
+    rig.frames("first row");
+    rig.harness.key_press(Key::Enter);
+    rig.frames("Enter");
+    assert!(!has_row(&rig, "Dark"), "Enter left the list open");
+    let field = drop_down(&rig, "System").expect("Enter picked the first row");
+    assert!(field.is_focused(), "the focus is not back on the field");
+
+    rig.harness.key_press(Key::Enter);
+    rig.frames("opened again");
+    focus_row(&mut rig, "Dark");
+    rig.harness.key_press(Key::Space);
+    rig.frames("Space");
+    assert!(!has_row(&rig, "Dark"), "Space left the list open");
+    let field = drop_down(&rig, "Dark").expect("Space picked the row");
+    assert!(field.is_focused(), "the focus is not back on the field");
+}
+
+/// Enter on the row of a submenu opens the submenu, Enter again closes it;
+/// the list stays open both times.
+#[test]
+fn enter_on_a_submenu_keeps_the_list_open() {
+    use egui::accesskit::Role;
+    let mut rig = Rig::new("list-submenu", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    // A tool without an "Advanced" group of its own in the side panel.
+    rig.harness
+        .state_mut()
+        .run(&ctx, "tool.select", &json!({ "tool": "Arrow" }))
+        .unwrap();
+    rig.harness.state_mut().show_capture_window();
+    rig.frames("Capture Window");
+    click_lowest(&mut rig, "Image");
+    let at = drop_down(&rig, "Region").expect("Selection").rect();
+    click_at(&mut rig, at.center());
+    {
+        let mut rows = rig.harness.query_all_by_label_contains("Advanced");
+        rows.find(|n| n.accesskit_node().role() == Role::Button)
+            .expect("the Advanced row")
+            .focus();
+    }
+    rig.frames("on Advanced");
+    rig.harness.key_press(egui::Key::Enter);
+    rig.frames("submenu opened");
+    assert!(span(&rig, "Multiple Area").is_some(), "no submenu");
+    rig.harness.key_press(egui::Key::Enter);
+    rig.frames("submenu closed");
+    assert!(span(&rig, "Multiple Area").is_none(), "submenu still open");
+    assert!(has_row(&rig, "Panoramic"), "the list closed with it");
+}
+
+/// Enter resizes from the Image Size popover, but not while its Units list
+/// is open or Units has the focus: picking a unit applied the size too.
+#[test]
+fn enter_on_units_or_in_its_list_does_not_resize() {
+    use egui::Key;
+    use egui::accesskit::Role;
+    let mut rig = Rig::new("units-enter", false, 1.0);
+    rig.frames("open");
+    rig.harness.get_by_label("400 x 300px").click();
+    rig.frames("size popover");
+    let popover = |rig: &Rig| span(rig, "Apply").is_some();
+
+    // The list opened with the mouse: nothing has the focus.
+    rig.harness
+        .get_by_role_and_label(Role::ComboBox, "Pixels")
+        .click();
+    rig.frames("Units list");
+    assert!(has_row(&rig, "Percent"));
+    rig.harness.key_press(Key::Enter);
+    rig.frames("Enter under the list");
+    assert!(popover(&rig), "Enter under the open list applied the size");
+
+    focus_row(&mut rig, "Percent");
+    rig.harness.key_press(Key::Enter);
+    rig.frames("Enter on a row");
+    assert!(popover(&rig), "Enter on a row applied the size");
+    assert!(!has_row(&rig, "Percent"), "Enter left the list open");
+    let units = rig.harness.get_by_role_and_label(Role::ComboBox, "Percent");
+    assert!(units.is_focused(), "the focus is not back on Units");
+
+    rig.harness.key_press(Key::Enter);
+    rig.frames("Enter on Units");
+    assert!(popover(&rig), "Enter on Units applied the size");
+    assert!(has_row(&rig, "Pixels"), "Enter on Units opens its list");
+
+    // With the list closed and nothing focused, Enter applies.
+    rig.escape();
+    rig.frames("list closed");
+    rig.harness.key_press(Key::Enter);
+    rig.frames("Enter");
+    assert!(!popover(&rig), "Enter no longer applies the size");
+}
+
+/// Escape with the Units list open closes the list, a second one the
+/// popover: the first closed both.
+#[test]
+fn escape_closes_the_units_list_before_its_popover() {
+    use egui::accesskit::Role;
+    let mut rig = Rig::new("units-escape", false, 1.0);
+    rig.frames("open");
+    rig.harness.get_by_label("400 x 300px").click();
+    rig.frames("size popover");
+    rig.harness
+        .get_by_role_and_label(Role::ComboBox, "Pixels")
+        .click();
+    rig.frames("Units list");
+    assert!(has_row(&rig, "Percent"));
+    rig.escape();
+    rig.frames("first Escape");
+    assert!(!has_row(&rig, "Percent"), "Escape left the list open");
+    assert!(span(&rig, "Apply").is_some(), "Escape closed the popover");
+    rig.escape();
+    rig.frames("second Escape");
+    assert!(span(&rig, "Apply").is_none(), "the popover stayed open");
+}
+
+/// A click outside Preferences while a list is open closes the list and
+/// keeps the dialog with its edits; the next one cancels.
+#[test]
+fn a_click_outside_preferences_closes_an_open_list_first() {
+    use egui::accesskit::Role;
+    let mut rig = Rig::new("prefs-outside", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.harness.state_mut().invoke(&ctx, "edit.preferences");
+    rig.frames("Preferences");
+    let open = |rig: &mut Rig, value: &str| {
+        let at = drop_down(rig, value).expect("the theme").rect();
+        click_at(rig, at.center());
+        assert!(has_row(rig, "System"), "no list");
+    };
+    open(&mut rig, "Light");
+    let dark = rig.harness.get_by_role_and_label(Role::Button, "Dark");
+    let at = dark.rect().center();
+    click_at(&mut rig, at);
+    open(&mut rig, "Dark");
+
+    let outside = egui::pos2(40.0, 600.0);
+    click_at(&mut rig, outside);
+    assert!(!has_row(&rig, "System"), "the list stayed open");
+    assert!(drop_down(&rig, "Dark").is_some(), "the edits are gone");
+    click_at(&mut rig, outside);
+    assert!(drop_down(&rig, "Dark").is_none(), "the dialog stayed open");
+    let theme = rig.harness.state_mut().settings_mut().theme;
+    assert_eq!(theme, ThemeChoice::Light, "cancelled");
+}
+
+/// A font name too long for its field is shown whole on hover.
+#[test]
+fn a_cut_font_name_shows_whole_on_hover() {
+    const FONT: &str = "A Font Family With A Name Much Too Long For Its Little Field";
+    let mut rig = Rig::new("long-font", false, 1.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    let text = peekture_doc::ObjectKind::Text {
+        rect: peekture_doc::Rect::from_xywh(20.0, 20.0, 200.0, 60.0),
+        text: "text".into(),
+    };
+    let style = peekture_doc::Style {
+        font_family: FONT.into(),
+        ..Default::default()
+    };
+    let id = ed.tab_mut().unwrap().doc.add(text, style);
+    ed.selected = Some(id);
+    ed.tool = Tool::Move;
+    rig.frames("a text selected");
+    let field = drop_down(&rig, FONT).expect("the font").rect();
+    assert!(span(&rig, FONT).is_none());
+    rig.harness.hover_at(field.center());
+    rig.frames("hover");
+    rig.frames("still");
+    assert!(span(&rig, FONT).is_some(), "no hover text");
+}
+
+/// Enter in the Width box applies it, though Enter on Units does not.
+#[test]
+fn enter_in_a_number_box_resizes() {
+    let mut rig = Rig::new("width-enter", false, 1.0);
+    rig.frames("open");
+    rig.harness.get_by_label("400 x 300px").click();
+    rig.frames("size popover");
+    let units = span(&rig, "Pixels").unwrap();
+    let width = egui::pos2(units.1 as f32 - 40.0, units.2 as f32 + 38.0);
+    click_at(&mut rig, width);
+    rig.harness
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    rig.harness.event(egui::Event::Text("200".into()));
+    rig.frames("typed");
+    rig.harness.key_press(egui::Key::Enter);
+    rig.frames("Enter");
+    let doc = rig.harness.state_mut().editor_mut().doc().unwrap().clone();
+    assert_eq!((doc.width(), doc.height()), (200, 150));
+}
+
+/// A row picked with the mouse leaves the focus alone: a focused field takes
+/// the keys of the canvas.
+#[test]
+fn a_click_on_a_row_does_not_focus_the_field() {
+    let mut rig = Rig::new("list-mouse", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.harness.state_mut().invoke(&ctx, "edit.preferences");
+    rig.frames("Preferences");
+    let at = drop_down(&rig, "Light").expect("the theme").rect().center();
+    click_at(&mut rig, at);
+    let role = egui::accesskit::Role::Button;
+    let row = rig.harness.get_by_role_and_label(role, "Dark").rect();
+    click_at(&mut rig, row.center());
+    assert!(drop_down(&rig, "Dark").is_some(), "picked");
+    assert!(!has_row(&rig, "Light"), "closed");
+    assert_eq!(ctx.memory(|m| m.focused()), None);
+}

@@ -3,9 +3,11 @@
 //! edge. egui's own `ComboBox` is banned in `clippy.toml`.
 
 use crate::theme::{Palette, field_colors};
+use egui::containers::menu::{MenuState, SubMenu};
 use egui::{
-    Align2, Color32, Popup, Pos2, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Style,
-    TextStyle, TextWrapMode, Ui, WidgetInfo, WidgetText, WidgetType, pos2, vec2,
+    Align2, Color32, Id, InnerResponse, PointerButton, Popup, Pos2, Rect, Response, ScrollArea,
+    Sense, Stroke, StrokeKind, Style, TextStyle, TextWrapMode, Ui, WidgetInfo, WidgetText,
+    WidgetType, pos2, vec2,
 };
 
 /// Height of a list's rows: six fit under the first field of the Capture
@@ -45,6 +47,7 @@ pub fn dropdown(
         (width - PADDING - CARET).max(0.0),
         TextStyle::Button,
     );
+    let cut = text.elided;
     let room = Rect::from_min_max(rect.min + vec2(PADDING, 0.0), rect.max);
     let at = Align2::LEFT_CENTER.align_size_within_rect(text.size(), room);
     ui.painter()
@@ -62,7 +65,12 @@ pub fn dropdown(
                 rows(ui);
             });
     });
-    resp
+    // A long font name does not fit in the field.
+    if cut {
+        resp.on_hover_text(current)
+    } else {
+        resp
+    }
 }
 
 /// How high the rows of `field`'s list may be to fit in `window` under the
@@ -118,10 +126,60 @@ fn caret(p: &egui::Painter, c: Pos2, color: Color32) {
     ));
 }
 
+/// The open list of a field, from [`list`] or [`picture_list`].
+#[must_use = "call `show`"]
+pub struct List {
+    popup: Popup<'static>,
+    field: Response,
+}
+
+impl List {
+    /// Show the list while it is open. Enter or Space on one of its rows
+    /// closes it and puts the focus back on the field: egui closes a list
+    /// only for a click of the pointer
+    /// (`enter_and_space_pick_a_row_and_close_the_list`).
+    pub fn show<R>(self, rows: impl FnOnce(&mut Ui) -> R) -> Option<InnerResponse<R>> {
+        let Self { popup, field } = self;
+        popup.show(|ui| {
+            let submenu = open_submenu(ui);
+            let inner = rows(ui);
+            if picked_by_key(ui, submenu) {
+                ui.close();
+                field.request_focus();
+            }
+            inner
+        })
+    }
+}
+
+fn open_submenu(ui: &Ui) -> Option<Id> {
+    MenuState::from_ui(ui, |state, _| state.open_item)
+}
+
+/// Was a row of the list `ui` picked with the keyboard? Call it after the
+/// rows, with the submenu open before them. The row of a submenu picks
+/// nothing: the key just opened the submenu, or closed it, and the list
+/// stays (`enter_on_a_submenu_keeps_the_list_open`).
+fn picked_by_key(ui: &Ui, submenu_before: Option<Id>) -> bool {
+    let Some(focused) = ui.memory(|m| m.focused()) else {
+        return false;
+    };
+    let submenu = Some(SubMenu::id_from_widget_id(focused));
+    if submenu == submenu_before || submenu == open_submenu(ui) {
+        return false;
+    }
+    // The field has the focus when the key opened the list: not a row of it.
+    ui.ctx().read_response(focused).is_some_and(|row| {
+        row.layer_id == ui.layer_id() && row.clicked() && !row.clicked_by(PointerButton::Primary)
+    })
+}
+
 /// The list under `field`, opened and closed by clicking it.
-pub fn list(field: &Response) -> Popup<'static> {
+pub fn list(field: &Response) -> List {
     let pal = Palette::get(&field.ctx);
-    Popup::menu(field)
+    let popup = Popup::menu(field)
+        // Not focusable, as egui's is: Tab goes from the field to the first row.
+        .sense(Sense::CLICK)
         .width(field.rect.width())
         .gap(1.0)
         .style(move |s: &mut Style| {
@@ -130,19 +188,28 @@ pub fn list(field: &Response) -> Popup<'static> {
             s.spacing.item_spacing.y = 0.0;
             s.spacing.interact_size.y = ROW;
             s.spacing.button_padding = vec2(PADDING, 0.0);
-        })
+        });
+    List {
+        popup,
+        field: field.clone(),
+    }
 }
 
 /// The same for a choice of pictures, side by side.
-pub fn picture_list(field: &Response) -> Popup<'static> {
+pub fn picture_list(field: &Response) -> List {
     let pal = Palette::get(&field.ctx);
-    Popup::menu(field)
+    let popup = Popup::menu(field)
+        .sense(Sense::CLICK)
         .align(egui::RectAlign::BOTTOM)
         .gap(1.0)
         .style(move |s: &mut Style| {
             list_look(s, pal);
             s.spacing.menu_margin = egui::Margin::same(5);
-        })
+        });
+    List {
+        popup,
+        field: field.clone(),
+    }
 }
 
 fn list_look(s: &mut Style, pal: Palette) {

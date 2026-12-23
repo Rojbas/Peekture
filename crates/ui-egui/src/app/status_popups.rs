@@ -108,7 +108,8 @@ fn open_fill(ui: &Ui) -> Color32 {
 
 /// Show the card of `size` over `anchor` (the button's rectangle) and fill
 /// it with `add`, which gets the card's rectangle. Escape or a click
-/// outside the card and the button closes it.
+/// outside the card and the button closes it, but only the open list (Units)
+/// when there is one (`escape_closes_the_units_list_before_its_popover`).
 fn card(ui: &Ui, name: &str, anchor: Rect, size: Vec2, add: impl FnOnce(&mut Ui, Rect)) {
     let ctx = ui.ctx().clone();
     let pal = Palette::get(&ctx);
@@ -119,7 +120,8 @@ fn card(ui: &Ui, name: &str, anchor: Rect, size: Vec2, add: impl FnOnce(&mut Ui,
         (screen.right() - 4.0 - size.x).max(screen.left()),
     );
     let rect = Rect::from_min_size(pos2(left, bottom - size.y), size);
-    // A menu of the card (Units) counts as part of it.
+    // A menu of the card (Units) counts as part of it. Read before the card is
+    // drawn: the same click or Escape closes the menu there.
     let menu_open = egui::Popup::is_any_open(&ctx);
     egui::Area::new(Id::new(("status-popover-card", name)))
         .order(egui::Order::Foreground)
@@ -176,7 +178,7 @@ fn card(ui: &Ui, name: &str, anchor: Rect, size: Vec2, add: impl FnOnce(&mut Ui,
         )
     });
     let outside = at.is_some_and(|p| !rect.contains(p) && !tail.contains(p) && !anchor.contains(p));
-    if escape || (clicked && outside && !menu_open) {
+    if !menu_open && (escape || (clicked && outside)) {
         close(&ctx);
     }
 }
@@ -321,6 +323,8 @@ pub fn size(ui: &Ui, anchor: Rect, w0: u32, h0: u32, lock: &mut bool) -> Option<
         label(ui, 62.0, 17.5, "Units:", pal.text);
         let units = at(68.0, 8.0, 114.0, 20.0);
         let ur = units_button(ui, units, if s.percent { "Percent" } else { "Pixels" });
+        // Read before the list is drawn: the Enter that picks a row closes it there.
+        let list_open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&ur));
         crate::dropdown::list(&ur).show(|ui| {
             ui.style_mut().override_font_id = Some(font.clone());
             ui.set_min_width(ui.available_width());
@@ -453,7 +457,13 @@ pub fn size(ui: &Ui, anchor: Rect, w0: u32, h0: u32, lock: &mut bool) -> Option<
             );
             buttons_y = 176.0;
         }
-        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        // Enter applies from a number box (which has just given up the focus)
+        // or from nowhere. In an open list, or on Units, Cancel or another
+        // control, it belongs to that
+        // (`enter_on_units_or_in_its_list_does_not_resize`).
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && !list_open
+            && ui.memory(|m| m.focused().is_none());
         if dialog_button(ui, at(7.0, buttons_y, 84.0, 22.0), "Apply", true).clicked() || enter {
             let (w, h) = if s.percent {
                 (fw * s.w as f32 / 100.0, fh * s.h as f32 / 100.0)

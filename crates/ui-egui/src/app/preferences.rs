@@ -114,7 +114,11 @@ pub fn show(ctx: &egui::Context, prefs: &mut Prefs, facts: &Facts) -> Option<Out
     let modal = egui::Modal::new(egui::Id::new("peekture-preferences"))
         .frame(frame)
         .show(ctx, |ui| outcome = body(ui, prefs, facts));
-    if outcome.is_none() && modal.should_close() {
+    // A click outside while a list is open closes only the list: cancelling
+    // too dropped the edits
+    // (`a_click_outside_preferences_closes_an_open_list_first`).
+    let closes_list = modal.any_popup_open && modal.backdrop_response.clicked();
+    if outcome.is_none() && !closes_list && modal.should_close() {
         outcome = Some(Outcome::Cancel);
     }
     outcome
