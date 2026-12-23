@@ -384,6 +384,9 @@ fn run(args: &Args) -> Result<()> {
         let editor = app.editor_mut();
         if args.open.is_empty() && !args.empty {
             editor.open(demo_document(), None);
+            if let Some(t) = editor.tab_mut() {
+                t.mark_saved();
+            }
         }
         if let Some(tool) = args.tool {
             editor.tool = tool;

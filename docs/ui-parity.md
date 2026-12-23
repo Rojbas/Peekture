@@ -37,7 +37,6 @@ Found by comparing the editor with the reference app screenshot by screenshot. S
 | 4 | Left group: Library 3×3 dot grid, Capture solid red dot with grey ring, Create filled black circle with white + | look | done |
 | 4b | Assets ↗ mark (the reference app opens a web page; ours is M3) | look | M3 |
 | 5 | Slot after Move holds the last tool picked from More | feature | done |
-| 6 | Blue strip with × above Quick Styles hides the panel | feature | open |
 | 7 | Cut Out: Quick Styles tiles (horizontal/vertical × straight, fade, tear, sharktooth, wave, saw; seams measured on the reference app's output, random tear), empty Tool Properties | feature | done |
 | 8a | Quick Styles show whole rows only, never a sliver of the next row; scrollbar | fix | done |
 | 8b | Default arrow styles thick (≈10) with drop shadow, pointing down-left (no ★ badge on the default, by choice) | feature | done |
@@ -81,7 +80,6 @@ row below was measured away from the pasted edges.
 | P2 | Select All: bold label, a stacked-cards icon; the line above it runs panel edge to edge | regular label, tool icon, line inset by the margin | done |
 | P3 | Cut Out: Quick Styles grid without a Theme row; Tool Properties empty (= row 7) | own "Cut Out" section | done |
 | P4 | Quick Styles grid has a thin grey scrollbar when more styles exist | scrollbar only on hover | done |
-| P5 | Blue band with × above Quick Styles: both crops only show its panel part, so it may be a window-wide notification banner rather than a panel control (row 6 unconfirmed) | — | check |
 | R1 | Tray thumbnail fills its cell (cropped at the bottom), no side bars | fitted, with bars beside it | done |
 
 ### Splitter and panel bugs (2026-10-28)

@@ -267,6 +267,7 @@ impl PeektureApp {
             Dialog::NewImage { .. } => "newImage",
             Dialog::Recover => "recover",
             Dialog::ConfirmExit => "confirmExit",
+            Dialog::ConfirmClose(_) => "confirmClose",
             Dialog::ConfirmDelete(_) => "confirmDelete",
             Dialog::SlowWork(_) => "slowWork",
         });

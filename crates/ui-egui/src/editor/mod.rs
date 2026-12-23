@@ -59,7 +59,7 @@ pub struct Tab {
     /// File backing this tab (library `.peekture` or a user file).
     pub path: Option<PathBuf>,
     /// The state ([`History::state`]) its file holds; `None` when no file
-    /// holds any (a capture recovered after a crash).
+    /// holds any (a capture not in the Library, or recovered after a crash).
     saved: Option<u64>,
     /// Bumped on every change; drives re-rendering and thumbnails.
     pub version: u64,
@@ -76,12 +76,17 @@ pub struct Tab {
 impl Tab {
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        // In no file (Library autosave off, or its write failed), it is
+        // unsaved from the start and stays so after an undo: it counted as
+        // saved, closed without a question and had no recovery copy
+        // (`a_capture_in_no_file_is_not_closed_unasked`).
+        let saved = path.as_ref().map(|_| History::default().state());
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             doc,
             history: History::default(),
             path,
-            saved: Some(History::default().state()),
+            saved,
             version: 1,
             thumb: None,
             thumb_updated: None,
@@ -419,6 +424,8 @@ fn beneath_text_edit(under: &Document, was: &Document, now: &Document) -> Docume
         {
             let old = o.style.clone();
             o.set_style(n.style.clone());
+            // Ending the typing with the text as it was goes back to this box
+            // (`a_box_that_grew_while_typing_goes_back_with_the_text`).
             grow_restyled_text_box(o, &old);
         }
     }
@@ -1079,8 +1086,21 @@ impl Editor {
         if let Some(t) = obj.text_mut() {
             *t = te.buffer.clone();
         }
-        grow_text_box(obj);
         let empty = te.buffer.trim().is_empty();
+        if changed || empty {
+            grow_text_box(obj);
+        } else if let Some(ObjectKind::Text { rect: was, .. }) =
+            te.before.get(te.id).map(|o| &o.kind)
+            && let ObjectKind::Text { rect, .. } = &mut obj.kind
+        {
+            // The text is as it was, so no undo step follows: the box, grown
+            // while typing, goes back to its size too
+            // (`a_box_that_grew_while_typing_goes_back_with_the_text`). Only
+            // its size: the canvas may have grown on the left or top since,
+            // which moved it.
+            let (now, then) = (rect.normalized().min, was.normalized().min);
+            *rect = was.translate(now - then);
+        }
         if empty && matches!(obj.kind, ObjectKind::Text { .. }) {
             tab.doc.remove(te.id);
             self.clear_selection();
@@ -1945,7 +1965,8 @@ mod tests {
             memory: || None,
             ..Editor::default()
         };
-        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        let file = Some(PathBuf::from("a.peekture"));
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), file);
         let unsaved = |ed: &Editor| ed.tab().unwrap().unsaved();
         assert!(!unsaved(&ed), "just opened");
         ed.edit("One", |d| d.corner_radius = 8.0);
@@ -1991,7 +2012,8 @@ mod tests {
             memory: || None,
             ..Editor::default()
         };
-        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        let file = Some(PathBuf::from("a.peekture"));
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), file);
         let drag = |ed: &mut Editor, r: f32| {
             ed.begin_style_edit();
             let t = ed.tab_mut().unwrap();
@@ -2029,7 +2051,8 @@ mod tests {
             memory: || None,
             ..Editor::default()
         };
-        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        let file = Some(PathBuf::from("a.peekture"));
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), file);
         let drag = |ed: &mut Editor| {
             ed.begin_style_edit();
             let t = ed.tab_mut().unwrap();
@@ -2048,6 +2071,69 @@ mod tests {
         ed.end_style_edit();
         let steps: Vec<bool> = ed.tabs.iter().map(|t| t.history.can_undo()).collect();
         assert_eq!(steps, [true, false]);
+    }
+
+    /// Text that ends as it was is no undo step, so the box goes back as
+    /// well: it stayed as high as the longest text typed. A larger font set
+    /// meanwhile is a step of its own, with the box it needs.
+    #[test]
+    fn a_box_that_grew_while_typing_goes_back_with_the_text() {
+        let mut ed = Editor {
+            memory: || None,
+            ..Editor::default()
+        };
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        let rect = Rect::from_xywh(50.0, 50.0, 120.0, 40.0);
+        let style = Style {
+            font_size: 14.0,
+            ..Style::default()
+        };
+        let mut id = 0;
+        ed.edit("Add", |d| {
+            let text = "hi".into();
+            id = d.add(ObjectKind::Text { rect, text }, style);
+        });
+        let bounds = |ed: &Editor| ed.doc().unwrap().get(id).unwrap().bounds();
+        // Typing, as the canvas does it: the buffer, and the box live.
+        let typed = |ed: &mut Editor, s: &str| {
+            ed.text_edit.as_mut().unwrap().buffer = s.into();
+            let o = ed.tab_mut().unwrap().doc.get_mut(id).unwrap();
+            *o.text_mut().unwrap() = s.into();
+            grow_text_box(o);
+        };
+        let label = |ed: &Editor| ed.tab().unwrap().history.undo_label().map(str::to_owned);
+        ed.begin_text_edit(id);
+        typed(&mut ed, "hi\n1\n2\n3\n4\n5");
+        assert!(bounds(&ed).height() > rect.height());
+        typed(&mut ed, "hi");
+        ed.commit_text_edit();
+        assert_eq!(bounds(&ed), rect);
+        assert_eq!(label(&ed).as_deref(), Some("Add"));
+        // Moved meanwhile, as when the canvas grows on the left: it stays there.
+        ed.begin_text_edit(id);
+        let by = Pt::new(7.0, 5.0);
+        let tab = ed.tab_mut().unwrap();
+        tab.doc.get_mut(id).unwrap().translate(by);
+        ed.commit_text_edit();
+        assert_eq!(bounds(&ed), rect.translate(by));
+        let tab = ed.tab_mut().unwrap();
+        tab.doc.get_mut(id).unwrap().translate(Pt::new(-7.0, -5.0));
+
+        ed.begin_text_edit(id);
+        ed.begin_style_edit();
+        let t = ed.tab_mut().unwrap();
+        t.doc.get_mut(id).unwrap().style.font_size = 60.0;
+        t.previewed();
+        ed.end_style_edit();
+        ed.commit_text_edit();
+        let area = |ed: &Editor| {
+            let o = ed.doc().unwrap().get(id).unwrap();
+            Object::text_area(&o.bounds(), &o.style).height()
+        };
+        assert!(area(&ed) >= 60.0, "{}", area(&ed));
+        assert_eq!(label(&ed).as_deref(), Some("Change Style"));
+        ed.undo();
+        assert_eq!(bounds(&ed), rect);
     }
 
     /// The copy crash recovery holds of a half-done capture would make each

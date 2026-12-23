@@ -66,6 +66,8 @@ enum Job {
     },
     /// Delete an old session's folder (after its captures were reopened).
     RemoveDir(PathBuf),
+    /// Answer once everything queued before is done.
+    Sync(Sender<()>),
 }
 
 /// A capture with unsaved changes as it is now: version, document, title
@@ -258,6 +260,17 @@ impl Recovery {
         }
     }
 
+    /// Whether `t` as it is now has a copy on disk, after waiting for what is
+    /// queued.
+    pub fn has_copy(&self, t: &Tab) -> bool {
+        let (done, wait) = channel();
+        let queued = self.jobs.as_ref().map(|j| j.send(Job::Sync(done)));
+        if matches!(queued, Some(Ok(()))) {
+            wait.recv().ok();
+        }
+        lock(&self.shared.on_disk).get(&t.id) == Some(&t.version)
+    }
+
     /// Remove the folders `recovered` came from, after anything queued so far
     /// (the reopened captures' new recovery files) has been written.
     pub fn forget(&self, recovered: &[Recovered]) {
@@ -395,6 +408,9 @@ fn run(session: &Path, job: Job, shared: &Shared) {
         Job::RemoveDir(dir) => {
             std::fs::remove_dir_all(dir).ok();
         }
+        Job::Sync(done) => {
+            done.send(()).ok();
+        }
     }
 }
 
@@ -439,9 +455,8 @@ mod tests {
     }
 
     fn tab(w: u32) -> Tab {
-        let mut t = Tab::new(Document::new(image::RgbaImage::new(w, 4)), None);
-        t.mark_unsaved();
-        t
+        // In no file, so unsaved as it is.
+        Tab::new(Document::new(image::RgbaImage::new(w, 4)), None)
     }
 
     #[test]

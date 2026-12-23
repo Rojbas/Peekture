@@ -612,7 +612,7 @@ fn close(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     app.autosave(i);
     if app.has_unsaved_file(i) && !discard {
         return Err(bad(
-            "The capture has unsaved changes: save it first, or pass \"discard\": true.",
+            "The capture is not saved: save it first, or pass \"discard\": true.",
         ));
     }
     app.editor.close(i);

@@ -28,7 +28,6 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 | 14 | Callout while typing: the reference app's square frame, handles and text toolbar | 4 |
 | 24 | Highlighter: a rectangle by default (as the reference app), a toggle for freehand; default opacity 75 % | 2 |
 | 25 | Selection: ellipse, rectangle, polygon and freehand shapes; the hole left behind transparent or auto-filled, set by a slider | 6 |
-| 42 | Blue strip with × above Quick Styles hides the panel (ui-parity row 6; confirm first) | 2 |
 
 ## Engineering
 
@@ -354,9 +353,3 @@ several days of work. Their menu entries and toolbar buttons are already in plac
     out, M2–M7, optionally with a note in brackets);
   - every `open` row id appears here as "ui-parity row <id>";
   - gap numbers here are unique.
-
-### 42 Blue strip above Quick Styles (ui-parity row 6)
-
-- The reference app shows a blue strip with × above Quick Styles that hides the panel. ui-parity
-  row P5 notes the screenshots may show a window-wide notification banner instead of a
-  panel control. Confirm in the reference app before building it.

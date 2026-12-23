@@ -177,8 +177,9 @@ impl Pending {
         std::fs::remove_file(&self.meta).ok();
     }
 
-    /// The image cannot be read: keep it for the user under another name so
-    /// it is not tried again, and drop the sidecar.
+    /// The image cannot be read, or it was opened and is in no other file: keep
+    /// it for the user under another name so it is not opened again, and drop
+    /// the sidecar.
     pub fn set_aside(&self) {
         let mut name = self.png.clone().into_os_string();
         name.push(".unreadable");

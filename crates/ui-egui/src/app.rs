@@ -81,6 +81,8 @@ enum Dialog {
     Recover,
     /// Closing with unsaved changes to files outside the Library.
     ConfirmExit,
+    /// Closing these captures (tab ids), several of them not saved.
+    ConfirmClose(Vec<u64>),
     /// Deleting several Library captures at once.
     ConfirmDelete(Vec<PathBuf>),
     /// Work that fits in memory but may slow the computer down: go ahead?
@@ -667,13 +669,31 @@ impl PeektureApp {
         let mut doc = t.doc.clone();
         let title = t.title();
         doc.meta.source = Some(format!("Copy of {title}"));
-        let path = if self.settings.auto_save_to_library {
-            self.library.as_mut().and_then(|l| l.add(&doc).ok())
-        } else {
-            None
-        };
+        let (path, problem) = self.keep_in_library(&doc);
         self.editor.open(doc, path);
-        self.editor.set_status(format!("Duplicated {title}"));
+        self.editor
+            .set_status(problem.unwrap_or_else(|| format!("Duplicated {title}")));
+    }
+
+    /// Write a new capture to the Library if captures go there: its file, or
+    /// why there is none. The failure was dropped: the capture was in no file
+    /// and nothing said so (`a_capture_the_library_did_not_take_is_told`).
+    fn keep_in_library(&mut self, doc: &Document) -> (Option<PathBuf>, Option<String>) {
+        if !self.settings.auto_save_to_library {
+            return (None, None);
+        }
+        let added = match self.library.as_mut() {
+            Some(l) => l.add(doc).map_err(|e| e.to_string()),
+            None => Err("it is not available".to_owned()),
+        };
+        match added {
+            Ok(path) => (Some(path), None),
+            Err(e) => {
+                log::warn!("a new capture was not written to the Library: {e}");
+                let why = format!("The capture was not saved to the Library: {e}");
+                (None, Some(why))
+            }
+        }
     }
 
     /// Move the active document's file to the recycle bin and close it.
@@ -829,26 +849,11 @@ impl PeektureApp {
     fn tray_action_unguarded(&mut self, ctx: &Context, a: TrayAction) {
         match a {
             TrayAction::Close(i) => self.close_tab(i),
-            TrayAction::CloseAll => {
-                for i in (0..self.editor.tabs.len()).rev() {
-                    self.close_tab(i);
-                }
-            }
+            TrayAction::CloseAll => self.close_tabs(0..self.editor.tabs.len()),
             TrayAction::CloseOthers(keep) => {
-                for i in (0..self.editor.tabs.len()).rev() {
-                    if !keep.contains(&i) {
-                        self.close_tab(i);
-                    }
-                }
+                self.close_tabs((0..self.editor.tabs.len()).filter(|i| !keep.contains(i)));
             }
-            // From the highest index down, so the
-            // others keep theirs.
-            TrayAction::CloseMany(mut many) => {
-                many.sort_unstable();
-                for i in many.into_iter().rev() {
-                    self.close_tab(i);
-                }
-            }
+            TrayAction::CloseMany(many) => self.close_tabs(many),
             TrayAction::DeleteMany(many) => self.delete_many(many),
             TrayAction::Copy(i) => {
                 self.editor.activate(i);
@@ -983,7 +988,8 @@ impl PeektureApp {
         Ok((done, failed))
     }
 
-    /// Tab `i` has changes no file holds. Callers autosave first, so a Library
+    /// Tab `i` has changes no file holds, or is in no file at all (see
+    /// [`crate::editor::Tab::new`]). Callers autosave first, so a Library
     /// capture counts only when its autosave failed: then Close and Exit ask
     /// instead of dropping its changes and its recovery copy
     /// (`a_library_capture_whose_autosave_failed_is_not_closed_unasked`).
@@ -1005,14 +1011,19 @@ impl PeektureApp {
     }
 
     /// Save every capture with unsaved changes (Save As for those without a
-    /// `.peekture` file), then close if nothing is left unsaved.
+    /// `.peekture` file), then close if nothing is left unsaved. Stops at the
+    /// first that is not saved: a cancelled Save As cancels the rest.
     fn save_all_and_exit(&mut self, ctx: &Context) {
         for i in self.unsaved_files() {
             self.editor.activate(i);
             self.save();
+            if self.has_unsaved_file(i) {
+                break;
+            }
         }
         if self.unsaved_files().is_empty() {
-            self.exit_now(ctx);
+            // Not `exit_now`: a capture taken meanwhile is asked about.
+            ctx.send_viewport_cmd(ViewportCommand::Close);
         } else {
             self.editor
                 .set_status("Not every capture was saved, so Peekture stays open.");
@@ -1032,15 +1043,62 @@ impl PeektureApp {
         }
     }
 
+    fn index_of(&self, id: u64) -> Option<usize> {
+        self.editor.tabs.iter().position(|t| t.id == id)
+    }
+
+    /// Close several captures. When more than one is not saved, one question
+    /// is asked for all of them, and nothing closes before the answer
+    /// (`closing_several_unsaved_captures_asks_once`).
+    fn close_tabs(&mut self, many: impl IntoIterator<Item = usize>) {
+        let (mut ids, mut unsaved) = (Vec::new(), 0);
+        for i in many {
+            self.autosave(i);
+            unsaved += usize::from(self.has_unsaved_file(i));
+            ids.extend(self.editor.tabs.get(i).map(|t| t.id));
+        }
+        if unsaved > 1 {
+            self.dialog = Some(Dialog::ConfirmClose(ids));
+        } else {
+            self.close_each(&ids, Self::close_tab);
+        }
+    }
+
+    /// Close captures `ids` with `close`, the unsaved ones first. Stops at the
+    /// first that stays open (Cancel, or not saved), so that the others stay
+    /// too. Returns whether all are closed.
+    fn close_each(&mut self, ids: &[u64], close: impl Fn(&mut Self, usize)) -> bool {
+        let mut ids = ids.to_vec();
+        ids.sort_by_key(|id| !self.index_of(*id).is_some_and(|i| self.has_unsaved_file(i)));
+        for id in ids {
+            if let Some(i) = self.index_of(id) {
+                close(self, i);
+            }
+            if self.index_of(id).is_some() {
+                return false;
+            }
+        }
+        true
+    }
+
     fn close_tab(&mut self, i: usize) {
         self.autosave(i);
         if self.has_unsaved_file(i) {
             if !self.native_dialog_allowed() {
                 return;
             }
+            // By name: with several closing, it need not be the one shown.
+            let question = self.editor.tabs.get(i).map_or_else(String::new, |t| {
+                let title = t.title();
+                if t.path.is_some() {
+                    format!("Save changes to “{title}” before closing?")
+                } else {
+                    format!("“{title}” is not saved. Save it before closing?")
+                }
+            });
             let r = rfd::MessageDialog::new()
                 .set_title(TITLE_PREFIX)
-                .set_description("Save changes to this capture before closing?")
+                .set_description(question)
                 .set_buttons(rfd::MessageButtons::YesNoCancel)
                 .show();
             match r {
@@ -1194,20 +1252,28 @@ impl PeektureApp {
         let [r, g, b, a] = c.to_srgba_unmultiplied();
         let img = RgbaImage::from_pixel(w, h, image::Rgba([r, g, b, a]));
         self.new_from_image(img, Some("New Image".into()));
+        // Blank, it is nothing to lose, in a file or not: no question until
+        // something is on it (`a_capture_in_no_file_is_not_closed_unasked`).
+        if let Some(t) = self.editor.tab_mut() {
+            t.mark_saved();
+        }
         Ok(())
     }
 
-    fn new_from_image(&mut self, img: RgbaImage, source: Option<String>) {
+    /// Open `img` as a new capture, kept in the Library if captures go
+    /// there. Why it could not be is said in the status bar, and returned
+    /// for a caller that sets another status after it.
+    fn new_from_image(&mut self, img: RgbaImage, source: Option<String>) -> Option<String> {
         let mut doc = Document::new(img);
         doc.meta.captured_at = Some(chrono::Local::now().to_rfc3339());
         doc.meta.source = source;
-        let path = if self.settings.auto_save_to_library {
-            self.library.as_mut().and_then(|l| l.add(&doc).ok())
-        } else {
-            None
-        };
+        let (path, problem) = self.keep_in_library(&doc);
         self.editor.open(doc, path);
         self.view = MainView::Editor;
+        if let Some(why) = &problem {
+            self.editor.set_status(why.clone());
+        }
+        problem
     }
 
     // ------------------------------------------------------------ capture
@@ -1252,9 +1318,17 @@ impl PeektureApp {
     /// Open the captures waiting in the inbox, oldest first, then delete
     /// them there. `live`: just captured, so the window does what the capture
     /// asked for; otherwise left over from an earlier run (opened as tabs).
+    ///
+    /// Not once the user chose to exit without saving: that was about the
+    /// captures open then. A later one stays in the inbox for the next start
+    /// (`a_capture_taken_while_exiting_is_not_lost`).
     fn take_from_inbox(&mut self, ctx: &Context, live: bool) {
+        if self.exit_confirmed {
+            return;
+        }
         let (mut left_over, mut unreadable) = (0, 0);
         let mut too_large = None;
+        let mut not_kept = None;
         for p in self.inbox.pending() {
             // Not decoded when it does not fit the memory free: it stays in the
             // inbox (not set aside as unreadable) for when there is room.
@@ -1266,13 +1340,26 @@ impl PeektureApp {
             }
             match p.read() {
                 Ok((image, meta)) => {
-                    if live || meta.grab_text {
-                        self.deliver(ctx, image, meta);
+                    let problem = if live || meta.grab_text {
+                        self.deliver(ctx, image, meta)
                     } else {
-                        self.new_from_image(image, meta.source);
                         left_over += 1;
+                        self.new_from_image(image, meta.source)
+                    };
+                    not_kept = problem.or(not_kept);
+                    // The inbox lets go of it once it is in another file: the
+                    // Library's, or a recovery copy, made now and not in 20 s
+                    // (`a_capture_in_no_file_has_a_recovery_copy_at_once`).
+                    if self.newest_is_on_disk() {
+                        p.remove();
+                    } else {
+                        p.set_aside();
+                        let kept = format!("Its image is kept in {}.", self.inbox.dir().display());
+                        not_kept = Some(match not_kept {
+                            Some(why) => format!("{why} {kept}"),
+                            None => format!("The capture is in no file yet. {kept}"),
+                        });
                     }
-                    p.remove();
                 }
                 Err(e) => {
                     log::error!("capture {} unreadable: {e}", p.image_path().display());
@@ -1295,6 +1382,13 @@ impl PeektureApp {
                 plural(left_over)
             ));
         }
+        if let Some(why) = not_kept {
+            // As below: the window may be minimised, or behind others.
+            if live {
+                self.tell(ctx, &why);
+            }
+            said.push(why);
+        }
         if let Some(why) = too_large {
             let waits = format!(
                 "A capture waits in {} until there is room for it. {why}",
@@ -1303,9 +1397,7 @@ impl PeektureApp {
             // Just taken: the Editor comes forward and says so, not only a
             // line in a status bar that may be behind other windows.
             if live {
-                self.dialog = Some(Dialog::Message(waits.clone()));
-                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                self.tell(ctx, &waits);
             }
             said.push(waits);
         }
@@ -1314,29 +1406,63 @@ impl PeektureApp {
         }
     }
 
+    /// Come forward with a message, after one already shown. Another dialog
+    /// stays: the message would drop what was entered there. The status bar
+    /// says it too.
+    fn tell(&mut self, ctx: &Context, message: &str) {
+        match &mut self.dialog {
+            Some(Dialog::Message(m)) => {
+                m.push_str("\n\n");
+                m.push_str(message);
+            }
+            Some(_) => {}
+            None => self.dialog = Some(Dialog::Message(message.to_owned())),
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+
+    /// Whether the capture just opened is in a file; one in no file gets its
+    /// recovery copy here.
+    fn newest_is_on_disk(&mut self) -> bool {
+        let editing = self.editor.half_done();
+        let Some(t) = self.editor.tab() else {
+            return false;
+        };
+        if t.path.is_some() {
+            return true;
+        }
+        self.recovery.as_mut().is_some_and(|rec| {
+            rec.tick(&self.editor.tabs, editing, true);
+            rec.has_copy(t)
+        })
+    }
+
     /// Open a capture the way its options ask: to the front, minimised, or
     /// straight to Export. A Grab Text capture opens like any other, to the
     /// front, and its text is recognised and shown in the Grab Text window
-    /// (`a_grab_text_capture_opens_and_shows_its_text`).
-    fn deliver(&mut self, ctx: &Context, image: RgbaImage, meta: inbox::Meta) {
+    /// (`a_grab_text_capture_opens_and_shows_its_text`). Returns why it is
+    /// not in the Library, as [`Self::new_from_image`].
+    fn deliver(&mut self, ctx: &Context, image: RgbaImage, meta: inbox::Meta) -> Option<String> {
         if meta.grab_text {
             crate::ocr_ui::grab_text_image(&mut self.editor, image.clone());
-            self.new_from_image(image, meta.source);
+            let problem = self.new_from_image(image, meta.source);
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
-            return;
+            return problem;
         }
-        self.new_from_image(image, meta.source);
+        let problem = self.new_from_image(image, meta.source);
         if !meta.preview_in_editor && meta.share != ShareTarget::File {
             // Still keep it in the library/tray, just don't pull focus.
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-            return;
+            return problem;
         }
         if meta.share == ShareTarget::File {
             self.export();
         }
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
+        problem
     }
 
     // ---------------------------------------------------------- shortcuts
@@ -1662,10 +1788,14 @@ impl PeektureApp {
     fn dialogs(&mut self, ctx: &Context) {
         // Read before the dialog borrows `self`: what Save Changes? lists.
         let unsaved: Vec<(String, String)> = match self.dialog {
-            Some(Dialog::ConfirmExit) => self
+            Some(Dialog::ConfirmExit | Dialog::ConfirmClose(_)) => self
                 .unsaved_files()
                 .into_iter()
                 .filter_map(|i| self.editor.tabs.get(i))
+                .filter(|t| match &self.dialog {
+                    Some(Dialog::ConfirmClose(ids)) => ids.contains(&t.id),
+                    _ => true,
+                })
                 .map(|t| {
                     let from = t.path.as_ref().map_or_else(
                         || "Not saved to a file".to_owned(),
@@ -1967,10 +2097,19 @@ impl PeektureApp {
                         }
                     });
                 }
-                Dialog::ConfirmExit => {
+                Dialog::ConfirmExit | Dialog::ConfirmClose(_) => {
+                    // None: every capture, then exit.
+                    let closing = match dialog {
+                        Dialog::ConfirmClose(ids) => Some(ids.clone()),
+                        _ => None,
+                    };
                     ui.heading("Save Changes?");
                     ui.add_space(6.0);
-                    ui.label("These captures have changes that are not saved:");
+                    ui.label(if unsaved.len() > 1 {
+                        "These captures, or changes to them, are not saved:"
+                    } else {
+                        "This capture, or changes to it, are not saved:"
+                    });
                     ui.add_space(4.0);
                     let dim = ui.visuals().weak_text_color();
                     egui::ScrollArea::vertical()
@@ -1985,13 +2124,50 @@ impl PeektureApp {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         let ctx = ctx.clone();
-                        if ui.button("Save").clicked() {
-                            let ctx = ctx.clone();
-                            apply = Some(Box::new(move |app| app.save_all_and_exit(&ctx)));
+                        let several = unsaved.len() > 1;
+                        if ui.button(if several { "Save All" } else { "Save" }).clicked() {
+                            let (ctx, closing) = (ctx.clone(), closing.clone());
+                            apply = Some(Box::new(move |app| match closing {
+                                None => app.save_all_and_exit(&ctx),
+                                Some(ids) => {
+                                    app.close_each(&ids, |app, i| {
+                                        app.autosave(i);
+                                        if app.has_unsaved_file(i) {
+                                            app.save_and_close(i);
+                                        } else {
+                                            app.editor.close(i);
+                                        }
+                                    });
+                                }
+                            }));
+                            close = true;
+                        }
+                        if several && ui.button("Ask for Each").clicked() {
+                            let (ctx, closing) = (ctx.clone(), closing.clone());
+                            apply = Some(Box::new(move |app| match closing {
+                                None => {
+                                    let ids: Vec<u64> =
+                                        app.editor.tabs.iter().map(|t| t.id).collect();
+                                    // Not `exit_now`, as in `save_all_and_exit`.
+                                    if app.close_each(&ids, Self::close_tab) {
+                                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                                    }
+                                }
+                                Some(ids) => {
+                                    app.close_each(&ids, Self::close_tab);
+                                }
+                            }));
                             close = true;
                         }
                         if ui.button("Don't Save").clicked() {
-                            apply = Some(Box::new(move |app| app.exit_now(&ctx)));
+                            apply = Some(Box::new(move |app| match closing {
+                                None => app.exit_now(&ctx),
+                                Some(ids) => {
+                                    app.close_each(&ids, |app, i| {
+                                        app.editor.close(i);
+                                    });
+                                }
+                            }));
                             close = true;
                         }
                         if ui.button("Cancel").clicked() {
@@ -3268,6 +3444,249 @@ mod tests {
         app.run(&ctx, "file.close", &serde_json::json!({ "discard": true }))
             .unwrap();
         assert_eq!(app.editor.tabs.len(), tabs - 1, "discard closes it");
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A capture in no file (Library autosave off) counts as unsaved,
+    /// untouched or after an undo: it closed without a question, for good.
+    /// Nothing is asked where nothing is lost: a capture in the Library, an
+    /// opened file, a blank new image.
+    #[test]
+    fn a_capture_in_no_file_is_not_closed_unasked() {
+        let (data, paths) = inbox_rig("no-file");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let app = harness.state_mut();
+        app.editor.memory = || None;
+        let image = || RgbaImage::new(40, 30);
+        let closes = |app: &mut PeektureApp| {
+            let (i, tabs) = (app.editor.active.unwrap(), app.editor.tabs.len());
+            // It asks by staying open: there are no dialogs here.
+            app.close_tab(i);
+            app.editor.tabs.len() < tabs
+        };
+        let round = |app: &mut PeektureApp| {
+            app.editor.edit("Round", |d| d.corner_radius = 5.0);
+        };
+
+        app.new_from_image(image(), Some("Notepad".into()));
+        assert!(closes(app), "in the Library");
+        let png = data.join("opened.png");
+        image().save(&png).unwrap();
+        app.open_file(&png).unwrap();
+        assert!(closes(app), "an opened file");
+
+        app.settings.auto_save_to_library = false;
+        app.new_blank(20, 20, egui::Color32::WHITE).unwrap();
+        assert!(closes(app), "a blank image");
+        app.new_blank(20, 20, egui::Color32::WHITE).unwrap();
+        round(app);
+        assert!(!closes(app), "something on the blank image");
+        app.editor.undo();
+        assert!(closes(app), "blank again");
+
+        app.new_from_image(image(), Some("Notepad".into()));
+        assert!(!closes(app), "closed unasked");
+        round(app);
+        app.editor.undo();
+        assert!(!closes(app), "closed unasked after an undo");
+        assert_eq!(app.unsaved_files().len(), 1, "Exit asks too");
+        // Given a file, it is saved like any other.
+        let i = app.editor.active.unwrap();
+        app.save_to(i, &data.join("kept.peekture")).unwrap();
+        assert!(closes(app), "saved");
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// The Library cannot be written: the capture opens, counts as unsaved,
+    /// and the status bar says it is not in the Library. Nothing said so.
+    #[test]
+    fn a_capture_the_library_did_not_take_is_told() {
+        let (data, paths) = inbox_rig("library-add-fail");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        // A file where the Library's folder was: every write fails.
+        std::fs::remove_dir_all(paths.library_dir()).unwrap();
+        std::fs::write(paths.library_dir(), b"").unwrap();
+        let told = |app: &mut PeektureApp, how: &str| {
+            let status = app.editor.status.take().map(|s| s.0).unwrap_or_default();
+            assert!(
+                status.contains("not saved to the Library"),
+                "{how}: {status}"
+            );
+            assert!(app.editor.tab().unwrap().unsaved(), "{how}");
+        };
+        for live in [true, false] {
+            app.inbox
+                .put(&RgbaImage::new(8, 6), &inbox::Meta::default())
+                .unwrap();
+            app.take_from_inbox(&ctx, live);
+            told(app, if live { "just captured" } else { "left over" });
+            let shown = matches!(app.dialog.take(), Some(Dialog::Message(_)));
+            assert_eq!(shown, live, "over the other windows");
+        }
+        assert_eq!(app.editor.tabs.len(), 2);
+        app.duplicate_document();
+        assert_eq!(app.editor.tabs.len(), 3);
+        told(app, "duplicated");
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_capture_in_no_file_has_a_recovery_copy_at_once() {
+        let (data, paths) = inbox_rig("no-file-recovery");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        app.settings.auto_save_to_library = false;
+        app.inbox
+            .put(&RgbaImage::new(8, 6), &inbox::Meta::default())
+            .unwrap();
+        app.take_from_inbox(&ctx, true);
+        let name = format!("{}.peekture", app.editor.tab().unwrap().id);
+        let copied = || {
+            // The folder is not there before the first copy.
+            std::fs::read_dir(data.join("recovery"))
+                .is_ok_and(|dir| dir.flatten().any(|e| e.path().join(&name).exists()))
+        };
+        assert!(copied());
+        let images = || {
+            let files = std::fs::read_dir(paths.inbox_dir()).unwrap();
+            files.flatten().count()
+        };
+        assert_eq!(images(), 0);
+
+        // No recovery copy either (a file where its folder was): the inbox
+        // keeps the image, and it is not opened again.
+        std::fs::remove_dir_all(data.join("recovery")).unwrap();
+        std::fs::write(data.join("recovery"), b"").unwrap();
+        app.inbox
+            .put(&RgbaImage::new(8, 6), &inbox::Meta::default())
+            .unwrap();
+        app.take_from_inbox(&ctx, true);
+        assert_eq!(app.editor.tabs.len(), 2);
+        assert_eq!(images(), 1);
+        assert!(app.inbox.pending().is_empty());
+        let told = matches!(&app.dialog, Some(Dialog::Message(m)) if m.contains("is kept in"));
+        assert!(told);
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// "Don't Save" on exit is about the captures open then, and saving them all
+    /// asks again about one that came since. Save All stops at the first that
+    /// is not saved.
+    #[test]
+    fn a_capture_taken_while_exiting_is_not_lost() {
+        use egui_kittest::kittest::Queryable;
+        let (data, paths) = inbox_rig("exit-late");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let (one, two) = (data.join("one.peekture"), data.join("two.peekture"));
+        // (button, unsaved captures, how many stay unsaved, exit is certain)
+        for (button, unsaved, left, certain) in [
+            ("Save All", [None, Some(&one)], 2, false),
+            ("Save All", [Some(&one), Some(&two)], 0, false),
+            ("Ask for Each", [Some(&one), Some(&two)], 2, false),
+            ("Don't Save", [None, Some(&one)], 2, true),
+        ] {
+            let app = harness.state_mut();
+            app.editor.tabs.clear();
+            app.editor.active = None;
+            for path in unsaved {
+                app.editor
+                    .open(Document::new(RgbaImage::new(8, 6)), path.cloned());
+                app.editor.tab_mut().unwrap().mark_unsaved();
+            }
+            app.dialog = Some(Dialog::ConfirmExit);
+            harness.run_steps(4);
+            harness.get_by_label(button).click();
+            harness.run_steps(4);
+            let app = harness.state();
+            assert_eq!(app.unsaved_files().len(), left, "{button}");
+            assert_eq!(app.exit_confirmed, certain, "{button}");
+        }
+        let app = harness.state_mut();
+        let tabs = app.editor.tabs.len();
+        app.inbox
+            .put(&RgbaImage::new(8, 6), &inbox::Meta::default())
+            .unwrap();
+        app.take_from_inbox(&ctx, true);
+        assert_eq!(app.editor.tabs.len(), tabs);
+        assert_eq!(app.inbox.pending().len(), 1, "waits for the next start");
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Close All with several unsaved captures: one question, and nothing
+    /// closes before the answer. Saving stops at the first capture that is
+    /// not saved.
+    #[test]
+    fn closing_several_unsaved_captures_asks_once() {
+        use egui_kittest::kittest::Queryable;
+        let (data, paths) = inbox_rig("close-several");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let doc = || Document::new(RgbaImage::new(8, 6));
+        // One saved capture, then unsaved ones: with a file, or in none.
+        let (one, two) = (data.join("one.peekture"), data.join("two.peekture"));
+        let open = |app: &mut PeektureApp, unsaved: [Option<&PathBuf>; 2]| {
+            app.editor.tabs.clear();
+            app.editor.active = None;
+            app.editor.open(doc(), Some(data.join("saved.peekture")));
+            for path in unsaved {
+                app.editor.open(doc(), path.cloned());
+                app.editor.tab_mut().unwrap().mark_unsaved();
+            }
+            app.tray_action_unguarded(&ctx, TrayAction::CloseAll);
+        };
+        for (button, unsaved, left) in [
+            ("Cancel", [None, Some(&one)], 3),
+            ("Don't Save", [None, Some(&one)], 0),
+            ("Save All", [Some(&one), Some(&two)], 0),
+            // Save As is needed for the first, and there are no file dialogs
+            // here: as if it was cancelled.
+            ("Save All", [None, Some(&one)], 3),
+            // Each question counts as cancelled here.
+            ("Ask for Each", [None, Some(&one)], 3),
+        ] {
+            open(harness.state_mut(), unsaved);
+            let app = harness.state();
+            assert!(matches!(app.dialog, Some(Dialog::ConfirmClose(_))));
+            assert_eq!(app.editor.tabs.len(), 3, "nothing closed yet");
+            // Not `run`: thumbnails made meanwhile ask for more frames.
+            harness.run_steps(4);
+            harness.get_by_label(button).click();
+            harness.run_steps(4);
+            let app = harness.state();
+            assert!(app.dialog.is_none());
+            assert_eq!(app.editor.tabs.len(), left, "{button}");
+        }
+        assert!(one.exists() && two.exists());
+        // One unsaved: its own question, and the saved one waits for it too.
+        let app = harness.state_mut();
+        app.editor.tabs.truncate(2);
+        app.tray_action_unguarded(&ctx, TrayAction::CloseAll);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.editor.tabs.len(), 2);
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }
