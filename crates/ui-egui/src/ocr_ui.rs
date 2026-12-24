@@ -267,7 +267,11 @@ fn spawn_worker(ctx: &Context, models_dir: PathBuf) -> std::io::Result<Worker> {
                 }
                 let Some(eng) = &engine else { continue };
                 send(Msg::Progress("Recognizing text…".into()));
-                let res = eng.recognize(&job.image).map_err(|e| e.to_string());
+                let res = match job.kind {
+                    JobKind::GrabText => eng.recognize(&job.image),
+                    JobKind::Redact(_) => eng.recognize_all(&job.image),
+                }
+                .map_err(|e| e.to_string());
                 send(Msg::Done(job, res));
             }
         })?;

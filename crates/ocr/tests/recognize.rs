@@ -390,3 +390,20 @@ fn a_phrase_over_two_lines_is_redacted() {
         assert_eq!(rects.len(), 2, "{x}: {lines:?}");
     }
 }
+
+/// Text too blurred to be sure of, which a person still makes out: not for
+/// Grab Text, but Smart Redact covers it.
+#[test]
+fn uncertain_text_is_redacted() {
+    let Some(engine) = engine() else { return };
+    let opts = RedactOptions {
+        phones: true,
+        ..Default::default()
+    };
+    let clear = render_line(14.0, 30.0, "call 555-123-4567 now");
+    let img = image::imageops::blur(&clear, 2.3);
+    let shown = engine.recognize(&img).expect("recognize");
+    assert!(shown.is_empty(), "{shown:?}");
+    let all = engine.recognize_all(&img).expect("recognize");
+    assert_eq!(find_redactions(&all, &opts).len(), 1, "{all:?}");
+}
