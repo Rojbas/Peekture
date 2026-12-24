@@ -52,7 +52,6 @@ pub enum MatchKind {
     Card,
     Ip,
     Url,
-    Address,
     Keyword,
 }
 
@@ -522,8 +521,8 @@ fn match_end(word: &[char], letters: &[Letter]) -> Option<usize> {
     (!goes_on).then_some(last.at.end)
 }
 
-/// Byte ranges of sensitive items in `text`, one line; of an address, only
-/// what is one without the lines around it (`address::across_lines`).
+/// Byte ranges of sensitive items in `text`, one line, but for addresses,
+/// which need the lines around it ([`find_redactions`]).
 /// `keywords` are those of `opts`.
 fn find_in_text(
     text: &str,
@@ -577,10 +576,6 @@ fn find_in_text(
                 out.push((m.start()..m.start() + s.len(), MatchKind::Url));
             }
         }
-    }
-    if opts.addresses {
-        let found = address::find(text).sure.into_iter();
-        out.extend(found.map(|r| (r, MatchKind::Address)));
     }
     let words = keywords.find(text).into_iter();
     out.extend(words.map(|r| (r, MatchKind::Keyword)));
@@ -661,7 +656,11 @@ pub fn find_redactions(lines: &[TextLine], opts: &RedactOptions) -> Vec<Rect> {
     }
     if opts.addresses {
         let found: Vec<_> = joined.iter().map(|(text, _)| address::find(text)).collect();
-        for (i, range) in address::across_lines(&lines, &found) {
+        let sure = found
+            .iter()
+            .enumerate()
+            .flat_map(|(i, f)| f.sure.iter().map(move |r| (i, r.clone())));
+        for (i, range) in sure.chain(address::across_lines(&lines, &found)) {
             if let (Some(line), Some((_, spans))) = (lines.get(i), joined.get(i)) {
                 cover(line, spans, range);
             }
@@ -1222,7 +1221,7 @@ mod tests {
             line("Hinterhaus", 18.0),
             line("10115 Berlin", 36.0),
         ];
-        assert_eq!(found(&apart), 2);
+        assert_eq!(found(&apart), 3);
         let mut beside = [line("Hauptstraße 5", 0.0), line("10115 Berlin", 0.0)];
         let w = beside[1].words.iter_mut().map(|w| &mut w.rect);
         for r in w.chain([&mut beside[1].rect]) {
@@ -1235,6 +1234,55 @@ mod tests {
             found(&[line("Dorfstrasse 5", 0.0), line("8001 Zürich", 16.0)]),
             2
         );
+        for (lines, covered, what) in [
+            // Four digits, or a line between, and a street that begins like one.
+            (&["Im Winkel 4", "8001 Zürich"][..], 2, ""),
+            (&["Im Winkel 4", "Hinterhaus", "8001 Zürich"], 3, ""),
+            (&["am Markt 5", "8001 Zürich"], 2, ""),
+            (&["Im Januar 15", "1500 Besucher"], 0, "a month"),
+            (&["In Progress 4", "1500 Points"], 0, "a board"),
+            (&["Im Umlauf 12", "1500 Stück"], 0, "a count"),
+            (&["Im Büro 12", "1500 Euro"], 0, "a count"),
+            (&["Zum Artikel 12", "1500 Bewertungen"], 0, "a count"),
+            (&["Im Store 24", "Verfügbar", "5000 Produkte"], 0, "a count"),
+            (&["In der Warteschlange 14", "3500 Aufträge"], 0, "a count"),
+            (&["Main Street", "20000 Downloads"], 0, "a count"),
+            (&["Fast Lane", "12345 Steps"], 0, "a count"),
+            (&["Im Winkel 4", "2024 Januar"], 0, "a year"),
+            // No house number.
+            (&["Hauptstraße", "10115 Berlin"], 2, ""),
+            (&["Abbey Road", "London NW8 9AY"], 2, ""),
+            (&["Straße", "20000 Downloads"], 0, "a field name"),
+            // The town first.
+            (&["10115 Berlin", "Hauptstraße 5"], 2, ""),
+            (&["8001 Zürich", "Im Winkel 4"], 2, ""),
+            (&["20000 Downloads today", "Hauptstraße 5"], 1, "more words"),
+            // Between two addresses is something else.
+            (
+                &[
+                    "Hauptstraße 5",
+                    "10115 Berlin",
+                    "Erika Muster",
+                    "Lindenweg 3",
+                    "80331 München",
+                ],
+                4,
+                "a name",
+            ),
+            // Postcodes that may be something else, under a street.
+            (&["5 Deansgate Road", "Manchester M32AY"], 2, ""),
+            (&["Laptop 15", "Model HP155DA"], 0, "a part number"),
+        ] {
+            let mut y = 0.0;
+            let lines: Vec<TextLine> = lines
+                .iter()
+                .map(|t| {
+                    y += 16.0;
+                    line(t, y)
+                })
+                .collect();
+            assert_eq!(found(&lines), covered, "{lines:?} {what}");
+        }
     }
 
     #[test]
