@@ -545,7 +545,8 @@ fn the_crop_box_lies_on_whole_pixels() {
 
 /// A crop by Enter or the Crop button that may slow the computer down asks
 /// first, as the `image.crop` command does: the image and its box stay until
-/// Continue, which crops.
+/// Continue, which crops. Refused after all, as the memory went meanwhile,
+/// the crop leaves the box and the Crop tool to try again.
 #[test]
 fn cropping_on_the_canvas_asks_before_slow_work() {
     fn slow() -> Option<peekture_engine::memory::MemoryStatus> {
@@ -555,8 +556,14 @@ fn cropping_on_the_canvas_asks_before_slow_work() {
             total: 8 << 30,
         })
     }
-    for how in ["Enter", "Crop"] {
-        let mut rig = Rig::new(&format!("crop-slow-{how}"), false, 1.0);
+    fn low() -> Option<peekture_engine::memory::MemoryStatus> {
+        slow().map(|s| peekture_engine::memory::MemoryStatus {
+            available: 1 << 20,
+            ..s
+        })
+    }
+    for (how, refused) in [("Enter", false), ("Crop", false), ("Enter", true)] {
+        let mut rig = Rig::new(&format!("crop-slow-{how}-{refused}"), false, 1.0);
         let ctx = rig.harness.ctx.clone();
         rig.harness
             .state_mut()
@@ -591,16 +598,132 @@ fn cropping_on_the_canvas_asks_before_slow_work() {
             span(&rig, "Continue").is_some() && span(&rig, "may slow down").is_some(),
             "{how}: not asked"
         );
-        assert_eq!(rig.harness.state_mut().editor_mut().crop, Some(bx), "{how}");
+        let box_and_tool = |rig: &mut Rig| {
+            let ed = rig.harness.state_mut().editor_mut();
+            (ed.crop, ed.tool)
+        };
+        assert_eq!(box_and_tool(&mut rig), (Some(bx), Tool::Crop), "{how}");
+        // No: nothing happened. Asked again, yes.
+        let no = button_beside(&rig, "Cancel", "Continue");
+        click_at(&mut rig, no);
+        rig.frames("no");
+        assert!(span(&rig, "Continue").is_none(), "{how}: still asking");
+        assert_eq!(size(&mut rig), (4000, 2500), "{how}");
+        assert_eq!(box_and_tool(&mut rig), (Some(bx), Tool::Crop), "{how}");
+        rig.harness.key_press(egui::Key::Enter);
+        rig.frames("again");
+        if refused {
+            rig.harness.state_mut().editor_mut().memory = low;
+        }
         click_lowest(&mut rig, "Continue");
         rig.frames("Continue");
+        assert!(span(&rig, "Continue").is_none(), "{how}: asked again");
+        if refused {
+            assert_eq!(size(&mut rig), (4000, 2500), "refused");
+            assert_eq!(box_and_tool(&mut rig), (Some(bx), Tool::Crop), "refused");
+            continue;
+        }
         assert_eq!(
             size(&mut rig),
             (3600, 2500),
             "{how}: not cropped once confirmed"
         );
-        assert_eq!(rig.harness.state_mut().editor_mut().crop, None, "{how}");
+        assert_eq!(box_and_tool(&mut rig), (None, Tool::Move), "{how}");
     }
+}
+
+/// The middle of the button `label` in one row with the widget `beside`.
+fn button_beside(rig: &Rig, label: &str, beside: &str) -> egui::Pos2 {
+    let ppp = rig.harness.ctx.pixels_per_point();
+    let boxes = |label: &str| -> Vec<_> {
+        let nodes = rig.harness.query_all_by_label(label);
+        nodes
+            .filter_map(|n| n.accesskit_node().bounding_box())
+            .collect()
+    };
+    let row = boxes(beside).first().copied().unwrap();
+    let found = boxes(label);
+    let b = found.iter().find(|b| b.y0 == row.y0).unwrap();
+    egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32) / ppp
+}
+
+/// Enter or the Crop button ends with the Move tool, also when the box is
+/// the whole image and there is nothing to crop. Escape, Cancel and a crop
+/// that fails leave the Crop tool. So does the `image.crop` command run by a
+/// script: the tool the user has stays.
+#[test]
+fn a_confirmed_crop_ends_with_the_move_tool() {
+    fn low() -> Option<peekture_engine::memory::MemoryStatus> {
+        Some(peekture_engine::memory::MemoryStatus {
+            available: 1 << 20,
+            physical: 1 << 20,
+            total: 8 << 30,
+        })
+    }
+    let bx = peekture_doc::Rect::from_xywh(50.0, 40.0, 200.0, 150.0);
+    let state = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        (ed.tool, ed.doc().unwrap().width())
+    };
+    let mut rig = Rig::new("crop-then-move", false, 1.0);
+    for (how, crop, after) in [
+        ("Enter", Some(bx), (Tool::Move, 200)),
+        ("Crop", Some(bx), (Tool::Move, 200)),
+        ("Enter", None, (Tool::Move, 400)),
+        ("Crop", None, (Tool::Move, 400)),
+        ("Escape", Some(bx), (Tool::Crop, 400)),
+        ("Cancel", Some(bx), (Tool::Crop, 400)),
+    ] {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.tool = Tool::Crop;
+        ed.crop = crop;
+        rig.frames("crop box");
+        match how {
+            "Enter" => rig.harness.key_press(egui::Key::Enter),
+            "Escape" => rig.harness.key_press(egui::Key::Escape),
+            button => click_lowest(&mut rig, button),
+        }
+        rig.frames(how);
+        assert_eq!(state(&mut rig), after, "{how} {crop:?}");
+        let ed = rig.harness.state_mut().editor_mut();
+        assert_eq!(ed.crop, None, "{how} {crop:?}");
+        if after.1 == 200 {
+            ed.undo();
+        }
+    }
+    let ctx = rig.harness.ctx.clone();
+    let area = json!({ "x": 0, "y": 0, "width": 390, "height": 300 });
+    for tool in [Tool::Arrow, Tool::Crop] {
+        rig.harness.state_mut().editor_mut().tool = tool;
+        rig.harness
+            .state_mut()
+            .run(&ctx, "image.crop", &area)
+            .unwrap();
+        assert_eq!(state(&mut rig), (tool, 390), "by command");
+        rig.harness.state_mut().editor_mut().undo();
+    }
+    rig.harness
+        .state_mut()
+        .run(
+            &ctx,
+            "file.newImage",
+            &json!({ "width": 5000, "height": 4000 }),
+        )
+        .unwrap();
+    let large = peekture_doc::Rect::from_xywh(0.0, 0.0, 4000.0, 4000.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.memory = low;
+    ed.tool = Tool::Crop;
+    ed.crop = Some(large);
+    rig.frames("large");
+    rig.harness.key_press(egui::Key::Enter);
+    rig.frames("refused");
+    assert_eq!(state(&mut rig), (Tool::Crop, 5000));
+    assert_eq!(
+        rig.harness.state_mut().editor_mut().crop,
+        Some(large),
+        "refused"
+    );
 }
 
 #[test]

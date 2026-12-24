@@ -923,7 +923,7 @@ fn handle_keys(ui: &Ui, ed: &mut Editor, keys: &CanvasKeys) {
                     ed.clear_selection();
                 }
             }
-            Key::Enter if ed.crop.is_some() => apply_crop(ed),
+            Key::Enter if ed.crop.is_some() || ed.tool == Tool::Crop => apply_crop(ed),
             Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
                 if ed.selected.is_some() =>
             {
@@ -960,18 +960,25 @@ pub fn select_tool(ed: &mut Editor, t: Tool) {
     ed.set_tool(t);
 }
 
+/// The user confirmed the crop box (Enter, the Crop button). Once the image
+/// is cropped, the tool is Move; until then, and when it fails, the Crop tool
+/// and its box stay (`a_confirmed_crop_ends_with_the_move_tool`).
 pub fn apply_crop(ed: &mut Editor) {
-    let size = ed.doc().map(|d| (d.width(), d.height()));
     // A box under another tool is a leftover (every tool change drops it):
     // never crop with it (`a_crop_box_crops_only_under_the_crop_tool`).
+    if ed.tool != Tool::Crop {
+        ed.crop = None;
+        return;
+    }
+    let size = ed.doc().map(|d| (d.width(), d.height()));
     // A box that comes to the whole image in pixels crops nothing; the
     // command then records nothing and would leave the box on screen
     // (`a_crop_box_of_the_whole_image_goes_away`).
-    let Some(r) = ed.crop.filter(|r| {
-        let whole = size.is_some_and(|(w, h)| r.to_pixel_bounds(w, h) == Some((0, 0, w, h)));
-        !whole && ed.tool == Tool::Crop
-    }) else {
-        ed.crop = None;
+    let Some(r) = ed
+        .crop
+        .filter(|r| size.is_none_or(|(w, h)| r.to_pixel_bounds(w, h) != Some((0, 0, w, h))))
+    else {
+        select_tool(ed, Tool::Move);
         return;
     };
     // The `image.crop` command, as the user starts it: work that may slow
@@ -989,8 +996,9 @@ pub fn apply_crop(ed: &mut Editor) {
     let ask = std::mem::replace(&mut ed.ask_if_slow, true);
     let out = ed.run("image.crop", &params);
     ed.ask_if_slow = ask;
-    if let Err(e) = out {
-        ed.set_status(e.to_string());
+    match out {
+        Ok(_) => select_tool(ed, Tool::Move),
+        Err(e) => ed.set_status(e.to_string()),
     }
 }
 
@@ -2506,16 +2514,12 @@ fn crop_buttons(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect, pal: &Palet
     let [crop, cancel] = crop_button_rects(ed, xf, canvas)[..] else {
         return;
     };
-    let changed = ed
-        .doc()
-        .is_some_and(|d| ed.crop.is_some_and(|r| r != d.bounds()));
     let label = |t: &str, c: Color32| egui::RichText::new(t).strong().color(c);
     let crop_btn = egui::Button::new(label("Crop", pal.on_accent)).fill(pal.accent);
     if ui
         .put(crop, crop_btn)
         .on_hover_text("Keep the area inside the box (Enter)")
         .clicked()
-        && changed
     {
         apply_crop(ed);
     }

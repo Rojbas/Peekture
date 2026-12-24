@@ -2234,8 +2234,13 @@ impl PeektureApp {
         if let Some(t) = self.editor.tab_mut() {
             t.slow_approved = t.slow_approved.max(work.need);
         }
-        if let Err(e) = self.editor.run(&work.command, &work.params) {
-            self.editor.set_status(e.to_string());
+        match self.editor.run(&work.command, &work.params) {
+            // The crop the user confirmed on the canvas (`canvas::apply_crop`).
+            Ok(_) if work.command == "image.crop" && self.editor.tool == Tool::Crop => {
+                crate::editor::canvas::select_tool(&mut self.editor, Tool::Move);
+            }
+            Ok(_) => {}
+            Err(e) => self.editor.set_status(e.to_string()),
         }
     }
 
