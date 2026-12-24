@@ -15,7 +15,7 @@ use peekture_ocr::{OcrEngine, RedactOptions, TextLine};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 enum JobKind {
     GrabText,
@@ -67,10 +67,11 @@ pub struct OcrUi {
     /// Open the Smart Redact options when the Blur panel is next drawn.
     pub show_redact: bool,
     worker: Option<Worker>,
-    /// Jobs waiting to be sent to the worker (queued from places without a
-    /// `Context`), oldest first.
+    /// Jobs waiting to be sent to the worker, oldest first. They stay here
+    /// until it is free: what it holds is lost if it panics
+    /// (`a_crashed_worker_is_replaced`).
     pending: VecDeque<Job>,
-    /// Jobs sent to the worker and not done yet.
+    /// Jobs sent to the worker and not done yet: one at most.
     in_flight: usize,
     /// Progress text while a job is running.
     busy: Option<String>,
@@ -240,64 +241,123 @@ fn still_shows(seen: &Document, now: &Document, typing: Option<u64>) -> bool {
     left.next().is_none() && (Arc::ptr_eq(&seen.base, &now.base) || *seen.base == *now.base)
 }
 
+/// The worker's end of the channel to the UI.
+struct Answers {
+    /// `None` only while dropped.
+    tx: Option<Sender<Msg>>,
+    ctx: Context,
+}
+
+impl Answers {
+    fn send(&self, m: Msg) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(m);
+        }
+        self.ctx.request_repaint();
+    }
+}
+
+/// A worker that panicked wakes the UI too, once its channel is closed: `show`
+/// sees that only when a frame is drawn.
+impl Drop for Answers {
+    fn drop(&mut self) {
+        self.tx = None;
+        self.ctx.request_repaint();
+    }
+}
+
 fn spawn_worker(ctx: &Context, models_dir: PathBuf) -> std::io::Result<Worker> {
+    spawn(ctx, move |jobs, answers| {
+        recognize(&models_dir, jobs, answers)
+    })
+}
+
+/// A thread that does `work` with the jobs it is sent.
+fn spawn(
+    ctx: &Context,
+    work: impl FnOnce(Receiver<Job>, &Answers) + Send + 'static,
+) -> std::io::Result<Worker> {
     let (job_tx, job_rx) = channel::<Job>();
     let (msg_tx, msg_rx) = channel::<Msg>();
-    let ctx = ctx.clone();
+    let answers = Answers {
+        tx: Some(msg_tx),
+        ctx: ctx.clone(),
+    };
     std::thread::Builder::new()
         .name("peekture-ocr".into())
-        .spawn(move || {
-            let send = |m: Msg| {
-                let _ = msg_tx.send(m);
-                ctx.request_repaint();
-            };
-            let mut engine: Option<OcrEngine> = None;
-            for job in job_rx {
-                if engine.is_none() {
-                    match OcrEngine::load_with_progress(&models_dir, &mut |m| {
-                        send(Msg::Progress(m.into()))
-                    }) {
-                        Ok(e) => engine = Some(e),
-                        Err(e) => {
-                            log::error!("OCR unavailable: {e}");
-                            send(Msg::Done(job, Err(e.to_string())));
-                            continue;
-                        }
-                    }
-                }
-                let Some(eng) = &engine else { continue };
-                send(Msg::Progress("Recognizing text…".into()));
-                let res = match job.kind {
-                    JobKind::GrabText => eng.recognize(&job.image),
-                    JobKind::Redact(_) => eng.recognize_all(&job.image),
-                }
-                .map_err(|e| e.to_string());
-                send(Msg::Done(job, res));
-            }
-        })?;
+        .spawn(move || work(job_rx, &answers))?;
     Ok(Worker {
         tx: job_tx,
         rx: msg_rx,
     })
 }
 
+/// The worker: reads the text of each job until the UI is gone.
+fn recognize(models_dir: &std::path::Path, jobs: Receiver<Job>, answers: &Answers) {
+    let mut engine: Option<OcrEngine> = None;
+    for job in jobs {
+        let eng = match engine.take() {
+            Some(e) => e,
+            None => match OcrEngine::load_with_progress(models_dir, &mut |m| {
+                answers.send(Msg::Progress(m.into()))
+            }) {
+                Ok(e) => e,
+                Err(e) => {
+                    log::error!("OCR unavailable: {e}");
+                    answers.send(Msg::Done(job, Err(e.to_string())));
+                    continue;
+                }
+            },
+        };
+        answers.send(Msg::Progress("Recognizing text…".into()));
+        let res = read_for(
+            &job.kind,
+            || eng.recognize(&job.image),
+            || eng.recognize_all(&job.image),
+        )
+        .map_err(|e| e.to_string());
+        engine = Some(eng);
+        answers.send(Msg::Done(job, res));
+    }
+}
+
+/// What `kind` gets to see: Smart Redact also the lines that are too uncertain
+/// to show, as sensitive text missed stays readable.
+fn read_for<T>(kind: &JobKind, certain: impl FnOnce() -> T, all: impl FnOnce() -> T) -> T {
+    match kind {
+        JobKind::GrabText => certain(),
+        JobKind::Redact(_) => all(),
+    }
+}
+
+/// Said when the worker panicked: also that a Smart Redact covered nothing.
+const CRASHED: &str =
+    "Text recognition stopped unexpectedly: nothing was read or redacted. Please try again.";
+
 /// Per-frame: collect results, dispatch queued jobs, show the Grab Text window.
 pub fn show(ctx: &Context, ed: &mut Editor) {
-    let msgs: Vec<Msg> = ed
-        .ocr
-        .worker
-        .as_ref()
-        .map(|w| w.rx.try_iter().collect())
-        .unwrap_or_default();
-    for m in msgs {
-        match m {
-            Msg::Progress(p) => ed.ocr.busy = Some(p),
-            Msg::Done(job, res) => {
+    while let Some(w) = &ed.ocr.worker {
+        match w.rx.try_recv() {
+            Ok(Msg::Progress(p)) => ed.ocr.busy = Some(p),
+            Ok(Msg::Done(job, res)) => {
                 ed.ocr.in_flight = ed.ocr.in_flight.saturating_sub(1);
                 if ed.ocr.in_flight == 0 {
                     ed.ocr.busy = None;
                 }
                 deliver(ed, job, res);
+            }
+            Err(TryRecvError::Empty) => break,
+            // After all it sent. It panicked, and the job it had is gone:
+            // left as it was, Grab Text and Smart Redact were busy until a
+            // restart. `dispatch` starts a new one for the next job; the
+            // lost one is not tried again, as it may panic again.
+            Err(TryRecvError::Disconnected) => {
+                log::error!("OCR worker stopped");
+                ed.ocr.worker = None;
+                ed.ocr.busy = None;
+                if std::mem::take(&mut ed.ocr.in_flight) > 0 {
+                    ed.set_status(CRASHED);
+                }
             }
         }
     }
@@ -309,9 +369,11 @@ pub fn show(ctx: &Context, ed: &mut Editor) {
     result_window(ctx, ed);
 }
 
-/// Send the queued jobs to the worker, starting it for the first one.
+/// Send the next job to the worker if it is free, starting it if there is none.
 fn dispatch(ctx: &Context, ed: &mut Editor) {
-    while let Some(job) = ed.ocr.pending.pop_front() {
+    while ed.ocr.in_flight == 0
+        && let Some(job) = ed.ocr.pending.pop_front()
+    {
         let dir = ed.ocr.models_dir.clone();
         let w = match ed.ocr.worker.take() {
             Some(w) => w,
@@ -337,12 +399,10 @@ fn dispatch(ctx: &Context, ed: &mut Editor) {
         if w.tx.send(job).is_err() {
             ed.ocr.worker = None;
             ed.ocr.busy = None;
-            ed.ocr.in_flight = 0;
-            ed.ocr.pending.clear();
-            ed.set_status("Text recognition stopped unexpectedly");
-            break;
+            ed.set_status(CRASHED);
+            continue;
         }
-        ed.ocr.in_flight += 1;
+        ed.ocr.in_flight = 1;
     }
 }
 
@@ -494,8 +554,8 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
     }
 }
 
-/// `style`, the Blur tool's, but at the highest strength, whatever the tool's
-/// is: weaker ones leave text readable. Larger still for text so large that
+/// `style`, the Blur tool's, but at [`MAX_BLUR`] or more, whatever the tool's
+/// strength is: weaker ones leave text readable. Larger still for text so large that
 /// this would not hide it, in a box `height` high
 /// (`smart_redact_hides_text_whatever_the_strength`).
 fn hiding(style: &Style, height: f32) -> Style {
@@ -512,7 +572,8 @@ fn hiding(style: &Style, height: f32) -> Style {
     s
 }
 
-/// The highest strength the Blur tool's slider goes to.
+/// The least strength of Smart Redact, and the highest the Blur tool's slider
+/// goes to on an image up to Full HD; on a larger one it may go further.
 pub const MAX_BLUR: f32 = 60.0;
 
 fn result_window(ctx: &Context, ed: &mut Editor) {
@@ -1365,5 +1426,108 @@ mod tests {
         show(&ctx, &mut ed);
         assert_eq!(total_blurs(&ed), 1);
         assert!(!ed.ocr.is_busy());
+    }
+
+    /// A panic in the worker left Grab Text and Smart Redact busy until a
+    /// restart. What it had done before is delivered, the job it had is given
+    /// up, and those queued behind it go to a new worker.
+    #[test]
+    fn a_crashed_worker_is_replaced() {
+        let ctx = Context::default();
+        // Inside a frame: the Grab Text window is drawn.
+        let show = |ed: &mut Editor| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show(ui.ctx(), ed));
+            out.textures_delta.clear();
+        };
+        let mut ed = editor(1);
+        let (tx, jobs) = channel();
+        let (answers, rx) = channel();
+        ed.ocr.worker = Some(Worker { tx, rx });
+        for width in 1..=3 {
+            grab_text_image(&mut ed, RgbaImage::new(width, 1));
+        }
+        show(&mut ed);
+        let first = jobs.try_recv().expect("sent");
+        assert!(jobs.try_recv().is_err(), "one at a time");
+        answers.send(Msg::Done(first, Ok(email_line()))).unwrap();
+        show(&mut ed);
+        assert_eq!(ed.ocr.result.as_deref(), Some("jane@example.com"));
+        // The second is lost.
+        let second = jobs.try_recv().expect("sent once the worker is free");
+        assert_eq!(second.image.width(), 2);
+        // No folder can be made there, so the new worker downloads nothing.
+        ed.ocr.models_dir = std::env::current_exe().unwrap();
+        drop((answers, jobs, second));
+        show(&mut ed);
+        assert_eq!(ed.ocr.result.as_deref(), Some("jane@example.com"));
+        assert_eq!(status(&ed), CRASHED);
+        // The third went to a new worker.
+        assert!(ed.ocr.pending.is_empty());
+        assert!(ed.ocr.worker.is_some());
+        assert_eq!(ed.ocr.in_flight, 1);
+
+        // The only job lost: free for the next at once.
+        let mut ed = editor(1);
+        let (tx, jobs) = channel();
+        let (answers, rx) = channel();
+        ed.ocr.worker = Some(Worker { tx, rx });
+        let opts = ed.ocr.redact.clone();
+        smart_redact(&mut ed, &Style::default(), opts.clone()).unwrap();
+        show(&mut ed);
+        assert!(ed.ocr.is_busy());
+        drop((answers, jobs));
+        show(&mut ed);
+        assert!(!ed.ocr.is_busy());
+        assert_eq!(spinner_text(&ed.ocr), None);
+        assert_eq!(status(&ed), CRASHED);
+
+        // Its result sent before it stopped: that counts.
+        let (tx, jobs) = channel();
+        let (answers, rx) = channel();
+        ed.ocr.worker = Some(Worker { tx, rx });
+        smart_redact(&mut ed, &Style::default(), opts).unwrap();
+        show(&mut ed);
+        let job = jobs.try_recv().expect("sent");
+        answers.send(Msg::Done(job, Ok(email_line()))).unwrap();
+        drop((answers, jobs));
+        show(&mut ed);
+        assert_eq!(status(&ed), "Smart Redact: redacted 1 item");
+        assert!(ed.ocr.worker.is_none() && !ed.ocr.is_busy());
+    }
+
+    /// Smart Redact looks through uncertain lines too, Grab Text does not show
+    /// them.
+    #[test]
+    fn only_smart_redact_reads_uncertain_lines() {
+        let mut ed = editor(1);
+        let redact = start_redact(&mut ed).kind;
+        assert_eq!(read_for(&redact, || "certain", || "all"), "all");
+        let grab = JobKind::GrabText;
+        assert_eq!(read_for(&grab, || "certain", || "all"), "certain");
+    }
+
+    /// Nobody may move the mouse after a panic: the worker asks for the frame
+    /// that notices it, and not before its channel is closed.
+    #[test]
+    fn a_crashing_worker_wakes_the_window() {
+        let ctx = Context::default();
+        let (woken, wakes) = channel();
+        ctx.set_request_repaint_callback(move |_| {
+            let _ = woken.send(());
+        });
+        let w = spawn(&ctx, |jobs, _| {
+            let _ = jobs.recv();
+            panic!("a panic in the worker, as the test asks");
+        })
+        .unwrap();
+        let mut ed = editor(1);
+        w.tx.send(start_redact(&mut ed)).unwrap();
+        ed.ocr.worker = Some(w);
+        ed.ocr.in_flight = 1;
+        let wait = std::time::Duration::from_secs(20);
+        wakes.recv_timeout(wait).expect("a frame is asked for");
+        show(&ctx, &mut ed);
+        assert!(!ed.ocr.is_busy());
+        assert_eq!(status(&ed), CRASHED);
     }
 }
