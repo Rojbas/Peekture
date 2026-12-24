@@ -1215,6 +1215,22 @@ fn resize_cursor(h: HandleId) -> CursorIcon {
     }
 }
 
+/// The object that a press at `p` takes hold of, to select and move it. On
+/// one just drawn ([`Editor::drawn`]) the next one starts: the second arrow,
+/// started on the first, moved it (`a_new_object_starts_on_top_of_the_last_one`).
+/// A click still selects it ([`Drag::Pending`]).
+fn grabbed_at(ed: &Editor, p: Pt, tol: f32) -> Option<u64> {
+    if matches!(
+        ed.tool,
+        Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight | Tool::GrabText
+    ) {
+        return None;
+    }
+    ed.doc()?
+        .hit_test(p, tol)
+        .filter(|id| !ed.drawn.contains(id) || ed.is_selected(*id))
+}
+
 fn hover_cursor(ed: &Editor, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
     if let Some((_, h)) = handle_at(ed, pos, xf) {
         return resize_cursor(h);
@@ -1225,16 +1241,7 @@ fn hover_cursor(ed: &Editor, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
         }
         return CursorIcon::Crosshair;
     }
-    let grabs_objects = !matches!(
-        ed.tool,
-        Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight | Tool::GrabText
-    );
-    if grabs_objects
-        && ed
-            .doc()
-            .and_then(|d| d.hit_test(p, 4.0 / xf.scale))
-            .is_some()
-    {
+    if grabbed_at(ed, p, 4.0 / xf.scale).is_some() {
         return CursorIcon::Move;
     }
     match ed.tool {
@@ -1314,12 +1321,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
         return;
     }
 
-    let hit = before.hit_test(p, tol);
-    let grabs_objects = !matches!(
-        ed.tool,
-        Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight | Tool::GrabText
-    );
-    if let (true, Some(id)) = (grabs_objects, hit) {
+    if let Some(id) = grabbed_at(ed, p, tol) {
         let picks = mods.shift || mods.command;
         // Taken out of the selection only when let go in place: Ctrl may be
         // the start of a move in a straight line.
@@ -1363,6 +1365,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
     }
     let tool = ed.tool;
     let style = settings.style_for(tool);
+    let over = before.hit_test(p, tol);
     match tool {
         Tool::Move => {
             if !(mods.shift || mods.command) {
@@ -1380,7 +1383,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             } else {
                 ObjectKind::Line { a: p, b: p }
             };
-            create(ed, before, kind, style, p, 4.0 / xf.scale);
+            create(ed, before, kind, style, p, 4.0 / xf.scale, over);
         }
         Tool::Shape | Tool::Blur | Tool::Spotlight | Tool::Magnify | Tool::Stamp | Tool::Text => {
             let r = Rect::new(p, p);
@@ -1401,7 +1404,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             } else {
                 4.0 / xf.scale
             };
-            create(ed, before, kind, style, p, threshold);
+            create(ed, before, kind, style, p, threshold, over);
         }
         Tool::Callout => {
             create(
@@ -1416,6 +1419,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
                 style,
                 p,
                 4.0 / xf.scale,
+                None,
             );
         }
         Tool::Step => {
@@ -1634,7 +1638,7 @@ fn on_pixels(r: Rect, d: &peekture_doc::Document) -> Rect {
 
 /// Start creating an object. With a `threshold` (document px) the object only
 /// appears once the pointer has been dragged that far, so a plain click
-/// creates nothing.
+/// creates nothing, but selects the object it is `over`.
 fn create(
     ed: &mut Editor,
     before: peekture_doc::Document,
@@ -1642,6 +1646,7 @@ fn create(
     style: Style,
     start: Pt,
     threshold: f32,
+    over: Option<u64>,
 ) {
     ed.clear_selection();
     if threshold > 0.0 {
@@ -1651,6 +1656,7 @@ fn create(
             style,
             start,
             threshold,
+            over,
         };
         return;
     }
@@ -1680,7 +1686,10 @@ fn add_created(
         id = t.doc.add(kind, style);
         t.version += 1;
     }
-    ed.select_only(id);
+    // For its size on screen and the pointer's frame while it is drawn. Not
+    // `select_only`: that ends the run of objects drawn (`Editor::drawn`).
+    ed.selected = Some(id);
+    ed.extra.clear();
     ed.drag = Drag::Create { before, id, start };
 }
 
@@ -2152,6 +2161,14 @@ fn on_release(ed: &mut Editor) {
             ed.commit(&format!("Add {}", tool.name()), before);
             if needs_text {
                 ed.begin_text_edit(id);
+            } else {
+                // Tool Properties are for the next object now: a colour
+                // picked for that one changed the one just drawn
+                // (`a_colour_picked_after_drawing_is_for_the_next_object`).
+                ed.clear_selection();
+                if tool != Tool::Stamp {
+                    ed.drawn.push(id);
+                }
             }
         }
         Drag::Move {
@@ -2164,7 +2181,12 @@ fn on_release(ed: &mut Editor) {
             if deselect && !moved {
                 ed.toggle_select(id);
             } else if moved {
+                // A step just placed, as any object just drawn.
+                let placed = before.get(id).is_none();
                 ed.commit_moved("Move", before);
+                if placed {
+                    ed.clear_selection();
+                }
             }
         }
         Drag::Handle { before, id, handle } => {
@@ -2251,6 +2273,8 @@ fn on_release(ed: &mut Editor) {
                 }
             }
         }
+        // A click.
+        Drag::Pending { over: Some(id), .. } => ed.select_only(id),
         Drag::Pan | Drag::None | Drag::Pending { .. } => {}
     }
 }

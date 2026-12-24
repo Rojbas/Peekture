@@ -2140,7 +2140,7 @@ fn a_moved_object_is_not_drawn_again() {
     rig.harness.state_mut().editor_mut().tool = Tool::Arrow;
     rig.frames("arrow tool");
     drag_doc(&mut rig, (50.0, 50.0), (350.0, 250.0));
-    rig.harness.state_mut().editor_mut().tool = Tool::Move;
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Move);
     rig.frames("move tool");
     let start = screen_at(&mut rig, 200.0, 150.0);
     rig.harness.hover_at(start);
@@ -2342,6 +2342,7 @@ fn a_box_resized_past_its_other_edge_turns_over() {
         }
     };
     assert_eq!(rect(&mut rig), [100.0, 100.0, 300.0, 200.0]);
+    select_last(&mut rig);
     // The right side, past the left one.
     drag_doc(&mut rig, (300.0, 150.0), (40.0, 150.0));
     assert_eq!(rect(&mut rig), [40.0, 100.0, 100.0, 200.0]);
@@ -2514,7 +2515,7 @@ fn objects_reach_only_so_far_past_the_image() {
     assert!(second >= tip && second <= tip + slack, "second: {second}");
 
     // Moving the last arrow far out is undone; it stays where it was.
-    rig.harness.state_mut().editor_mut().tool = Tool::Move;
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Move);
     rig.frames("move tool");
     let arrow = |rig: &mut Rig| {
         rig.harness
@@ -3089,6 +3090,7 @@ fn arrow_keys_wait_for_a_drag_to_end() {
     };
     assert_eq!(rects(&mut rig), [[100.0, 100.0, 300.0, 200.0]]);
 
+    select_last(&mut rig);
     // The right side, from 300 to 400, with arrow keys pressed half way.
     drag_doc_pressing_arrows(&mut rig, (300.0, 150.0), (400.0, 150.0));
     assert_eq!(rects(&mut rig), [[100.0, 100.0, 400.0, 200.0]]);
@@ -3107,13 +3109,14 @@ fn arrow_keys_wait_for_a_drag_to_end() {
 
     // Let go, the keys nudge again.
     drag_doc(&mut rig, (100.0, 100.0), (300.0, 200.0));
+    select_last(&mut rig);
     rig.harness.key_press(egui::Key::ArrowDown);
     rig.frames("nudged");
     assert_eq!(rects(&mut rig), [[100.0, 101.0, 300.0, 201.0]]);
 
     // Moved by its body: the box goes where the pointer takes it, and undo
     // takes back the move, then the nudge.
-    rig.harness.state_mut().editor_mut().tool = Tool::Move;
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Move);
     rig.frames("move tool");
     drag_doc_pressing_arrows(&mut rig, (200.0, 150.0), (260.0, 150.0));
     assert_eq!(rects(&mut rig), [[160.0, 101.0, 360.0, 201.0]]);
@@ -3344,6 +3347,14 @@ fn drag_doc_holding(rig: &mut Rig, mods: egui::Modifiers, from: (f32, f32), to: 
     rig.frames("keys up");
 }
 
+/// Selects the object drawn last: drawing leaves it unselected.
+fn select_last(rig: &mut Rig) {
+    let ed = rig.harness.state_mut().editor_mut();
+    let id = ed.doc().unwrap().objects.last().unwrap().id;
+    ed.select_only(id);
+    rig.frames("selected");
+}
+
 /// The boxes (left, top, right, bottom) of the objects, in stacking order.
 fn object_boxes(rig: &mut Rig) -> Vec<[f32; 4]> {
     let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
@@ -3369,6 +3380,7 @@ fn a_box_lines_up_with_another_one() {
     let at: Vec<_> = guides.iter().map(|g| (g.vertical, g.at)).collect();
     assert_eq!(at, [(false, 100.0), (false, 130.0)]);
 
+    select_last(&mut rig);
     drag_doc(&mut rig, (250.0, 130.0), (250.0, 160.0));
     assert_eq!(object_boxes(&mut rig)[1], [200.0, 100.0, 300.0, 160.0]);
     drag_doc(&mut rig, (250.0, 160.0), (250.0, 133.0));
@@ -3407,6 +3419,7 @@ fn ctrl_moves_in_a_straight_line() {
     rig.harness.state_mut().editor_mut().tool = Tool::Blur;
     rig.frames("blur tool");
     drag_doc(&mut rig, (60.0, 80.0), (120.0, 120.0));
+    select_last(&mut rig);
     let ctrl = egui::Modifiers::COMMAND;
     drag_doc_holding(&mut rig, ctrl, (75.0, 90.0), (155.0, 110.0));
     assert_eq!(object_boxes(&mut rig), [[140.0, 80.0, 200.0, 120.0]]);
@@ -4520,4 +4533,204 @@ fn a_cut_object_is_clicked_and_dragged_like_any_other() {
     drag_doc(&mut rig, (160.0, 80.0), (150.0, 80.0));
     let (size, step, _) = state(&mut rig);
     assert_eq!((size, step.as_deref()), ((260, 150), Some("Move")));
+}
+
+/// The number of undo steps of the open capture.
+fn undo_steps(rig: &mut Rig) -> usize {
+    let ed = rig.harness.state_mut().editor_mut();
+    let mut history = ed.tab().unwrap().history.clone();
+    let mut doc = ed.doc().unwrap().clone();
+    let mut n = 0;
+    while history.undo(&mut doc).unwrap().is_some() {
+        n += 1;
+    }
+    n
+}
+
+/// An object just drawn, or a stamp or step just placed, is not selected, so
+/// Delete leaves it alone and the colour picked next is for the next object:
+/// it changed the one just drawn. What was selected before is not any more.
+#[test]
+fn a_colour_picked_after_drawing_is_for_the_next_object() {
+    use peekture_doc::Color;
+    let mut rig = Rig::new("drawn", false, 1.0);
+    let selected = |rig: &mut Rig| rig.harness.state_mut().editor_mut().selection();
+    for (n, tool) in [
+        Tool::Line,
+        Tool::Shape,
+        Tool::Pen,
+        Tool::Highlight,
+        Tool::Blur,
+        Tool::Spotlight,
+        Tool::Magnify,
+        Tool::Stamp,
+        Tool::Step,
+        Tool::Arrow,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.edit("Clear", |d| d.objects.clear());
+        let rect = peekture_doc::Rect::from_xywh(10.0, 10.0, 30.0, 30.0);
+        let kind = peekture_doc::ObjectKind::Shape { rect };
+        let mut other = 0;
+        ed.edit("Add", |d| other = d.add(kind, Default::default()));
+        ed.select_only(other);
+        ed.tool = tool;
+        rig.frames("tool");
+        let before = undo_steps(&mut rig);
+        if matches!(tool, Tool::Stamp | Tool::Step) {
+            let at = screen_at(&mut rig, 150.0, 150.0);
+            click_at(&mut rig, at);
+            rig.frames("placed");
+        } else {
+            drag_doc(&mut rig, (100.0, 100.0), (200.0, 160.0));
+        }
+        assert_eq!(object_boxes(&mut rig).len(), 2, "{tool:?} {n}");
+        assert!(selected(&mut rig).is_empty(), "{tool:?}");
+        assert_eq!(undo_steps(&mut rig), before + 1, "{tool:?}");
+        rig.harness.key_press(egui::Key::Delete);
+        rig.frames("Delete");
+        assert_eq!(object_boxes(&mut rig).len(), 2, "{tool:?}: deleted");
+        assert_eq!(rig.harness.state_mut().editor_mut().tool, tool);
+    }
+    // The arrow is there; a blue one next.
+    click_lowest(&mut rig, "Color");
+    click_lowest(&mut rig, &Color::BLUE.to_hex());
+    rig.escape();
+    rig.frames("picked");
+    let before = undo_steps(&mut rig);
+    drag_doc(&mut rig, (100.0, 200.0), (200.0, 260.0));
+    let colors: Vec<bool> = {
+        let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+        let blue = |o: &peekture_doc::Object| o.style.stroke.with_alpha(255) == Color::BLUE;
+        doc.objects.iter().skip(1).map(blue).collect()
+    };
+    assert_eq!(colors, [false, true]);
+    assert_eq!(undo_steps(&mut rig), before + 1);
+    rig.harness.state_mut().editor_mut().undo();
+    assert_eq!(object_boxes(&mut rig).len(), 2);
+}
+
+/// Started on one of the objects just drawn, a drag draws the next one: it
+/// moved the old one. A click there selects it, and from then on it is moved
+/// as any other, with a drawing tool or Move. Ctrl adds another.
+#[test]
+fn a_new_object_starts_on_top_of_the_last_one() {
+    use peekture_doc::{Color, Style};
+    let mut rig = Rig::new("on-top", false, 1.0);
+    for (tool, on) in [
+        (Tool::Arrow, (150.0, 100.0)),
+        (Tool::Line, (150.0, 100.0)),
+        (Tool::Shape, (150.0, 120.0)),
+        (Tool::Blur, (150.0, 120.0)),
+        (Tool::Magnify, (150.0, 120.0)),
+        (Tool::Spotlight, (100.0, 130.0)),
+    ] {
+        let filled = Style {
+            fill: Color::BLUE,
+            ..tool.default_style()
+        };
+        let app = rig.harness.state_mut();
+        app.settings_mut().tool_styles.insert(tool, filled);
+        let ed = app.editor_mut();
+        ed.edit("Clear", |d| d.objects.clear());
+        ed.tool = tool;
+        rig.frames("tool");
+        let flat = matches!(tool, Tool::Arrow | Tool::Line);
+        let to = (200.0, if flat { 100.0 } else { 220.0 });
+        drag_doc(&mut rig, (100.0, 100.0), to);
+        let first = object_boxes(&mut rig);
+        drag_doc(&mut rig, on, (260.0, 250.0));
+        let both = object_boxes(&mut rig);
+        assert_eq!(both.len(), 2, "{tool:?}");
+        assert_eq!(both[0], first[0], "{tool:?}: moved");
+        // Take the new one away again: what is clicked is the first.
+        rig.harness.state_mut().editor_mut().undo();
+        let at = screen_at(&mut rig, on.0, on.1);
+        click_at(&mut rig, at);
+        rig.frames("clicked");
+        let ed = rig.harness.state_mut().editor_mut();
+        assert_eq!(ed.selection().len(), 1, "{tool:?}");
+        assert_eq!(object_boxes(&mut rig), first, "{tool:?}");
+        drag_doc(&mut rig, on, (on.0 + 30.0, on.1 + 60.0));
+        let moved = object_boxes(&mut rig);
+        assert_eq!(moved.len(), 1, "{tool:?}");
+        assert_eq!(moved[0][1], first[0][1] + 60.0, "{tool:?}");
+        // Deselected, it is taken hold of all the same.
+        for other in [tool, Tool::Callout, Tool::Move] {
+            let ed = rig.harness.state_mut().editor_mut();
+            ed.clear_selection();
+            ed.tool = other;
+            rig.frames("other tool");
+            let was = object_boxes(&mut rig)[0][1];
+            let from = (on.0 + 30.0, was + on.1 - first[0][1]);
+            drag_doc(&mut rig, from, (from.0, from.1 + 20.0));
+            let now = object_boxes(&mut rig);
+            assert_eq!(now.len(), 1, "{tool:?} {other:?}");
+            assert_eq!(now[0][1], was + 20.0, "{tool:?} {other:?}");
+        }
+    }
+    // Ctrl+click on a second arrow adds it to the first.
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.edit("Clear", |d| d.objects.clear());
+    ed.tool = Tool::Arrow;
+    rig.frames("arrows");
+    drag_doc(&mut rig, (50.0, 50.0), (150.0, 50.0));
+    drag_doc(&mut rig, (50.0, 120.0), (150.0, 120.0));
+    for (y, n) in [(50.0, 1), (120.0, 2)] {
+        drag_doc_holding(&mut rig, egui::Modifiers::COMMAND, (100.0, y), (100.0, y));
+        let ed = rig.harness.state_mut().editor_mut();
+        assert_eq!(ed.selection().len(), n);
+        assert_eq!(ed.doc().unwrap().objects.len(), 2);
+    }
+}
+
+/// Delete while an object is still being drawn ends the drag and deletes
+/// nothing, as right after it; with the Move tool picked after drawing, a
+/// drag moves what was drawn.
+#[test]
+fn what_was_drawn_is_moved_with_the_move_tool() {
+    let mut rig = Rig::new("drawn-then-move", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.harness.state_mut().editor_mut().tool = Tool::Blur;
+    rig.frames("blur tool");
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let from = screen_at(&mut rig, 100.0, 100.0);
+    let to = screen_at(&mut rig, 200.0, 160.0);
+    rig.harness.hover_at(from);
+    rig.harness.step();
+    rig.harness.event(button(from, true));
+    rig.harness.step();
+    rig.harness.hover_at(to);
+    rig.frames("drawing");
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "edit.delete", &json!({})).ok();
+    rig.harness.event(button(to, false));
+    rig.frames("let go");
+    assert_eq!(object_boxes(&mut rig).len(), 1);
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Move);
+    rig.frames("move tool");
+    drag_doc(&mut rig, (150.0, 130.0), (150.0, 180.0));
+    assert_eq!(object_boxes(&mut rig), [[100.0, 150.0, 200.0, 210.0]]);
+    assert_eq!(rig.harness.state_mut().editor_mut().selection().len(), 1);
+
+    // Selected with the others, it is moved with the drawing tool too.
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.set_tool(Tool::Blur);
+    ed.clear_selection();
+    rig.frames("blur tool");
+    drag_doc(&mut rig, (250.0, 50.0), (300.0, 100.0));
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "edit.selectAll", &json!({})).unwrap();
+    rig.frames("all");
+    drag_doc(&mut rig, (275.0, 75.0), (275.0, 95.0));
+    let moved = [[100.0, 170.0, 200.0, 230.0], [250.0, 70.0, 300.0, 120.0]];
+    assert_eq!(object_boxes(&mut rig), moved);
 }

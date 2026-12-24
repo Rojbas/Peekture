@@ -153,6 +153,9 @@ pub enum Drag {
         style: Style,
         start: Pt,
         threshold: f32,
+        /// The object just drawn it was pressed on: let go without a drag,
+        /// that is selected.
+        over: Option<u64>,
     },
     Create {
         before: Document,
@@ -357,6 +360,9 @@ pub struct Editor {
     pub selected: Option<u64>,
     /// Additional selected objects (multi-select with Shift/Ctrl or a selection box).
     pub extra: Vec<u64>,
+    /// The objects drawn one after the other with the current tool, until
+    /// one is selected: a drag that starts on them draws the next one.
+    pub drawn: Vec<u64>,
     pub drag: Drag,
     /// The edges the dragged object shares with others, shown as lines.
     pub guides: Vec<align::Guide>,
@@ -452,6 +458,7 @@ impl Default for Editor {
             tool: Tool::Arrow,
             selected: None,
             extra: Vec::new(),
+            drawn: Vec::new(),
             drag: Drag::None,
             text_edit: None,
             crop: None,
@@ -548,6 +555,7 @@ impl Editor {
         let i = self.tabs.len() - 1;
         self.active = Some(i);
         self.clear_selection();
+        self.drawn.clear();
         self.drop_crop();
         i
     }
@@ -557,6 +565,7 @@ impl Editor {
             self.finish_interactions();
             self.active = Some(i);
             self.clear_selection();
+            self.drawn.clear();
             self.drop_crop();
         }
     }
@@ -580,6 +589,7 @@ impl Editor {
     pub fn set_tool(&mut self, t: Tool) {
         if self.tool != t {
             self.tool = t;
+            self.drawn.clear();
             self.edited_style_tool = None;
             if t != Tool::Crop {
                 self.drop_crop();
@@ -605,6 +615,7 @@ impl Editor {
         };
         self.clear_selection();
         if self.tab().map(|t| t.id) != shown {
+            self.drawn.clear();
             self.drop_crop();
         }
         // Its picture goes with it: the canvas kept it (and its tiles, its
@@ -1062,6 +1073,7 @@ impl Editor {
     pub fn finish_interactions(&mut self) {
         self.end_style_edit();
         self.commit_text_edit();
+        let drawn = matches!(self.drag, Drag::Create { .. });
         if let Drag::Create { before, .. }
         | Drag::Move { before, .. }
         | Drag::Handle { before, .. }
@@ -1070,6 +1082,9 @@ impl Editor {
         | Drag::BoxMove { before, .. } = std::mem::replace(&mut self.drag, Drag::None)
         {
             self.commit_moved("Edit", before);
+            if drawn {
+                self.clear_selection();
+            }
         }
     }
 
@@ -1195,6 +1210,7 @@ impl Editor {
 
     /// Clicking an object activates the tool that made it (Image layers: Move).
     fn sync_tool_to_selection(&mut self) {
+        self.drawn.clear();
         let kind_tool = self
             .selected_object()
             .map(|o| tool_for_kind(&o.kind).unwrap_or(Tool::Move));
