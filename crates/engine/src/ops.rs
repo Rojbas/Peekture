@@ -29,10 +29,14 @@ pub fn crop(doc: &mut Document, rect: Rect) -> bool {
 
 /// Resample the image to `w`×`h`, scaling annotations to match.
 pub fn resize(doc: &mut Document, w: u32, h: u32) {
-    resize_with(doc, w, h, |img, w, h| {
+    resize_with(doc, w, h, LANCZOS_REACH, |img, w, h| {
         imageops::resize(img, w, h, imageops::FilterType::Lanczos3)
     });
 }
+
+/// How many pixels a pixel reaches when resampled with Lanczos3: of the
+/// result when shrinking, of the source when enlarging.
+const LANCZOS_REACH: f32 = 3.0;
 
 /// A picture of `doc` as exported, at most `max_w` × `max_h` (never
 /// enlarged), made small rather than rendered at full size and shrunk: the
@@ -72,7 +76,8 @@ fn small_copy(doc: &Document, max_w: u32, max_h: u32) -> Document {
         .min(1.0);
     let tw = ((f64::from(w) * s).round() as u32).max(1);
     let th = ((f64::from(h) * s).round() as u32).max(1);
-    resize_with(&mut d, tw, th, imageops::thumbnail);
+    // An area average reaches no further than the pixels it covers.
+    resize_with(&mut d, tw, th, 0.0, imageops::thumbnail);
     for o in &mut d.objects {
         if let ObjectKind::Image { rect, pixels } = &mut o.kind {
             let r = rect.normalized();
@@ -86,11 +91,13 @@ fn small_copy(doc: &Document, max_w: u32, max_h: u32) -> Document {
     d
 }
 
-/// [`resize`] with the base resampled by `resample`.
+/// [`resize`] with the base resampled by `resample`, whose kernel reaches
+/// `reach` pixels (see [`LANCZOS_REACH`]).
 fn resize_with(
     doc: &mut Document,
     w: u32,
     h: u32,
+    reach: f32,
     resample: impl FnOnce(&RgbaImage, u32, u32) -> RgbaImage,
 ) {
     if w == 0 || h == 0 || (w, h) == (doc.width(), doc.height()) {
@@ -102,6 +109,11 @@ fn resize_with(
     let img = resample(&doc.base, w, h);
     doc.base = Arc::new(img);
     doc.scale_sizes(sx, sy);
+    let spread = Pt::new(reach * sx.max(1.0), reach * sy.max(1.0));
+    let canvas = doc.bounds();
+    for o in &mut doc.objects {
+        o.cover_resampled(spread, canvas);
+    }
 }
 
 /// Grow (positive) or shrink (negative) each canvas side, filling new area
@@ -935,6 +947,9 @@ pub fn grow_restyled_text_box(o: &mut Object, old: &Style) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::History;
+    use crate::commands::{Session, execute_id};
+    use peekture_doc::BlurMode;
 
     /// Objects placed past the edge grow the canvas, but never past the size
     /// Peekture allows: placing them again and again at the edge grew it a
@@ -1252,6 +1267,94 @@ mod tests {
         low.style = style(1.0, Color::BLUE);
         grow_restyled_text_box(&mut low, &thin);
         assert_eq!(low.bounds().height(), 12.0);
+    }
+
+    /// Text (black and white columns and rows, up to its very edges) under a
+    /// blur that fits it tightly, on white: resized and back, nothing of it
+    /// shows beside the blur.
+    #[test]
+    fn a_redaction_still_covers_its_text_after_resizing() {
+        let sizes: [&[(u32, u32)]; 5] = [
+            &[(100, 80), (200, 160)],
+            &[(100, 80), (200, 160), (100, 80), (200, 160)],
+            &[(67, 53), (200, 160)],
+            &[(300, 240)],
+            &[(500, 80), (200, 160)],
+        ];
+        let boxes = [
+            Rect::from_xywh(81.0, 61.0, 38.0, 13.0),
+            // At the corner of the image: never past its border.
+            Rect::from_xywh(0.0, 0.0, 41.0, 15.0),
+        ];
+        for mode in [BlurMode::Gaussian, BlurMode::Pixelate, BlurMode::Solid] {
+            for text in boxes {
+                for steps in sizes {
+                    let base = RgbaImage::from_fn(200, 160, |x, y| {
+                        let inside = text.contains(Pt::new(x as f32 + 0.5, y as f32 + 0.5));
+                        let edge = x + 1 == text.max.x as u32 || y + 1 == text.max.y as u32;
+                        let ink = inside && (edge || (x / 2 + y / 3) % 2 == 0);
+                        Rgba(if ink { [0, 0, 0, 255] } else { [255; 4] })
+                    });
+                    let mut d = Document::new(base);
+                    let style = Style {
+                        blur: mode,
+                        intensity: 10.0,
+                        ..Style::default()
+                    };
+                    let id = d.add(ObjectKind::Blur { rect: text }, style);
+                    let mut h = History::default();
+                    let mut s = Session::new(&mut d, &mut h, Vec::new());
+                    for (w, h) in steps {
+                        let size = serde_json::json!({ "width": w, "height": h });
+                        execute_id(&mut s, "image.resize", &size).unwrap();
+                        let covered = s.doc.get(id).unwrap().bounds();
+                        assert_eq!(s.doc.bounds().union(&covered), s.doc.bounds());
+                        assert_eq!(fit_canvas_growth(s.doc), None);
+                        let shown = peekture_render::render(s.doc, &Default::default()).image;
+                        for (x, y, p) in shown.enumerate_pixels() {
+                            assert!(
+                                covered.contains(Pt::new(x as f32 + 0.5, y as f32 + 0.5))
+                                    || p.0 == [255; 4],
+                                "{mode:?} {text:?} {steps:?}: {p:?} at {x}, {y}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Only resizing the image makes a blur larger: moved or restyled it
+    /// keeps its size, and in a thumbnail it only goes to whole pixels.
+    #[test]
+    fn a_blur_grows_only_with_the_image() {
+        let mut d = Document::new(RgbaImage::new(200, 160));
+        let rect = Rect::from_xywh(81.0, 61.0, 38.0, 13.0);
+        let id = d.add(ObjectKind::Blur { rect }, Style::default());
+        let mut h = History::default();
+        let mut s = Session::new(&mut d, &mut h, vec![id]);
+        for (cmd, p) in [
+            ("object.move", serde_json::json!({ "dx": 5, "dy": 3 })),
+            (
+                "object.setStyle",
+                serde_json::json!({ "style": { "intensity": 20 } }),
+            ),
+        ] {
+            execute_id(&mut s, cmd, &p).unwrap();
+        }
+        assert_eq!(
+            d.get(id).unwrap().bounds(),
+            rect.translate(Pt::new(5.0, 3.0))
+        );
+        let small = small_copy(&d, 50, 40);
+        let want = Rect::new(Pt::new(21.0, 16.0), Pt::new(31.0, 20.0));
+        assert_eq!(small.get(id).unwrap().bounds(), want);
+        // Back at its size: 3 px of the small image and 3 more of this one
+        // on every side, besides the rounding.
+        resize(&mut d, 100, 80);
+        resize(&mut d, 200, 160);
+        let grown = d.get(id).unwrap().bounds();
+        assert_eq!(grown, Rect::new(Pt::new(74.0, 52.0), Pt::new(136.0, 90.0)));
     }
 
     #[test]

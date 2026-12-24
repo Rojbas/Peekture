@@ -227,6 +227,31 @@ impl Object {
         }
     }
 
+    /// After the image was resized: keep what a blur (of any kind, solid
+    /// too) hides under it. Its edges go outwards to whole pixels, as rounded
+    /// to the nearest one they gave up to a pixel of the text free, and by
+    /// `spread`, how far the resampling carried the text past them. Not
+    /// past the border of the `canvas`, or the canvas would grow
+    /// (`a_redaction_still_covers_its_text_after_resizing`).
+    pub fn cover_resampled(&mut self, spread: Pt, canvas: Rect) {
+        let ObjectKind::Blur { rect } = &mut self.kind else {
+            return;
+        };
+        let r = rect.normalized();
+        let low = |v: f32, by: f32, border: f32| (v - by).floor().max(border.min(v.floor()));
+        let high = |v: f32, by: f32, border: f32| (v + by).ceil().min(border.max(v.ceil()));
+        *rect = Rect::new(
+            Pt::new(
+                low(r.min.x, spread.x, canvas.min.x),
+                low(r.min.y, spread.y, canvas.min.y),
+            ),
+            Pt::new(
+                high(r.max.x, spread.x, canvas.max.x),
+                high(r.max.y, spread.y, canvas.max.y),
+            ),
+        );
+    }
+
     /// How far an outline reaches outside the object's rectangle. That of a
     /// shape, spotlight, magnifier or text box lies inside it: a thicker one
     /// grows inwards and the object stays where it was placed
