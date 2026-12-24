@@ -241,20 +241,32 @@ pub fn flatten(doc: &mut Document) {
     doc.original = None;
 }
 
-/// Flatten only the objects in `ids` into the pixels (keeping their stacking
-/// order among themselves); all other objects stay editable.
-pub fn flatten_objects(doc: &mut Document, ids: &[u64]) {
-    if ids.is_empty() {
-        return;
+/// Flatten the objects in `ids` into the pixels; the image looks the same
+/// afterwards. The pixels are beneath every object, so what lies beneath a
+/// flattened object goes with it, and so on down: left editable, a text
+/// came out on top of the blur that hid it
+/// (`what_lies_beneath_a_flattened_object_goes_with_it`). All other objects
+/// stay editable. Returns the flattened ones.
+pub fn flatten_objects(doc: &mut Document, ids: &[u64]) -> Vec<u64> {
+    let size = (doc.width(), doc.height());
+    let (mut flat, mut drawn) = (Vec::new(), Vec::<peekture_render::Drawn>::new());
+    for o in doc.objects.iter().rev() {
+        let r = peekture_render::drawn_bounds(o, size);
+        if ids.contains(&o.id) || drawn.iter().any(|above| above.meets(&r)) {
+            flat.push(o.id);
+            drawn.push(r);
+        }
+    }
+    flat.reverse();
+    if flat.is_empty() {
+        return flat;
     }
     let mut only = doc.clone();
-    only.objects.retain(|o| ids.contains(&o.id));
-    if only.objects.is_empty() {
-        return;
-    }
+    only.objects.retain(|o| flat.contains(&o.id));
     doc.base = Arc::new(peekture_render::flatten(&only));
-    doc.objects.retain(|o| !ids.contains(&o.id));
+    doc.objects.retain(|o| !flat.contains(&o.id));
     doc.original = None;
+    flat
 }
 
 /// Ids of objects whose bounds overlap `r`.
@@ -1373,6 +1385,100 @@ mod tests {
             panic!("not a step")
         };
         assert_eq!(center, Pt::new(40.0, 30.0));
+    }
+
+    fn picture(d: &Document) -> RgbaImage {
+        peekture_render::flatten(d)
+    }
+
+    /// Flattening objects, by Flatten or by a Cut Out through them, changes
+    /// nothing of the picture: a text under a blur that is flattened came out
+    /// on top of it, readable, and a callout on top of the arrow over it.
+    /// Dimming by a spotlight stays on what is beneath it.
+    #[test]
+    fn what_lies_beneath_a_flattened_object_goes_with_it() {
+        let rect = Rect::from_xywh;
+        let text = |r| ObjectKind::Text {
+            rect: r,
+            text: "secret".into(),
+        };
+        let blur = Style {
+            blur: BlurMode::Solid,
+            shadow: false,
+            ..Style::default()
+        };
+        // A row of objects from the bottom up; the last is cut through (its
+        // lower part lies in the band 150 to 170) and the first `n` are
+        // flattened with it; the others stay.
+        let blurred = vec![
+            (text(rect(30.0, 40.0, 120.0, 40.0)), Style::default()),
+            (text(rect(200.0, 40.0, 80.0, 40.0)), Style::default()),
+            (
+                ObjectKind::Blur {
+                    rect: rect(20.0, 30.0, 140.0, 130.0),
+                },
+                blur,
+            ),
+        ];
+        // The arrow lies over the callout, that over the text.
+        let chain = vec![
+            (text(rect(30.0, 5.0, 80.0, 25.0)), Style::default()),
+            (text(rect(200.0, 20.0, 80.0, 30.0)), Style::default()),
+            (
+                ObjectKind::Callout {
+                    rect: rect(40.0, 40.0, 100.0, 50.0),
+                    tail: Pt::new(100.0, 110.0),
+                    text: "Hi".into(),
+                    extra_tails: Vec::new(),
+                },
+                Style::default(),
+            ),
+            (
+                ObjectKind::Arrow {
+                    a: Pt::new(80.0, 70.0),
+                    b: Pt::new(80.0, 160.0),
+                },
+                Style::default(),
+            ),
+        ];
+        let dimmed = vec![
+            (text(rect(200.0, 20.0, 80.0, 30.0)), Style::default()),
+            (
+                ObjectKind::Spotlight {
+                    rect: rect(30.0, 60.0, 100.0, 100.0),
+                },
+                Style::default(),
+            ),
+        ];
+        for (name, objects, kept) in [
+            ("blur", blurred, vec![1]),
+            ("chain", chain, vec![1]),
+            ("spotlight", dimmed, vec![]),
+        ] {
+            let mut d = doc(300, 200);
+            let ids: Vec<u64> = objects.into_iter().map(|(k, s)| d.add(k, s)).collect();
+            let kept: Vec<u64> = kept.into_iter().map(|i: usize| ids[i]).collect();
+            let left = |d: &Document| d.objects.iter().map(|o| o.id).collect::<Vec<_>>();
+            let before = picture(&d);
+
+            let mut cut = d.clone();
+            assert!(cut_out(&mut cut, false, 150.0, 170.0, Seam::Straight, 0));
+            assert_eq!(left(&cut), kept, "{name}");
+            let after = picture(&cut);
+            for (x, y, p) in after.enumerate_pixels() {
+                let was = before.get_pixel(x, if y < 150 { y } else { y + 20 });
+                assert_eq!(p, was, "{name}: {x}, {y}");
+            }
+
+            let mut h = History::default();
+            let mut s = Session::new(&mut d, &mut h, vec![*ids.last().unwrap()]);
+            let reply = execute_id(&mut s, "image.flatten", &serde_json::json!({})).unwrap();
+            let mut flat = ids.clone();
+            flat.retain(|id| !kept.contains(id));
+            assert_eq!(reply["flattened"], serde_json::json!(flat), "{name}");
+            assert_eq!(left(&d), kept, "{name}");
+            assert!(picture(&d) == before, "{name}: Flatten changed the picture");
+        }
     }
 
     #[test]

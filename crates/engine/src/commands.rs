@@ -661,11 +661,8 @@ fn flatten(s: &mut Session, p: &Value) -> Result<Value> {
     // A render (two copies while converted) and the new image.
     s.room_for(3 * s.image_bytes())?;
     s.selection.clear();
-    s.edit("Flatten", |d| {
-        ops::flatten_objects(d, &ids);
-        Ok(())
-    })?;
-    Ok(json!({ "flattened": ids }))
+    let flat = s.edit("Flatten", |d| Ok(ops::flatten_objects(d, &ids)))?;
+    Ok(json!({ "flattened": flat }))
 }
 
 fn flatten_all(s: &mut Session, _: &Value) -> Result<Value> {

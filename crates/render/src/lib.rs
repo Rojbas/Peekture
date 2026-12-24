@@ -14,7 +14,7 @@ mod text;
 pub use cache::{DisplayImage, RenderCache};
 pub use effects::{apply_effects, effects_drawn, effects_size};
 pub use icon::{app_icon, app_icon_ico};
-pub use objects::{SHADOW_REACH, frame as object_frame, is_layered};
+pub use objects::{Drawn, SHADOW_REACH, drawn_bounds, frame as object_frame, is_layered};
 pub use pixels::{box_blur_rgba, image_to_pixmap, pixmap_into_image, pixmap_to_image};
 pub use text::{LINE_HEIGHT, TextEngine, font_data, measure_text};
 
@@ -436,6 +436,96 @@ mod tests {
                 assert!(p[0] > 200, "text spilled out of the callout at {x},{y}");
             }
         }
+    }
+
+    /// Every pixel an object changes lies in its [`drawn_bounds`]: what is
+    /// flattened beneath another object is decided by them.
+    #[test]
+    fn an_object_changes_nothing_outside_its_drawn_bounds() {
+        use peekture_doc::{CalloutShape, PointerStyle, ShapeKind};
+        let base = RgbaImage::from_fn(200, 200, |x, y| {
+            let v = if (x / 3 + y / 5) % 2 == 0 { 250 } else { 120 };
+            image::Rgba([v, 200, 255 - v / 2, 255])
+        });
+        let r = Rect::from_xywh(60.3, 70.6, 60.0, 40.0);
+        let points = vec![
+            Pt::new(60.0, 60.0),
+            Pt::new(110.0, 130.0),
+            Pt::new(130.0, 80.0),
+        ];
+        let (a, b) = (Pt::new(60.0, 70.0), Pt::new(130.0, 120.0));
+        let callout = ObjectKind::Callout {
+            rect: r,
+            tail: Pt::new(150.0, 150.0),
+            text: "Hi".into(),
+            extra_tails: Vec::new(),
+        };
+        let mut kinds: Vec<(ObjectKind, Style)> = [
+            ObjectKind::Arrow { a, b },
+            ObjectKind::Line { a, b },
+            ObjectKind::Shape { rect: r },
+            ObjectKind::Text {
+                rect: r,
+                text: "Hello, a text too long for its box".into(),
+            },
+            ObjectKind::Step {
+                center: Pt::new(100.0, 100.0),
+                number: 88,
+            },
+            ObjectKind::Stamp { rect: r },
+            ObjectKind::Pen {
+                points: points.clone(),
+            },
+            ObjectKind::Highlight { points },
+            ObjectKind::Blur { rect: r },
+            ObjectKind::Spotlight { rect: r },
+            ObjectKind::Magnify { rect: r },
+        ]
+        .into_iter()
+        .map(|k| (k, Style::default()))
+        .collect();
+        for shape in CalloutShape::ALL {
+            for pointer in [PointerStyle::Wedge, PointerStyle::Arrow] {
+                let style = Style {
+                    callout: shape,
+                    pointer,
+                    ..Style::default()
+                };
+                kinds.push((callout.clone(), style));
+            }
+        }
+        for (kind, style) in kinds {
+            for (width, shape) in [(0.0, ShapeKind::Rectangle), (9.0, ShapeKind::Ellipse)] {
+                for shadow_dir in [[1, 1], [-1, 0], [0, -1]] {
+                    let mut doc = Document::new(base.clone());
+                    let style = Style {
+                        width,
+                        shape,
+                        step_shape: shape,
+                        shadow: true,
+                        shadow_dir,
+                        fill: Color::BLUE,
+                        dim: 0.0,
+                        ..style.clone()
+                    };
+                    let id = doc.add(kind.clone(), style);
+                    let o = doc.get(id).unwrap();
+                    let within = drawn_bounds(o, (200, 200)).all;
+                    for (x, y, p) in flatten(&doc).enumerate_pixels() {
+                        let at = Pt::new(x as f32 + 0.5, y as f32 + 0.5);
+                        assert!(
+                            within.contains(at) || p == base.get_pixel(x, y),
+                            "{o:?} at {x}, {y}, outside {within:?}"
+                        );
+                    }
+                }
+            }
+        }
+        // One that dims reaches everywhere.
+        let mut doc = Document::new(base);
+        let id = doc.add(ObjectKind::Spotlight { rect: r }, Style::default());
+        let drawn = drawn_bounds(doc.get(id).unwrap(), (200, 200));
+        assert_eq!((drawn.body, drawn.all), (doc.bounds(), doc.bounds()));
     }
 
     #[test]

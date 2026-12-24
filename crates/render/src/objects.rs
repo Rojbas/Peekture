@@ -49,6 +49,60 @@ pub fn frame(obj: &Object, (w, h): (u32, u32)) -> Option<(u32, u32, u32, u32)> {
     (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
 }
 
+/// Where an object shows, in whole pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Drawn {
+    /// Without its shadow; for a spotlight that dims, the whole image.
+    pub body: Rect,
+    /// Every pixel it changes, and every one it reads: with all of its
+    /// shadow, also where that is hardly seen
+    /// (`an_object_changes_nothing_outside_its_drawn_bounds`).
+    pub all: Rect,
+}
+
+impl Drawn {
+    /// Whether it matters which of the two is on top. Where only their
+    /// shadows meet it does not: dark over dark is the same either way.
+    pub fn meets(&self, other: &Drawn) -> bool {
+        let over = |a: &Rect, b: &Rect| {
+            a.min.x < b.max.x && a.max.x > b.min.x && a.min.y < b.max.y && a.max.y > b.min.y
+        };
+        over(&self.body, &other.all) || over(&self.all, &other.body)
+    }
+}
+
+/// Where `obj` shows on an image of the given size.
+pub fn drawn_bounds(obj: &Object, (w, h): (u32, u32)) -> Drawn {
+    let mut r = obj.outer_bounds();
+    if let ObjectKind::Highlight { .. } = obj.kind {
+        // The corners of its square ends, on a slanted stroke.
+        r = r.expand(obj.style.width.max(1.0) * 0.25 + 0.5);
+    }
+    let mut body = r;
+    if is_layered(obj) && obj.style.shadow {
+        // The blur's three passes, and the offset.
+        let [dx, dy] = obj
+            .style
+            .shadow_dir
+            .map(|d| f32::from(d.clamp(-1, 1)) * SHADOW_OFFSET);
+        let shadow = r.expand(SHADOW_BLUR as f32 * 3.0);
+        r = r.union(&shadow.translate(Pt::new(dx, dy)));
+    }
+    if matches!(obj.kind, ObjectKind::Spotlight { .. }) && obj.style.dim > 0.0 {
+        body = body.union(&Rect::from_xywh(0.0, 0.0, w as f32, h as f32));
+    }
+    let whole = |r: Rect| {
+        Rect::new(
+            Pt::new(r.min.x.floor(), r.min.y.floor()),
+            Pt::new(r.max.x.ceil(), r.max.y.ceil()),
+        )
+    };
+    Drawn {
+        body: whole(body),
+        all: whole(r.union(&body)),
+    }
+}
+
 /// Whether `obj` reads pixels around the one it writes (a blur, pixelation
 /// or magnifier), so what lies below it within its [`frame`] matters.
 pub(crate) fn reads_around(obj: &Object) -> bool {
