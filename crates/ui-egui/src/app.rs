@@ -4025,6 +4025,9 @@ mod tests {
                 0,
             );
         }
+        // Not the computer's own reading: with little memory free, the flip
+        // already asked.
+        app.editor.memory = || None;
         app.run(&ctx, "image.flipHorizontal", &serde_json::Value::Null)
             .unwrap();
         app.editor.memory = slow;
