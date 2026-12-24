@@ -4102,6 +4102,181 @@ fn dragging_a_callout_leaves_its_other_pointer_alone() {
     );
 }
 
+/// A slider for a size in pixels ends where it did up to Full HD and goes on
+/// in proportion on a larger image, up to what the commands accept; one for
+/// a factor stays. A value past the end, as a smaller image leaves it, is
+/// only shown.
+#[test]
+fn the_size_sliders_go_further_on_a_large_image() {
+    let mut rig = Rig::new("large-sliders", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    for (size, ends) in [
+        ((960, 540), [40.0, 8.0, 160.0, 20.0, 96.0, 200.0, 60.0]),
+        ((100, 7680), [160.0, 8.0, 640.0, 80.0, 384.0, 400.0, 240.0]),
+        (
+            (40_000, 100),
+            [400.0, 8.0, 1000.0, 400.0, 1000.0, 400.0, 1000.0],
+        ),
+    ] {
+        let image = json!({ "width": size.0, "height": size.1 });
+        let app = rig.harness.state_mut();
+        app.run(&ctx, "file.newImage", &image).unwrap();
+        let sliders = [
+            (Tool::Arrow, "Width"),
+            (Tool::Magnify, "Zoom"),
+            (Tool::Text, "Font Size"),
+            (Tool::Text, "Outline Width"),
+            (Tool::Step, "Size"),
+            (Tool::Eraser, "Size"),
+            (Tool::Blur, "Intensity"),
+        ];
+        for ((tool, label), end) in sliders.into_iter().zip(ends) {
+            rig.harness.state_mut().editor_mut().set_tool(tool);
+            rig.frames("tool");
+            slider_to_the_end(&mut rig, label);
+            let s = rig.harness.state_mut().settings_mut().style_for(tool);
+            let v = match label {
+                "Zoom" => s.zoom,
+                "Font Size" => s.font_size,
+                "Intensity" => s.intensity,
+                "Size" if tool == Tool::Step => s.font_size,
+                _ => s.width,
+            };
+            assert_eq!(v, end, "{size:?} {tool:?} {label}");
+        }
+    }
+    // An object takes no more than a command would give it either (the
+    // tool's own style is kept in that range anyway).
+    let arrow =
+        json!({ "kind": { "Arrow": { "a": { "x": 20, "y": 40 }, "b": { "x": 900, "y": 40 } } } });
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "object.add", &arrow).unwrap();
+    rig.frames("an arrow selected");
+    slider_to_the_end(&mut rig, "Width");
+    let ed = rig.harness.state_mut().editor_mut();
+    assert_eq!(ed.selected_object().unwrap().style.width, 400.0);
+    // Back on a small image: shown, not changed.
+    let image = json!({ "width": 800, "height": 600 });
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "file.newImage", &image).unwrap();
+    app.editor_mut().set_tool(Tool::Arrow);
+    rig.frames("a small image");
+    let style = rig
+        .harness
+        .state_mut()
+        .settings_mut()
+        .style_for(Tool::Arrow);
+    assert_eq!(style.width, 400.0);
+}
+
+/// Press the slider `label` at its right end.
+fn slider_to_the_end(rig: &mut Rig, label: &str) {
+    let at = rig
+        .harness
+        .query_all_by_role_and_label(egui::accesskit::Role::Slider, label)
+        .find_map(|n| n.accesskit_node().bounding_box())
+        .map(|b| egui::pos2(b.x1 as f32 - 2.0, ((b.y0 + b.y1) / 2.0) as f32))
+        .unwrap_or_else(|| panic!("no slider {label}"));
+    for pressed in [true, false] {
+        rig.harness.hover_at(at);
+        rig.harness.step();
+        rig.harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        rig.harness.step();
+    }
+    rig.frames(label);
+}
+
+/// The same for the Effects panel's sizes, a shadow's blur up to the most
+/// that is drawn, and the highlighter.
+#[test]
+fn the_effect_and_highlighter_sliders_go_further_on_a_large_image() {
+    use peekture_doc::{Color, Effect};
+    let mut rig = Rig::new("large-effects", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    for (side, [frame, blur, highlight]) in [
+        (960, [60.0, 60.0, 80.0]),
+        (3840, [120.0, 120.0, 160.0]),
+        (7680, [240.0, 200.0, 320.0]),
+        (19_200, [400.0, 200.0, 400.0]),
+    ] {
+        let image = json!({ "width": 100, "height": side });
+        let app = rig.harness.state_mut();
+        app.run(&ctx, "file.newImage", &image).unwrap();
+        app.editor_mut().set_tool(Tool::Highlight);
+        app.run(&ctx, "view.properties", &json!({})).unwrap();
+        rig.frames("highlighter");
+        slider_to_the_end(&mut rig, "Width");
+        let style = rig
+            .harness
+            .state_mut()
+            .settings_mut()
+            .style_for(Tool::Highlight);
+        assert_eq!(style.width, highlight, "{side}");
+
+        let color = Color::rgba(0, 0, 0, 90);
+        let app = rig.harness.state_mut();
+        app.editor_mut().edit("Effects", |d| {
+            d.effects = vec![
+                Effect::Border { width: 1.0, color },
+                Effect::Shadow {
+                    offset: 1.0,
+                    blur: 1.0,
+                    color,
+                },
+                Effect::TornEdge {
+                    size: 4.0,
+                    top: true,
+                    right: false,
+                    bottom: false,
+                    left: false,
+                },
+            ];
+        });
+        app.run(&ctx, "view.effects", &json!({})).unwrap();
+        rig.frames("effects");
+        for (row, sliders) in [
+            ("Border", &["Width"][..]),
+            ("Shadow", &["Offset", "Blur"][..]),
+            ("Edges", &["Size"][..]),
+        ] {
+            click_lowest(&mut rig, row);
+            rig.frames(row);
+            for label in sliders {
+                slider_to_the_end(&mut rig, label);
+            }
+            click_lowest(&mut rig, row);
+        }
+        let effects = &rig.harness.state_mut().editor_mut().doc().unwrap().effects;
+        assert_eq!(
+            effects[..],
+            [
+                Effect::Border {
+                    width: frame,
+                    color
+                },
+                Effect::Shadow {
+                    offset: frame,
+                    blur,
+                    color
+                },
+                Effect::TornEdge {
+                    size: frame,
+                    top: true,
+                    right: false,
+                    bottom: false,
+                    left: false,
+                },
+            ],
+            "{side}"
+        );
+    }
+}
+
 /// An object a crop cut off is selected by a click on what shows of it, and
 /// not by one beside the image where the rest would be; that deselects. A
 /// click, or a drag that ends where it began, changes nothing. A drag grows

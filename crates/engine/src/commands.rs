@@ -421,6 +421,12 @@ fn style_param(p: &Value, base: &Style) -> Result<Option<Style>> {
     Ok(Some(s))
 }
 
+/// The widest line, the largest font and the strongest blur a style command
+/// sets, and so the panel's sliders.
+pub const MAX_WIDTH: f32 = 400.0;
+pub const MAX_FONT_SIZE: f32 = 1000.0;
+pub const MAX_INTENSITY: f32 = 1000.0;
+
 /// Each number of a style, with the range the style commands accept for
 /// it ([`style_param`] refuses a style outside these), and whether
 /// resizing the image scales it ([`Object::scale`]; the intensity only for
@@ -434,12 +440,12 @@ fn style_param(p: &Value, base: &Style) -> Result<Option<Style>> {
 fn style_numbers(s: &mut Style) -> [(&mut f32, f32, f32, bool); 9] {
     let max = MAX_NUMBER as f32;
     [
-        (&mut s.width, 0.0, 400.0, true),
+        (&mut s.width, 0.0, MAX_WIDTH, true),
         (&mut s.opacity, 0.0, 1.0, false),
-        (&mut s.font_size, 1.0, 1000.0, true),
+        (&mut s.font_size, 1.0, MAX_FONT_SIZE, true),
         // Any blur strength renders at once (the renderer caps the radius:
         // `a_huge_blur_intensity_renders_at_once`), so a resized one is kept.
-        (&mut s.intensity, 0.0, 1000.0, true),
+        (&mut s.intensity, 0.0, MAX_INTENSITY, true),
         (&mut s.zoom, 0.1, 64.0, false),
         (&mut s.start_size, -max, max, false),
         (&mut s.end_size, -max, max, false),

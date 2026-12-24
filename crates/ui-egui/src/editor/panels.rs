@@ -11,6 +11,7 @@ use peekture_doc::{
     ShapeKind, StampKind, StepLabel, Style,
 };
 use peekture_engine::Tool;
+use peekture_engine::commands::{MAX_FONT_SIZE, MAX_INTENSITY, MAX_WIDTH};
 use std::hash::{Hash, Hasher};
 
 /// Quick Style tile side and gap.
@@ -1089,6 +1090,22 @@ fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive
     props::slider_row(ui, label, v, range, "px", true);
 }
 
+/// How many times further the sliders for sizes in pixels go than on a Full
+/// HD image, by the long side of the open one: the widest arrow there was,
+/// 40 px, is a hairline on an image 8000 px wide
+/// (`the_size_sliders_go_further_on_a_large_image`).
+fn size_scale(ed: &Editor) -> f32 {
+    const FULL_HD: f32 = 1920.0;
+    let side = ed.doc().map_or(0, |d| d.width().max(d.height()));
+    (side as f32 / FULL_HD).max(1.0)
+}
+
+/// The end of a slider that ends at `max` on a Full HD image, never past
+/// `limit`, the most a command accepts or the renderer draws.
+fn size_max(scale: f32, max: f32, limit: f32) -> f32 {
+    (max * scale).round().min(limit)
+}
+
 fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
     if ed.font_families.is_empty() {
         let mut eng = peekture_render::TextEngine::global()
@@ -1108,7 +1125,8 @@ fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
         });
         props::color_button(ui, "text-color", &mut s.text_color, false);
     });
-    props::slider_row(ui, "Font Size", &mut s.font_size, 6.0..=160.0, "", true);
+    let max = size_max(size_scale(ed), 160.0, MAX_FONT_SIZE);
+    props::slider_row(ui, "Font Size", &mut s.font_size, 6.0..=max, "", true);
 }
 
 /// The folding "Advanced" group of Text and Callout: text style, alignment,
@@ -1196,6 +1214,10 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
         ShapeKind::Ellipse,
         ShapeKind::Triangle,
     ];
+    // For the sliders that set a width.
+    let scale = size_scale(ed);
+    let width_max = |max| size_max(scale, max, MAX_WIDTH);
+    let outline_max = width_max(20.0);
     match tool {
         Tool::Arrow | Tool::Line => {
             props::tile_row(ui, |ui| {
@@ -1214,7 +1236,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::cap_picker(ui, &mut s.end_cap, true, "end");
             });
             ui.add_space(4.0);
-            props::slider_row(ui, "Width", &mut s.width, 1.0..=40.0, "", true);
+            props::slider_row(ui, "Width", &mut s.width, 1.0..=width_max(40.0), "", true);
             opacity_row(ui, s);
             props::slider_row(
                 ui,
@@ -1242,7 +1264,14 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
             });
             props::group_separator(ui);
-            props::slider_row(ui, "Thickness", &mut s.width, 0.0..=40.0, "", true);
+            props::slider_row(
+                ui,
+                "Thickness",
+                &mut s.width,
+                0.0..=width_max(40.0),
+                "",
+                true,
+            );
             opacity_row(ui, s);
             props::row(ui, "Line Style", |ui| {
                 let w = (ui.available_width() - 2.0).clamp(60.0, 220.0);
@@ -1257,7 +1286,14 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             });
             props::group_separator(ui);
             font_controls(ui, ed, s);
-            props::slider_row(ui, "Outline Width", &mut s.width, 0.0..=20.0, "", true);
+            props::slider_row(
+                ui,
+                "Outline Width",
+                &mut s.width,
+                0.0..=outline_max,
+                "",
+                true,
+            );
             props::group_separator(ui);
             advanced(ui, "text", s);
         }
@@ -1270,7 +1306,14 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             });
             props::group_separator(ui);
             font_controls(ui, ed, s);
-            props::slider_row(ui, "Outline Width", &mut s.width, 0.0..=20.0, "", true);
+            props::slider_row(
+                ui,
+                "Outline Width",
+                &mut s.width,
+                0.0..=outline_max,
+                "",
+                true,
+            );
             if s.callout.tail() == CalloutTail::Wedge && s.callout != CalloutShape::ArrowPointer {
                 props::group_separator(ui);
                 props::row(ui, "Pointer Style", |ui| {
@@ -1311,7 +1354,8 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 });
                 props::color_button(ui, "step-text-color", &mut s.text_color, false);
             });
-            props::slider_row(ui, "Size", &mut s.font_size, 8.0..=96.0, "", true);
+            let max = size_max(scale, 96.0, MAX_FONT_SIZE);
+            props::slider_row(ui, "Size", &mut s.font_size, 8.0..=max, "", true);
             opacity_row(ui, s);
             step_number(ui, ed);
         }
@@ -1334,7 +1378,14 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);
             });
             props::group_separator(ui);
-            props::slider_row(ui, "Width", &mut s.width, 1.0..=40.0, " pt", true);
+            props::slider_row(
+                ui,
+                "Width",
+                &mut s.width,
+                1.0..=width_max(40.0),
+                " pt",
+                true,
+            );
             opacity_row(ui, s);
         }
         Tool::Highlight => {
@@ -1342,7 +1393,14 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::color_tile(ui, "Color", &mut s.stroke, Solid, false)
             });
             props::group_separator(ui);
-            props::slider_row(ui, "Width", &mut s.width, 4.0..=80.0, " pt", true);
+            props::slider_row(
+                ui,
+                "Width",
+                &mut s.width,
+                4.0..=width_max(80.0),
+                " pt",
+                true,
+            );
             opacity_row(ui, s);
         }
         Tool::Blur => {
@@ -1366,7 +1424,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                     ui,
                     "Intensity",
                     &mut s.intensity,
-                    2.0..=crate::ocr_ui::MAX_BLUR,
+                    2.0..=size_max(scale, crate::ocr_ui::MAX_BLUR, MAX_INTENSITY),
                     "",
                     true,
                 );
@@ -1384,7 +1442,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             });
             props::group_separator(ui);
             percent_row(ui, "Dim", &mut s.dim, 1.0, 0.0..=100.0);
-            props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);
+            props::slider_row(ui, "Thickness", &mut s.width, 0.0..=outline_max, "", true);
         }
         Tool::Magnify => {
             props::tile_row(ui, |ui| {
@@ -1398,7 +1456,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             });
             props::group_separator(ui);
             props::slider_row(ui, "Zoom", &mut s.zoom, 1.0..=8.0, "×", true);
-            props::slider_row(ui, "Thickness", &mut s.width, 0.0..=20.0, "", true);
+            props::slider_row(ui, "Thickness", &mut s.width, 0.0..=outline_max, "", true);
         }
         Tool::Fill => {
             props::tile_row(ui, |ui| {
@@ -1408,7 +1466,14 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             props::slider_row(ui, "Tolerance", &mut s.intensity, 0.0..=128.0, "", true);
         }
         Tool::Eraser => {
-            props::slider_row(ui, "Size", &mut s.width, 2.0..=200.0, " px", true);
+            props::slider_row(
+                ui,
+                "Size",
+                &mut s.width,
+                2.0..=width_max(200.0),
+                " px",
+                true,
+            );
             // Below 100 % it fades the pixels toward the canvas colour.
             opacity_row(ui, s);
             props::unlabelled(ui, |ui| {
@@ -1476,6 +1541,10 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
     let mut radius = doc.corner_radius;
     let mut canvas = doc.canvas_color;
     let (fx0, r0, c0) = (fx.clone(), radius, canvas);
+    let scale = size_scale(ed);
+    let frame_max = size_max(scale, 60.0, MAX_WIDTH);
+    // The most the renderer blurs a shadow by.
+    let shadow_blur_max = size_max(scale, 60.0, 200.0);
 
     collapsing(ui, "Canvas", true, |ui| {
         // Up to half the shorter side: then the short sides are fully round.
@@ -1607,7 +1676,7 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                     };
                     match e {
                         Effect::Border { width, color } => {
-                            slider(ui, "Width", width, 1.0..=60.0);
+                            slider(ui, "Width", width, 1.0..=frame_max);
                             color_row(ui, "Color", color, false);
                         }
                         Effect::Shadow {
@@ -1615,8 +1684,8 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                             blur,
                             color,
                         } => {
-                            slider(ui, "Offset", offset, 0.0..=60.0);
-                            slider(ui, "Blur", blur, 0.0..=60.0);
+                            slider(ui, "Offset", offset, 0.0..=frame_max);
+                            slider(ui, "Blur", blur, 0.0..=shadow_blur_max);
                             color_row(ui, "Color", color, false);
                             let was = f32::from(color.a);
                             let mut a = was;
@@ -1632,7 +1701,7 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                             bottom,
                             left,
                         } => {
-                            slider(ui, "Size", size, 4.0..=60.0);
+                            slider(ui, "Size", size, 4.0..=frame_max);
                             ui.horizontal_wrapped(|ui| {
                                 crate::theme::checkbox(ui, top, "Top");
                                 crate::theme::checkbox(ui, right, "Right");
