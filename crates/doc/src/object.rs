@@ -142,6 +142,33 @@ impl Object {
         v
     }
 
+    /// The pointer tips of this callout ([`Self::callout_tails`]); none for
+    /// any other object.
+    pub fn pointers(&self) -> Vec<Pt> {
+        match &self.kind {
+            ObjectKind::Callout {
+                rect,
+                tail,
+                extra_tails,
+                ..
+            } => Self::callout_tails(rect, *tail, extra_tails, &self.style),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Give the second pointer of a two-pointer style, until now a mirror
+    /// image of the first, a place of its own, before the box or the first
+    /// pointer changes without it: it followed them
+    /// (`the_second_pointer_stays_where_it_points`).
+    pub fn store_pointers(&mut self) {
+        let all = self.pointers();
+        if let ObjectKind::Callout { extra_tails, .. } = &mut self.kind
+            && extra_tails.is_empty()
+        {
+            extra_tails.extend(all.into_iter().skip(1));
+        }
+    }
+
     /// Width of the line of an arrow pointer ([`crate::PointerStyle::Arrow`])
     /// of a callout with box `r`.
     pub fn callout_arrow_width(r: Rect) -> f32 {
@@ -151,10 +178,24 @@ impl Object {
     /// Give the object `style`. A callout that becomes an arrow points right,
     /// as the list of shapes shows it; one that was an arrow points where it
     /// did before that, unless the box covers it now, or else at what is below
-    /// it (`an_arrow_callout_remembers_where_it_pointed`).
+    /// it (`an_arrow_callout_remembers_where_it_pointed`). From a style of
+    /// two pointers to one of a single pointer, only the first stays, also
+    /// when the others were moved
+    /// (`a_one_pointer_style_removes_a_moved_second_pointer`).
     pub fn set_style(&mut self, style: Style) {
-        let was = std::mem::replace(&mut self.style, style).callout.tail();
-        let now = self.style.callout.tail();
+        let was = self.style.callout.tail();
+        let now = style.callout.tail();
+        if now == CalloutTail::Direction && was != now {
+            self.store_pointers();
+        }
+        let fewer = style.callout_tails < 2 && self.style.callout_tails >= 2;
+        self.style = style;
+        if let ObjectKind::Callout { extra_tails, .. } = &mut self.kind
+            && fewer
+        {
+            // An arrow keeps its first pointer as a bubble there, see below.
+            extra_tails.truncate(usize::from(was == CalloutTail::Direction));
+        }
         if let ObjectKind::Callout {
             rect,
             tail,
@@ -599,7 +640,9 @@ impl Object {
                 extra_tails.remove(i as usize);
                 // With none left, a style of two pointers mirrors the first:
                 // the one just removed came back.
-                self.style.callout_tails = 1;
+                if extra_tails.is_empty() {
+                    self.style.callout_tails = 1;
+                }
                 true
             }
             _ => false,
@@ -626,6 +669,7 @@ impl Object {
     /// Resize the object to the box `to`, which may be turned over (max
     /// before min): a stroke is then mirrored.
     pub fn set_frame(&mut self, to: Rect) {
+        self.store_pointers();
         let from = self.bounds();
         match &mut self.kind {
             ObjectKind::Callout { rect, tail, .. }
@@ -665,6 +709,10 @@ impl Object {
             }
             return;
         }
+        // Those that move a pointer, or the box from under the pointers.
+        if !matches!(id, HandleId::Fold) {
+            self.store_pointers();
+        }
         match (&mut self.kind, id) {
             (ObjectKind::Arrow { a, .. } | ObjectKind::Line { a, .. }, HandleId::Start) => *a = p,
             (ObjectKind::Arrow { b, .. } | ObjectKind::Line { b, .. }, HandleId::End) => *b = p,
@@ -675,37 +723,12 @@ impl Object {
                     p
                 };
             }
-            (
-                ObjectKind::Callout {
-                    rect,
-                    tail,
-                    extra_tails,
-                    ..
-                },
-                HandleId::TailN(i),
-            ) => {
-                // Turn an implicit (style) pointer into explicit ones first.
-                if extra_tails.is_empty() {
-                    let all = Object::callout_tails(rect, *tail, extra_tails, &self.style);
-                    extra_tails.extend(all.into_iter().skip(1));
-                }
+            (ObjectKind::Callout { extra_tails, .. }, HandleId::TailN(i)) => {
                 if let Some(t) = extra_tails.get_mut(i as usize) {
                     *t = p;
                 }
             }
-            (
-                ObjectKind::Callout {
-                    rect,
-                    tail,
-                    extra_tails,
-                    ..
-                },
-                HandleId::AddTail,
-            ) => {
-                if extra_tails.is_empty() {
-                    let all = Object::callout_tails(rect, *tail, extra_tails, &self.style);
-                    extra_tails.extend(all.into_iter().skip(1));
-                }
+            (ObjectKind::Callout { extra_tails, .. }, HandleId::AddTail) => {
                 if extra_tails.len() + 1 < Self::MAX_POINTERS {
                     extra_tails.push(p);
                 }
@@ -1116,15 +1139,85 @@ mod tests {
     }
 
     fn pointers(o: &Object) -> Vec<Pt> {
-        match &o.kind {
-            ObjectKind::Callout {
-                rect,
-                tail,
-                extra_tails,
-                ..
-            } => Object::callout_tails(rect, *tail, extra_tails, &o.style),
-            _ => Vec::new(),
+        o.pointers()
+    }
+
+    /// A callout drawn with `tails` pointers: at 300, 250 and, mirrored, at
+    /// -100, 250.
+    fn pointing(callout_shape: CalloutShape, tails: u8) -> Style {
+        Style {
+            callout: callout_shape,
+            callout_tails: tails,
+            ..Style::default()
         }
+    }
+
+    /// The second pointer of a two-pointer style was mirrored from the first
+    /// each time it was drawn: it moved with the box and with the first one.
+    #[test]
+    fn the_second_pointer_stays_where_it_points() {
+        let two = pointing(CalloutShape::Rounded, 2);
+        let (first, second) = (Pt::new(300.0, 250.0), Pt::new(-100.0, 250.0));
+        let mut o = callout(two.clone());
+        assert_eq!(pointers(&o), [first, second]);
+        o.drag_handle(HandleId::Rect(Handle::Right), Pt::new(260.0, 50.0));
+        assert_eq!(pointers(&o), [first, second], "resized");
+        let mut o = callout(two.clone());
+        o.drag_handle(HandleId::Tail, Pt::new(320.0, 200.0));
+        assert_eq!(pointers(&o), [Pt::new(320.0, 200.0), second], "pointed");
+        let mut o = callout(two.clone());
+        o.drag_handle(HandleId::MoveBox, Pt::new(150.0, 30.0));
+        assert_eq!(pointers(&o), [first, second], "box moved");
+        // The whole callout takes both along, stored or not.
+        let d = Pt::new(15.0, -5.0);
+        for mut o in [o, callout(two.clone())] {
+            o.translate(d);
+            assert_eq!(pointers(&o), [first + d, second + d], "moved");
+        }
+        // Made an arrow, resized and made a bubble again.
+        let mut o = callout(two.clone());
+        o.set_style(pointing(CalloutShape::Arrow, 2));
+        o.drag_handle(HandleId::Rect(Handle::Right), Pt::new(260.0, 50.0));
+        o.set_style(two);
+        assert_eq!(pointers(&o), [first, second], "an arrow in between");
+    }
+
+    #[test]
+    fn a_one_pointer_style_removes_a_moved_second_pointer() {
+        let two = pointing(CalloutShape::Rounded, 2);
+        let one = pointing(CalloutShape::Pill, 1);
+        let first = Pt::new(300.0, 250.0);
+        let mut moved = callout(two.clone());
+        moved.drag_handle(HandleId::TailN(0), Pt::new(-20.0, 180.0));
+        let mut o = moved.clone();
+        o.set_style(one.clone());
+        assert_eq!(pointers(&o), [first]);
+        // By way of an arrow, which keeps the pointers it does not show.
+        for tails in [1, 2] {
+            let mut o = moved.clone();
+            o.set_style(pointing(CalloutShape::Arrow, tails));
+            o.set_style(one.clone());
+            assert_eq!(pointers(&o), [first], "arrow of {tails}");
+        }
+        // Another style of two leaves it; so does one of a single pointer on
+        // a callout that had a single one and was given more.
+        moved.set_style(Style {
+            shadow: true,
+            ..two.clone()
+        });
+        assert_eq!(pointers(&moved), [first, Pt::new(-20.0, 180.0)]);
+        let mut o = callout(pointing(CalloutShape::Rounded, 1));
+        o.drag_handle(HandleId::AddTail, Pt::new(-20.0, 180.0));
+        o.set_style(one.clone());
+        assert_eq!(pointers(&o), [first, Pt::new(-20.0, 180.0)]);
+        // One of three dropped into the box: the two left are still those of
+        // a style of two.
+        let mut o = callout(two);
+        o.drag_handle(HandleId::AddTail, Pt::new(100.0, 50.0));
+        assert!(o.drop_pointer_if_inside(HandleId::TailN(1)));
+        assert_eq!(pointers(&o).len(), 2);
+        o.set_style(one);
+        assert_eq!(pointers(&o), [first]);
     }
 
     #[test]

@@ -3978,3 +3978,126 @@ fn a_click_on_a_row_does_not_focus_the_field() {
     assert!(!has_row(&rig, "Light"), "closed");
     assert_eq!(ctx.memory(|m| m.focused()), None);
 }
+
+/// Moving or resizing the box of a two-pointer callout, or dragging its
+/// first pointer, leaves the second one where it points; moving the whole
+/// callout takes both along. Each drag is one undo step, and one that ends
+/// where it began none.
+#[test]
+fn dragging_a_callout_leaves_its_other_pointer_alone() {
+    use peekture_doc::{CalloutShape, HandleId, ObjectKind, Pt, Rect, Style};
+    let mut rig = Rig::new("two-pointers", false, 1.0);
+    let rect = Rect::from_xywh(120.0, 80.0, 120.0, 60.0);
+    let (first, second) = (Pt::new(230.0, 220.0), Pt::new(130.0, 220.0));
+    let kind = ObjectKind::Callout {
+        rect,
+        tail: first,
+        text: String::from("Hi"),
+        extra_tails: Vec::new(),
+    };
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.tool = Tool::Move;
+    let style = Style {
+        callout: CalloutShape::Rounded,
+        callout_tails: 2,
+        ..Style::default()
+    };
+    ed.edit("Add Callout", |d| {
+        d.objects.clear();
+        d.add(kind, style);
+    });
+    let callout_id = ed.doc().unwrap().objects[0].id;
+    ed.select_only(callout_id);
+    rig.frames("callout");
+    let callout = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        let o = &ed.doc().unwrap().objects[0];
+        (o.frame().unwrap(), o.pointers())
+    };
+    let handle = |rig: &mut Rig, id: HandleId| {
+        let ed = rig.harness.state_mut().editor_mut();
+        let handles = ed.doc().unwrap().objects[0].handles();
+        handles.into_iter().find(|(h, _)| *h == id).unwrap().1
+    };
+    let steps = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        let mut history = ed.tab().unwrap().history.clone();
+        let mut doc = ed.doc().unwrap().clone();
+        let mut n = 0;
+        while history.undo(&mut doc).unwrap().is_some() {
+            n += 1;
+        }
+        n
+    };
+    let before = steps(&mut rig);
+    assert_eq!(callout(&mut rig), (rect, vec![first, second]));
+    let right = HandleId::Rect(peekture_doc::Handle::Right);
+    let d = Pt::new(20.0, 10.0);
+    for (what, id, box_, tails) in [
+        (
+            "box moved",
+            HandleId::MoveBox,
+            rect.translate(d),
+            [first, second],
+        ),
+        (
+            "resized",
+            right,
+            Rect::new(rect.min, Pt::new(rect.max.x + 20.0, rect.max.y)),
+            [first, second],
+        ),
+        ("pointer", HandleId::Tail, rect, [first + d, second]),
+    ] {
+        let from = handle(&mut rig, id);
+        drag_doc(&mut rig, (from.x, from.y), (from.x + d.x, from.y + d.y));
+        let (now, points) = callout(&mut rig);
+        let near = |a: Pt, b: Pt| a.distance(b) < 0.6;
+        assert!(
+            near(now.min, box_.min) && near(now.max, box_.max),
+            "{what}: {now:?}"
+        );
+        assert!(near(points[0], tails[0]), "{what}: {points:?}");
+        assert!(near(points[1], tails[1]), "{what}: {points:?}");
+        assert_eq!(steps(&mut rig), before + 1, "{what}");
+        rig.harness.state_mut().editor_mut().undo();
+        assert_eq!(
+            callout(&mut rig),
+            (rect, vec![first, second]),
+            "{what} undone"
+        );
+        rig.harness.state_mut().editor_mut().select_only(callout_id);
+        rig.frames("again");
+    }
+    // Away and back again: nothing to undo.
+    let from = handle(&mut rig, HandleId::Tail);
+    let (at, far) = (
+        screen_at(&mut rig, from.x, from.y),
+        screen_at(&mut rig, from.x + 40.0, from.y),
+    );
+    for (pos, pressed) in [(at, true), (at, false)] {
+        rig.harness.hover_at(pos);
+        rig.harness.step();
+        rig.harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        rig.harness.step();
+        if pressed {
+            rig.harness.hover_at(far);
+            rig.harness.step();
+            let (_, points) = callout(&mut rig);
+            assert!(points[0].x > first.x + 30.0, "{points:?}");
+        }
+    }
+    rig.frames("back again");
+    assert_eq!(callout(&mut rig), (rect, vec![first, second]));
+    assert_eq!(steps(&mut rig), before, "back where it began");
+    // The whole callout, by its box.
+    drag_doc(&mut rig, (130.0, 88.0), (150.0, 98.0));
+    assert_eq!(
+        callout(&mut rig),
+        (rect.translate(d), vec![first + d, second + d])
+    );
+}

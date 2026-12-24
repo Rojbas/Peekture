@@ -1897,11 +1897,12 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
             let to = if mods.command { on_axis(*start, p) } else { p };
             let raw = to - *last;
             let d = Pt::new(raw.x.round(), raw.y.round());
-            if let Some(ObjectKind::Callout { rect, .. }) =
-                tab.doc.get_mut(*id).map(|o| &mut o.kind)
-            {
-                *rect = rect.translate(d);
-                tab.version += 1;
+            if let Some(o) = tab.doc.get_mut(*id) {
+                o.store_pointers();
+                if let ObjectKind::Callout { rect, .. } = &mut o.kind {
+                    *rect = rect.translate(d);
+                    tab.version += 1;
+                }
             }
             *last = *last + d;
         }
@@ -2053,6 +2054,19 @@ pub fn eraser_brush(s: &Style) -> ops::EraserBrush {
     }
 }
 
+/// A drag stores where a callout's mirrored pointer is
+/// ([`Object::store_pointers`]). Let go where it began, the callout goes back
+/// to what it was, or the drag was an undo step that changes nothing to see.
+fn mirror_unmoved_pointers(ed: &mut Editor, before: &peekture_doc::Document, id: u64) {
+    if let Some(was) = before.get(id)
+        && let Some(o) = ed.tab_mut().and_then(|t| t.doc.get_mut(id))
+        && !was.pointers().is_empty()
+        && (o.frame(), o.pointers()) == (was.frame(), was.pointers())
+    {
+        o.kind = was.kind.clone();
+    }
+}
+
 fn on_release(ed: &mut Editor) {
     match std::mem::replace(&mut ed.drag, Drag::None) {
         Drag::Create { before, id, start } => {
@@ -2136,6 +2150,7 @@ fn on_release(ed: &mut Editor) {
                 o.normalize();
                 grow_text_box(o);
             }
+            mirror_unmoved_pointers(ed, &before, id);
             ed.commit("Resize", before);
         }
         Drag::Stroke { before, id } => {
@@ -2153,7 +2168,10 @@ fn on_release(ed: &mut Editor) {
             }
         }
         Drag::Erase { before, .. } => ed.commit("Erase", before),
-        Drag::BoxMove { before, .. } => ed.commit("Move Callout Box", before),
+        Drag::BoxMove { before, id, .. } => {
+            mirror_unmoved_pointers(ed, &before, id);
+            ed.commit("Move Callout Box", before);
+        }
         Drag::Crop { .. } | Drag::CropHandle { .. } => {
             if ed.crop.is_some_and(|r| r.width() < 2.0 || r.height() < 2.0) {
                 ed.crop = None;
