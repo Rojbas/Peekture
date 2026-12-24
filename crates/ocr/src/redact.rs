@@ -123,12 +123,208 @@ fn is_card(s: &str) -> bool {
 static DATE_LIKE: LazyLock<Regex> =
     LazyLock::new(|| re(r"^\d{4}[\-/.]\d{1,2}[\-/.]\d{1,2}$|^\d{1,2}[\-/.]\d{1,2}[\-/.]\d{2,4}$"));
 
+/// Digits of the shortest and the longest phone number (E.164 allows 15).
+const MIN_PHONE: usize = 7;
+const MAX_PHONE: usize = 15;
+
 fn is_phone(s: &str) -> bool {
-    // 7–15 digits (E.164 allows 15), and not a date such as 2024-01-31.
-    let n = digits(s).len();
-    (7..=15).contains(&n)
+    // Not a date such as 2024-01-31 either.
+    (MIN_PHONE..=MAX_PHONE).contains(&digits(s).len())
         && !DATE_LIKE.is_match(s.trim())
         && !IPV4.find(s).is_some_and(|m| m.len() == s.len())
+}
+
+static WORD: LazyLock<Regex> = LazyLock::new(|| re(r"\S+"));
+static SLASH_OR_PIECE: LazyLock<Regex> = LazyLock::new(|| re(r"/|[^\s/]+"));
+
+/// One word that has the digits of a phone number and is none: 12999.00,
+/// 1.234.567, 2019-2020, and the version 10.0.22621.1234. See
+/// [`is_other_number`].
+static OTHER_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:0|[1-9]\d*)\.\d+$|^\d{1,3}(?:\.\d{3})+$|^(?:19|20)\d\d[-/](?:19|20)\d\d$|^[1-9]\d*\.(?:\d+\.)*\d(?:\.\d+)*$",
+    )
+});
+
+/// Whether `word` is one of those, also as a negative amount: -12999.00,
+/// (12999.00), 1.234.567-.
+fn is_other_number(word: &str) -> bool {
+    OTHER_NUMBER.is_match(word.trim_matches(['-', '(', ')']))
+}
+
+/// The phone numbers in `run`, a match of [`PHONE`]. One too long for a
+/// single number is several, or numbers with a date or an ID beside them: it
+/// is split at its slashes, dashes and dates, then at its spaces. What is
+/// between spaces only may as well be a row of a table, so it must look like a
+/// phone number (`rows_of_numbers_are_no_phones`).
+fn phones_in(run: &str) -> Vec<Range<usize>> {
+    if digits(run).len() <= MAX_PHONE {
+        return is_phone(run).then_some(0..run.len()).into_iter().collect();
+    }
+    let part = |r: &Range<usize>| run.get(r.clone()).unwrap_or_default();
+    let mut found = Vec::new();
+    // 7 to 9 digits and nothing else: an amount, unless beside a sure number.
+    let mut plain = Vec::new();
+    for block in blocks(run) {
+        let (Some(first), Some(last)) = (block.words.first(), block.words.last()) else {
+            continue;
+        };
+        let all = first.start..last.end;
+        if !block.slash || digits(part(&all)).len() > MAX_PHONE {
+            found.extend(split_at_spaces(run, &block.words));
+        } else if one_number(part(&all)) || (block.words.len() > 1 && is_phone(part(&all))) {
+            found.push(all);
+        } else if part(&all).chars().all(|c| c.is_ascii_digit()) && is_phone(part(&all)) {
+            plain.push(all);
+        }
+    }
+    if !found.is_empty() {
+        found.append(&mut plain);
+    }
+    found
+}
+
+/// Words of a run of digits with no slash, dash or date between them.
+#[derive(Default)]
+struct Block {
+    words: Vec<Range<usize>>,
+    /// A slash is beside it: a list of numbers, not a row of a table.
+    slash: bool,
+}
+
+fn blocks(run: &str) -> Vec<Block> {
+    let mut done = Vec::new();
+    let mut now = Block::default();
+    let mut end = |now: &mut Block, slash: bool| {
+        now.slash |= slash;
+        done.push(std::mem::take(now));
+        now.slash = slash;
+    };
+    // The block has its area code before a slash: "030 / 1234567".
+    let mut area_code = false;
+    for word in WORD.find_iter(run) {
+        let w = word.as_str();
+        // "030/1234567" is one word, two numbers with a slash are not.
+        let whole = digits(w).len() <= MAX_PHONE && !w.starts_with('/') && !w.ends_with('/');
+        let pieces = if whole {
+            vec![word.range()]
+        } else {
+            let pieces = SLASH_OR_PIECE.find_iter(w);
+            pieces
+                .map(|m| word.start() + m.start()..word.start() + m.end())
+                .collect()
+        };
+        for piece in pieces {
+            let text = run.get(piece.clone()).unwrap_or_default();
+            if text == "/" {
+                let so_far = now
+                    .words
+                    .first()
+                    .and_then(|f| run.get(f.start..piece.start));
+                if !area_code && so_far.is_some_and(is_prefix) {
+                    area_code = true;
+                    continue;
+                }
+                end(&mut now, true);
+            } else if text == "-" || DATE_LIKE.is_match(text) {
+                end(&mut now, false);
+            } else {
+                if text.contains(|c: char| c.is_ascii_digit()) {
+                    now.words.push(piece);
+                }
+                continue;
+            }
+            area_code = false;
+        }
+    }
+    end(&mut now, false);
+    done
+}
+
+/// Whether `s` is how a number begins, and too short for all of it: +49, 030,
+/// 1 (555).
+fn is_prefix(s: &str) -> bool {
+    digits(s).len() < MIN_PHONE && (begins_number(s) || s.contains('('))
+}
+
+/// Whether `s` begins with what only phone numbers have: +, a bracket, or
+/// the 0 of an area code (not 01, a day or a row number).
+fn begins_number(s: &str) -> bool {
+    s.starts_with(['+', '('])
+        || (s.starts_with('0') && s.chars().take_while(char::is_ascii_digit).count() >= 3)
+}
+
+/// Whether the word `s` is a phone number by itself.
+fn one_number(s: &str) -> bool {
+    let plain = s.chars().all(|c| c.is_ascii_digit());
+    is_phone(s)
+        && !s.contains(char::is_whitespace)
+        && !is_other_number(s)
+        && (!plain || digits(s).len() >= 10 || begins_number(s))
+}
+
+/// The phone numbers in `words` of `run`, which have only spaces between them.
+fn split_at_spaces(run: &str, words: &[Range<usize>]) -> Vec<Range<usize>> {
+    let part = |r: &Range<usize>| run.get(r.clone()).unwrap_or_default();
+    let mut parts: Vec<Range<usize>> = Vec::new();
+    // The last part has all of its number.
+    let mut complete = false;
+    for word in words {
+        let one = one_number(part(word));
+        let goes_on = parts.last_mut().filter(|now| {
+            let n = digits(part(now)).len();
+            let short = n <= 3 || is_prefix(part(now));
+            // No 0 of an area code follows a country code: "78 040 123456".
+            let zero = part(word).starts_with('0') && !is_prefix(part(now));
+            let begins = (one && !short) || (begins_number(part(word)) && (!short || zero));
+            !complete && !begins
+        });
+        match goes_on {
+            Some(now) => now.end = word.end,
+            None => parts.push(word.clone()),
+        }
+        complete = one || parts.last().is_some_and(|now| is_us_number(part(now)));
+    }
+    parts.retain(|p| {
+        let s = part(p);
+        one_number(s) || is_us_number(s) || is_spaced_number(s)
+    });
+    parts
+}
+
+/// The digits of `s`, a group between any two separators each.
+fn groups(s: &str) -> impl Iterator<Item = usize> {
+    s.split(|c: char| !c.is_ascii_digit())
+        .map(str::len)
+        .filter(|n| *n > 0)
+}
+
+/// 555 123 4567, with or without a country code. No area code begins with 0
+/// or 1, as in a row of "100 200 3000 400 500 6000".
+fn is_us_number(s: &str) -> bool {
+    let groups: Vec<&str> = s
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|g| !g.is_empty())
+        .collect();
+    let lengths: Vec<usize> = groups.iter().map(|g| g.len()).collect();
+    matches!(lengths.as_slice(), [3, 3, 4] | [1..=3, 3, 3, 4])
+        && groups
+            .iter()
+            .rev()
+            .nth(2)
+            .is_some_and(|area| !area.starts_with(['0', '1']))
+}
+
+/// 0212 555 12 34, but not 0012 0034 0056: groups all of one length are
+/// columns of a table. Nor with an amount in it: (12999.00) 14999.00.
+fn is_spaced_number(s: &str) -> bool {
+    let mut lengths = groups(s);
+    let first = lengths.next();
+    is_phone(s)
+        && begins_number(s)
+        && s.matches('(').count() <= 1
+        && !s.split_whitespace().any(is_other_number)
+        && lengths.any(|n| Some(n) != first)
 }
 
 fn is_ipv6(s: &str) -> bool {
@@ -288,10 +484,19 @@ fn find_in_text(
         );
     }
     if opts.phones {
+        // A card found above is no phone too. Not what only counts like one:
+        // "0049 (30) 1234560" has the checksum of a card, and was neither.
+        let cards: Vec<Range<usize>> = out
+            .iter()
+            .filter(|(_, kind)| *kind == MatchKind::Card)
+            .map(|(r, _)| r.clone())
+            .collect();
         for m in PHONE.find_iter(text) {
-            let s = m.as_str();
-            if is_phone(s) && !(opts.cards && is_card(s)) {
-                out.push((m.range(), MatchKind::Phone));
+            for r in phones_in(m.as_str()) {
+                let r = m.start() + r.start..m.start() + r.end;
+                if !cards.iter().any(|c| c.start <= r.start && r.end <= c.end) {
+                    out.push((r, MatchKind::Phone));
+                }
             }
         }
     }
@@ -476,6 +681,149 @@ mod tests {
         assert!(kinds("on 2024-01-31", &o).is_empty());
         assert!(kinds("total 12345", &o).is_empty());
         assert!(kinds("host 192.168.100.1", &o).is_empty());
+    }
+
+    /// Side by side they were one run of too many digits, and all readable.
+    #[test]
+    fn phones_beside_other_numbers_are_each_found() {
+        let o = only(|o| o.phones = true);
+        for (text, found) in [
+            (
+                "555-123-4567 / 555-987-6543",
+                &["555-123-4567", "555-987-6543"][..],
+            ),
+            (
+                "Tel. 555-123-4567/555-987-6543",
+                &["555-123-4567", "555-987-6543"],
+            ),
+            (
+                "555-123-4567 555-987-6543",
+                &["555-123-4567", "555-987-6543"],
+            ),
+            (
+                "555 123 4567 - 555 987 6543",
+                &["555 123 4567", "555 987 6543"],
+            ),
+            (
+                "555 123 4567 555 987 6543",
+                &["555 123 4567", "555 987 6543"],
+            ),
+            (
+                "(555) 123-4567 (555) 987-6543",
+                &["(555) 123-4567", "(555) 987-6543"],
+            ),
+            (
+                "1 (555) 123-4567 1 (555) 987-6543",
+                &["1 (555) 123-4567", "1 (555) 987-6543"],
+            ),
+            ("5551234567 5559876543", &["5551234567", "5559876543"]),
+            (
+                "555-1234 555-4321 555-9999",
+                &["555-1234", "555-4321", "555-9999"],
+            ),
+            (
+                "0212 555 12 34 / 0216 555 43 21",
+                &["0212 555 12 34", "0216 555 43 21"],
+            ),
+            (
+                "0212 555 12 34 0216 555 43 21",
+                &["0212 555 12 34", "0216 555 43 21"],
+            ),
+            (
+                "030/1234567 / 0171 123 45 67",
+                &["030/1234567", "0171 123 45 67"],
+            ),
+            ("030/1234567 030/7654321", &["030/1234567", "030/7654321"]),
+            (
+                "030 / 1234567 / 030 / 7654321",
+                &["030 / 1234567", "030 / 7654321"],
+            ),
+            ("030 / 1234567 / 7654321", &["030 / 1234567", "7654321"]),
+            (
+                "+49 (0)30 / 123 45 67 / 765 43 21",
+                &["+49 (0)30 / 123 45 67", "765 43 21"],
+            ),
+            (
+                "+49 30 1234567 +49 30 7654321",
+                &["+49 30 1234567", "+49 30 7654321"],
+            ),
+            ("22 33 44 55 / 99 88 77 66", &["22 33 44 55", "99 88 77 66"]),
+            // A date or an ID beside one.
+            ("2024-01-31 555-123-4567", &["555-123-4567"]),
+            ("2024-01-31/555-123-4567", &["555-123-4567"]),
+            ("0212 555 12 34 31.01.2024", &["0212 555 12 34"]),
+            ("4711 0815 555-123-4567", &["0815 555-123-4567"]),
+            ("4711 1815 555-123-4567", &["555-123-4567"]),
+            ("10023 0171 1234567", &["0171 1234567"]),
+            ("10023 030 1234567 10115", &["030 1234567 10115"]),
+            ("2024 0171 123 45 67 8001", &["0171 123 45 67 8001"]),
+            ("12345 0171 1234567 2024-01-31", &["0171 1234567"]),
+            (
+                "040 123456 - 78 040 123456 - 79",
+                &["040 123456", "040 123456"],
+            ),
+            (
+                "(030) 1234567 (030) 7654321",
+                &["(030) 1234567", "(030) 7654321"],
+            ),
+            (
+                "(555)123-4567 (555)987-6543",
+                &["(555)123-4567", "(555)987-6543"],
+            ),
+        ] {
+            let k: Vec<String> = kinds(text, &o).into_iter().map(|(s, _)| s).collect();
+            assert_eq!(k, found, "{text}");
+        }
+        // One number with slashes stays one.
+        for one in ["030/1234567", "030 / 1234567", "+49 (0)30 / 123 45 67"] {
+            assert_eq!(kinds(one, &o), [(one.to_string(), MatchKind::Phone)]);
+        }
+    }
+
+    #[test]
+    fn rows_of_numbers_are_no_phones() {
+        let o = only(|o| o.phones = true);
+        for text in [
+            "1200 3400 5600 7800 9000",
+            "1250000 3400000 5600000",
+            "1250000 / 3400000 / 5600000",
+            "100 200 300 400 500 600",
+            "12999.00 14999.00 15999.00",
+            "12999.00 / 14999.00 / 15999.00",
+            "1.234.567 2.345.678 3.456.789",
+            "0.1234567 0.2345678",
+            "-12999.00 -14999.00 -15999.00",
+            "(12999.00) (14999.00) (15999.00)",
+            "(12999.00) 14999.00 (15999.00)",
+            "-1.234.567 -2.345.678 -3.456.789",
+            "1.234.567- 2.345.678- 3.456.789-",
+            "40.7127837 -74.0059413",
+            "2019/2020 2020/2021 2021/2022",
+            "100 200 3000 400 500 6000",
+            "128 256 1024 2048 4096 8192",
+            "10.0.22621.1234 10.0.22631.5678",
+            "2019-2020 2020-2021 2021-2022",
+            "2024-01-31 2024-02-28 2024-03-31",
+            "2024-01-31 1200 3400 5600",
+            "1200 3400 - 5600 7800",
+            "1920 / 1080 / 2560 / 1440",
+            "0012 0034 0056 0078 0090",
+            "01 02 03 04 05 06 07 08 09 10 11 12",
+            "01 / 02 / 03 / 04 / 05 / 06 / 07 / 08",
+            "4111 1111 1111 1111",
+            "192.168.100.10 192.168.100.20",
+        ] {
+            assert!(kinds(text, &o).is_empty(), "{text}: {:?}", kinds(text, &o));
+        }
+    }
+
+    /// With both looked for, it was taken for a card by the one and for no
+    /// card by the other.
+    #[test]
+    fn a_phone_with_the_checksum_of_a_card_is_found() {
+        let phone = "0049 (30) 1234560";
+        assert!(luhn_valid(phone));
+        assert_eq!(kinds(phone, &all()), [(phone.into(), MatchKind::Phone)]);
     }
 
     #[test]
