@@ -103,6 +103,59 @@ pub fn drawn_bounds(obj: &Object, (w, h): (u32, u32)) -> Drawn {
     }
 }
 
+/// Whether anything of `obj` is to be seen in `area` (whole pixels) of an
+/// image. The bounds do not tell: a crop inside a frame, or beside a slanted
+/// arrow, has nothing of it
+/// (`a_crop_deletes_what_does_not_show_in_the_box` in `peekture-engine`).
+/// A spotlight that dims shows everywhere.
+pub fn shows_in(obj: &Object, area: &Rect) -> bool {
+    let (w, h) = (area.width() as u32, area.height() as u32);
+    let mut o = obj.clone();
+    o.translate(Pt::new(-area.min.x, -area.min.y));
+    match &mut o.kind {
+        ObjectKind::Spotlight { .. } if o.style.dim > 0.0 => return true,
+        // A stroke like the pen's, that darkens what it lies on, but with
+        // square ends: their corners reach √2 times as far as round ones.
+        ObjectKind::Highlight { points } => {
+            o.kind = ObjectKind::Pen {
+                points: std::mem::take(points),
+            };
+            o.style.width = o.style.width.max(1.0) * std::f32::consts::SQRT_2;
+            o.style.shadow = false;
+        }
+        _ => {}
+    }
+    if !is_layered(&o) {
+        return o.bounds().to_pixel_bounds(w, h).is_some();
+    }
+    let Some(spot) = layer_spot(&o, (w, h)) else {
+        return false;
+    };
+    let Some(layer) = rasterize_spot(&spot) else {
+        return false;
+    };
+    // The layer's part on the image. Alpha 1 to 3 of 255, the end of a
+    // shadow, cannot be seen.
+    let part = |at: i32, len: u32, side: u32| {
+        let (at, len) = (i64::from(at), i64::from(len));
+        let from = (-at).clamp(0, len);
+        let to = (i64::from(side) - at).clamp(from, len);
+        (from as usize, (to - from) as usize)
+    };
+    let (x, cols) = part(spot.at.0, layer.width(), w);
+    let (y, rows) = part(spot.at.1, layer.height(), h);
+    let row_bytes = layer.width() as usize * 4;
+    layer
+        .data()
+        .chunks_exact(row_bytes)
+        .skip(y)
+        .take(rows)
+        .any(|row| {
+            let pixels = row.as_chunks::<4>().0;
+            pixels.iter().skip(x).take(cols).any(|p| p[3] > 3)
+        })
+}
+
 /// Whether `obj` reads pixels around the one it writes (a blur, pixelation
 /// or magnifier), so what lies below it within its [`frame`] matters.
 pub(crate) fn reads_around(obj: &Object) -> bool {
@@ -1441,6 +1494,7 @@ mod tests {
         let (w, h) = (100u32, 100u32);
         let far = Object {
             id: 1,
+            cut: false,
             kind: ObjectKind::Arrow {
                 a: Pt::new(-3e9, -3e9),
                 b: Pt::new(-2.9e9, -2.9e9),
@@ -1455,6 +1509,7 @@ mod tests {
         let cases = [
             Object {
                 id: 2,
+                cut: false,
                 kind: ObjectKind::Shape {
                     rect: Rect::from_xywh(-600.0, -600.0, 1300.0, 1300.0),
                 },
@@ -1466,6 +1521,7 @@ mod tests {
             },
             Object {
                 id: 3,
+                cut: false,
                 kind: ObjectKind::Shape {
                     rect: Rect::from_xywh(-30.0, -5000.0, 16.0, 10000.0),
                 },
@@ -1514,6 +1570,7 @@ mod tests {
     fn an_inverted_huge_object_is_not_drawn_whole() {
         let obj = Object {
             id: 1,
+            cut: false,
             kind: ObjectKind::Shape {
                 rect: Rect::from_xywh(0.0, -5e8, 10.0, 1e9),
             },
@@ -1548,6 +1605,7 @@ mod tests {
         ] {
             let obj = Object {
                 id: 1,
+                cut: false,
                 kind,
                 style: Style::default(),
             };
@@ -1615,7 +1673,15 @@ mod tests {
                 let what = format!("{} {shape:?} {width}", kind.name());
                 let kind = kind.clone();
                 let mut pm = Pixmap::new(280, 240).unwrap();
-                draw_object(&mut pm, &Object { id: 1, kind, style });
+                draw_object(
+                    &mut pm,
+                    &Object {
+                        id: 1,
+                        kind,
+                        style,
+                        cut: false,
+                    },
+                );
                 let at = |x: u32, y: u32| pm.pixel(x, y).unwrap();
                 for y in 0..240 {
                     let inside = (20..220).contains(&y);
@@ -1676,7 +1742,12 @@ mod tests {
         for kind in objs {
             let mut style = big.clone();
             style.stamp = StampKind::Question;
-            let obj = Object { id: 1, kind, style };
+            let obj = Object {
+                id: 1,
+                kind,
+                style,
+                cut: false,
+            };
             let mut pm = Pixmap::new(100, 100).unwrap();
             draw_object(&mut pm, &obj);
         }
@@ -1844,7 +1915,12 @@ mod tests {
             }),
         ));
         for (kind, style) in kinds {
-            let obj = Object { id: 1, kind, style };
+            let obj = Object {
+                id: 1,
+                kind,
+                style,
+                cut: false,
+            };
             let mut old = canvas.clone();
             match &obj.kind {
                 ObjectKind::Blur { rect } => draw_blur(&mut old, *rect, &obj.style),
@@ -1910,7 +1986,15 @@ mod blur_shape {
                     ..Style::default()
                 };
                 let kind = ObjectKind::Blur { rect };
-                draw_object(&mut pm, &Object { id: 1, kind, style });
+                draw_object(
+                    &mut pm,
+                    &Object {
+                        id: 1,
+                        kind,
+                        style,
+                        cut: false,
+                    },
+                );
                 pm
             };
             let (round, square) = (draw(ShapeKind::Ellipse), draw(ShapeKind::Rectangle));
@@ -1981,6 +2065,7 @@ mod large {
         ] {
             let obj = Object {
                 id: 1,
+                cut: false,
                 kind,
                 style: Style {
                     shape,

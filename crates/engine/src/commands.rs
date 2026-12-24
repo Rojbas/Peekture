@@ -278,6 +278,10 @@ fn check_extent(doc: &Document) -> Result<()> {
     let content = doc
         .objects
         .iter()
+        // One cut off by a crop grows nothing: a large one kept the small
+        // image cropped out of it from being enlarged
+        // (`an_image_with_a_cut_object_can_be_enlarged`).
+        .filter(|o| !o.cut)
         // Room for outlines and shadows.
         .map(|o| o.bounds().expand(64.0))
         .fold(doc.bounds(), |a, b| a.union(&b));
@@ -648,7 +652,8 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
             .into_iter()
             .map(|mut o| {
                 o.translate(Pt::new(16.0, 16.0));
-                d.add(o.kind, o.style)
+                ops::cut_copy(d, &mut o);
+                d.add_copy(o)
             })
             .collect::<Vec<_>>())
     })?;
@@ -796,6 +801,9 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
         ops::expand_canvas(d, l as i32, t as i32, r as i32, b as i32);
         Ok(())
     })?;
+    // Objects outside a smaller canvas are gone
+    // (`a_smaller_canvas_deselects_what_it_takes`).
+    s.selection = s.live_selection();
     Ok(size_json(s.doc))
 }
 
@@ -922,6 +930,8 @@ fn move_objects(s: &mut Session, p: &Value) -> Result<Value> {
         for id in &ids {
             if let Some(o) = doc.get_mut(*id) {
                 o.translate(d);
+                // Placed anew, whatever a crop cut off it.
+                o.cut &= d == Pt::ZERO;
             }
         }
         Ok(())
@@ -1143,7 +1153,7 @@ const SPECS: &[CommandSpec] = &[
         label: "Canvas Size",
         menu: "Image",
         keys: &[],
-        params: r#"{"left":px=0,"top":px=0,"right":px=0,"bottom":px=0} (negative removes)"#,
+        params: r#"{"left":px=0,"top":px=0,"right":px=0,"bottom":px=0} (negative removes, with the objects outside; those reaching out are cut off at the edge)"#,
         enabled: always,
         run: canvas_size,
     },
@@ -1407,6 +1417,73 @@ mod tests {
         }
         run(&mut d, &mut h, "edit.redo", json!({})).unwrap();
         assert_eq!(d.objects[0].style.width, 12.0);
+
+        // Trim again, with the canvas grown around an object.
+        let mut d = doc();
+        for x in 30..40 {
+            d.base_mut().put_pixel(x, 40, image::Rgba([0, 0, 0, 255]));
+        }
+        let rect = Rect::from_xywh(5.0, 5.0, 10.0, 10.0);
+        d.add(ObjectKind::Shape { rect }, Default::default());
+        run(&mut d, &mut h, "image.trim", json!({})).unwrap();
+        assert_eq!((d.width(), d.height()), (10, 1));
+        assert!(ops::fit_canvas_to_objects(&mut d).is_some());
+        let mut s = Session::new(&mut d, &mut h, Vec::new());
+        execute_id(&mut s, "image.trim", &json!({})).unwrap();
+        assert!(!s.changed, "Trim changed a trimmed capture");
+    }
+
+    /// Canvas Size takes the objects outside the smaller image: they are not
+    /// selected any more, the others stay so, also one cut off.
+    #[test]
+    fn a_smaller_canvas_deselects_what_it_takes() {
+        let (mut d, mut h) = (doc(), History::default());
+        let [near, cut, far] = [(10.0, 10.0), (40.0, 50.0), (70.0, 10.0)].map(|(x, y)| {
+            let rect = Rect::from_xywh(x, y, 20.0, 20.0);
+            d.add(ObjectKind::Shape { rect }, Default::default())
+        });
+        let mut s = Session::new(&mut d, &mut h, vec![far, cut, near]);
+        execute_id(&mut s, "image.canvasSize", &json!({ "right": -50 })).unwrap();
+        assert_eq!(s.selection, [cut, near]);
+        assert_eq!(d.objects.len(), 2);
+    }
+
+    /// The part of an object that a crop cut off is on no canvas: it does not
+    /// keep the image, the object scaled along, from being made larger, and
+    /// the size is the one asked for. Moved, the object counts whole.
+    #[test]
+    fn an_image_with_a_cut_object_can_be_enlarged() {
+        let (mut d, mut h) = (
+            Document::new(peekture_doc::RgbaImage::new(4000, 200)),
+            History::default(),
+        );
+        let rect = Rect::from_xywh(100.0, 50.0, 3800.0, 20.0);
+        let id = d.add(ObjectKind::Shape { rect }, Default::default());
+        let area = json!({ "x": 0, "y": 0, "width": 200, "height": 100 });
+        run(&mut d, &mut h, "image.crop", area).unwrap();
+        run(&mut d, &mut h, "image.resize", json!({ "width": 20_000 })).unwrap();
+        assert!(d.get(id).unwrap().cut);
+        assert_eq!(ops::fit_canvas_growth(&d), None);
+        assert_eq!((d.width(), d.height()), (20_000, 10_000));
+        let still = json!({ "ids": [id] });
+        run(&mut d, &mut h, "object.move", still).unwrap();
+        assert!(d.get(id).unwrap().cut);
+        let out = run(
+            &mut d,
+            &mut h,
+            "object.move",
+            json!({ "ids": [id], "dx": 1 }),
+        );
+        assert!(out.unwrap_err().0.contains("the image would be"));
+        run(&mut d, &mut h, "image.resize", json!({ "width": 200 })).unwrap();
+        run(
+            &mut d,
+            &mut h,
+            "object.move",
+            json!({ "ids": [id], "dx": 1 }),
+        )
+        .unwrap();
+        assert!(!d.get(id).unwrap().cut);
     }
 
     #[test]

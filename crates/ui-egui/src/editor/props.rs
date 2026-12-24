@@ -630,6 +630,7 @@ fn callout_picture(shape: CalloutShape, ink: Color32, side: u32, line: f32) -> i
     };
     let mut o = Object {
         id: 0,
+        cut: false,
         kind: ObjectKind::Callout {
             rect,
             tail,

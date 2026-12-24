@@ -1907,6 +1907,7 @@ impl PeektureApp {
                 Dialog::Canvas { l, t, r, b } => {
                     ui.heading("Canvas Size");
                     ui.label("Add (or remove, with negative values) space around the image.");
+                    ui.label("Objects outside a smaller image are removed; those reaching out of it are cut off at its edge.");
                     egui::Grid::new("canvas").num_columns(2).show(ui, |ui| {
                         for (name, v) in [
                             ("Left", &mut *l),

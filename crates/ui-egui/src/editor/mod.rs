@@ -663,7 +663,12 @@ impl Editor {
         }
         self.selected = selection.first().copied();
         self.extra = selection.iter().skip(1).copied().collect();
-        if selection != before && selection.len() == 1 {
+        // Several objects at once (Select All) leave the tool alone, but for
+        // Crop: they were selected and changed under its box
+        // (`selecting_everything_under_crop_drops_the_box`).
+        if selection != before
+            && (selection.len() == 1 || (self.tool == Tool::Crop && !selection.is_empty()))
+        {
             self.sync_tool_to_selection();
         }
         if changed {
@@ -820,6 +825,8 @@ impl Editor {
             for id in &ids {
                 if let Some(o) = doc.get_mut(*id) {
                     o.translate(d);
+                    // Placed anew, whatever a crop cut off it.
+                    o.cut = false;
                 }
             }
         };
@@ -960,6 +967,15 @@ impl Editor {
         self.auto_fit_canvas();
     }
 
+    /// Record a drag that moved or resized objects: one a crop had cut off is
+    /// placed anew, and the canvas grows to fit it.
+    fn commit_moved(&mut self, label: &str, before: Document) {
+        if let Some(t) = self.tab_mut() {
+            t.doc.uncut_moved(&before);
+        }
+        self.commit(label, before);
+    }
+
     /// Record an edit whose changes were already applied live.
     pub fn commit(&mut self, label: &str, before: Document) {
         if let Some(t) = self.tab_mut() {
@@ -1053,7 +1069,7 @@ impl Editor {
         | Drag::Erase { before, .. }
         | Drag::BoxMove { before, .. } = std::mem::replace(&mut self.drag, Drag::None)
         {
-            self.commit("Edit", before);
+            self.commit_moved("Edit", before);
         }
     }
 
@@ -1243,12 +1259,30 @@ impl Editor {
         }
         let here = self.tab().map(|t| t.id);
         let visible = self.tab().and_then(|t| t.view.visible);
+        // Cut off by a crop of this image only: elsewhere it is whole.
+        if here != self.clipboard_from {
+            self.clipboard_objects
+                .iter_mut()
+                .for_each(|o| o.cut = false);
+        }
         let mut offset = Pt::new(16.0, 16.0);
-        let group = self
-            .clipboard_objects
-            .iter()
-            .map(|o| o.bounds().translate(offset))
-            .reduce(|a, b| a.union(&b));
+        // Of a cut off copy, what shows: the whole of it is never in view,
+        // and every copy went to the middle of it.
+        let mut group: Option<Rect> = None;
+        if let Some(d) = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.doc) {
+            for o in &mut self.clipboard_objects {
+                let mut copy = o.clone();
+                copy.translate(offset);
+                peekture_engine::ops::cut_copy(d, &mut copy);
+                o.cut = copy.cut;
+                let r = if o.cut {
+                    copy.bounds().intersect(&d.bounds())
+                } else {
+                    copy.bounds()
+                };
+                group = Some(group.map_or(r, |g| g.union(&r)));
+            }
+        }
         if let (Some(v), Some(g)) = (visible, group) {
             let in_view = v.contains(g.min) && v.contains(g.max);
             if here != self.clipboard_from || !in_view {
@@ -1264,8 +1298,9 @@ impl Editor {
         let objs = self.clipboard_objects.clone();
         let mut new_ids = Vec::new();
         self.edit("Paste", |d| {
-            for o in objs {
-                new_ids.push(d.add(o.kind, o.style));
+            for mut o in objs {
+                peekture_engine::ops::cut_copy(d, &mut o);
+                new_ids.push(d.add_copy(o));
             }
         });
         self.selected = new_ids.first().copied();
@@ -1702,8 +1737,8 @@ mod tests {
     }
 
     /// The canvas grown or shrunk around objects moves the image under the
-    /// box: two objects selected keep the Crop tool, and nudging one past
-    /// the left edge, or deleting both, moved what the box covers.
+    /// box: with objects selected under the Crop tool, moving them past the
+    /// left edge moved what the box covers.
     #[test]
     fn a_crop_box_goes_when_the_canvas_fits_the_objects() {
         let mut ed = crop_rig(400, 300);
@@ -1719,7 +1754,7 @@ mod tests {
             .collect();
         ed.select_all();
         assert_eq!(ed.selection().len(), 2);
-        assert_eq!(ed.tool, Tool::Crop);
+        ed.set_tool(Tool::Crop);
         ed.crop = Some(Rect::from_xywh(50.0, 50.0, 150.0, 150.0));
         ed.edit("Nudge", |d| {
             for id in &ids {
@@ -1730,6 +1765,244 @@ mod tests {
         });
         assert!(size(&ed).unwrap().0 > 400, "the canvas grew");
         assert_eq!(ed.crop, None);
+    }
+
+    fn add_box(ed: &mut Editor, x: f32, y: f32, w: f32, h: f32) -> u64 {
+        let rect = Rect::from_xywh(x, y, w, h);
+        let kind = ObjectKind::Shape { rect };
+        let mut id = 0;
+        ed.edit("Add Shape", |d| id = d.add(kind, Style::default()));
+        id
+    }
+
+    /// Select All leaves Crop and drops its box, however many objects there
+    /// are: two or more stayed selected and could be changed under it. With
+    /// nothing to select, the tool stays.
+    #[test]
+    fn selecting_everything_under_crop_drops_the_box() {
+        for n in 0..3 {
+            let mut ed = crop_rig(400, 300);
+            for i in 0..n {
+                add_box(&mut ed, 20.0 + 100.0 * i as f32, 20.0, 50.0, 50.0);
+            }
+            ed.select_all();
+            assert_eq!(ed.selection().len(), n);
+            let (tool, boxed) = if n == 0 {
+                (Tool::Crop, true)
+            } else {
+                (Tool::Shape, false)
+            };
+            assert_eq!((ed.tool, ed.crop.is_some()), (tool, boxed), "{n}");
+        }
+        // Another tool stays.
+        let mut ed = crop_rig(400, 300);
+        for x in [20.0, 120.0] {
+            add_box(&mut ed, x, 20.0, 50.0, 50.0);
+        }
+        canvas::select_tool(&mut ed, Tool::Arrow);
+        ed.select_all();
+        assert_eq!(ed.tool, Tool::Arrow);
+    }
+
+    fn crop_to(ed: &mut Editor, x: f32, y: f32, w: f32, h: f32) {
+        ed.set_tool(Tool::Crop);
+        ed.crop = Some(Rect::from_xywh(x, y, w, h));
+        canvas::apply_crop(ed);
+    }
+
+    /// Cropped, by the box or by the command, the image is as large as the
+    /// box although an object reaches out of it, and stays so when it is
+    /// selected, restyled or typed in, and whatever else is edited. Undo goes
+    /// back step by step.
+    #[test]
+    fn a_cropped_image_is_as_large_as_the_box_and_stays_so() {
+        for by_command in [false, true] {
+            let mut ed = crop_rig(400, 300);
+            let cut = add_box(&mut ed, 150.0, 100.0, 200.0, 20.0);
+            let inside = add_box(&mut ed, 80.0, 80.0, 20.0, 20.0);
+            let outside = add_box(&mut ed, 300.0, 20.0, 50.0, 20.0);
+            let ids = |ed: &Editor| -> Vec<u64> {
+                ed.doc().unwrap().objects.iter().map(|o| o.id).collect()
+            };
+            if by_command {
+                let area = serde_json::json!({"x": 50, "y": 50, "width": 150, "height": 150});
+                ed.run("image.crop", &area).unwrap();
+            } else {
+                crop_to(&mut ed, 50.0, 50.0, 150.0, 150.0);
+            }
+            let cropped = (Some((150, 150)), vec![cut, inside]);
+            assert_eq!((size(&ed), ids(&ed)), cropped);
+            for id in [inside, cut] {
+                let style = serde_json::json!({ "ids": [id], "style": { "width": 12 } });
+                ed.run("object.setStyle", &style).unwrap();
+                ed.select_only(id);
+                ed.begin_style_edit();
+                ed.tab_mut().unwrap().doc.get_mut(id).unwrap().style.width = 20.0;
+                ed.end_style_edit();
+                assert_eq!(size(&ed), cropped.0);
+            }
+            ed.run("object.bringToFront", &Value::Null).unwrap();
+            ed.select_only(inside);
+            ed.nudge(Pt::new(0.0, 1.0));
+            assert_eq!(size(&ed), cropped.0);
+            assert!(ed.doc().unwrap().get(cut).unwrap().cut);
+            for _ in 0..7 {
+                ed.undo();
+            }
+            assert_eq!(size(&ed), Some((400, 300)));
+            assert_eq!(ids(&ed), [cut, inside, outside]);
+            ed.redo();
+            assert_eq!((size(&ed), ids(&ed)), cropped);
+        }
+    }
+
+    /// A cut off object moved by the arrow keys, or let go moved or resized,
+    /// is an object like any other: the image grows to hold all of it. A
+    /// crop that cut only its shadow makes no difference.
+    #[test]
+    fn a_cut_object_that_is_moved_or_resized_grows_the_image() {
+        for w in [200.0, 48.0] {
+            for how in ["nudge", "move", "handle", "interrupted"] {
+                let mut ed = crop_rig(400, 300);
+                let id = add_box(&mut ed, 150.0, 100.0, w, 20.0);
+                crop_to(&mut ed, 50.0, 50.0, 150.0, 150.0);
+                assert_eq!(size(&ed), Some((150, 150)), "{how}");
+                ed.select_only(id);
+                let before = ed.doc().unwrap().clone();
+                let o = ed.tab_mut().unwrap().doc.get_mut(id).unwrap();
+                match how {
+                    "nudge" => ed.nudge(Pt::new(-1.0, 0.0)),
+                    "handle" => {
+                        let at = Pt::new(110.0, 60.0);
+                        o.drag_handle(HandleId::Rect(peekture_doc::Handle::Left), at);
+                        ed.commit_moved("Resize", before.clone());
+                    }
+                    _ => {
+                        o.translate(Pt::new(-1.0, 0.0));
+                        ed.drag = Drag::Move {
+                            before: before.clone(),
+                            id,
+                            start: Pt::ZERO,
+                            last: Pt::ZERO,
+                            moved: true,
+                            deselect: false,
+                        };
+                        ed.finish_interactions();
+                    }
+                }
+                let shift = if how == "handle" { 0.0 } else { 1.0 };
+                let right = 100.0 + w - shift + peekture_render::SHADOW_REACH;
+                assert_eq!(size(&ed), Some((right as u32, 150)), "{how} {w}");
+                ed.undo();
+                assert!(ed.doc().unwrap().same_as(&before), "{how}: one step");
+            }
+        }
+    }
+
+    /// Another object moved out of the image grows it, also over a cut one,
+    /// and moved back it is as large as the crop box again. Cropped again,
+    /// the cut object is cut anew, or whole again if it now lies in the box.
+    #[test]
+    fn a_cut_object_stays_cut_while_the_canvas_grows_and_shrinks() {
+        let mut ed = crop_rig(400, 300);
+        let cut = add_box(&mut ed, 150.0, 100.0, 80.0, 20.0);
+        let other = add_box(&mut ed, 100.0, 60.0, 20.0, 20.0);
+        crop_to(&mut ed, 50.0, 50.0, 150.0, 150.0);
+        ed.select_only(other);
+        ed.nudge(Pt::new(200.0, 0.0));
+        assert!(size(&ed).unwrap().0 > 270);
+        ed.nudge(Pt::new(-200.0, 0.0));
+        assert_eq!(size(&ed), Some((150, 150)));
+        crop_to(&mut ed, 90.0, 40.0, 20.0, 40.0);
+        assert_eq!(size(&ed), Some((20, 40)));
+        assert!(ed.doc().unwrap().get(cut).unwrap().cut);
+        ed.undo();
+        ed.select_only(other);
+        ed.nudge(Pt::new(200.0, 0.0));
+        let grown = size(&ed).unwrap();
+        crop_to(&mut ed, 1.0, 1.0, grown.0 as f32 - 1.0, 149.0);
+        assert!(!ed.doc().unwrap().get(cut).unwrap().cut);
+    }
+
+    /// The words of a cut off text box and its font size change without the
+    /// image growing.
+    #[test]
+    fn typing_in_a_cut_text_box_leaves_the_image_size_alone() {
+        let mut ed = crop_rig(400, 300);
+        let mut id = 0;
+        ed.edit("Add", |d| {
+            let rect = Rect::from_xywh(100.0, 100.0, 200.0, 40.0);
+            let text = "hello".into();
+            id = d.add(ObjectKind::Text { rect, text }, Style::default());
+        });
+        crop_to(&mut ed, 50.0, 50.0, 150.0, 100.0);
+        ed.begin_text_edit(id);
+        ed.text_edit.as_mut().unwrap().buffer = "a line\n".repeat(9);
+        ed.commit_text_edit();
+        assert!(ed.doc().unwrap().get(id).unwrap().bounds().height() > 100.0);
+        assert_eq!(size(&ed), Some((150, 100)));
+        let style = serde_json::json!({ "ids": [id], "style": { "font_size": 60 } });
+        ed.run("object.setStyle", &style).unwrap();
+        assert_eq!(size(&ed), Some((150, 100)));
+    }
+
+    /// A duplicate or a pasted copy of a cut off object is cut off too, 16 px
+    /// down-right as any copy, and the image keeps its size. One that would
+    /// be nowhere to be seen, and one pasted into another capture, is whole:
+    /// the image grows to show it.
+    #[test]
+    fn a_copy_of_a_cut_object_is_cut_too_and_always_shows() {
+        for how in ["duplicate", "paste"] {
+            // The left end shows 40 px of it, or 10.
+            for (x, cut) in [(160.0, true), (190.0, false)] {
+                let mut ed = crop_rig(400, 300);
+                let id = add_box(&mut ed, x, 100.0, 180.0, 20.0);
+                crop_to(&mut ed, 50.0, 50.0, 150.0, 150.0);
+                let bounds = ed.doc().unwrap().bounds();
+                ed.tab_mut().unwrap().view.visible = Some(bounds);
+                ed.select_only(id);
+                if how == "paste" {
+                    ed.copy_selected();
+                    ed.paste_object();
+                } else {
+                    ed.duplicate_selected();
+                }
+                let objects = &ed.doc().unwrap().objects;
+                assert_eq!((objects[0].cut, objects[1].cut), (true, cut), "{how} {x}");
+                if cut {
+                    let at = objects[0].bounds().translate(Pt::new(16.0, 16.0));
+                    assert_eq!(objects[1].bounds(), at, "{how}");
+                    assert_eq!(size(&ed), Some((150, 150)), "{how}");
+                } else {
+                    assert!(size(&ed).unwrap().0 >= 180, "{how}");
+                }
+                ed.copy_selected();
+                ed.open(Document::new(image::RgbaImage::new(90, 90)), None);
+                ed.paste_object();
+                assert!(!ed.doc().unwrap().objects[0].cut);
+                assert!(size(&ed).unwrap().0 >= 180, "{how}: into another capture");
+            }
+        }
+    }
+
+    /// Canvas Size with negative sides is one step: undone, the size and all
+    /// objects are back.
+    #[test]
+    fn a_smaller_canvas_is_undone_in_one_step() {
+        let mut ed = crop_rig(400, 300);
+        let cut = add_box(&mut ed, 100.0, 100.0, 290.0, 20.0);
+        let far = add_box(&mut ed, 350.0, 200.0, 20.0, 20.0);
+        let near = add_box(&mut ed, 200.0, 200.0, 20.0, 20.0);
+        ed.select_only(far);
+        let before = ed.doc().unwrap().clone();
+        let sides = serde_json::json!({ "left": -150, "right": -100, "top": 10 });
+        ed.run("image.canvasSize", &sides).unwrap();
+        assert_eq!(size(&ed), Some((150, 310)));
+        let ids: Vec<u64> = ed.doc().unwrap().objects.iter().map(|o| o.id).collect();
+        assert_eq!(ids, [cut, near]);
+        assert!(ed.selection().is_empty());
+        ed.undo();
+        assert!(ed.doc().unwrap().same_as(&before));
     }
 
     /// A style change while a text box is open is a step beneath the text

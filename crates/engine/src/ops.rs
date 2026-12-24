@@ -10,21 +10,61 @@ fn rgba(c: Color) -> Rgba<u8> {
     Rgba(c.to_array())
 }
 
-/// Crop the canvas to `rect`; annotations keep their place on the image.
+/// Crop the canvas to `rect`. Objects keep their place on the image; those
+/// of which nothing shows in it are deleted, and those that reach out of it
+/// are cut off at its edge (`a_crop_keeps_the_objects_it_cuts`). The canvas
+/// so stays the size of `rect` until one of these is moved.
 pub fn crop(doc: &mut Document, rect: Rect) -> bool {
-    let Some((x, y, w, h)) = rect.to_pixel_bounds(doc.width(), doc.height()) else {
+    let Some(bounds) = rect.to_pixel_bounds(doc.width(), doc.height()) else {
         return false;
     };
+    let (x, y, w, h) = bounds;
     // The whole image: nothing to cut, and the auto-fit floor stays
     // (`an_edit_that_changes_nothing_is_no_step`).
-    if (x, y, w, h) == (0, 0, doc.width(), doc.height()) {
+    if bounds == (0, 0, doc.width(), doc.height()) {
         return true;
     }
+    keep_within(
+        doc,
+        &Rect::from_xywh(x as f32, y as f32, w as f32, h as f32),
+    );
+    cut_canvas(doc, bounds);
+    true
+}
+
+/// The canvas becomes `area`: delete the objects of which nothing shows
+/// there and mark those that reach out of it as cut off.
+fn keep_within(doc: &mut Document, area: &Rect) {
+    doc.objects.retain_mut(|o| {
+        o.cut = !within(o, area);
+        !o.cut || peekture_render::shows_in(o, area)
+    });
+}
+
+/// A copy of an object that a crop cut off is cut off too, where it now lies
+/// on the image of `doc`. One that would be nowhere to be seen is placed
+/// anew: the canvas grows around it
+/// (`a_copy_of_a_cut_object_is_cut_too_and_always_shows` in `peekture-ui`).
+pub fn cut_copy(doc: &Document, o: &mut Object) {
+    let image = doc.bounds();
+    o.cut = o.cut
+        && !within(o, &image)
+        && overlap(&o.outer_bounds(), &image)
+        && peekture_render::shows_in(o, &image);
+}
+
+/// Whether `o` lies in `area` with all that makes the canvas grow around it.
+fn within(o: &Object, area: &Rect) -> bool {
+    let r = visible_bounds(o);
+    area.contains(r.min) && area.contains(r.max)
+}
+
+/// The part `(x, y, w, h)` of the canvas is the canvas.
+fn cut_canvas(doc: &mut Document, (x, y, w, h): (u32, u32, u32, u32)) {
     doc.original = None;
     let cropped = imageops::crop_imm(&*doc.base, x, y, w, h).to_image();
     doc.base = Arc::new(cropped);
     doc.translate_objects(Pt::new(-(x as f32), -(y as f32)));
-    true
 }
 
 /// Resample the image to `w`×`h`, scaling annotations to match.
@@ -145,12 +185,28 @@ fn resize_canvas(
 }
 
 /// Image ▸ Canvas Size: grow or shrink each side with the canvas color.
-/// The result becomes the new "original" area.
+/// The result becomes the new "original" area. With a negative side, the
+/// objects outside it are deleted and those reaching out are cut off, as in
+/// a [`crop`].
 pub fn expand_canvas(doc: &mut Document, left: i32, top: i32, right: i32, bottom: i32) {
     let fill = doc.canvas_color;
-    if resize_canvas(doc, left, top, right, bottom, fill) {
-        doc.original = None;
+    let mut d = doc.clone();
+    if [left, top, right, bottom].iter().any(|side| *side < 0) {
+        keep_within(&mut d, &canvas_area(doc, left, top, right, bottom));
     }
+    if resize_canvas(&mut d, left, top, right, bottom, fill) {
+        d.original = None;
+        *doc = d;
+    }
+}
+
+/// The canvas with each side moved out by so much, on the image as it is.
+fn canvas_area(doc: &Document, left: i32, top: i32, right: i32, bottom: i32) -> Rect {
+    let b = doc.bounds();
+    Rect::new(
+        Pt::new(b.min.x - left as f32, b.min.y - top as f32),
+        Pt::new(b.max.x + right as f32, b.max.y + bottom as f32),
+    )
 }
 
 /// Share of the image's side that a new or moved object may reach past its
@@ -177,34 +233,40 @@ pub fn placement_area(doc: &Document) -> Rect {
     )
 }
 
+/// Exactly what is visible of `o`: the object with its outline, plus its
+/// drop shadow on the sides the shadow falls towards. No spare margin, so an
+/// object on the border leaves the canvas alone.
+fn visible_bounds(o: &Object) -> Rect {
+    let mut r = o.outer_bounds();
+    if o.style.shadow {
+        let [dx, dy] = o.style.shadow_dir;
+        let reach = peekture_render::SHADOW_REACH;
+        match dx.signum() {
+            1 => r.max.x += reach,
+            -1 => r.min.x -= reach,
+            _ => {}
+        }
+        match dy.signum() {
+            1 => r.max.y += reach,
+            -1 => r.min.y -= reach,
+            _ => {}
+        }
+    }
+    r
+}
+
 /// How much [`fit_canvas_to_objects`] would grow each side (left, top, right,
-/// bottom), without doing it: `None` when it would leave the canvas alone.
+/// bottom), without doing it: `None` when it would leave the canvas alone. An
+/// object a crop cut off stays cut: an edit of it or another one brought back
+/// what was cropped away (`a_cropped_image_is_as_large_as_the_box_and_stays_so`
+/// in `peekture-ui`).
 pub fn fit_canvas_growth(doc: &Document) -> Option<(i32, i32, i32, i32)> {
     let original = doc.original.unwrap_or_else(|| doc.bounds());
     let content = doc
         .objects
         .iter()
-        .map(|o| {
-            // Exactly what is visible: the object with its outline, plus
-            // its drop shadow on the sides the shadow falls towards. No
-            // spare margin, so an object on the border leaves the canvas alone.
-            let mut r = o.outer_bounds();
-            if o.style.shadow {
-                let [dx, dy] = o.style.shadow_dir;
-                let reach = peekture_render::SHADOW_REACH;
-                match dx.signum() {
-                    1 => r.max.x += reach,
-                    -1 => r.min.x -= reach,
-                    _ => {}
-                }
-                match dy.signum() {
-                    1 => r.max.y += reach,
-                    -1 => r.min.y -= reach,
-                    _ => {}
-                }
-            }
-            r
-        })
+        .filter(|o| !o.cut)
+        .map(visible_bounds)
         .fold(original, |a, b| a.union(&b));
     let b = doc.bounds();
     let left = (b.min.x - content.min.x.floor()) as i32;
@@ -269,6 +331,11 @@ pub fn flatten_objects(doc: &mut Document, ids: &[u64]) -> Vec<u64> {
     flat
 }
 
+/// Whether any of `a` lies over `b`.
+fn overlap(a: &Rect, b: &Rect) -> bool {
+    a.min.x < b.max.x && a.max.x > b.min.x && a.min.y < b.max.y && a.max.y > b.min.y
+}
+
 /// Ids of objects whose bounds overlap `r`.
 pub fn objects_overlapping(doc: &Document, r: Rect) -> Vec<u64> {
     let r = r.normalized();
@@ -331,11 +398,33 @@ pub fn content_bounds(img: &RgbaImage, tol: i32) -> Option<Rect> {
         .then(|| Rect::from_xywh(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32))
 }
 
-/// Remove uniform borders around the content (Image ▸ Trim).
+/// Remove uniform borders around the content (Image ▸ Trim). It looks at the
+/// image alone, so unlike a crop, which the user draws, it deletes and cuts
+/// no object on the border; the canvas grows back around it
+/// (`trimming_keeps_the_objects_on_the_border`). Around one a crop cut off it
+/// does not: what shows of that counts as content, or it was nowhere to be
+/// seen (`trimming_leaves_what_shows_of_a_cut_object`).
 pub fn trim(doc: &mut Document) -> bool {
-    match content_bounds(&doc.base, 8) {
-        Some(r) if r != doc.bounds() => crop(doc, r),
-        _ => false,
+    let image = doc.original.unwrap_or_else(|| doc.bounds());
+    let pixels = |r: Rect| r.to_pixel_bounds(doc.width(), doc.height());
+    // Trimmed already, with the canvas grown around objects: every further
+    // Trim was a step that changed nothing
+    // (`an_edit_that_changes_nothing_is_no_step`).
+    let part = content_bounds(&doc.base, 8)
+        .map(|content| {
+            let cut = doc.objects.iter().filter(|o| o.cut);
+            cut.map(|o| visible_bounds(o).intersect(&image))
+                .filter(|r| !r.is_empty())
+                .fold(content, |a, b| a.union(&b))
+        })
+        .and_then(pixels)
+        .filter(|p| Some(*p) != pixels(doc.bounds()) && Some(*p) != pixels(image));
+    match part {
+        Some(part) => {
+            cut_canvas(doc, part);
+            true
+        }
+        None => false,
     }
 }
 
@@ -1263,6 +1352,7 @@ mod tests {
         let thin = style(1.0, Color::RED);
         let text = |high: f32| Object {
             id: 1,
+            cut: false,
             kind: ObjectKind::Text {
                 rect: Rect::from_xywh(10.0, 10.0, 200.0, high),
                 text: "Hello".into(),
@@ -1379,8 +1469,8 @@ mod tests {
             },
             Style::default(),
         );
-        assert!(crop(&mut d, Rect::from_xywh(10.0, 20.0, 50.0, 50.0)));
-        assert_eq!((d.width(), d.height()), (50, 50));
+        assert!(crop(&mut d, Rect::from_xywh(10.0, 20.0, 80.0, 70.0)));
+        assert_eq!((d.width(), d.height()), (80, 70));
         let ObjectKind::Step { center, .. } = d.get(id).unwrap().kind else {
             panic!("not a step")
         };
@@ -1479,6 +1569,325 @@ mod tests {
             assert_eq!(left(&d), kept, "{name}");
             assert!(picture(&d) == before, "{name}: Flatten changed the picture");
         }
+    }
+
+    /// After a crop, and after Canvas Size with the same sides taken off, the
+    /// objects that reach out of the box are there still, cut off at the edge;
+    /// those outside are gone. What is in the box looks the same, but for a
+    /// blur or a magnifier, which has less to draw from. The image has the
+    /// size asked for, also after the next edit, and one undo brings
+    /// everything back.
+    #[test]
+    fn a_crop_keeps_the_objects_it_cuts() {
+        use Is::{Cut, Gone, Whole};
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Is {
+            Whole,
+            Cut,
+            Gone,
+        }
+        let rect = Rect::from_xywh;
+        let shape = |x, y, w, h| ObjectKind::Shape {
+            rect: rect(x, y, w, h),
+        };
+        let text = |x, y, w, h| ObjectKind::Text {
+            rect: rect(x, y, w, h),
+            text: "secret".into(),
+        };
+        let plain = Style {
+            shadow: false,
+            ..Style::default()
+        };
+        let shadow = |dir| Style {
+            shadow: true,
+            shadow_dir: dir,
+            ..Style::default()
+        };
+        let blur = |mode| Style {
+            blur: mode,
+            intensity: 12.0,
+            ..plain.clone()
+        };
+        let round = Style {
+            shape: peekture_doc::ShapeKind::Ellipse,
+            zoom: 2.0,
+            ..plain.clone()
+        };
+        let spot = |r| ObjectKind::Spotlight { rect: r };
+        let line = |a, b| ObjectKind::Arrow { a, b };
+        // The box is 100, 100 to 300, 250.
+        let mut cases = vec![
+            (
+                "arrow over a callout",
+                vec![
+                    (shape(255.0, 210.0, 30.0, 30.0), plain.clone(), Whole),
+                    (
+                        ObjectKind::Callout {
+                            rect: rect(130.0, 120.0, 100.0, 40.0),
+                            tail: Pt::new(150.0, 185.0),
+                            text: "Hi".into(),
+                            extra_tails: Vec::new(),
+                        },
+                        shadow([1, 1]),
+                        Whole,
+                    ),
+                    (
+                        line(Pt::new(160.0, 140.0), Pt::new(380.0, 140.0)),
+                        shadow([1, 1]),
+                        Cut,
+                    ),
+                ],
+            ),
+            (
+                "spotlight outside",
+                vec![
+                    (text(120.0, 120.0, 90.0, 40.0), plain.clone(), Whole),
+                    (spot(rect(10.0, 10.0, 50.0, 50.0)), plain.clone(), Cut),
+                    (shape(200.0, 180.0, 30.0, 30.0), plain.clone(), Whole),
+                ],
+            ),
+            (
+                "two spotlights",
+                vec![
+                    (spot(rect(60.0, 120.0, 90.0, 60.0)), plain.clone(), Cut),
+                    (spot(rect(140.0, 130.0, 90.0, 60.0)), round.clone(), Whole),
+                ],
+            ),
+            (
+                "magnifiers",
+                vec![
+                    (text(130.0, 130.0, 60.0, 30.0), plain.clone(), Whole),
+                    (text(130.0, 200.0, 60.0, 30.0), plain.clone(), Whole),
+                    (
+                        ObjectKind::Magnify {
+                            rect: rect(90.0, 110.0, 130.0, 70.0),
+                        },
+                        round.clone(),
+                        Cut,
+                    ),
+                    (
+                        ObjectKind::Magnify {
+                            rect: rect(120.0, 190.0, 90.0, 50.0),
+                        },
+                        round,
+                        Whole,
+                    ),
+                ],
+            ),
+            (
+                "highlighter",
+                vec![
+                    (text(130.0, 130.0, 60.0, 30.0), plain.clone(), Whole),
+                    (
+                        ObjectKind::Highlight {
+                            points: vec![Pt::new(50.0, 150.0), Pt::new(180.0, 140.0)],
+                        },
+                        Style {
+                            width: 20.0,
+                            ..plain.clone()
+                        },
+                        Cut,
+                    ),
+                ],
+            ),
+            (
+                "shadows alone",
+                vec![
+                    (shape(240.0, 150.0, 58.0, 20.0), shadow([1, 0]), Cut),
+                    (shape(62.0, 200.0, 34.0, 20.0), shadow([1, 0]), Cut),
+                    (shape(120.0, 91.0, 20.0, 8.0), shadow([0, -1]), Cut),
+                    // Up to the edge on the side without a shadow.
+                    (shape(150.0, 100.0, 20.0, 20.0), shadow([1, 1]), Whole),
+                ],
+            ),
+        ];
+        for mode in [BlurMode::Gaussian, BlurMode::Pixelate, BlurMode::Solid] {
+            cases.push((
+                "blur over texts",
+                vec![
+                    (text(120.0, 120.0, 70.0, 30.0), plain.clone(), Whole),
+                    (text(210.0, 190.0, 70.0, 30.0), plain.clone(), Whole),
+                    // Outside the box, but mixed into it by the blur.
+                    (shape(55.0, 120.0, 44.0, 40.0), plain.clone(), Gone),
+                    (
+                        ObjectKind::Blur {
+                            rect: rect(50.0, 110.0, 150.0, 60.0),
+                        },
+                        blur(mode),
+                        Cut,
+                    ),
+                    (shape(10.0, 200.0, 20.0, 20.0), plain.clone(), Gone),
+                ],
+            ));
+        }
+        let commands = [
+            (
+                "image.crop",
+                serde_json::json!({ "x": 100, "y": 100, "width": 200, "height": 150 }),
+            ),
+            (
+                "image.canvasSize",
+                serde_json::json!({ "left": -100, "top": -100, "right": -100, "bottom": -50 }),
+            ),
+        ];
+        for (name, objects) in cases {
+            for (id, params) in &commands {
+                let base = RgbaImage::from_fn(400, 300, |x, y| {
+                    let v = if (x / 7 + y / 5) % 2 == 0 { 240 } else { 150 };
+                    Rgba([v, (x / 2) as u8, 255 - (y / 2) as u8, 255])
+                });
+                let mut d = Document::new(base);
+                let mut kept = Vec::new();
+                for (kind, style, stays) in objects.clone() {
+                    let id = d.add(kind, style);
+                    if stays != Gone {
+                        kept.push((id, stays == Cut));
+                    }
+                }
+                assert_eq!(fit_canvas_growth(&d), None, "{name}");
+                let before = d.clone();
+                let shown = imageops::crop_imm(&picture(&d), 100, 100, 200, 150).to_image();
+                let mut h = History::default();
+                execute_id(&mut Session::new(&mut d, &mut h, Vec::new()), id, params).unwrap();
+                let ids: Vec<_> = d.objects.iter().map(|o| (o.id, o.cut)).collect();
+                assert_eq!(ids, kept, "{id}: {name}");
+                assert_eq!((d.width(), d.height()), (200, 150));
+                if !matches!(name, "magnifiers" | "blur over texts") {
+                    for (x, y, p) in picture(&d).enumerate_pixels() {
+                        assert_eq!(p, shown.get_pixel(x, y), "{id}: {name} at {x}, {y}");
+                    }
+                }
+                assert_eq!(fit_canvas_to_objects(&mut d), None, "{id}: {name}");
+                d.add(shape(20.0, 20.0, 10.0, 10.0), plain.clone());
+                assert_eq!(fit_canvas_to_objects(&mut d), None, "{id}: {name}");
+                d.remove(d.objects.last().unwrap().id);
+                h.undo(&mut d).unwrap();
+                assert_eq!(d.objects, before.objects, "{id}: {name}");
+                assert!(Arc::ptr_eq(&d.base, &before.base), "{id}: {name}");
+            }
+        }
+    }
+
+    /// What tells whether an object is in the box is what shows of it, not its
+    /// bounds: a frame around the box and a slanted arrow or stroke past its
+    /// corner go. They stayed, nowhere to be seen, and with everything
+    /// selected and moved the image grew around them.
+    #[test]
+    fn a_crop_deletes_what_does_not_show_in_the_box() {
+        let line = [Pt::new(60.0, 210.0), Pt::new(210.0, 60.0)];
+        let over = [Pt::new(60.0, 270.0), Pt::new(270.0, 60.0)];
+        let stroke = |p: [Pt; 2]| ObjectKind::Pen { points: p.into() };
+        let marked = |p: [Pt; 2]| ObjectKind::Highlight { points: p.into() };
+        let arrow = |[a, b]: [Pt; 2]| ObjectKind::Arrow { a, b };
+        let frame = ObjectKind::Shape {
+            rect: Rect::from_xywh(50.0, 50.0, 300.0, 230.0),
+        };
+        let style = |fill| Style {
+            width: 6.0,
+            shadow: false,
+            fill,
+            ..Style::default()
+        };
+        for (kind, fill, stays) in [
+            (frame.clone(), Color::TRANSPARENT, false),
+            (frame, Color::BLUE, true),
+            (arrow(line), Color::TRANSPARENT, false),
+            (arrow(over), Color::TRANSPARENT, true),
+            (stroke(line), Color::TRANSPARENT, false),
+            (stroke(over), Color::TRANSPARENT, true),
+            (marked(line), Color::TRANSPARENT, false),
+            (marked(over), Color::TRANSPARENT, true),
+        ] {
+            // The box is 150, 150 to 250, 250: `line` passes its corner.
+            let mut d = doc(400, 300);
+            let id = d.add(kind.clone(), style(fill));
+            assert!(crop(&mut d, Rect::from_xywh(150.0, 150.0, 100.0, 100.0)));
+            assert_eq!(d.get(id).is_some(), stays, "{kind:?}");
+        }
+        // The corner of a highlighter's square end, in the box from 60, 60.
+        let mut d = doc(400, 300);
+        let tip = marked([Pt::new(20.0, 50.0), Pt::new(50.0, 50.0)]);
+        let wide = Style {
+            width: 24.0,
+            ..style(Color::TRANSPARENT)
+        };
+        let id = d.add(tip, wide);
+        let whole = peekture_render::flatten(&d);
+        assert_ne!(whole.get_pixel(60, 60), d.base.get_pixel(60, 60));
+        assert!(crop(&mut d, Rect::from_xywh(60.0, 60.0, 100.0, 100.0)));
+        assert!(d.get(id).is_some(), "the tip shows");
+    }
+
+    /// Trim after a crop: what shows of the cut object stays, the rest stays
+    /// away, and a second Trim changes nothing, also with the canvas grown
+    /// around another object.
+    #[test]
+    fn trimming_leaves_what_shows_of_a_cut_object() {
+        let boxed = |x, y, w, h| ObjectKind::Shape {
+            rect: Rect::from_xywh(x, y, w, h),
+        };
+        let plain = || Style {
+            shadow: false,
+            ..Style::default()
+        };
+        for grown in [false, true] {
+            let mut d = doc(400, 300);
+            for (x, y) in [(60, 60), (99, 99)] {
+                d.base_mut().put_pixel(x, y, Rgba([0, 0, 0, 255]));
+            }
+            // Beside the content, from 60, 60 to 100, 100.
+            let id = d.add(boxed(150.0, 60.0, 200.0, 60.0), plain());
+            assert!(crop(&mut d, Rect::from_xywh(50.0, 50.0, 150.0, 150.0)));
+            assert!(trim(&mut d));
+            assert_eq!(fit_canvas_to_objects(&mut d), None);
+            assert_eq!((d.width(), d.height()), (140, 60));
+            if grown {
+                // Past the right side: more of the cut one shows there.
+                d.add(boxed(130.0, 0.0, 30.0, 10.0), plain());
+                assert_eq!(fit_canvas_to_objects(&mut d), Some((0, 0, 20, 0)));
+            }
+            assert!(!trim(&mut d), "{grown}");
+            assert!(d.get(id).unwrap().cut);
+        }
+    }
+
+    /// Canvas Size that takes from one side and adds to another: the picture
+    /// that is left does not change, and the size is the one asked for.
+    #[test]
+    fn a_canvas_cut_on_one_side_and_grown_on_another_has_the_size_asked_for() {
+        let mut d = doc(400, 300);
+        let mut add = |x: f32, w: f32| {
+            let rect = Rect::from_xywh(x, 50.0, w, 40.0);
+            d.add(ObjectKind::Shape { rect }, Style::default())
+        };
+        let (cut, inside, _outside) = (add(200.0, 150.0), add(50.0, 60.0), add(360.0, 20.0));
+        let before = picture(&d);
+        expand_canvas(&mut d, 30, -20, -100, 10);
+        let ids: Vec<u64> = d.objects.iter().map(|o| o.id).collect();
+        assert_eq!(ids, [cut, inside]);
+        assert_eq!(fit_canvas_to_objects(&mut d), None);
+        assert_eq!((d.width(), d.height()), (330, 290));
+        let after = picture(&d);
+        for (x, y) in (0..300).flat_map(|x| (20..300).map(move |y| (x, y))) {
+            assert_eq!(
+                after.get_pixel(x + 30, y - 20),
+                before.get_pixel(x, y),
+                "{x}, {y}"
+            );
+        }
+    }
+
+    #[test]
+    fn trimming_keeps_the_objects_on_the_border() {
+        let mut d = doc(100, 100);
+        d.base_mut().put_pixel(50, 50, Rgba([0, 0, 0, 255]));
+        d.base_mut().put_pixel(60, 60, Rgba([0, 0, 0, 255]));
+        let rect = Rect::from_xywh(5.0, 5.0, 10.0, 10.0);
+        let id = d.add(ObjectKind::Shape { rect }, Style::default());
+        assert!(trim(&mut d));
+        assert_eq!((d.width(), d.height()), (11, 11));
+        assert!(d.get(id).is_some());
+        assert!(fit_canvas_to_objects(&mut d).is_some());
     }
 
     #[test]

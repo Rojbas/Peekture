@@ -771,6 +771,25 @@ mod tests {
         assert_eq!(back.effects, doc.effects);
     }
 
+    /// An object a crop cut off is so in its file; in a file from before
+    /// there was such a thing, none is.
+    #[test]
+    fn a_file_keeps_an_object_cut_off() {
+        let mut doc = Document::new(RgbaImage::new(400, 300));
+        for x in [50.0, 60.0] {
+            let rect = Rect::from_xywh(x, 50.0, 200.0, 40.0);
+            doc.add(ObjectKind::Shape { rect }, Style::default());
+        }
+        let plain = serde_json::to_string(&doc).unwrap();
+        assert!(!plain.contains("cut"), "{plain}");
+        let area = Rect::from_xywh(0.0, 0.0, 120.0, 100.0);
+        assert!(peekture_engine::ops::crop(&mut doc, area));
+        let back = from_bytes(&to_bytes(&doc).unwrap()).unwrap();
+        assert_eq!(back.objects, doc.objects);
+        assert!(back.objects.iter().all(|o| o.cut));
+        assert_eq!((back.width(), back.height()), (120, 100));
+    }
+
     /// A file from before outlines lay inside their boxes opens looking as it
     /// did, and one saved since is left alone.
     #[test]

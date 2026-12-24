@@ -501,6 +501,7 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
     s.shadow = false;
     Some(Object {
         id: 0,
+        cut: false,
         kind,
         style: s,
     })

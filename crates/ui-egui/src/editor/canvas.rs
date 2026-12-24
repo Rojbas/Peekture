@@ -2141,7 +2141,7 @@ fn on_release(ed: &mut Editor) {
             if deselect && !moved {
                 ed.toggle_select(id);
             } else if moved {
-                ed.commit("Move", before);
+                ed.commit_moved("Move", before);
             }
         }
         Drag::Handle { before, id, handle } => {
@@ -2151,7 +2151,7 @@ fn on_release(ed: &mut Editor) {
                 grow_text_box(o);
             }
             mirror_unmoved_pointers(ed, &before, id);
-            ed.commit("Resize", before);
+            ed.commit_moved("Resize", before);
         }
         Drag::Stroke { before, id } => {
             let degenerate = ed
@@ -2170,7 +2170,7 @@ fn on_release(ed: &mut Editor) {
         Drag::Erase { before, .. } => ed.commit("Erase", before),
         Drag::BoxMove { before, id, .. } => {
             mirror_unmoved_pointers(ed, &before, id);
-            ed.commit("Move Callout Box", before);
+            ed.commit_moved("Move Callout Box", before);
         }
         Drag::Crop { .. } | Drag::CropHandle { .. } => {
             if ed.crop.is_some_and(|r| r.width() < 2.0 || r.height() < 2.0) {

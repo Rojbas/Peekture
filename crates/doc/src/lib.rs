@@ -241,8 +241,34 @@ impl Document {
     /// Adds an object on top of the stack and returns its id.
     pub fn add(&mut self, kind: ObjectKind, style: Style) -> u64 {
         let id = self.alloc_id();
-        self.objects.push(Object { id, kind, style });
+        self.objects.push(Object {
+            id,
+            kind,
+            style,
+            cut: false,
+        });
         id
+    }
+
+    /// Adds a copy of `o`, cut off as `o` is, on top of the stack with an
+    /// id of its own, and returns the id.
+    pub fn add_copy(&mut self, mut o: Object) -> u64 {
+        o.id = self.alloc_id();
+        let id = o.id;
+        self.objects.push(o);
+        id
+    }
+
+    /// Objects moved, resized or reshaped since `before` are placed anew:
+    /// no longer cut off at the edge of the image, which grows to fit them
+    /// (`a_cut_object_that_is_moved_or_resized_grows_the_image` in
+    /// `peekture-ui`).
+    pub fn uncut_moved(&mut self, before: &Document) {
+        for o in self.objects.iter_mut().filter(|o| o.cut) {
+            if before.get(o.id).is_some_and(|was| was.kind != o.kind) {
+                o.cut = false;
+            }
+        }
     }
 
     pub fn alloc_id(&mut self) -> u64 {
@@ -275,11 +301,14 @@ impl Document {
     }
 
     /// Topmost object under `p`, with hit tolerance `tol` (document pixels).
+    /// The part of one cut off at the edge of the image is not to be seen,
+    /// nor picked: a click beside the image, to deselect, selected it.
     pub fn hit_test(&self, p: Pt, tol: f32) -> Option<u64> {
+        let inside = self.bounds().contains(p);
         self.objects
             .iter()
             .rev()
-            .find(|o| o.hit_test(p, tol))
+            .find(|o| (inside || !o.cut) && o.hit_test(p, tol))
             .map(|o| o.id)
     }
 

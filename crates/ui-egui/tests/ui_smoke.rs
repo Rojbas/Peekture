@@ -4101,3 +4101,68 @@ fn dragging_a_callout_leaves_its_other_pointer_alone() {
         (rect.translate(d), vec![first + d, second + d])
     );
 }
+
+/// An object a crop cut off is selected by a click on what shows of it, and
+/// not by one beside the image where the rest would be; that deselects. A
+/// click, or a drag that ends where it began, changes nothing. A drag grows
+/// the image to hold all of it.
+#[test]
+fn a_cut_object_is_clicked_and_dragged_like_any_other() {
+    use peekture_doc::{Color, ObjectKind, Rect, Style};
+    let mut rig = Rig::new("cut-object", false, 1.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    let mut id = 0;
+    ed.edit("Add Shape", |d| {
+        d.objects.clear();
+        let rect = Rect::from_xywh(120.0, 60.0, 150.0, 40.0);
+        let style = Style {
+            fill: Color::BLUE,
+            shadow: false,
+            ..Style::default()
+        };
+        id = d.add(ObjectKind::Shape { rect }, style);
+    });
+    let area = json!({ "x": 0, "y": 0, "width": 200, "height": 150 });
+    ed.run("image.crop", &area).unwrap();
+    ed.tool = Tool::Move;
+    rig.frames("cropped");
+    let state = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        let size = ed.doc().map(|d| (d.width(), d.height())).unwrap();
+        let history = &ed.tab().unwrap().history;
+        (size, history.undo_label().map(str::to_owned), ed.selected)
+    };
+    let cropped = |selected| ((200, 150), Some("Crop".to_owned()), selected);
+    let click = |rig: &mut Rig, x, y| {
+        let at = screen_at(rig, x, y);
+        click_at(rig, at);
+        rig.frames("clicked");
+    };
+    click(&mut rig, 160.0, 80.0);
+    assert_eq!(state(&mut rig), cropped(Some(id)), "on it");
+    click(&mut rig, 240.0, 80.0);
+    assert_eq!(state(&mut rig), cropped(None), "beside the image");
+    // Away and back.
+    let (a, b) = (
+        screen_at(&mut rig, 160.0, 80.0),
+        screen_at(&mut rig, 130.0, 110.0),
+    );
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    rig.harness.event(button(a, true));
+    rig.harness.step();
+    for at in [b, a] {
+        rig.harness.hover_at(at);
+        rig.harness.step();
+    }
+    rig.harness.event(button(a, false));
+    rig.frames("let go");
+    assert_eq!(state(&mut rig), cropped(Some(id)), "there and back");
+    drag_doc(&mut rig, (160.0, 80.0), (150.0, 80.0));
+    let (size, step, _) = state(&mut rig);
+    assert_eq!((size, step.as_deref()), ((260, 150), Some("Move")));
+}

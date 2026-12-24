@@ -12,6 +12,12 @@ pub struct Object {
     pub id: u64,
     pub kind: ObjectKind,
     pub style: Style,
+    /// Cut off at the edge of the image by a crop or a smaller canvas: the
+    /// canvas does not grow around it (`ops::fit_canvas_growth` in
+    /// `peekture-engine`), whatever else is edited, until it is moved or
+    /// resized ([`crate::Document::uncut_moved`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 /// Geometry of an annotation. Visual properties live in [`Style`].
@@ -898,6 +904,7 @@ mod tests {
         let rect = Rect::from_xywh(100.0, 100.0, 200.0, 120.0);
         let shape = |kind: ShapeKind, fill: Color| Object {
             id: 1,
+            cut: false,
             kind: ObjectKind::Shape { rect },
             style: Style {
                 shape: kind,
@@ -956,6 +963,7 @@ mod tests {
     fn boxes_go_to_whole_pixels_and_other_objects_stay() {
         let mut shape = Object {
             id: 1,
+            cut: false,
             kind: ObjectKind::Shape {
                 rect: Rect::from_xywh(10.4, 12.6, 50.3, 40.7),
             },
@@ -969,6 +977,7 @@ mod tests {
 
         let mut arrow = Object {
             id: 2,
+            cut: false,
             kind: ObjectKind::Arrow {
                 a: Pt::new(0.5, 0.5),
                 b: Pt::new(9.5, 9.5),
@@ -984,6 +993,7 @@ mod tests {
     fn a_resize_and_its_inverse_keep_the_width() {
         let mut line = Object {
             id: 1,
+            cut: false,
             kind: ObjectKind::Line {
                 a: Pt::new(10.0, 10.0),
                 b: Pt::new(500.0, 300.0),
@@ -1027,6 +1037,7 @@ mod tests {
         };
         let o = Object {
             id: 1,
+            cut: false,
             kind: ObjectKind::Arrow {
                 a: Pt::new(100.0, 50.0),
                 b: Pt::new(300.0, 50.0),
@@ -1042,6 +1053,7 @@ mod tests {
         // A plain line is as wide as its stroke.
         let line = Object {
             id: 2,
+            cut: false,
             kind: ObjectKind::Line {
                 a: Pt::new(100.0, 50.0),
                 b: Pt::new(300.0, 50.0),
@@ -1099,6 +1111,7 @@ mod tests {
         };
         let mut o = Object {
             id: 1,
+            cut: false,
             kind: ObjectKind::Callout {
                 rect: Rect::from_xywh(100.0, 100.0, 200.0, 80.0),
                 tail: Pt::new(20.0, 400.0),
@@ -1128,6 +1141,7 @@ mod tests {
     fn callout(style: Style) -> Object {
         Object {
             id: 1,
+            cut: false,
             kind: ObjectKind::Callout {
                 rect: Rect::from_xywh(0.0, 0.0, 200.0, 100.0),
                 tail: Pt::new(300.0, 250.0),
@@ -1276,6 +1290,7 @@ mod tests {
         // Box at the top left, pointer down to the right.
         let o = Object {
             id: 1,
+            cut: false,
             kind: ObjectKind::Callout {
                 rect: Rect::from_xywh(0.0, 0.0, 200.0, 100.0),
                 tail: Pt::new(300.0, 250.0),
@@ -1302,6 +1317,7 @@ mod tests {
     fn pen_resize_scales_points() {
         let mut o = Object {
             id: 1,
+            cut: false,
             kind: ObjectKind::Pen {
                 points: vec![Pt::new(0.0, 0.0), Pt::new(10.0, 10.0)],
             },
