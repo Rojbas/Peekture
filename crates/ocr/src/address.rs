@@ -235,7 +235,7 @@ pub(crate) fn across_lines(lines: &[TextLine], found: &[Found]) -> Vec<(usize, R
 }
 
 /// Whether `line` is under `over`, at most `far` line heights down.
-fn is_under(line: &TextLine, over: &TextLine, far: f32) -> bool {
+pub(crate) fn is_under(line: &TextLine, over: &TextLine, far: f32) -> bool {
     let (a, b) = (&over.rect, &line.rect);
     let height = a.height().max(b.height());
     let gap = b.min.y - a.max.y;

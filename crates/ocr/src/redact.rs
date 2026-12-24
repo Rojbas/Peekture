@@ -2,7 +2,7 @@
 //! IP addresses, URLs, postal addresses, keywords) in OCR output and return the rectangles to
 //! cover. Pure functions — no model needed.
 
-use crate::address;
+use crate::address::{self, is_under};
 use crate::{TextLine, Word};
 use peekture_geom::Rect;
 use regex::Regex;
@@ -334,11 +334,23 @@ fn is_ipv6(s: &str) -> bool {
     groups >= 2 && (s.contains("::") || s.chars().any(|c| c.is_ascii_alphabetic()) || groups == 8)
 }
 
+/// `c`, but one kind of single and one of double quote: "O'Brien" is typed
+/// with a straight one and printed with a curly one, and OCR reads accents
+/// and primes for them.
+fn plain_quote(c: char) -> char {
+    match c {
+        '‘' | '’' | '‚' | '‛' | '′' | '`' | '´' | 'ʹ' | 'ʻ' | 'ʼ' | '＇' => '\'',
+        '“' | '”' | '„' | '‟' | '″' | '＂' => '"',
+        _ => c,
+    }
+}
+
 /// The letters `c` is compared as: without case, and with every Turkish i
 /// (I, ı, İ, i) alike, as OCR and people mix them up. By way of the capital,
 /// which ς and σ share; ß is SS.
 fn fold(c: char) -> impl Iterator<Item = char> {
-    c.to_uppercase()
+    plain_quote(c)
+        .to_uppercase()
         .flat_map(char::to_lowercase)
         // The dot of İ, which is a letter of its own once in lower case.
         .filter(|c| *c != '\u{307}')
@@ -382,6 +394,10 @@ fn same_word(a: char, b: char) -> bool {
 struct Keywords {
     /// By their first letter, each folded, with ' ' for a space.
     by_first: HashMap<char, Vec<Vec<char>>>,
+    /// Those with a space, which may go on in the next line; the same way.
+    phrases: HashMap<char, Vec<Vec<char>>>,
+    /// Letters of the longest phrase.
+    longest: usize,
 }
 
 impl Keywords {
@@ -395,13 +411,20 @@ impl Keywords {
                 parts.join(" ").chars().flat_map(fold).collect()
             })
             .collect();
-        let mut by_first: HashMap<char, Vec<Vec<char>>> = HashMap::new();
+        let mut all = Self {
+            by_first: HashMap::new(),
+            phrases: HashMap::new(),
+            longest: 0,
+        };
         for w in words {
-            if let Some(&first) = w.first() {
-                by_first.entry(first).or_default().push(w);
+            let Some(&first) = w.first() else { continue };
+            if w.contains(&' ') {
+                all.longest = all.longest.max(w.len());
+                all.phrases.entry(first).or_default().push(w.clone());
             }
+            all.by_first.entry(first).or_default().push(w);
         }
-        Self { by_first }
+        all
     }
 
     /// Byte ranges of the words in `text`; they may overlap.
@@ -409,33 +432,68 @@ impl Keywords {
         if self.by_first.is_empty() {
             return Vec::new();
         }
-        let letters: Vec<Letter> = text
-            .char_indices()
-            .flat_map(|(i, c)| {
-                fold(c).map(move |folded| Letter {
-                    folded,
-                    drawn: c,
-                    at: i..i + c.len_utf8(),
-                })
-            })
-            .collect();
-        let mut out = Vec::new();
-        let mut before: Option<char> = None;
-        for (i, l) in letters.iter().enumerate() {
-            let starts = before.is_none_or(|b| !same_word(b, l.drawn));
-            before = Some(l.drawn);
-            let Some(words) = self.by_first.get(&l.folded).filter(|_| starts) else {
-                continue;
-            };
-            let rest = letters.get(i..).unwrap_or_default();
-            out.extend(
-                words
-                    .iter()
-                    .filter_map(|w| Some(l.at.start..match_end(w, rest)?)),
-            );
-        }
-        out
+        find_words(&self.by_first, &letters(text), 0)
     }
+
+    /// The phrases that begin at the end of the line `over` and go on in the
+    /// line `under` it: their byte ranges in the one and in the other.
+    fn find_wrapped(&self, over: &str, under: &str) -> Vec<(Range<usize>, Range<usize>)> {
+        if self.phrases.is_empty() {
+            return Vec::new();
+        }
+        let end = over.len();
+        let letters = letters(&format!("{over} {under}"));
+        let in_over = letters.iter().take_while(|l| l.at.start < end).count();
+        // Only as far back as a phrase reaches.
+        find_words(
+            &self.phrases,
+            &letters,
+            in_over.saturating_sub(self.longest),
+        )
+        .into_iter()
+        .filter_map(|r| {
+            let rest = r.end.checked_sub(end + 1).filter(|n| *n > 0)?;
+            (r.start < end).then_some((r.start..end, 0..rest))
+        })
+        .collect()
+    }
+}
+
+fn letters(text: &str) -> Vec<Letter> {
+    text.char_indices()
+        .flat_map(|(i, c)| {
+            fold(c).map(move |folded| Letter {
+                folded,
+                drawn: plain_quote(c),
+                at: i..i + c.len_utf8(),
+            })
+        })
+        .collect()
+}
+
+/// Byte ranges of `words` (see [`Keywords`]) that start in `letters` from
+/// the one at `from` on.
+fn find_words(
+    words: &HashMap<char, Vec<Vec<char>>>,
+    letters: &[Letter],
+    from: usize,
+) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut before: Option<char> = None;
+    for (i, l) in letters.iter().enumerate() {
+        let starts = i >= from && before.is_none_or(|b| !same_word(b, l.drawn));
+        before = Some(l.drawn);
+        let Some(words) = words.get(&l.folded).filter(|_| starts) else {
+            continue;
+        };
+        let rest = letters.get(i..).unwrap_or_default();
+        out.extend(
+            words
+                .iter()
+                .filter_map(|w| Some(l.at.start..match_end(w, rest)?)),
+        );
+    }
+    out
 }
 
 /// A letter of the text: as it is compared, as it is, and its bytes.
@@ -537,6 +595,35 @@ fn find_in_text(
 /// rules that out.
 pub const HIDING_STRENGTH: f32 = 0.5;
 
+/// `line`, or the rows its words are in: two lines close to each other may
+/// come as one, the lower one first if it starts further left
+/// (`a_phrase_over_two_lines_is_redacted`).
+fn rows(line: &TextLine) -> Vec<TextLine> {
+    let same_row = |a: &Rect, b: &Rect| {
+        (a.min.y..=a.max.y).contains(&b.center().y) || (b.min.y..=b.max.y).contains(&a.center().y)
+    };
+    let mut rows: Vec<TextLine> = Vec::new();
+    for w in &line.words {
+        if let Some(row) = rows.iter_mut().find(|r| same_row(&r.rect, &w.rect)) {
+            row.text.push(' ');
+            row.text.push_str(&w.text);
+            row.rect = row.rect.union(&w.rect);
+            row.words.push(w.clone());
+        } else {
+            rows.push(TextLine {
+                text: w.text.clone(),
+                rect: w.rect,
+                words: vec![w.clone()],
+            });
+        }
+    }
+    if rows.len() > 1 {
+        rows
+    } else {
+        vec![line.clone()]
+    }
+}
+
 /// Rectangles (one per matched item, covering every word it touches) to
 /// redact in the image the lines were recognized from.
 pub fn find_redactions(lines: &[TextLine], opts: &RedactOptions) -> Vec<Rect> {
@@ -552,6 +639,7 @@ pub fn find_redactions(lines: &[TextLine], opts: &RedactOptions) -> Vec<Rect> {
             push_unique(&mut rects, hit.fold(first, |a, r| a.union(&r)));
         }
     };
+    let lines: Vec<TextLine> = lines.iter().flat_map(rows).collect();
     let joined: Vec<_> = lines.iter().map(|l| join_words(&l.words)).collect();
     let keywords = Keywords::new(opts);
     for (line, (text, spans)) in lines.iter().zip(&joined) {
@@ -559,9 +647,21 @@ pub fn find_redactions(lines: &[TextLine], opts: &RedactOptions) -> Vec<Rect> {
             cover(line, spans, range);
         }
     }
+    if !keywords.phrases.is_empty() {
+        for (over, (text, spans)) in lines.iter().zip(&joined) {
+            // By where they are: other columns may come between in `lines`.
+            let below = lines.iter().zip(&joined);
+            for (under, (text2, spans2)) in below.filter(|(l, _)| is_under(l, over, 1.2)) {
+                for (range, range2) in keywords.find_wrapped(text, text2) {
+                    cover(over, spans, range);
+                    cover(under, spans2, range2);
+                }
+            }
+        }
+    }
     if opts.addresses {
         let found: Vec<_> = joined.iter().map(|(text, _)| address::find(text)).collect();
-        for (i, range) in address::across_lines(lines, &found) {
+        for (i, range) in address::across_lines(&lines, &found) {
             if let (Some(line), Some((_, spans))) = (lines.get(i), joined.get(i)) {
                 cover(line, spans, range);
             }
@@ -983,6 +1083,75 @@ mod tests {
             .collect();
         let start = std::time::Instant::now();
         assert_eq!(find_redactions(&lines, &o).len(), 2000);
+        let took = start.elapsed();
+        assert!(took.as_secs() < 10, "{took:?}");
+    }
+
+    #[test]
+    fn keywords_match_with_any_quote() {
+        for quote in ["'", "’", "‘", "`", "´", "′", "ʼ"] {
+            for other in ["'", "’", "ʼ"] {
+                let (word, text) = (format!("O{quote}Brien"), format!("O{other}BRIEN"));
+                assert_eq!(custom(&word, &text), [text.as_str()], "{word}");
+            }
+            // It is no part of a word, whatever Unicode says of ʼ.
+            assert_eq!(custom("Ann", &format!("Ann{quote}s")), ["Ann"]);
+        }
+        assert_eq!(custom("the \"X\" plan", "The “X” plan"), ["The “X” plan"]);
+        assert!(custom("O'Brien", "OBrien").is_empty());
+    }
+
+    /// Both pieces of a phrase that goes on in the line under it are covered.
+    #[test]
+    fn a_phrase_that_wraps_is_covered_on_both_lines() {
+        let o = only(|o| o.keywords = "Project Blue Sky\nplan".into());
+        let lines = [
+            line("about the project", 0.0),
+            line("Blue Sky, and more", 16.0),
+        ];
+        let (a, b) = (&lines[0].words, &lines[1].words);
+        assert_eq!(
+            find_redactions(&lines, &o),
+            [a[2].rect, b[0].rect.union(&b[1].rect)]
+        );
+        for [over, under] in [
+            // Another word, a word on the way, a phrase in one of them only.
+            ["about the project", "Blue Skyline"],
+            ["about the subproject", "Blue Sky"],
+            ["the project today", "Blue Sky"],
+            ["the project", "is Blue Sky"],
+            ["project", "Blue"],
+        ] {
+            let lines = [line(over, 0.0), line(under, 16.0)];
+            assert!(find_redactions(&lines, &o).is_empty(), "{over} / {under}");
+        }
+        // Read as one line, the lower one first.
+        let mut both = line("Blue Sky, and more", 16.0);
+        both.words.extend(line("about the project", 0.0).words);
+        let found = find_redactions(&[both], &o);
+        assert_eq!(found, [a[2].rect, b[0].rect.union(&b[1].rect)]);
+        // Another block, and the line above.
+        for y in [60.0, -16.0] {
+            let lines = [line("the project", 0.0), line("Blue Sky", y)];
+            assert!(find_redactions(&lines, &o).is_empty(), "{y}");
+        }
+        // Words are not put together from two lines.
+        let o = only(|o| o.keywords = "Smithson".into());
+        let lines = [line("Smith", 0.0), line("son", 16.0)];
+        assert!(find_redactions(&lines, &o).is_empty());
+    }
+
+    /// As `thousands_of_keywords_are_quick`, with phrases that may wrap.
+    #[test]
+    fn thousands_of_phrases_are_quick() {
+        let words: Vec<String> = (0..5000).map(|i| format!("name{i} smith")).collect();
+        let o = only(|o| o.keywords = words.join("\n"));
+        let lines: Vec<TextLine> = (0..2000)
+            .map(|i| line(&format!("smith row {i} of name{i}"), i as f32 * 20.0))
+            .collect();
+        let start = std::time::Instant::now();
+        // All but the last line's go on in the next.
+        assert_eq!(find_redactions(&lines, &o).len(), 2 * 1999);
         let took = start.elapsed();
         assert!(took.as_secs() < 10, "{took:?}");
     }

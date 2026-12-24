@@ -369,3 +369,24 @@ fn recognizes_and_redacts() {
         "{rects:?}"
     );
 }
+
+/// A custom phrase that goes on in the next line, at an ordinary line
+/// spacing, wherever that starts.
+#[test]
+fn a_phrase_over_two_lines_is_redacted() {
+    let Some(engine) = engine() else { return };
+    let opts = RedactOptions {
+        keywords: "project blue sky".into(),
+        ..Default::default()
+    };
+    for x in [24.0, 30.0, 36.0] {
+        let texts = [
+            (30.0, 20.0, "all about the Project"),
+            (x, 46.0, "Blue Sky and more"),
+        ];
+        let lines = engine.recognize(&render(400, 110, &texts));
+        let lines = lines.expect("recognize");
+        let rects = find_redactions(&lines, &opts);
+        assert_eq!(rects.len(), 2, "{x}: {lines:?}");
+    }
+}
