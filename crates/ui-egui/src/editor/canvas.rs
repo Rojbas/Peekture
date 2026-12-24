@@ -1604,6 +1604,26 @@ fn clamp_to(p: Pt, d: &peekture_doc::Document) -> Pt {
     )
 }
 
+/// The crop box from `r` on whole pixels: what it shows, its label and the
+/// cropped image are then the same. Within the image, and at least one pixel
+/// wide and high (`the_crop_box_lies_on_whole_pixels`).
+fn on_pixels(r: Rect, d: &peekture_doc::Document) -> Rect {
+    let side = |a: f32, b: f32, len: u32| {
+        let len = len as f32;
+        let at = |v: f32| v.round().clamp(0.0, len);
+        let (lo, hi) = (at(a.min(b)), at(a.max(b)));
+        if hi > lo {
+            (lo, hi)
+        } else {
+            let lo = lo.min(len - 1.0).max(0.0);
+            (lo, lo + 1.0)
+        }
+    };
+    let (x0, x1) = side(r.min.x, r.max.x, d.width());
+    let (y0, y1) = side(r.min.y, r.max.y, d.height());
+    Rect::new(Pt::new(x0, y0), Pt::new(x1, y1))
+}
+
 /// Start creating an object. With a `threshold` (document px) the object only
 /// appears once the pointer has been dragged that far, so a plain click
 /// creates nothing.
@@ -2000,19 +2020,14 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
             tab.version += 1;
         }
         Drag::Crop { start } => {
-            let q = clamp_to(p, &tab.doc);
-            ed.crop = Some(Rect::from_points(*start, q));
+            ed.crop = Some(on_pixels(Rect::new(*start, p), &tab.doc));
         }
         // From the box as the drag began, not as last drawn: past the edge
         // it does not move, the box grows the other way. Normalized every
         // frame, the moved edge became the fixed one and the box jumped
         // (`a_box_resized_past_its_other_edge_turns_over`).
         Drag::CropHandle { handle, start } => {
-            ed.crop = Some(
-                start
-                    .drag_handle(*handle, clamp_to(p, &tab.doc))
-                    .normalized(),
-            );
+            ed.crop = Some(on_pixels(start.drag_handle(*handle, p), &tab.doc));
         }
         // The cut snaps to the image border when the cursor goes past it.
         Drag::CutOut { cur, .. } => *cur = snap_cut(p, &tab.doc),

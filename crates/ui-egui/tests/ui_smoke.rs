@@ -486,6 +486,63 @@ fn the_crop_buttons_follow_the_crop_box() {
     assert!(right.0 > short.0, "{right:?} {short:?}");
 }
 
+/// Wherever between two pixels the pointer is, at any zoom, the crop box
+/// drawn or resized runs along whole pixels, and the image gets its size: a
+/// box of 250 × 200 gave 250 × 201. Past the border it stops there, and it is
+/// never empty while it is held.
+#[test]
+fn the_crop_box_lies_on_whole_pixels() {
+    for zoom in [0.7, 1.0, 1.37] {
+        let mut rig = Rig::new("crop-pixels", false, 1.0);
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.tool = Tool::Crop;
+        let view = &mut ed.tab_mut().unwrap().view;
+        view.fit_pending = false;
+        view.zoom = zoom;
+        rig.frames("zoomed");
+        let crop = |rig: &mut Rig| {
+            let r = rig.harness.state_mut().editor_mut().crop.unwrap();
+            [r.min.x, r.min.y, r.max.x, r.max.y]
+        };
+        // Upwards and to the left.
+        drag_doc(&mut rig, (300.4, 200.6), (100.3, 50.45));
+        assert_eq!(crop(&mut rig), [100.0, 50.0, 300.0, 201.0], "{zoom}");
+        // Its right side; then the top left corner.
+        drag_doc(&mut rig, (300.0, 125.5), (250.3, 125.5));
+        assert_eq!(crop(&mut rig), [100.0, 50.0, 250.0, 201.0], "{zoom}");
+        drag_doc(&mut rig, (100.0, 50.0), (-7.3, 60.8));
+        assert_eq!(crop(&mut rig), [0.0, 61.0, 250.0, 201.0], "{zoom}");
+        // The right side held over the left one, at the image's border.
+        let (from, to) = (
+            screen_at(&mut rig, 250.0, 131.0),
+            screen_at(&mut rig, 0.2, 131.0),
+        );
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        rig.harness.hover_at(from);
+        rig.harness.step();
+        rig.harness.event(button(from, true));
+        rig.harness.step();
+        rig.harness.hover_at(to);
+        rig.harness.step();
+        assert_eq!(crop(&mut rig), [0.0, 61.0, 1.0, 201.0], "{zoom}");
+        let back = screen_at(&mut rig, 180.4, 131.0);
+        rig.harness.hover_at(back);
+        rig.harness.step();
+        rig.harness.event(button(back, false));
+        rig.frames("let go");
+        assert_eq!(crop(&mut rig), [0.0, 61.0, 180.0, 201.0], "{zoom}");
+        rig.harness.key_press(egui::Key::Enter);
+        rig.frames("cropped");
+        let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+        assert_eq!((doc.width(), doc.height()), (180, 140), "{zoom}");
+    }
+}
+
 /// A crop by Enter or the Crop button that may slow the computer down asks
 /// first, as the `image.crop` command does: the image and its box stay until
 /// Continue, which crops.
