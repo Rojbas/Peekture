@@ -1002,25 +1002,14 @@ pub fn apply_crop(ed: &mut Editor) {
     }
 }
 
-/// Whether the drag being let go left an object it drew, moved or resized
-/// reaching past [`ops::placement_area`] of the image as it was before
-/// (`objects_reach_only_so_far_past_the_image`).
-fn placed_too_far(ed: &Editor) -> bool {
-    let before = match &ed.drag {
-        Drag::Create { before, .. }
-        | Drag::Move { before, .. }
-        | Drag::Handle { before, .. }
-        | Drag::BoxMove { before, .. }
-        | Drag::Stroke { before, .. } => before,
-        _ => return false,
-    };
-    let Some(doc) = ed.doc() else { return false };
-    let area = ops::placement_area(before);
-    doc.objects.iter().any(|o| {
-        let b = o.bounds();
-        let touched = before.get(o.id).is_none_or(|was| was.bounds() != b);
-        touched && !(area.contains(b.min) && area.contains(b.max))
-    })
+/// Whether a new object may start at `p` ([`ops::placement_area`]); when not,
+/// the status bar says why it is not placed.
+fn may_start_at(ed: &mut Editor, p: Pt) -> bool {
+    let near = ed.doc().is_some_and(|d| ops::placement_area(d).contains(p));
+    if !near {
+        ed.set_status("Too far outside the image: not placed");
+    }
+    near
 }
 
 fn cancel_drag(ed: &mut Editor) {
@@ -1117,14 +1106,7 @@ fn handle_pointer(
         on_drag(ed, p, mods, snap_tolerance(xf, mods));
     }
     if released && !matches!(ed.drag, Drag::None) {
-        // An object drawn, moved or resized too far past the image
-        // (`ops::placement_area`) is not placed: the drag is undone.
-        if placed_too_far(ed) {
-            cancel_drag(ed);
-            ed.set_status("Too far outside the image: not placed");
-        } else {
-            on_release(ed);
-        }
+        on_release(ed);
     }
 }
 
@@ -1423,6 +1405,10 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             );
         }
         Tool::Step => {
+            if !may_start_at(ed, p) {
+                ed.clear_selection();
+                return;
+            }
             let number = before.next_step_number();
             let mut new_id = 0;
             if let Some(t) = ed.tab_mut() {
@@ -1440,6 +1426,10 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             };
         }
         Tool::Pen | Tool::Highlight => {
+            if !may_start_at(ed, p) {
+                ed.clear_selection();
+                return;
+            }
             let kind = if tool == Tool::Pen {
                 ObjectKind::Pen { points: vec![p] }
             } else {
@@ -1681,6 +1671,10 @@ fn add_created(
     style: Style,
     start: Pt,
 ) {
+    if !may_start_at(ed, start) {
+        ed.clear_selection();
+        return;
+    }
     let mut id = 0;
     if let Some(t) = ed.tab_mut() {
         id = t.doc.add(kind, style);
@@ -2158,7 +2152,9 @@ fn on_release(ed: &mut Editor) {
                 needs_text = o.text().is_some();
             }
             tab.version += 1;
-            ed.commit(&format!("Add {}", tool.name()), before);
+            if !ed.commit_drag(&format!("Add {}", tool.name()), before) {
+                return;
+            }
             if needs_text {
                 ed.begin_text_edit(id);
             } else {
@@ -2183,7 +2179,7 @@ fn on_release(ed: &mut Editor) {
             } else if moved {
                 // A step just placed, as any object just drawn.
                 let placed = before.get(id).is_none();
-                ed.commit_moved("Move", before);
+                ed.commit_drag("Move", before);
                 if placed {
                     ed.clear_selection();
                 }
@@ -2196,7 +2192,7 @@ fn on_release(ed: &mut Editor) {
                 grow_text_box(o);
             }
             mirror_unmoved_pointers(ed, &before, id);
-            ed.commit_moved("Resize", before);
+            ed.commit_drag("Resize", before);
         }
         Drag::Stroke { before, id } => {
             let degenerate = ed
@@ -2209,13 +2205,13 @@ fn on_release(ed: &mut Editor) {
                     t.version += 1;
                 }
             } else {
-                ed.commit(&format!("Draw {}", ed.tool.name()), before);
+                ed.commit_drag(&format!("Draw {}", ed.tool.name()), before);
             }
         }
         Drag::Erase { before, .. } => ed.commit("Erase", before),
         Drag::BoxMove { before, id, .. } => {
             mirror_unmoved_pointers(ed, &before, id);
-            ed.commit_moved("Move Callout Box", before);
+            ed.commit_drag("Move Callout Box", before);
         }
         Drag::Crop { .. } | Drag::CropHandle { .. } => {
             if ed.crop.is_some_and(|r| r.width() < 2.0 || r.height() < 2.0) {

@@ -132,10 +132,20 @@ impl<'a> Session<'a> {
     ) -> Result<T> {
         let before = self.doc.clone();
         let size = (self.doc.width(), self.doc.height());
-        let out = f(self.doc).and_then(|v| check_extent(self.doc).map(|()| v));
+        let out = f(self.doc).and_then(|v| {
+            self.doc.align_to_pixels();
+            // Refused before it is done: the object went where the canvas
+            // then could not grow to, out of sight
+            // (`a_move_without_room_to_grow_changes_nothing`). Slow is only
+            // said, as for a drag: each copy at the edge grows the canvas a
+            // little, and asked again (`copies_at_the_edge_ask_nothing`).
+            let ask = std::mem::replace(&mut self.ask_if_slow, false);
+            let room = growth_need(&before, self.doc).and_then(|need| self.room_for(need));
+            self.ask_if_slow = ask;
+            room.map(|()| v)
+        });
         match out {
             Ok(v) => {
-                self.doc.align_to_pixels();
                 if self.history.push(label, before, self.doc) {
                     self.changed = true;
                     self.resized |= size != (self.doc.width(), self.doc.height());
@@ -272,31 +282,47 @@ pub fn panic_message(label: &str, payload: &(dyn std::any::Any + Send)) -> Strin
     format!("{} failed ({why})", label.trim_end_matches('…'))
 }
 
-/// The canvas a document's objects would grow it to stays within
-/// [`size_allowed`].
-fn check_extent(doc: &Document) -> Result<()> {
-    let content = doc
-        .objects
-        .iter()
-        // One cut off by a crop grows nothing: a large one kept the small
-        // image cropped out of it from being enlarged
-        // (`an_image_with_a_cut_object_can_be_enlarged`).
-        .filter(|o| !o.cut)
-        // Room for outlines and shadows.
-        .map(|o| o.bounds().expand(64.0))
-        .fold(doc.bounds(), |a, b| a.union(&b));
-    // Float-to-int casts saturate: a huge extent is refused, not wrapped.
-    let (w, h) = (
-        content.width().ceil().max(1.0) as u64,
-        content.height().ceil().max(1.0) as u64,
-    );
+/// The size of the canvas once it has grown (or shrunk) to fit the objects
+/// of `doc`.
+pub fn fitted_size(doc: &Document) -> (u64, u64) {
+    let (l, t, r, b) = ops::fit_canvas_growth(doc).unwrap_or_default();
+    // The growths saturate: a huge extent is refused, not wrapped.
+    let side =
+        |len: u32, a: i32, b: i32| (i64::from(len) + i64::from(a) + i64::from(b)).max(1) as u64;
+    (side(doc.width(), l, r), side(doc.height(), t, b))
+}
+
+/// The memory it takes to grow the canvas around the objects of `doc` (the
+/// new image and its render), that was `before`; or why the image cannot be
+/// that large. 0 when the canvas does not grow, or no more than it wanted
+/// already, when memory was short. An image too large already, from a file,
+/// may stay so: its objects can be deleted and changed
+/// (`what_fits_stays_editable`). The one check of the Editor and the
+/// commands: with two, what one accepted the other refused.
+pub fn growth_need(before: &Document, doc: &Document) -> Result<u64> {
     // As exported: a border or shadow grows the image (a border a million
     // pixels wide asked for terabytes and ended the program).
-    let (w, h) = peekture_render::effects_size(w, h, &doc.effects);
-    if !size_allowed(w, h) {
+    let exported = |d: &Document| {
+        let (w, h) = fitted_size(d);
+        peekture_render::effects_size(w, h, &d.effects)
+    };
+    let ((w, h), (was_w, was_h)) = (exported(doc), exported(before));
+    let larger = w.max(h) > was_w.max(was_h) || w.saturating_mul(h) > was_w.saturating_mul(was_h);
+    if larger && !size_allowed(w, h) {
         return Err(CommandError::new(size_problem(w, h)));
     }
-    Ok(())
+    let need = |d: &Document| {
+        let grows = ops::fit_canvas_growth(d)
+            .is_some_and(|(l, t, r, b)| [l, t, r, b].iter().any(|side| *side > 0));
+        let (w, h) = fitted_size(d);
+        if grows {
+            crate::memory::image_bytes(w, h).saturating_mul(2)
+        } else {
+            0
+        }
+    };
+    let now = need(doc);
+    Ok(if now > need(before) { now } else { 0 })
 }
 
 // ------------------------------------------------------------ parameters
@@ -1492,6 +1518,118 @@ mod tests {
         assert!(!d.get(id).unwrap().cut);
     }
 
+    /// An object moved to where there is no memory to grow the canvas stays
+    /// where it was; where that would only be slow, it is moved and the
+    /// status bar says so. One moved within the canvas, or back towards it,
+    /// needs neither.
+    #[test]
+    fn a_move_without_room_to_grow_changes_nothing() {
+        let status = |available: u64| crate::memory::MemoryStatus {
+            available,
+            physical: 1 << 20,
+            total: 8 << 30,
+        };
+        let mut d = Document::new(peekture_doc::RgbaImage::new(3000, 300));
+        let mut h = History::default();
+        let rect = Rect::from_xywh(100.0, 50.0, 30.0, 20.0);
+        let id = d.add(ObjectKind::Shape { rect }, Default::default());
+        let by = |dy: i32| json!({ "ids": [id], "dy": dy });
+        let was = d.clone();
+        let mut s = Session::new(&mut d, &mut h, vec![]);
+        s.memory = Some(status(1 << 20));
+        s.ask_if_slow = true;
+        let e = execute_id(&mut s, "object.move", &by(4000)).unwrap_err();
+        assert!(e.0.contains("GB of memory") && s.slow.is_none(), "{e}");
+        assert!(s.doc.same_as(&was) && !s.history.can_undo());
+        execute_id(&mut s, "object.move", &by(10)).unwrap();
+        let was = s.doc.clone();
+        s.memory = Some(status(32 << 30));
+        execute_id(&mut s, "object.move", &by(4000)).unwrap();
+        assert!(!s.doc.same_as(&was) && s.slow.is_none());
+        assert!(s.status.take().unwrap().contains("may slow down"));
+        s.memory = Some(status(1 << 20));
+        execute_id(&mut s, "object.move", &by(-100)).unwrap();
+        assert_eq!(s.status, None);
+    }
+
+    /// Copies of an object at the edge of a large image, one after the other:
+    /// each grows the canvas a little and none asks whether to go on. Other
+    /// slow work still does.
+    #[test]
+    fn copies_at_the_edge_ask_nothing() {
+        let mut d = Document::new(peekture_doc::RgbaImage::new(5000, 4000));
+        let mut h = History::default();
+        let rect = Rect::from_xywh(4900.0, 3900.0, 90.0, 90.0);
+        let id = d.add(ObjectKind::Shape { rect }, Default::default());
+        let mut s = Session::new(&mut d, &mut h, vec![id]);
+        s.memory = Some(crate::memory::MemoryStatus {
+            available: 32 << 30,
+            physical: 512 << 20,
+            total: 8 << 30,
+        });
+        s.ask_if_slow = true;
+        for n in 1..=4 {
+            execute_id(&mut s, "edit.duplicate", &json!({})).unwrap();
+            assert!(s.slow.is_none(), "copy {n}");
+            assert!(s.status.take().unwrap().contains("may slow down"));
+            assert!(ops::fit_canvas_to_objects(s.doc).is_some());
+        }
+        let half = json!({ "width": 4000 });
+        execute_id(&mut s, "image.resize", &half).unwrap_err();
+        assert!(s.slow.is_some());
+    }
+
+    /// Where the Editor lets an object be placed, on a long capture as far
+    /// aside as its size allows, the commands work too, on it and on the
+    /// others. In an image too large already they do as well, but do not
+    /// make it larger.
+    #[test]
+    fn what_fits_stays_editable() {
+        let style = || peekture_doc::Style {
+            shadow: false,
+            ..Default::default()
+        };
+        let edits = |d: &mut Document, h: &mut History, id: u64| {
+            for (c, p) in [
+                ("object.setStyle", json!({ "style": { "width": 5 } })),
+                ("object.bringToFront", json!({})),
+                ("object.move", json!({ "dx": 1 })),
+                ("edit.delete", json!({})),
+            ] {
+                let mut s = Session::new(d, h, vec![id]);
+                execute_id(&mut s, c, &p).unwrap_or_else(|e| panic!("{c}: {e}"));
+            }
+        };
+        let boxed = |x| ObjectKind::Shape {
+            rect: Rect::from_xywh(x, 50.0, 40.0, 20.0),
+        };
+        let mut d = Document::new(peekture_doc::RgbaImage::new(100, 100_000));
+        let mut h = History::default();
+        let (far, near) = (d.add(boxed(20.0), style()), d.add(boxed(20.0), style()));
+        d.add(boxed(30.0), style());
+        let was = d.clone();
+        d.get_mut(far).unwrap().translate(Pt::new(3920.0, 0.0));
+        d.align_to_pixels();
+        assert!(growth_need(&was, &d).unwrap() > 0);
+        assert!(fitted_size(&d).0 > 3950);
+        edits(&mut d, &mut h, near);
+        ops::fit_canvas_to_objects(&mut d).unwrap();
+        let far_again = json!({ "ids": [far], "dx": 100 });
+        run(&mut d, &mut h, "object.move", far_again).unwrap_err();
+        edits(&mut d, &mut h, far);
+
+        let mut d = Document::new(peekture_doc::RgbaImage::new(100, 100));
+        let mut h = History::default();
+        let (a, b) = (d.add(boxed(20.0), style()), d.add(boxed(30.0), style()));
+        d.effects.push(peekture_doc::Effect::Border {
+            width: 1e6,
+            color: peekture_doc::Color::BLUE,
+        });
+        edits(&mut d, &mut h, a);
+        let out = json!({ "ids": [b], "dx": 500 });
+        run(&mut d, &mut h, "object.move", out).unwrap_err();
+    }
+
     #[test]
     fn image_commands_change_size() {
         let (mut d, mut h) = (doc(), History::default());
@@ -1889,9 +2027,11 @@ mod tests {
                     let mut s = Session::new(&mut d, &mut h, sel.clone());
                     // Unguarded on purpose: a panic fails the test.
                     if check_params(&p).is_ok() && (c.enabled)(&s).is_ok() {
+                        let before = s.doc.clone();
                         let out = (c.run)(&mut s, &p);
                         if out.is_ok() {
-                            check_extent(s.doc).unwrap_or_else(|e| panic!("{} {p}: {e}", c.id));
+                            growth_need(&before, s.doc)
+                                .unwrap_or_else(|e| panic!("{} {p}: {e}", c.id));
                         }
                     }
                 }

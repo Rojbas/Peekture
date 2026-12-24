@@ -909,10 +909,13 @@ impl PeektureApp {
                         .map(|t| peekture_render::render(&t.doc, &Default::default()).image)
                 {
                     let mut id = 0;
-                    self.editor
-                        .edit("Combine Images", |d| id = ops::paste_image(d, img, None));
-                    self.editor.select_only(id);
-                    self.editor.set_tool(Tool::Move);
+                    if self
+                        .editor
+                        .edit_placing("Combine Images", |d| id = ops::paste_image(d, img, None))
+                    {
+                        self.editor.select_only(id);
+                        self.editor.set_tool(Tool::Move);
+                    }
                 }
             }
         }
@@ -1199,10 +1202,13 @@ impl PeektureApp {
         if self.editor.active.is_some() {
             let mut id = 0;
             let at = self.editor.view_center();
-            self.editor
-                .edit("Paste Image", |d| id = ops::paste_image(d, img, at));
-            self.editor.select_only(id);
-            self.editor.set_tool(Tool::Move);
+            if self
+                .editor
+                .edit_placing("Paste Image", |d| id = ops::paste_image(d, img, at))
+            {
+                self.editor.select_only(id);
+                self.editor.set_tool(Tool::Move);
+            }
         } else {
             self.new_from_image(img, Some("Clipboard".into()));
         }
@@ -3892,6 +3898,47 @@ mod tests {
         app.paste_image_data(RgbaImage::new(20, 20)).unwrap();
         assert_eq!(app.editor.tool, Tool::Move);
         assert_eq!(app.editor.crop, None);
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// An image pasted or combined that the canvas has no memory to grow
+    /// around is not added, and the tool and the selection stay.
+    #[test]
+    fn an_image_the_canvas_cannot_grow_around_is_not_pasted() {
+        fn low() -> Option<peekture_engine::memory::MemoryStatus> {
+            Some(peekture_engine::memory::MemoryStatus {
+                available: 1 << 20,
+                physical: 1 << 20,
+                total: 8 << 30,
+            })
+        }
+        let (data, paths) = inbox_rig("paste-no-room");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        app.editor.memory = low;
+        app.editor
+            .open(Document::new(RgbaImage::new(100, 9000)), None);
+        app.editor
+            .open(Document::new(RgbaImage::new(3000, 300)), None);
+        app.editor.set_tool(Tool::Arrow);
+        for how in ["paste", "combine"] {
+            app.editor.status = None;
+            match how {
+                "paste" => app.paste_image_data(RgbaImage::new(100, 9000)).unwrap(),
+                _ => app.tray_action(&ctx, TrayAction::Combine(0)),
+            }
+            let doc = app.editor.doc().unwrap();
+            assert_eq!((doc.objects.len(), doc.height()), (0, 300), "{how}");
+            assert!(!app.editor.tab().unwrap().history.can_undo(), "{how}");
+            assert_eq!(app.editor.tool, Tool::Arrow, "{how}");
+            let said = app.editor.status.take().map(|(s, _)| s);
+            assert!(said.unwrap_or_default().contains("GB of memory"), "{how}");
+        }
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

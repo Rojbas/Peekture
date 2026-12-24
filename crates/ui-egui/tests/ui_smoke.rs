@@ -2417,44 +2417,36 @@ fn a_box_resized_past_its_other_edge_turns_over() {
     rig.escape();
 }
 
-/// An arrow let go reaching more than a third of the image (at least
-/// 100 px) past its edge is not placed; one within that is, and the canvas
-/// grows to hold it, so the next may reach a third of the grown image
-/// further. Moving an object that far is undone the same way. One drag
-/// once grew the canvas by thousands of pixels.
+/// The status bar's message, empty when there is none.
+fn status(rig: &mut Rig) -> String {
+    let status = &rig.harness.state_mut().editor_mut().status;
+    status.as_ref().map(|(s, _)| s.clone()).unwrap_or_default()
+}
+
+/// Puts the canvas at `zoom`, to reach far outside the image.
+fn zoom_to(rig: &mut Rig, zoom: f32) {
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.tab_mut().unwrap().view.zoom = zoom;
+    rig.frames("zoomed");
+}
+
+/// A new object starts on the image or at most a third of it (at least
+/// 100 px) outside; from there it is drawn, and later moved and resized, as
+/// far as the user likes: the canvas grows to hold it, in the same undo step.
+/// An arrow drawn far out, or an object moved there, was not placed.
 #[test]
-fn objects_reach_only_so_far_past_the_image() {
+fn only_the_start_of_an_object_must_be_near_the_image() {
     let mut rig = Rig::new("reach", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
     rig.harness.state_mut().editor_mut().tool = Tool::Arrow;
-    rig.harness
-        .state_mut()
-        .editor_mut()
-        .tab_mut()
-        .unwrap()
-        .view
-        .zoom = 0.1;
-    rig.frames("zoomed out");
-    let width = |rig: &mut Rig| rig.harness.state_mut().editor_mut().doc().unwrap().width() as f32;
-    let objects = |rig: &mut Rig| {
-        rig.harness
-            .state_mut()
-            .editor_mut()
-            .doc()
-            .unwrap()
-            .objects
-            .len()
+    zoom_to(&mut rig, 0.1);
+    let size = |rig: &mut Rig| {
+        let d = rig.harness.state_mut().editor_mut().doc().unwrap();
+        (d.width() as f32, d.height() as f32)
     };
-    let status = |rig: &mut Rig| {
-        rig.harness
-            .state_mut()
-            .editor_mut()
-            .status
-            .as_ref()
-            .map(|(s, _)| s.clone())
-            .unwrap_or_default()
-    };
-    // The arrow's head, outline and shadow reach a little past its tip.
-    let slack = 40.0;
+    let objects = |rig: &mut Rig| object_boxes(rig).len();
+    // An outline and a shadow reach a little past the object.
+    let near = |got: f32, want: f32| got >= want && got <= want + 60.0;
 
     // Held, the arrow is drawn as it would be placed, near or far. Far out
     // its picture is made at screen resolution, the part on screen only: at
@@ -2494,52 +2486,112 @@ fn objects_reach_only_so_far_past_the_image() {
     rig.frames("let go");
     assert_eq!(objects(&mut rig), 0, "Escape cancelled the arrow");
 
-    // 400 wide: a third is 133 px. Far past it: nothing is placed.
-    drag_doc(&mut rig, (200.0, 150.0), (4000.0, 150.0));
-    assert_eq!((objects(&mut rig), width(&mut rig)), (0, 400.0));
-    assert!(
-        status(&mut rig).contains("not placed"),
-        "{}",
-        status(&mut rig)
-    );
-    // Within it: placed, and the canvas grows to hold it.
-    drag_doc(&mut rig, (200.0, 150.0), (520.0, 150.0));
-    let first = width(&mut rig);
-    assert_eq!(objects(&mut rig), 1);
-    assert!(first >= 520.0 && first <= 520.0 + slack, "first: {first}");
-    // The band grew with the canvas: a third of the new width further.
-    let tip = first + first / 3.0 - 10.0;
-    drag_doc(&mut rig, (200.0, 250.0), (tip, 250.0));
-    assert_eq!(objects(&mut rig), 2);
-    let second = width(&mut rig);
-    assert!(second >= tip && second <= tip + slack, "second: {second}");
+    // Three times the width outside.
+    drag_doc(&mut rig, (200.0, 150.0), (1600.0, 150.0));
+    let (w, _) = size(&mut rig);
+    assert!(objects(&mut rig) == 1 && near(w, 1600.0), "{w}");
+    assert_eq!(undo_steps(&mut rig), 1);
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "edit.undo", &json!({})).unwrap();
+    rig.frames("undone");
+    assert_eq!((objects(&mut rig), size(&mut rig)), (0, (400.0, 300.0)));
 
-    // Moving the last arrow far out is undone; it stays where it was.
+    // 400 wide: a third is 133 px. Started past it, nothing is placed.
+    for tool in [
+        Tool::Arrow,
+        Tool::Line,
+        Tool::Shape,
+        Tool::Pen,
+        Tool::Highlight,
+        Tool::Blur,
+        Tool::Spotlight,
+        Tool::Magnify,
+        Tool::Stamp,
+        Tool::Step,
+        Tool::Text,
+        Tool::Callout,
+    ] {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.status = None;
+        ed.set_tool(tool);
+        rig.frames("tool");
+        drag_doc(&mut rig, (700.0, 150.0), (200.0, 200.0));
+        let got = status(&mut rig);
+        assert!(got.contains("not placed"), "{tool:?}: {got}");
+        assert_eq!(objects(&mut rig), 0, "{tool:?}");
+        assert_eq!(undo_steps(&mut rig), 0, "{tool:?}");
+        assert!(rig.harness.state().editor().text_edit.is_none(), "{tool:?}");
+    }
+
+    // Started outside, but near: placed.
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Shape);
+    rig.frames("shape tool");
+    drag_doc(&mut rig, (480.0, 100.0), (200.0, 200.0));
+    assert_eq!(objects(&mut rig), 1);
+
+    // Moved and resized far out, each in one step.
     rig.harness.state_mut().editor_mut().set_tool(Tool::Move);
     rig.frames("move tool");
-    let arrow = |rig: &mut Rig| {
-        rig.harness
-            .state_mut()
-            .editor_mut()
-            .doc()
-            .unwrap()
-            .objects
-            .last()
-            .unwrap()
-            .bounds()
+    let [x0, y0, x1, y1] = object_boxes(&mut rig)[0];
+    let middle = (x0 + x1) / 2.0;
+    drag_doc(&mut rig, (middle, y0), (middle, y0 + 1500.0));
+    let (_, h) = size(&mut rig);
+    assert!(near(h, y1 + 1500.0), "moved: {h}");
+    assert_eq!(undo_steps(&mut rig), 2);
+    let [_, _, x1, y1] = object_boxes(&mut rig)[0];
+    drag_doc(&mut rig, (x1, y1), (x1 + 1500.0, y1 + 100.0));
+    let (w, _) = size(&mut rig);
+    assert!(near(w, x1 + 1500.0), "resized: {w}");
+    assert_eq!(undo_steps(&mut rig), 3);
+}
+
+/// What the canvas has no memory to grow around is not placed, moved or
+/// resized: the drag is undone and the status bar says why. The canvas stayed
+/// as it was, with the object out of sight.
+#[test]
+fn a_drag_without_memory_to_grow_changes_nothing() {
+    fn low() -> Option<peekture_engine::memory::MemoryStatus> {
+        Some(peekture_engine::memory::MemoryStatus {
+            available: 1 << 20,
+            physical: 1 << 20,
+            total: 8 << 30,
+        })
+    }
+    let mut rig = Rig::new("no-room-to-grow", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let large = json!({ "width": 3000, "height": 300 });
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "file.newImage", &large).unwrap();
+    app.editor_mut().memory = low;
+    rig.frames("large");
+    zoom_to(&mut rig, 0.1);
+    let refused = |rig: &mut Rig, what: &str, from: (f32, f32), to: (f32, f32)| {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.status = None;
+        let (doc, selection) = (ed.doc().unwrap().clone(), ed.selection());
+        let steps = undo_steps(rig);
+        drag_doc(rig, from, to);
+        let got = status(rig);
+        assert!(got.contains("GB of memory"), "{what}: {got}");
+        assert_eq!(undo_steps(rig), steps, "{what}");
+        let ed = rig.harness.state_mut().editor_mut();
+        assert!(ed.doc().unwrap().same_as(&doc), "{what}");
+        assert_eq!(ed.selection(), selection, "{what}");
     };
-    let start = arrow(&mut rig);
-    // A short move is kept (and shows the drag grabs the arrow)…
-    drag_doc(&mut rig, (300.0, 250.0), (300.0, 280.0));
-    let was = arrow(&mut rig);
-    assert!(
-        (was.min.y - start.min.y - 30.0).abs() < 1.0,
-        "{start:?} -> {was:?}"
-    );
-    // … one far out is not.
-    drag_doc(&mut rig, (300.0, 280.0), (300.0, 5000.0));
-    assert_eq!(arrow(&mut rig), was, "moved too far");
-    assert_eq!(width(&mut rig), second);
+    for tool in [Tool::Arrow, Tool::Pen, Tool::Text, Tool::Step] {
+        rig.harness.state_mut().editor_mut().set_tool(tool);
+        rig.frames("tool");
+        refused(&mut rig, "drawn", (1500.0, 100.0), (1600.0, 3600.0));
+        assert!(rig.harness.state().editor().text_edit.is_none());
+    }
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Shape);
+    rig.frames("shape tool");
+    drag_doc(&mut rig, (1000.0, 50.0), (1800.0, 250.0));
+    select_last(&mut rig);
+    // Its edges snapped to the image's; grabbed between two handles.
+    let [_, top, right, bottom] = object_boxes(&mut rig)[0];
+    refused(&mut rig, "resized", (right, bottom), (1900.0, 3600.0));
+    refused(&mut rig, "moved", (1600.0, top), (1600.0, 3600.0));
 }
 
 /// Clicks the widget whose label contains `text`, holding `mods`.

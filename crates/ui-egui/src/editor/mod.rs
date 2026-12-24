@@ -851,14 +851,16 @@ impl Editor {
                         && t.history.undo_label() == Some("Nudge")
                 });
         if joins {
+            let Some(d) = self.placed(move_all) else {
+                return;
+            };
             if let Some(t) = self.tab_mut() {
-                move_all(&mut t.doc);
-                t.doc.align_to_pixels();
+                t.doc = d;
                 t.previewed();
             }
             self.auto_fit_canvas();
-        } else {
-            self.edit("Nudge", move_all);
+        } else if !self.edit_placing("Nudge", move_all) {
+            return;
         }
         self.last_nudge = self.tab().map(|t| (t.id, t.history.mark(), ids.clone()));
     }
@@ -978,13 +980,61 @@ impl Editor {
         self.auto_fit_canvas();
     }
 
-    /// Record a drag that moved or resized objects: one a crop had cut off is
-    /// placed anew, and the canvas grows to fit it.
-    fn commit_moved(&mut self, label: &str, before: Document) {
+    /// Record a drag that drew, moved or resized objects: one a crop had cut
+    /// off is placed anew, and the canvas grows to fit them. Where it cannot,
+    /// everything is as it was before the drag, and false.
+    fn commit_drag(&mut self, label: &str, before: Document) -> bool {
         if let Some(t) = self.tab_mut() {
+            t.doc.align_to_pixels();
             t.doc.uncut_moved(&before);
+            let now = t.doc.clone();
+            if !self.can_grow_around(&before, &now) {
+                if let Some(t) = self.tab_mut() {
+                    t.doc = before;
+                    t.version += 1;
+                }
+                if self.selection().is_empty() {
+                    self.clear_selection();
+                }
+                return false;
+            }
         }
         self.commit(label, before);
+        true
+    }
+
+    /// Whether the canvas can grow around the objects of `now`, the active
+    /// document to be, that was `before`; when not, the status bar says why.
+    /// However far an object is moved, size and memory are the limit
+    /// (`what_the_canvas_cannot_grow_around_is_not_placed`).
+    fn can_grow_around(&mut self, before: &Document, now: &Document) -> bool {
+        match commands::growth_need(before, now) {
+            Ok(need) => self.room_for(need),
+            Err(e) => {
+                self.set_status(format!("Not placed: {e}"));
+                false
+            }
+        }
+    }
+
+    /// The active document after `f` added or moved objects; `None` where the
+    /// canvas cannot grow around them.
+    fn placed(&mut self, f: impl FnOnce(&mut Document)) -> Option<Document> {
+        let before = self.doc()?.clone();
+        let mut d = before.clone();
+        f(&mut d);
+        d.align_to_pixels();
+        self.can_grow_around(&before, &d).then_some(d)
+    }
+
+    /// [`Self::edit`] that adds or moves objects: not done, and false, where
+    /// the canvas cannot grow around them.
+    pub fn edit_placing(&mut self, label: &str, f: impl FnOnce(&mut Document)) -> bool {
+        let Some(d) = self.placed(f) else {
+            return false;
+        };
+        self.edit(label, |doc| *doc = d);
+        true
     }
 
     /// Record an edit whose changes were already applied live.
@@ -1005,10 +1055,9 @@ impl Editor {
         // The grown canvas and its render, before they are made: an object
         // moved far past the edge grew it unchecked.
         if let Some(d) = self.doc()
-            && let Some((l, t, r, b)) = peekture_engine::ops::fit_canvas_growth(d)
+            && peekture_engine::ops::fit_canvas_growth(d).is_some()
         {
-            let w = (i64::from(d.width()) + i64::from(l) + i64::from(r)).max(0) as u64;
-            let h = (i64::from(d.height()) + i64::from(t) + i64::from(b)).max(0) as u64;
+            let (w, h) = commands::fitted_size(d);
             if !self.room_for(2 * peekture_engine::memory::image_bytes(w, h)) {
                 return;
             }
@@ -1081,7 +1130,7 @@ impl Editor {
         | Drag::Erase { before, .. }
         | Drag::BoxMove { before, .. } = std::mem::replace(&mut self.drag, Drag::None)
         {
-            self.commit_moved("Edit", before);
+            self.commit_drag("Edit", before);
             if drawn {
                 self.clear_selection();
             }
@@ -1273,6 +1322,7 @@ impl Editor {
         if !canvas::room_for_first_object(self) {
             return true;
         }
+        let was = (self.clipboard_objects.clone(), self.clipboard_from);
         let here = self.tab().map(|t| t.id);
         let visible = self.tab().and_then(|t| t.view.visible);
         // Cut off by a crop of this image only: elsewhere it is whole.
@@ -1313,12 +1363,15 @@ impl Editor {
         self.clipboard_from = here;
         let objs = self.clipboard_objects.clone();
         let mut new_ids = Vec::new();
-        self.edit("Paste", |d| {
+        if !self.edit_placing("Paste", |d| {
             for mut o in objs {
                 peekture_engine::ops::cut_copy(d, &mut o);
                 new_ids.push(d.add_copy(o));
             }
-        });
+        }) {
+            (self.clipboard_objects, self.clipboard_from) = was;
+            return true;
+        }
         self.selected = new_ids.first().copied();
         self.extra = new_ids.iter().skip(1).copied().collect();
         self.sync_tool_to_selection();
@@ -1674,6 +1727,100 @@ mod tests {
         assert_eq!(ed.active, None);
     }
 
+    /// Nothing is moved, drawn, nudged or pasted where the canvas cannot grow
+    /// around it, for its size (a long capture, an object far to the side) or
+    /// for memory: the capture, its undo steps, the selection and the clipboard
+    /// stay as they were, and the status bar says why.
+    #[test]
+    fn what_the_canvas_cannot_grow_around_is_not_placed() {
+        fn low() -> Option<peekture_engine::memory::MemoryStatus> {
+            Some(peekture_engine::memory::MemoryStatus {
+                available: 1 << 20,
+                physical: 1 << 20,
+                total: 8 << 30,
+            })
+        }
+        type Free = fn() -> Option<peekture_engine::memory::MemoryStatus>;
+        for (w, h, memory, far, why) in [
+            (100, 100_000, (|| None) as Free, (5000.0, 0.0), "megapixels"),
+            (3000, 300, low as Free, (0.0, 4000.0), "GB of memory"),
+        ] {
+            let far = Pt::new(far.0, far.1);
+            let mut ed = Editor {
+                memory,
+                ..Editor::default()
+            };
+            ed.open(Document::new(image::RgbaImage::new(w, h)), None);
+            let rect = Rect::from_xywh(20.0, 20.0, 30.0, 30.0);
+            let mut id = 0;
+            let shape = ObjectKind::Shape { rect };
+            ed.edit("Add", |d| id = d.add(shape.clone(), Style::default()));
+            ed.select_only(id);
+
+            let check = |ed: &mut Editor, was: &Document, steps: usize, what: &str| {
+                assert!(ed.doc().unwrap().same_as(was), "{what}");
+                assert_eq!(size(ed), Some((w, h)), "{what}");
+                let mut history = ed.tab().unwrap().history.clone();
+                let mut doc = was.clone();
+                for _ in 0..steps {
+                    assert!(history.undo(&mut doc).unwrap().is_some(), "{what}");
+                }
+                assert!(history.undo(&mut doc).unwrap().is_none(), "{what}");
+                let said = ed.status.take().map(|(s, _)| s).unwrap_or_default();
+                assert!(said.contains(why), "{what}: {said}");
+                assert_eq!(ed.selection(), [id], "{what}");
+            };
+            let was = ed.doc().unwrap().clone();
+            ed.nudge(far);
+            check(&mut ed, &was, 1, "nudged");
+            ed.nudge(Pt::new(1.0, 0.0));
+            ed.status = None;
+            let was = ed.doc().unwrap().clone();
+            ed.nudge(far);
+            check(&mut ed, &was, 2, "nudged on");
+
+            ed.tab_mut()
+                .unwrap()
+                .doc
+                .get_mut(id)
+                .unwrap()
+                .translate(far);
+            ed.drag = Drag::Move {
+                before: was.clone(),
+                id,
+                start: Pt::new(30.0, 30.0),
+                last: Pt::new(30.0, 30.0),
+                moved: true,
+                deselect: false,
+            };
+            ed.finish_interactions();
+            check(&mut ed, &was, 2, "moved");
+
+            let mut copy = was.get(id).unwrap().clone();
+            copy.kind = ObjectKind::Shape {
+                rect: Rect::from_xywh(0.0, 0.0, far.x.max(30.0), far.y.max(30.0)),
+            };
+            ed.clipboard_objects = vec![copy];
+            let held = ed.clipboard_objects.clone();
+            assert!(ed.paste_object());
+            check(&mut ed, &was, 2, "pasted");
+            assert_eq!(ed.clipboard_objects, held);
+            if w == 3000 {
+                // Out there since memory was short: it can be brought back.
+                ed.tab_mut()
+                    .unwrap()
+                    .doc
+                    .get_mut(id)
+                    .unwrap()
+                    .translate(far);
+                let top = |ed: &Editor| ed.doc().unwrap().get(id).unwrap().bounds().min.y;
+                let was = top(&ed);
+                ed.nudge(Pt::new(0.0, -10.0));
+                assert_eq!(top(&ed), was - 10.0);
+            }
+        }
+    }
+
     /// An editor on a `w`×`h` capture, the Crop tool picked and a box drawn
     /// from 50,50 to 200,200.
     fn crop_rig(w: u32, h: u32) -> Editor {
@@ -1891,7 +2038,7 @@ mod tests {
                     "handle" => {
                         let at = Pt::new(110.0, 60.0);
                         o.drag_handle(HandleId::Rect(peekture_doc::Handle::Left), at);
-                        ed.commit_moved("Resize", before.clone());
+                        ed.commit_drag("Resize", before.clone());
                     }
                     _ => {
                         o.translate(Pt::new(-1.0, 0.0));
