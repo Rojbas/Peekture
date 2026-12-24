@@ -119,6 +119,63 @@ fn is_card(s: &str) -> bool {
     luhn_valid(s) || grouped
 }
 
+/// Numbers with one space or dash between them, a card perhaps among them.
+static NUMBERS: LazyLock<Regex> = LazyLock::new(|| re(r"\b\d+(?:[ \-]\d+)*\b"));
+
+/// Cards with other numbers beside them, which [`CARD`] takes for one with
+/// them, or for none: "12 4111 1111 1111 1111". There are many ways to cut a
+/// row of numbers, and one in ten has the checksum by chance, so only those
+/// printed as cards are count, with the first digit of one, and no other
+/// columns of four digits beside them.
+fn cards_among_numbers(text: &str) -> Vec<Range<usize>> {
+    let first_digit = |card: &str| card.starts_with(['2', '3', '4', '5', '6']);
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for numbers in NUMBERS.find_iter(text) {
+        let groups: Vec<Range<usize>> = numbers
+            .as_str()
+            .split([' ', '-'])
+            .scan(numbers.start(), |at, g| {
+                let start = *at;
+                *at += g.len() + 1;
+                Some(start..start + g.len())
+            })
+            .collect();
+        // How many groups of four there are together, before and from each.
+        let fours = |i: usize| {
+            let (before, from) = groups.split_at_checked(i).unwrap_or_default();
+            let four = |g: &&Range<usize>| g.len() == 4;
+            let before = before.iter().rev().take_while(four).count();
+            (before, from.iter().take_while(four).count())
+        };
+        for i in 0..groups.len() {
+            // The longest first: the last three of 19 digits belong to it.
+            let card = [5, 4, 3, 1].into_iter().find_map(|n| {
+                let part = groups.get(i..i + n)?;
+                let range = part.first()?.start..part.last()?.end;
+                let lengths: Vec<usize> = part.iter().map(ExactSizeIterator::len).collect();
+                let card = text.get(range.clone())?;
+                let begins = match lengths.as_slice() {
+                    [4, 4, 4, 4] | [4, 4, 4, 4, 3] => {
+                        // Whole cards only, side by side.
+                        let (before, from) = fours(i);
+                        before % 4 == 0 && from % 4 == 0 && first_digit(card)
+                    }
+                    [14..=19] => first_digit(card),
+                    [4, 6, 4 | 5] => card.starts_with('3'),
+                    _ => false,
+                };
+                (begins && luhn_valid(card)).then_some(range)
+            });
+            if let Some(card) = card
+                && out.last().is_none_or(|last| last.end <= card.start)
+            {
+                out.push(card);
+            }
+        }
+    }
+    out
+}
+
 static DATE_LIKE: LazyLock<Regex> =
     LazyLock::new(|| re(r"^\d{4}[\-/.]\d{1,2}[\-/.]\d{1,2}$|^\d{1,2}[\-/.]\d{1,2}[\-/.]\d{2,4}$"));
 
@@ -533,12 +590,21 @@ fn find_in_text(
     if opts.emails {
         out.extend(EMAIL.find_iter(text).map(|m| (m.range(), MatchKind::Email)));
     }
+    let mut among = Vec::new();
     if opts.cards {
         out.extend(
             CARD.find_iter(text)
                 .filter(|m| is_card(m.as_str()))
                 .map(|m| (m.range(), MatchKind::Card)),
         );
+        among = cards_among_numbers(text);
+        for card in &among {
+            let known =
+                |(r, _): &(Range<usize>, MatchKind)| r.start <= card.start && card.end <= r.end;
+            if !out.iter().any(known) {
+                out.push((card.clone(), MatchKind::Card));
+            }
+        }
     }
     if opts.phones {
         // A card found above is no phone too. Not what only counts like one:
@@ -548,14 +614,28 @@ fn find_in_text(
             .filter(|(_, kind)| *kind == MatchKind::Card)
             .map(|(r, _)| r.clone())
             .collect();
-        for m in PHONE.find_iter(text) {
-            for r in phones_in(m.as_str()) {
-                let r = m.start() + r.start..m.start() + r.end;
-                if !cards.iter().any(|c| c.start <= r.start && r.end <= c.end) {
-                    out.push((r, MatchKind::Phone));
+        let mut phones: Vec<Range<usize>> = Vec::new();
+        // The whole text, then what is between the cards: "0171 1234567 4111
+        // 1111 1111 1111" has too many digits for a phone.
+        let ends = among.iter().map(|c| c.start).chain([text.len()]);
+        let starts = std::iter::once(0).chain(among.iter().map(|c| c.end));
+        let between = starts.zip(ends).filter(|_| !among.is_empty());
+        for (from, to) in std::iter::once((0, text.len())).chain(between) {
+            for m in PHONE.find_iter(text.get(from..to).unwrap_or_default()) {
+                for r in phones_in(m.as_str()) {
+                    let at = from + m.start();
+                    let r = at + r.start..at + r.end;
+                    if !cards
+                        .iter()
+                        .chain(&phones)
+                        .any(|c| c.start <= r.start && r.end <= c.end)
+                    {
+                        phones.push(r);
+                    }
                 }
             }
         }
+        out.extend(phones.into_iter().map(|r| (r, MatchKind::Phone)));
     }
     if opts.ips {
         out.extend(IPV4.find_iter(text).map(|m| (m.range(), MatchKind::Ip)));
@@ -936,6 +1016,54 @@ mod tests {
         assert_eq!(kinds("4111-1111-1111-1112", &o).len(), 1);
         assert!(luhn_valid("79927398713"));
         assert!(!luhn_valid("79927398710"));
+    }
+
+    /// The numbers beside it were taken with it, and it was no card then.
+    #[test]
+    fn cards_beside_other_numbers_are_found() {
+        let o = only(|o| o.cards = true);
+        let visa = "4111 1111 1111 1111";
+        for text in [
+            "1 4111 1111 1111 1111",
+            "12 4111 1111 1111 1111",
+            "2024-01-31 4111 1111 1111 1111",
+            "0171 1234567 4111 1111 1111 1111",
+            "4111 1111 1111 1111 12",
+            "12 4111 1111 1111 1111 12345",
+            "4111 1111 1111 1111 3782 822463 10005",
+            "7 5500 0000 0000 0004 4111 1111 1111 1111",
+        ] {
+            let found = kinds(text, &o);
+            assert!(
+                found.iter().any(|(s, _)| s.contains(visa)),
+                "{text}: {found:?}"
+            );
+        }
+        for (text, card) in [
+            ("7 4111-1111-1111-1111 9", "4111-1111-1111-1111"),
+            ("4111111111111111 123", "4111111111111111"),
+            ("12 3782 822463 10005 12", "3782 822463 10005"),
+            ("4111 1111 1111 1111 3782 822463 10005", "3782 822463 10005"),
+            ("12 6304 0000 0000 0000 000 7", "6304 0000 0000 0000 000"),
+        ] {
+            let found = kinds(text, &o);
+            assert!(found.iter().any(|(s, _)| s == card), "{text}: {found:?}");
+        }
+        // A phone beside a card is still one.
+        let k = kinds("0172 1234567 4111 1111 1111 1111", &all());
+        assert!(
+            k.contains(&("0172 1234567".into(), MatchKind::Phone)),
+            "{k:?}"
+        );
+        // Rows with the checksum in them, but not as a card has it.
+        for text in [
+            "7 1200 3400 5600 7809 12",
+            "12 41111 11111 111111 5",
+            "9 8 4111 1111 1111 1112 7",
+            "12 4111 1111 1111 1111 1200",
+        ] {
+            assert!(kinds(text, &o).is_empty(), "{text}: {:?}", kinds(text, &o));
+        }
     }
 
     #[test]
