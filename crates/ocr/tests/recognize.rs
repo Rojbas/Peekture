@@ -7,32 +7,82 @@
 use image::{Rgba, RgbaImage};
 use peekture_doc::{BlurMode, Color, Document, ObjectKind, Rect, Style};
 use peekture_ocr::{
-    HIDING_STRENGTH, Lines, OcrEngine, RedactOptions, find_redactions, lines_to_text,
-    models_present,
+    HIDING_STRENGTH, Lines, ModelDirs, OcrEngine, OcrError, RedactOptions, Step, find_redactions,
+    lines_to_text,
 };
+use std::ops::ControlFlow;
 
-fn models_dir() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ocr-models")
+fn models() -> ModelDirs {
+    ModelDirs {
+        shipped: None,
+        downloaded: std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ocr-models"),
+    }
 }
 
 /// The engine, or `None` (with a note) when the models were never fetched.
 #[allow(clippy::expect_used)] // test helper: models on disk must load
 fn engine() -> Option<OcrEngine> {
-    if !models_present(&models_dir()) {
+    if !models().present() {
         eprintln!(
             "OCR models missing in {}: model tests skipped",
-            models_dir().display()
+            models().downloaded.display()
         );
         return None;
     }
-    Some(OcrEngine::load(&models_dir()).expect("load models"))
+    Some(OcrEngine::load(&models()).expect("load models"))
 }
 
 /// Downloads the models the tests above use (once per target dir).
 #[test]
 #[ignore = "downloads OCR models"]
 fn fetch_ocr_models() {
-    OcrEngine::load(&models_dir()).expect("load models");
+    OcrEngine::load(&models()).expect("load models");
+}
+
+/// The models beside the program are all it takes: nothing is written, and no
+/// data folder is needed (none can be made below a file).
+#[test]
+fn shipped_models_load_without_a_data_folder() {
+    if engine().is_none() {
+        return;
+    }
+    let dirs = ModelDirs {
+        shipped: Some(models().downloaded),
+        downloaded: std::env::current_exe().expect("exe").join("models"),
+    };
+    assert!(dirs.present());
+    OcrEngine::load(&dirs).expect("load the shipped models");
+}
+
+/// A run says that it looks for lines, then which of how many it reads, and
+/// ends where it is told to.
+#[test]
+fn a_run_tells_its_steps_and_stops_between_lines() {
+    let Some(engine) = engine() else { return };
+    let texts = [
+        (30.0, 20.0, "Hunter2 alpha"),
+        (30.0, 60.0, "second line"),
+        (30.0, 100.0, "the third one"),
+    ];
+    let img = render(400, 150, &texts);
+    let run = |last: Option<usize>| {
+        let mut steps = Vec::new();
+        let read = engine.recognize_watched(&img, Lines::All, &mut |s| {
+            steps.push(s);
+            match s {
+                Step::Reading { line, .. } if Some(line) == last => ControlFlow::Break(()),
+                _ => ControlFlow::Continue(()),
+            }
+        });
+        (steps, read)
+    };
+    let (steps, read) = run(None);
+    assert_eq!(read.expect("read").len(), 3);
+    let reading = |line| Step::Reading { line, lines: 3 };
+    assert_eq!(steps, [Step::Finding, reading(1), reading(2), reading(3)]);
+    let (steps, read) = run(Some(2));
+    assert!(matches!(read, Err(OcrError::Cancelled)));
+    assert_eq!(steps.len(), 3);
 }
 
 /// Two lines at an ordinary line spacing: a word's box stays on its line.
@@ -430,6 +480,8 @@ fn uncertain_text_is_redacted() {
     let img = image::imageops::blur(&clear, 2.3);
     let shown = engine.recognize(&img).expect("recognize");
     assert!(shown.is_empty(), "{shown:?}");
-    let all = engine.recognize_lines(&img, Lines::All).expect("recognize");
+    let all = engine
+        .recognize_watched(&img, Lines::All, &mut |_| ControlFlow::Continue(()))
+        .expect("recognize");
     assert_eq!(find_redactions(&all, &opts).len(), 1, "{all:?}");
 }

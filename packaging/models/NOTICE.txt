@@ -1,0 +1,13 @@
+Text recognition models used by Peekture (Grab Text, Smart Redact)
+
+  ppocrv6_small_det.onnx   PP-OCRv6 small text detection
+  ppocrv6_small_rec.onnx   PP-OCRv6 small text recognition
+  ppocrv6_small_rec.yml    its configuration and alphabet
+
+Copyright (c) PaddlePaddle Authors. Part of PaddleOCR
+(https://github.com/PaddlePaddle/PaddleOCR).
+
+Licensed under the Apache License, Version 2.0; see LICENSE.txt in this folder.
+The contents of the files are unmodified. They were taken from the archives
+PP-OCRv6_small_det_onnx_infer.tar and PP-OCRv6_small_rec_onnx_infer.tar that
+PaddlePaddle publishes, and renamed.

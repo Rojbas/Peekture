@@ -144,7 +144,9 @@ project, not affiliated with the maker of any other screen-capture product.
 ### Third-party models
 
 Grab Text and Smart Redact use the official PaddleOCR PP-OCRv6 *small*
-detection and recognition models by PaddlePaddle (Apache-2.0). They are not
-included in this repository or in builds: the first OCR use downloads them
-(~31 MB) from PaddlePaddle and verifies each file against a pinned SHA-256
-(see `crates/ocr/src/models.rs`).
+detection and recognition models by PaddlePaddle (Apache-2.0). They come with
+the portable zip and the installer, in the `models` folder beside the program,
+so text recognition works without internet. They are not in this repository:
+`cargo xtask dist` fetches them, and a program without that folder (a build of
+your own) downloads them (~31 MB) from PaddlePaddle on first use. Each file is
+verified against a pinned SHA-256 (see `crates/ocr/src/models.rs`).

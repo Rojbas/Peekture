@@ -1,7 +1,8 @@
 //! `cargo xtask <task>`
 //!
 //! * `dist` — release build, then `target/dist/`:
-//!   * `Peekture-<ver>-windows-x64-portable.zip` (exe + `portable.txt`)
+//!   * `Peekture-<ver>-windows-x64-portable.zip` (programs, text
+//!     recognition models and `portable.txt`)
 //!   * `Peekture-<ver>-windows-x64.msi` (per-user install, no admin needed)
 //!     when the WiX v4+ CLI (`wix`) is available
 //!     (`dotnet tool install --global wix`).
@@ -331,11 +332,16 @@ fn dist() -> Result<()> {
         "peekture-capture-app",
         "-p",
         "peekture-cli",
+        "-p",
+        "peekture-ocr",
+        "--bins",
+        "--example",
+        "fetch-models",
     ]))?;
 
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("target"));
+    // Below the root when relative, as for the cargo above; tar runs elsewhere.
+    let target_dir =
+        root.join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()));
     let bin = target_dir.join("release");
     let dist = target_dir.join("dist");
     let os = if cfg!(windows) {
@@ -374,6 +380,11 @@ fn dist() -> Result<()> {
          Delete this file to use the per-user application data folder instead.\r\n",
     )?;
     font_licenses(&stage.join("licenses").join("fonts"))?;
+    // Kept from one dist to the next; the files are checked each time.
+    let cache = target_dir.join("ocr-models");
+    run(Command::new(bin.join("examples").join(exe("fetch-models"))).arg(&cache))?;
+    let models = stage.join("models");
+    ship_models(&root, &cache, &models)?;
 
     let zip = dist.join(format!("{name}.zip"));
     if zip.exists() {
@@ -396,7 +407,7 @@ fn dist() -> Result<()> {
     eprintln!("portable: {}", zip.display());
 
     if cfg!(windows) {
-        match msi(&root, &bin, &dist, &ver) {
+        match msi(&root, &bin, &models, &dist, &ver) {
             Ok(p) => eprintln!("installer: {}", p.display()),
             Err(e) => eprintln!(
                 "installer skipped: {e:#}\n  (install WiX with `dotnet tool install --global wix`)"
@@ -440,7 +451,28 @@ fn font_licenses(out: &Path) -> Result<()> {
     Ok(())
 }
 
-fn msi(root: &Path, bin: &Path, dist: &Path, ver: &str) -> Result<PathBuf> {
+/// The text recognition models with their licence and notice, as the `models`
+/// folder beside the program (`ModelDirs::beside_program` in peekture-ocr).
+fn ship_models(root: &Path, cache: &Path, out: &Path) -> Result<()> {
+    std::fs::create_dir_all(out)?;
+    let list = std::fs::read_to_string(root.join(assets::MODELS))?;
+    let files = assets::model_files(&list)
+        .into_iter()
+        .map(|f| (cache.join(&f), f))
+        .chain([
+            (root.join("LICENSE-APACHE"), "LICENSE.txt".to_owned()),
+            (
+                root.join("packaging/models/NOTICE.txt"),
+                "NOTICE.txt".to_owned(),
+            ),
+        ]);
+    for (from, name) in files {
+        std::fs::copy(&from, out.join(name)).with_context(|| format!("copy {}", from.display()))?;
+    }
+    Ok(())
+}
+
+fn msi(root: &Path, bin: &Path, models: &Path, dist: &Path, ver: &str) -> Result<PathBuf> {
     let wix = which("wix").context("WiX CLI `wix` not found on PATH")?;
     let out = dist.join(format!("Peekture-{ver}-windows-x64.msi"));
     run(Command::new(wix)
@@ -453,6 +485,8 @@ fn msi(root: &Path, bin: &Path, dist: &Path, ver: &str) -> Result<PathBuf> {
         .arg(format!("BinDir={}", bin.display()))
         .arg("-d")
         .arg(format!("RootDir={}", root.display()))
+        .arg("-d")
+        .arg(format!("ModelsDir={}", models.display()))
         .arg("-o")
         .arg(&out))?;
     Ok(out)
@@ -485,6 +519,41 @@ fn which(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+
+    /// The zip and the installer carry the same `models` folder: every model
+    /// file, the licence and the notice.
+    #[test]
+    fn the_models_ship_in_the_zip_and_the_installer() {
+        let root = super::root();
+        let tmp = std::env::temp_dir().join(format!("peekture-xtask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (cache, out) = (tmp.join("cache"), tmp.join("stage").join("models"));
+        std::fs::create_dir_all(&cache).unwrap();
+        let list = std::fs::read_to_string(root.join(super::assets::MODELS)).unwrap();
+        let models = super::assets::model_files(&list);
+        assert_eq!(models.len(), 3);
+        for m in &models {
+            std::fs::write(cache.join(m), m).unwrap();
+        }
+        // Left by a download that was stopped: not shipped.
+        std::fs::write(cache.join("x.tar.part"), "").unwrap();
+        super::ship_models(&root, &cache, &out).unwrap();
+        let mut shipped: Vec<String> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        shipped.sort();
+        std::fs::remove_dir_all(&tmp).ok();
+        let mut want = models;
+        want.extend(["LICENSE.txt".into(), "NOTICE.txt".into()]);
+        want.sort();
+        assert_eq!(shipped, want);
+        let wxs = std::fs::read_to_string(root.join("packaging/windows/peekture.wxs")).unwrap();
+        for f in want {
+            let source = format!("Source=\"$(var.ModelsDir)\\{f}\"");
+            assert!(wxs.contains(&source), "{source} not in the installer");
+        }
+    }
 
     #[test]
     fn doc_tests_are_rust_code_blocks_in_doc_comments() {

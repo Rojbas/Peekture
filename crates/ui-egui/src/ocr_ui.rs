@@ -11,8 +11,9 @@ use egui::{Context, RichText, Ui};
 use image::RgbaImage;
 use peekture_doc::{Document, Object, ObjectKind, Pt, Rect, ShapeKind, Style};
 use peekture_engine::ops;
-use peekture_ocr::{Lines, OcrEngine, RedactOptions, TextLine};
+use peekture_ocr::{Lines, ModelDirs, OcrEngine, RedactOptions, Step, TextLine};
 use std::collections::VecDeque;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -58,8 +59,8 @@ struct Worker {
 
 /// OCR state kept on the [`Editor`].
 pub struct OcrUi {
-    /// Where the models are downloaded to (`Paths.root/models`).
-    pub models_dir: PathBuf,
+    /// Where the models are looked for, and downloaded to if need be.
+    pub models: ModelDirs,
     pub redact: RedactOptions,
     /// The panel's Redact button was clicked: the app runs the
     /// `image.redact` command after the side panel, as a button is a command.
@@ -86,7 +87,10 @@ pub struct OcrUi {
 impl Default for OcrUi {
     fn default() -> Self {
         Self {
-            models_dir: PathBuf::from("models"),
+            models: ModelDirs {
+                shipped: None,
+                downloaded: PathBuf::from("models"),
+            },
             redact: RedactOptions {
                 emails: true,
                 phones: true,
@@ -266,10 +270,8 @@ impl Drop for Answers {
     }
 }
 
-fn spawn_worker(ctx: &Context, models_dir: PathBuf) -> std::io::Result<Worker> {
-    spawn(ctx, move |jobs, answers| {
-        recognize(&models_dir, jobs, answers)
-    })
+fn spawn_worker(ctx: &Context, models: ModelDirs) -> std::io::Result<Worker> {
+    spawn(ctx, move |jobs, answers| recognize(&models, jobs, answers))
 }
 
 /// A thread that does `work` with the jobs it is sent.
@@ -293,13 +295,14 @@ fn spawn(
 }
 
 /// The worker: reads the text of each job until the UI is gone.
-fn recognize(models_dir: &std::path::Path, jobs: Receiver<Job>, answers: &Answers) {
+fn recognize(models: &ModelDirs, jobs: Receiver<Job>, answers: &Answers) {
     let mut engine: Option<OcrEngine> = None;
     for job in jobs {
         let eng = match engine.take() {
             Some(e) => e,
-            None => match OcrEngine::load_with_progress(models_dir, &mut |m| {
-                answers.send(Msg::Progress(m.into()))
+            None => match OcrEngine::load_watched(models, &mut |step| {
+                answers.send(Msg::Progress(step_text(step)));
+                ControlFlow::Continue(())
             }) {
                 Ok(e) => e,
                 Err(e) => {
@@ -311,10 +314,24 @@ fn recognize(models_dir: &std::path::Path, jobs: Receiver<Job>, answers: &Answer
         };
         answers.send(Msg::Progress("Recognizing text…".into()));
         let res = eng
-            .recognize_lines(&job.image, lines_for(&job.kind))
+            .recognize_watched(&job.image, lines_for(&job.kind), &mut |_| {
+                ControlFlow::Continue(())
+            })
             .map_err(|e| e.to_string());
         engine = Some(eng);
         answers.send(Msg::Done(job, res));
+    }
+}
+
+/// What the status bar says while the engine is made ready.
+fn step_text(step: Step) -> String {
+    match step {
+        Step::Downloading { done, total } => format!(
+            "Downloading text recognition ({} of {} MB)…",
+            done / 1_000_000,
+            total / 1_000_000
+        ),
+        _ => "Preparing text recognition…".into(),
     }
 }
 
@@ -371,10 +388,9 @@ fn dispatch(ctx: &Context, ed: &mut Editor) {
     while ed.ocr.in_flight == 0
         && let Some(job) = ed.ocr.pending.pop_front()
     {
-        let dir = ed.ocr.models_dir.clone();
         let w = match ed.ocr.worker.take() {
             Some(w) => w,
-            None => match spawn_worker(ctx, dir) {
+            None => match spawn_worker(ctx, ed.ocr.models.clone()) {
                 Ok(w) => w,
                 Err(e) => {
                     log::error!("OCR worker: {e}");
@@ -386,7 +402,7 @@ fn dispatch(ctx: &Context, ed: &mut Editor) {
         };
         let w = ed.ocr.worker.insert(w);
         if ed.ocr.busy.is_none() {
-            let first = !peekture_ocr::models_present(&ed.ocr.models_dir);
+            let first = !ed.ocr.models.present();
             ed.ocr.busy = Some(if first {
                 "Preparing text recognition…".into()
             } else {
@@ -669,7 +685,7 @@ pub fn grab_text_panel(ui: &mut Ui, ed: &mut Editor) {
 }
 
 fn models_note(ui: &mut Ui, ed: &Editor) {
-    if !peekture_ocr::models_present(&ed.ocr.models_dir) {
+    if !ed.ocr.models.present() {
         ui.add_space(4.0);
         ui.label(
             RichText::new("The first use downloads the text recognition models (about 31 MB).")
@@ -1453,7 +1469,7 @@ mod tests {
         let second = jobs.try_recv().expect("sent once the worker is free");
         assert_eq!(second.image.width(), 2);
         // No folder can be made there, so the new worker downloads nothing.
-        ed.ocr.models_dir = std::env::current_exe().unwrap();
+        ed.ocr.models.downloaded = std::env::current_exe().unwrap();
         drop((answers, jobs, second));
         show(&mut ed);
         assert_eq!(ed.ocr.result.as_deref(), Some("jane@example.com"));

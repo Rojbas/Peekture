@@ -9,9 +9,8 @@
 //! Pipeline: [`det`] finds text regions at native resolution, [`rec`] reads
 //! each one, lines with low confidence (icons mistaken for text) are dropped
 //! (Smart Redact looks through them too, [`Lines::All`]),
-//! and [`layout`] puts the rest into reading order. The models are not
-//! shipped with Peekture; [`OcrEngine::load`] downloads and verifies them on
-//! first use (see [`models`]).
+//! and [`layout`] puts the rest into reading order. The models come with the
+//! program; without them [`OcrEngine::load`] downloads them (see [`models`]).
 
 mod address;
 pub mod det;
@@ -23,10 +22,10 @@ pub mod redact;
 use image::{RgbImage, RgbaImage};
 use peekture_geom::Rect;
 use rten::Model;
-use std::path::Path;
+use std::ops::ControlFlow;
 
 pub use layout::reading_order;
-pub use models::{ensure_models, models_present};
+pub use models::{ModelDirs, ensure_models};
 pub use redact::{HIDING_STRENGTH, MatchKind, RedactOptions, find_redactions};
 
 /// Lines whose mean character confidence is below this are no text to show.
@@ -43,9 +42,45 @@ pub enum OcrError {
     Model { file: String, msg: String },
     #[error("text recognition failed: {0}")]
     Recognize(String),
+    #[error("cancelled")]
+    Cancelled,
 }
 
 pub type Result<T> = std::result::Result<T, OcrError>;
+
+/// What a run is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The models, in bytes.
+    Downloading {
+        done: u64,
+        total: u64,
+    },
+    Loading,
+    /// Finding the lines of text in the image.
+    Finding,
+    /// Reading the `line`th of them, from 1.
+    Reading {
+        line: usize,
+        lines: usize,
+    },
+}
+
+/// Told each step of a run as it begins, and again while a download goes on.
+/// Its `Break` ends the run with [`OcrError::Cancelled`].
+pub type Watch<'a> = dyn FnMut(Step) -> ControlFlow<()> + 'a;
+
+fn tell(watch: &mut Watch, step: Step) -> Result<()> {
+    match watch(step) {
+        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Break(()) => Err(OcrError::Cancelled),
+    }
+}
+
+/// A [`Watch`] for those who only want the result.
+fn unwatched(_: Step) -> ControlFlow<()> {
+    ControlFlow::Continue(())
+}
 
 /// A recognized word, in pixel coordinates of the image passed to
 /// [`OcrEngine::recognize`].
@@ -91,31 +126,23 @@ pub struct OcrEngine {
 }
 
 impl OcrEngine {
-    /// Load the models from `models_dir`, downloading them first if needed.
-    pub fn load(models_dir: &Path) -> Result<Self> {
-        Self::load_with_progress(models_dir, &mut |_| {})
+    /// Load the models, downloading them first if none of `dirs` has them.
+    pub fn load(dirs: &ModelDirs) -> Result<Self> {
+        Self::load_watched(dirs, &mut unwatched)
     }
 
-    pub fn load_with_progress(models_dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<Self> {
-        ensure_models(models_dir, progress)?;
-        progress("Loading OCR models…");
-        // A file that fails to load would fail forever; remove it so the next
-        // attempt downloads it again.
-        let discard_on_error = |file: &str, e: String| {
-            let _ = std::fs::remove_file(models_dir.join(file));
-            OcrError::Model {
-                file: file.into(),
-                msg: e,
-            }
-        };
+    pub fn load_watched(dirs: &ModelDirs, watch: &mut Watch) -> Result<Self> {
+        let dir = dirs.locate(watch)?;
+        tell(watch, Step::Loading)?;
         let load = |f: &models::ModelFile| {
-            Model::load_file(models_dir.join(f.dest))
-                .map_err(|e| discard_on_error(f.dest, e.to_string()))
+            Model::load_file(dir.join(f.dest)).map_err(|e| OcrError::Model {
+                file: f.dest.into(),
+                msg: e.to_string(),
+            })
         };
         let detection = load(&models::DETECTION)?;
         let recognition = load(&models::RECOGNITION)?;
-        let alphabet = models::load_alphabet(&models_dir.join(models::RECOGNITION_CONFIG.dest))
-            .map_err(|e| discard_on_error(models::RECOGNITION_CONFIG.dest, e.to_string()))?;
+        let alphabet = models::load_alphabet(&dir.join(models::RECOGNITION_CONFIG.dest))?;
         Ok(Self {
             detection,
             recognition,
@@ -125,19 +152,32 @@ impl OcrEngine {
 
     /// Recognize the text in `img` that is surely text, in reading order.
     pub fn recognize(&self, img: &RgbaImage) -> Result<Vec<TextLine>> {
-        self.recognize_lines(img, Lines::Certain)
+        self.recognize_watched(img, Lines::Certain, &mut unwatched)
     }
 
-    /// Recognize the text in `img`, in reading order.
-    pub fn recognize_lines(&self, img: &RgbaImage, which: Lines) -> Result<Vec<TextLine>> {
-        Ok(pick(self.read(img)?, which))
+    /// Recognize the text in `img`, in reading order. `watch` is asked before
+    /// each line whether to go on; finding the lines cannot be interrupted.
+    pub fn recognize_watched(
+        &self,
+        img: &RgbaImage,
+        which: Lines,
+        watch: &mut Watch,
+    ) -> Result<Vec<TextLine>> {
+        Ok(pick(self.read(img, watch)?, which))
     }
 
     /// The lines in `img` as they are detected, each with its confidence.
-    fn read(&self, img: &RgbaImage) -> Result<Vec<(TextLine, f32)>> {
+    fn read(&self, img: &RgbaImage, watch: &mut Watch) -> Result<Vec<(TextLine, f32)>> {
+        tell(watch, Step::Finding)?;
         let rgb = on_white(img);
         let mut lines = Vec::new();
-        for b in det::detect(&self.detection, &rgb)? {
+        let boxes = det::detect(&self.detection, &rgb)?;
+        for (i, b) in boxes.iter().enumerate() {
+            let step = Step::Reading {
+                line: i + 1,
+                lines: boxes.len(),
+            };
+            tell(watch, step)?;
             let r = rec::recognize(&self.recognition, &self.alphabet, &rgb, b.rect)?;
             if r.text.is_empty() {
                 continue;

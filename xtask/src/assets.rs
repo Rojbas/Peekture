@@ -6,7 +6,7 @@
 //! first column is the path in backticks:
 //! * `## In the repository`: the file must exist;
 //! * `## Generated`: the second column names the generator source, which must exist;
-//! * `## Downloaded at runtime`: every OCR model file (`dest` in
+//! * `## Text recognition models`: every OCR model file (`dest` in
 //!   `crates/ocr/src/models.rs`) must be listed.
 
 use anyhow::{Context, Result, bail};
@@ -19,7 +19,7 @@ const MEDIA: [&str; 26] = [
     "otf", "woff", "woff2", "onnx", "rten", "bin", "wav", "mp3", "ogg", "zip", "tar", "pdf", "psd",
 ];
 const MACROS: [&str; 2] = ["include_bytes", "include_str"];
-const MODELS: &str = "crates/ocr/src/models.rs";
+pub const MODELS: &str = "crates/ocr/src/models.rs";
 
 pub fn check(root: &Path) -> Result<()> {
     let out = Command::new("git")
@@ -99,8 +99,9 @@ fn join(dir: &str, rel: &str) -> String {
     parts.join("/")
 }
 
-/// The `dest: "…"` file names in the OCR model list.
-fn model_files(models: &str) -> Vec<String> {
+/// The `dest: "…"` file names in the OCR model list (its tests have others).
+pub fn model_files(source: &str) -> Vec<String> {
+    let models = source.split("#[cfg(test)]").next().unwrap_or_default();
     models
         .match_indices("dest: \"")
         .filter_map(|(at, m)| {
@@ -158,10 +159,10 @@ fn problems(
     for m in models {
         if !rows
             .iter()
-            .any(|(s, p, _)| s == "Downloaded at runtime" && p == m)
+            .any(|(s, p, _)| s == "Text recognition models" && p == m)
         {
             errors.push(format!(
-                "OCR model `{m}` has no row under Downloaded at runtime"
+                "OCR model `{m}` has no row under Text recognition models"
             ));
         }
     }
@@ -201,7 +202,7 @@ mod tests {
 |---|---|---|
 | `assets/app.ico` | `crates/render/src/icon.rs` | MIT |
 
-## Downloaded at runtime
+## Text recognition models
 
 | File | Origin | Licence |
 |---|---|---|
@@ -243,7 +244,7 @@ mod tests {
         let errors = problems(&assets, &["model.onnx".into()], DOC, &exists);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(
-            model_files("dest: \"a.onnx\",\n dest: \"b.yml\","),
+            model_files("dest: \"a.onnx\",\n dest: \"b.yml\",\n#[cfg(test)]\n dest: \"c\","),
             ["a.onnx", "b.yml"]
         );
     }

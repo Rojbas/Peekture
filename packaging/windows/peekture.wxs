@@ -20,7 +20,9 @@
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
-        <Directory Id="INSTALLFOLDER" Name="Peekture" />
+        <Directory Id="INSTALLFOLDER" Name="Peekture">
+          <Directory Id="ModelsFolder" Name="models" />
+        </Directory>
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
@@ -44,6 +46,15 @@
         <File Id="LicenseMit" Source="$(var.RootDir)\LICENSE-MIT" />
         <File Id="LicenseApache" Source="$(var.RootDir)\LICENSE-APACHE" />
         <RegistryValue Root="HKCU" Key="Software\Peekture" Name="Licenses" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="Models" Directory="ModelsFolder" Guid="B5B0E6D3-0C6E-4B7B-9A43-2F0E5D7C81AE">
+        <File Id="ModelDetection" Source="$(var.ModelsDir)\ppocrv6_small_det.onnx" />
+        <File Id="ModelRecognition" Source="$(var.ModelsDir)\ppocrv6_small_rec.onnx" />
+        <File Id="ModelRecognitionConfig" Source="$(var.ModelsDir)\ppocrv6_small_rec.yml" />
+        <File Id="ModelLicense" Source="$(var.ModelsDir)\LICENSE.txt" />
+        <File Id="ModelNotice" Source="$(var.ModelsDir)\NOTICE.txt" />
+        <RegistryValue Root="HKCU" Key="Software\Peekture" Name="Models" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveModelsFolder" On="uninstall" />
       </Component>
       <Component Id="StartMenu" Guid="0A0A3869-2D21-49D0-BFD8-1B7570CE5C45">
         <Shortcut Id="StartMenuShortcut"

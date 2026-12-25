@@ -330,7 +330,8 @@ impl PeektureApp {
             app.dialog = Some(Dialog::Recover);
         }
         app.editor.tool = Tool::Arrow;
-        app.editor.ocr.models_dir = app.paths.root.join("models");
+        app.editor.ocr.models =
+            peekture_ocr::ModelDirs::beside_program(app.paths.root.join("models"));
         // Fill the tray with the most recent captures.
         if let Some(lib) = &app.library {
             let recent: Vec<PathBuf> = lib
@@ -3960,6 +3961,21 @@ mod tests {
         assert!(out.is_err());
         assert!(matches!(app.editor.drag, crate::editor::Drag::None));
         assert!(app.editor.doc().unwrap().objects.is_empty());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// The models that came with the program are looked for beside it; those
+    /// downloaded are in the data folder.
+    #[test]
+    fn the_models_beside_the_program_are_used() {
+        let (data, paths) = inbox_rig("models");
+        let harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        let exe = std::env::current_exe().unwrap();
+        let models = &harness.state().editor.ocr.models;
+        assert_eq!(models.shipped, Some(exe.with_file_name("models")));
+        assert_eq!(models.downloaded, data.join("models"));
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

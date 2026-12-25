@@ -20,11 +20,14 @@ A new image, font or other asset file gets a row here.
 |---|---|---|
 | `assets/peekture.ico` | `crates/render/src/icon.rs` | MIT OR Apache-2.0 (ours); written by `cargo xtask icon`, not checked in |
 
-## Downloaded at runtime
+## Text recognition models
 
-Fetched on first OCR use (Grab Text, Smart Redact) from PaddlePaddle's
-official model server, checked against a pinned SHA-256
-(`crates/ocr/src/models.rs`). Not shipped with Peekture.
+Used by Grab Text and Smart Redact. Not in the repository: `cargo xtask dist`
+fetches them, unmodified, from PaddlePaddle's official model server, checks them
+against a pinned SHA-256 (`crates/ocr/src/models.rs`) and ships them in the
+`models` folder beside the program, with the licence and a notice
+(`packaging/models/NOTICE.txt`). A program without that folder downloads the
+same files on first use.
 
 | File | Origin | Licence |
 |---|---|---|
