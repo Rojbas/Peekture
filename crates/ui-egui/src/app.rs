@@ -1981,7 +1981,8 @@ impl PeektureApp {
                                 ("Rotate Left", "left"),
                                 ("Rotate 180°", "180"),
                             ] {
-                                if ui.button(label).clicked() {
+                                let on = self.command_enabled("image.rotate").is_ok();
+                                if ui.add_enabled(on, egui::Button::new(label)).clicked() {
                                     self.run_reporting(
                                         ctx,
                                         "image.rotate",

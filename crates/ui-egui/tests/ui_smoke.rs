@@ -6481,3 +6481,54 @@ fn buttons_on_white_look_like_buttons() {
     });
     assert_eq!((filled, outlined), (true, true));
 }
+
+/// The Library shows no Favorites, tools, More, Undo or Redo, and Ctrl+Z
+/// there does not change the capture behind it. Back in the Editor both are
+/// there again.
+#[test]
+fn the_library_shows_no_drawing_tools() {
+    let mut rig = Rig::new("library-toolbar", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let run = |rig: &mut Rig, id: &str, p: serde_json::Value| {
+        rig.harness.state_mut().run(&ctx, id, &p).unwrap();
+    };
+    let width = |rig: &mut Rig| rig.harness.state_mut().editor_mut().doc().unwrap().width();
+    run(&mut rig, "image.canvasSize", json!({ "right": 10 }));
+    rig.frames("wider");
+    let shown = |rig: &Rig| {
+        ["Favorites", "Arrow", "Text", "More", "Undo", "Redo"]
+            .into_iter()
+            .filter(|l| rig.harness.query_all_by_label(l).next().is_some())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&rig).len(), 6, "{:?}", shown(&rig));
+    run(&mut rig, "view.library", json!({}));
+    rig.frames("library");
+    assert_eq!(shown(&rig), Vec::<&str>::new());
+    for label in ["Editor", "Library", "Capture", "Create", "Copy All"] {
+        assert!(
+            rig.harness.query_all_by_label(label).next().is_some(),
+            "{label}"
+        );
+    }
+    let undo = |rig: &mut Rig| {
+        rig.harness
+            .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        rig.frames("Ctrl+Z");
+    };
+    undo(&mut rig);
+    // Nor do the commands of the menus that change it or its file.
+    for id in ["edit.revert", "image.flattenAll", "image.flipVertical"] {
+        rig.harness.state_mut().invoke(&ctx, id);
+    }
+    rig.harness
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Delete);
+    rig.frames("Ctrl+Del");
+    assert_eq!(width(&mut rig), 410, "undone unseen");
+    assert_eq!(undo_steps(&mut rig), 1);
+    rig.harness.state_mut().invoke(&ctx, "view.editor");
+    rig.frames("editor");
+    assert_eq!(shown(&rig).len(), 6);
+    undo(&mut rig);
+    assert_eq!(width(&mut rig), 400);
+}

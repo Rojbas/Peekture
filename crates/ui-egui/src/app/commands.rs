@@ -113,10 +113,26 @@ fn find(id: &str) -> Option<&'static AppCommand> {
 /// shortcut handler leaves them alone.
 const CLIPBOARD_KEYS: &[&str] = &["edit.cut", "edit.copy", "edit.copyAll", "edit.paste"];
 
-/// What acts on what is selected on the canvas: not from a menu or a key while
-/// the Library hides it
-/// (`the_capture_behind_the_library_is_not_cut_or_copied`).
+/// What acts on what is selected on the canvas, or changes it unseen: not from
+/// a menu or a key while the Library hides it
+/// (`the_capture_behind_the_library_is_not_cut_or_copied`,
+/// `the_library_shows_no_drawing_tools`).
 const ON_THE_CANVAS: &[&str] = &[
+    "edit.undo",
+    "edit.redo",
+    "edit.revert",
+    "edit.deselectAll",
+    "file.rename",
+    "file.moveToRecycleBin",
+    "image.flatten",
+    "image.flattenAll",
+    "image.crop",
+    "image.trim",
+    "image.resize",
+    "image.canvasSize",
+    "image.rotate",
+    "image.flipHorizontal",
+    "image.flipVertical",
     "edit.cut",
     "edit.copy",
     "edit.duplicate",

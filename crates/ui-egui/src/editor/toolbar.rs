@@ -473,116 +473,10 @@ pub fn show(
             crate::roadmap::TEMPLATES.menu_item(ui, "Image from Template…", "Ctrl+Alt+T");
         });
 
-        let editing = *view == MainView::Editor && ed.active.is_some();
-        let (can_undo, can_redo) = ed.tab().map_or((false, false), |t| {
-            (t.history.can_undo(), t.history.can_redo())
-        });
-        // The strip (Favorites, tools, More, Undo, Redo) sits between the
-        // left buttons and Copy All / Share, centered where there is room.
-        // Tools that do not fit move into More. The last tool used from
-        // outside the toolbar follows its tools, as in the reference app.
-        if editing && !settings.toolbar.contains(&ed.tool) && ed.tool.implemented() {
-            settings.recent_tool = Some(ed.tool);
-        }
-        let recent = settings
-            .recent_tool
-            .filter(|t| !settings.toolbar.contains(t));
-        let strip: Vec<Tool> = settings.toolbar.iter().copied().chain(recent).collect();
-        let width = |l: &str| button_width(ui, Kind::Tool, l, labels);
-        let widths: Vec<f32> = strip.iter().map(|t| width(t.name())).collect();
-        let fixed = ["Favorites", "More", "Undo", "Redo"]
-            .map(width)
-            .iter()
-            .sum::<f32>()
-            + 12.0;
-        let cur = ui.cursor().min.x + 12.0;
-        let limit = ui.max_rect().right() - RIGHT_BUTTONS_WIDTH;
-        let visible = visible_tools(limit - cur, &widths, fixed);
-        let shown: Vec<Tool> = strip.iter().copied().take(visible).collect();
-        let strip_w = widths.iter().take(visible).sum::<f32>() + fixed;
-        let start = (ui.max_rect().center().x - strip_w / 2.0)
-            .min(limit - strip_w)
-            .max(cur);
-        ui.add_space(start - ui.cursor().min.x);
-        let favorites = crate::roadmap::TEMPLATES;
-        toolbar_button(
-            ui,
-            Kind::Tool,
-            Icon::Favorites,
-            "Favorites",
-            false,
-            false,
-            labels,
-        )
-        .on_disabled_hover_text(favorites.hover());
-        for t in shown.iter().copied() {
-            let tip = match t.shortcut() {
-                Some(c) => format!("{} ({c}) — {}", t.name(), t.description()),
-                None => format!("{} — {}", t.name(), t.description()),
-            };
-            if toolbar_button(
-                ui,
-                Kind::Tool,
-                Icon::Tool(t),
-                t.name(),
-                ed.tool == t && editing,
-                editing && t.implemented(),
-                labels,
-            )
-            .on_hover_text(tip)
-            .clicked()
-            {
-                select_tool(ed, t);
-            }
-        }
-        // More ▾: the other tools, each with its icon.
-        let more_selected = editing && !shown.contains(&ed.tool);
-        let more = more_button(ui, more_selected, editing).on_hover_text("More tools");
-        crate::dropdown::menu(&more).show(|ui| {
-            ui.set_min_width(190.0);
-            // Toolbar tools that did not fit, then the others in a fixed
-            // order (the last one used included, highlighted).
-            let hidden = settings.toolbar.iter().filter(|t| !shown.contains(t));
-            let rest = Tool::MORE_ORDER
-                .iter()
-                .filter(|t| !settings.toolbar.contains(t));
-            for t in hidden.chain(rest) {
-                if more_item(ui, *t, ed.tool == *t).clicked() {
-                    select_tool(ed, *t);
-                }
-            }
-            ui.separator();
-            if ui.button("Customize Toolbar…").clicked() {
-                action = Some(ToolbarAction::CustomizeToolbar);
-            }
-        });
-        if toolbar_button(
-            ui,
-            Kind::Tool,
-            Icon::Undo,
-            "Undo",
-            false,
-            editing && can_undo,
-            labels,
-        )
-        .on_hover_text("Undo (Ctrl+Z)")
-        .clicked()
-        {
-            action = Some(ToolbarAction::Undo);
-        }
-        if toolbar_button(
-            ui,
-            Kind::Tool,
-            Icon::Redo,
-            "Redo",
-            false,
-            editing && can_redo,
-            labels,
-        )
-        .on_hover_text("Redo (Ctrl+Y)")
-        .clicked()
-        {
-            action = Some(ToolbarAction::Redo);
+        // The Library shows no canvas to draw on
+        // (`the_library_shows_no_drawing_tools`).
+        if *view == MainView::Editor {
+            action = tool_strip(ui, ed, settings, labels).or(action);
         }
 
         // Copy All and Share sit low in the toolbar, as in the reference app: Share's
@@ -621,6 +515,128 @@ pub fn show(
             },
         );
     });
+    action
+}
+
+/// Favorites, the tools, More, Undo and Redo, in the middle of the toolbar.
+fn tool_strip(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    settings: &mut Settings,
+    labels: bool,
+) -> Option<ToolbarAction> {
+    let mut action = None;
+    let editing = ed.active.is_some();
+    let (can_undo, can_redo) = ed.tab().map_or((false, false), |t| {
+        (t.history.can_undo(), t.history.can_redo())
+    });
+    // The strip (Favorites, tools, More, Undo, Redo) sits between the
+    // left buttons and Copy All / Share, centered where there is room.
+    // Tools that do not fit move into More. The last tool used from
+    // outside the toolbar follows its tools, as in the reference app.
+    if editing && !settings.toolbar.contains(&ed.tool) && ed.tool.implemented() {
+        settings.recent_tool = Some(ed.tool);
+    }
+    let recent = settings
+        .recent_tool
+        .filter(|t| !settings.toolbar.contains(t));
+    let strip: Vec<Tool> = settings.toolbar.iter().copied().chain(recent).collect();
+    let width = |l: &str| button_width(ui, Kind::Tool, l, labels);
+    let widths: Vec<f32> = strip.iter().map(|t| width(t.name())).collect();
+    let fixed = ["Favorites", "More", "Undo", "Redo"]
+        .map(width)
+        .iter()
+        .sum::<f32>()
+        + 12.0;
+    let cur = ui.cursor().min.x + 12.0;
+    let limit = ui.max_rect().right() - RIGHT_BUTTONS_WIDTH;
+    let visible = visible_tools(limit - cur, &widths, fixed);
+    let shown: Vec<Tool> = strip.iter().copied().take(visible).collect();
+    let strip_w = widths.iter().take(visible).sum::<f32>() + fixed;
+    let start = (ui.max_rect().center().x - strip_w / 2.0)
+        .min(limit - strip_w)
+        .max(cur);
+    ui.add_space(start - ui.cursor().min.x);
+    let favorites = crate::roadmap::TEMPLATES;
+    toolbar_button(
+        ui,
+        Kind::Tool,
+        Icon::Favorites,
+        "Favorites",
+        false,
+        false,
+        labels,
+    )
+    .on_disabled_hover_text(favorites.hover());
+    for t in shown.iter().copied() {
+        let tip = match t.shortcut() {
+            Some(c) => format!("{} ({c}) — {}", t.name(), t.description()),
+            None => format!("{} — {}", t.name(), t.description()),
+        };
+        if toolbar_button(
+            ui,
+            Kind::Tool,
+            Icon::Tool(t),
+            t.name(),
+            ed.tool == t && editing,
+            editing && t.implemented(),
+            labels,
+        )
+        .on_hover_text(tip)
+        .clicked()
+        {
+            select_tool(ed, t);
+        }
+    }
+    // More ▾: the other tools, each with its icon.
+    let more_selected = editing && !shown.contains(&ed.tool);
+    let more = more_button(ui, more_selected, editing).on_hover_text("More tools");
+    crate::dropdown::menu(&more).show(|ui| {
+        ui.set_min_width(190.0);
+        // Toolbar tools that did not fit, then the others in a fixed
+        // order (the last one used included, highlighted).
+        let hidden = settings.toolbar.iter().filter(|t| !shown.contains(t));
+        let rest = Tool::MORE_ORDER
+            .iter()
+            .filter(|t| !settings.toolbar.contains(t));
+        for t in hidden.chain(rest) {
+            if more_item(ui, *t, ed.tool == *t).clicked() {
+                select_tool(ed, *t);
+            }
+        }
+        ui.separator();
+        if ui.button("Customize Toolbar…").clicked() {
+            action = Some(ToolbarAction::CustomizeToolbar);
+        }
+    });
+    if toolbar_button(
+        ui,
+        Kind::Tool,
+        Icon::Undo,
+        "Undo",
+        false,
+        editing && can_undo,
+        labels,
+    )
+    .on_hover_text("Undo (Ctrl+Z)")
+    .clicked()
+    {
+        action = Some(ToolbarAction::Undo);
+    }
+    if toolbar_button(
+        ui,
+        Kind::Tool,
+        Icon::Redo,
+        "Redo",
+        false,
+        editing && can_redo,
+        labels,
+    )
+    .on_hover_text("Redo (Ctrl+Y)")
+    .clicked()
+    {
+        action = Some(ToolbarAction::Redo);
+    }
     action
 }
 
