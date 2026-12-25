@@ -481,6 +481,23 @@ pub struct Stitcher {
     lost: bool,
     frames: u32,
     full: bool,
+    /// It is full for want of memory, not at its maximum length.
+    out_of_memory: bool,
+    /// [`make_room`]; a test puts one here that fails.
+    make_room: fn(&mut Vec<u8>, usize) -> bool,
+}
+
+/// Have `v` hold up to `len` items, some more in steps of an eighth; false
+/// (and `v` as it was) when there is no memory for it. Growing on its own a
+/// vector doubles: up to three times a long capture while it is copied, and
+/// the program ends when that does not fit
+/// (`a_long_capture_takes_little_more_memory_than_its_pixels`).
+fn make_room<T>(v: &mut Vec<T>, len: usize) -> bool {
+    if len <= v.capacity() {
+        return true;
+    }
+    let more = len.saturating_sub(v.len());
+    v.try_reserve_exact(more.max(v.len() / 8)).is_ok() || v.try_reserve_exact(more).is_ok()
 }
 
 impl Stitcher {
@@ -515,6 +532,8 @@ impl Stitcher {
             first,
             frames: 1,
             full: false,
+            out_of_memory: false,
+            make_room,
         }
     }
 
@@ -567,6 +586,12 @@ impl Stitcher {
     /// The maximum length has been reached; further frames are refused.
     pub fn is_full(&self) -> bool {
         self.full
+    }
+
+    /// There was no memory to go on: the result ends before the maximum
+    /// length.
+    pub fn is_out_of_memory(&self) -> bool {
+        self.out_of_memory
     }
 
     /// The last frame could not be placed: the view is somewhere the
@@ -776,6 +801,24 @@ impl Stitcher {
         }
     }
 
+    /// Memory for a canvas of `rows` rows. Without it the capture ends here,
+    /// full, and keeps what it has
+    /// (`a_capture_there_is_no_memory_to_grow_keeps_what_it_has`).
+    fn room_for_rows(&mut self, rows: usize) -> bool {
+        let bytes = rows * self.width as usize * 4;
+        // A horizontal capture is copied once more at the end (`finish`).
+        let copy = self.direction != Direction::Horizontal
+            || bytes <= self.canvas.capacity()
+            || (self.make_room)(&mut Vec::new(), bytes);
+        let room = copy
+            && (self.make_room)(&mut self.canvas, bytes)
+            && make_room(&mut self.canvas_profiles, rows * self.buckets)
+            && make_room(&mut self.quality, rows);
+        self.full |= !room;
+        self.out_of_memory |= !room;
+        room
+    }
+
     /// Room left under `max_length`; sets `full` when `want` rows do not fit.
     fn take_room(&mut self, want: u32) -> u32 {
         let room = self.opts.max_length.saturating_sub(self.length());
@@ -798,6 +841,11 @@ impl Stitcher {
             }
             want.min(room)
         };
+        let rows = content_end + add + (self.prev.height() - bottom);
+        if !self.room_for_rows(rows as usize) {
+            self.fresh = content_end..content_end;
+            return 0;
+        }
         let stride = self.width as usize * 4;
         let b = self.buckets;
         let from = (content_end - p) as usize;
@@ -833,6 +881,10 @@ impl Stitcher {
     /// content (frame rows `top..top + n`) right below the `top` header rows.
     fn insert_above(&mut self, top: u32, bottom: u32, n: u32) -> u32 {
         let add = self.take_room(n);
+        if !self.room_for_rows((self.length() + add) as usize) {
+            self.fresh = top..top;
+            return 0;
+        }
         // Keep the rows closest to the existing content when capped.
         let (from, to) = ((top + n - add) as usize, (top + n) as usize);
         let stride = self.width as usize * 4;
@@ -1011,7 +1063,13 @@ impl Stitcher {
     /// The stitched image in its final orientation.
     pub fn finish(self) -> RgbaImage {
         let len = self.length();
-        let mut img = RgbaImage::from_raw(self.width, len, self.canvas).unwrap_or_default();
+        let mut canvas = self.canvas;
+        // The room left over would stay as long as the image does. Without
+        // memory it does: giving it back may take a second copy.
+        if self.direction != Direction::Horizontal && !self.out_of_memory {
+            canvas.shrink_to_fit();
+        }
+        let mut img = RgbaImage::from_raw(self.width, len, canvas).unwrap_or_default();
         if self.sides != (0, self.width) {
             let first = if self.direction == Direction::Horizontal {
                 transpose(&self.first)
@@ -1114,6 +1172,8 @@ pub enum AutoEnd {
     Lost,
     /// The maximum length was reached.
     Full,
+    /// There was no memory for a longer image.
+    OutOfMemory,
     /// `max_steps` scroll steps were taken.
     MaxSteps,
     /// The caller asked to stop ([`Control::Stop`]).
@@ -1216,8 +1276,8 @@ impl AutoScroller {
         scroll: &mut impl FnMut(i32),
         sleep: &mut impl FnMut(Duration),
     ) -> Result<Option<AutoEnd>, E> {
-        if st.is_full() {
-            return Ok(Some(AutoEnd::Full));
+        if let Some(end) = full(st) {
+            return Ok(Some(end));
         }
         if self.steps >= self.opts.max_steps {
             return Ok(Some(AutoEnd::MaxSteps));
@@ -1268,9 +1328,9 @@ impl AutoScroller {
                 self.notches = (self.notches / 2).max(1);
                 self.last = self.settle(grab, sleep)?;
             }
-            Push::Full => return Ok(Some(AutoEnd::Full)),
+            Push::Full => return Ok(Some(full(st).unwrap_or(AutoEnd::Full))),
         }
-        Ok(st.is_full().then_some(AutoEnd::Full))
+        Ok(full(st))
     }
 
     /// Grab until the view has finished moving: two identical grabs in a
@@ -1283,6 +1343,15 @@ impl AutoScroller {
     ) -> Result<RgbaImage, E> {
         settle_after(&self.last, &self.opts, grab, sleep)
     }
+}
+
+/// Why `st` takes no more, when it does not.
+fn full(st: &Stitcher) -> Option<AutoEnd> {
+    st.is_full().then_some(if st.is_out_of_memory() {
+        AutoEnd::OutOfMemory
+    } else {
+        AutoEnd::Full
+    })
 }
 
 /// Grab until the view has finished moving after a scroll from `last`:
@@ -1468,9 +1537,14 @@ pub fn auto_scroll_both<E>(
         {
             break AutoEnd::Full;
         }
+        // Without memory for this column there is none for the next, nor for a
+        // copy of this one.
+        if column_end == AutoEnd::OutOfMemory && columns.is_empty() {
+            return Ok(Some((image, column_end)));
+        }
         columns.push((x, image));
-        if column_end == AutoEnd::Stopped {
-            break AutoEnd::Stopped;
+        if matches!(column_end, AutoEnd::Stopped | AutoEnd::OutOfMemory) {
+            break column_end;
         }
         // Back to the top of this column, then one step to the right.
         view = to_top(&mut grab, &mut scroll, &mut sleep, &settle)?;
@@ -1788,6 +1862,60 @@ mod tests {
         assert_eq!(s.push(&crop(&doc, 0, 90, 200, 250)), Push::Appended(90));
         assert_eq!(s.direction(), Direction::Vertical);
         assert_eq!(s.finish(), crop(&doc, 0, 0, 200, 340));
+    }
+
+    /// A capture of a very long page: every row once, in memory little more than
+    /// its pixels while it grows, and only them at the end.
+    #[test]
+    fn a_long_capture_takes_little_more_memory_than_its_pixels() {
+        let doc = page(40, 10_000, 7);
+        let opts = StitchOptions {
+            max_length: 200_000,
+            ignore_trailing: 0,
+            ..Default::default()
+        };
+        let mut s = Stitcher::new(crop(&doc, 0, 0, 40, 1000), opts);
+        for o in (700..=9_000).step_by(700).chain([9_000]) {
+            s.push(&crop(&doc, 0, o, 40, 1000));
+            let (has, needs) = (s.canvas.capacity(), s.canvas.len());
+            assert!(has <= needs + needs / 7, "{has} bytes for {needs}");
+        }
+        let out = s.finish();
+        assert_eq!(out.dimensions(), (40, 10_000));
+        assert_eq!(out.as_raw().capacity(), out.as_raw().len());
+        assert!(out == doc);
+    }
+
+    /// Out of memory, the capture ends with what it has, footer included; the
+    /// program ended. No vector is asked for more than there can be.
+    #[test]
+    fn a_capture_there_is_no_memory_to_grow_keeps_what_it_has() {
+        assert!(!make_room(&mut vec![0u8; 4], isize::MAX as usize));
+        let doc = page(200, 1000, 1);
+        for (offsets, size) in [([0, 100, 250], (200, 400)), ([600, 500, 300], (200, 400))] {
+            let frames = frames_with_bands(&doc, 300, &offsets, 0, 30);
+            let mut s = Stitcher::new(frames[0].clone(), StitchOptions::default());
+            assert!(matches!(
+                s.push(&frames[1]),
+                Push::Appended(100) | Push::Prepended(100)
+            ));
+            let had = s.canvas.clone();
+            s.canvas.reserve(1000);
+            let room = s.canvas.capacity();
+            s.make_room = |v, len| len <= v.len();
+            assert!(matches!(
+                s.push(&frames[2]),
+                Push::Appended(0) | Push::Prepended(0)
+            ));
+            assert!(s.is_full());
+            assert_eq!(s.push(&frames[2]), Push::Full);
+            assert_eq!(full(&s), Some(AutoEnd::OutOfMemory));
+            let out = s.finish();
+            // Not moved to a smaller block: there may be no memory for that.
+            assert_eq!(out.as_raw().capacity(), room);
+            assert_eq!(out.dimensions(), size);
+            assert!(*out.as_raw() == had);
+        }
     }
 
     #[test]

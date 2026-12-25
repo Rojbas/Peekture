@@ -68,8 +68,15 @@ impl Progress {
     }
 }
 
+/// A finished capture.
+pub struct Stitched {
+    pub image: RgbaImage,
+    /// It ends where the memory did, not where the user or the page did.
+    pub out_of_memory: bool,
+}
+
 /// `Ok(None)` means cancelled.
-pub type JobResult = Result<Option<RgbaImage>, String>;
+pub type JobResult = Result<Option<Stitched>, String>;
 
 /// A running Scrolling or Panoramic capture.
 pub struct Job {
@@ -227,7 +234,10 @@ pub fn start_scrolling(ctx: &Context, rect: PxRect, axis: ScrollAxis) -> Job {
             Some((_, AutoEnd::NoMovement)) => Err(NOT_SCROLLING.into()),
             Some((image, end)) => {
                 log::info!("scrolling capture ({axis:?}) ended: {end:?}");
-                Ok(Some(image))
+                Ok(Some(Stitched {
+                    image,
+                    out_of_memory: end == AutoEnd::OutOfMemory,
+                }))
             }
         }
     })
@@ -271,7 +281,10 @@ pub fn start_panoramic(ctx: &Context, rect: PxRect) -> Job {
             progress.set(st.frames(), st.size());
             std::thread::sleep(PANO_INTERVAL.saturating_sub(t0.elapsed()));
         }
-        Ok(Some(st.finish()))
+        Ok(Some(Stitched {
+            out_of_memory: st.is_out_of_memory(),
+            image: st.finish(),
+        }))
     })
 }
 

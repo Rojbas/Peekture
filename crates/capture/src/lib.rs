@@ -6,6 +6,9 @@
 
 use image::{RgbaImage, imageops};
 
+#[cfg(any(target_os = "linux", test))]
+mod linux_memory;
+
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
     #[error("screen capture failed: {0}")]
@@ -450,30 +453,14 @@ pub fn client_height(hwnd: isize) -> Option<u32> {
 /// The memory this program can still get (bytes): what can still be
 /// committed, what is free in memory itself, and the total memory. On
 /// Windows the first is memory plus page file (an allocation past it fails
-/// and ends the program); on Linux the available memory plus free swap.
+/// and ends the program); on Linux the available memory plus free swap, or
+/// less where the system or a control group (a container) allows less.
 /// `None` when unknown (macOS).
 pub fn memory_status() -> Option<(u64, u64, u64)> {
     #[cfg(windows)]
     return os::memory_status();
     #[cfg(target_os = "linux")]
-    {
-        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-        let kb = |key: &str| {
-            info.lines()
-                .find_map(|l| {
-                    l.strip_prefix(key)?
-                        .trim()
-                        .strip_suffix("kB")?
-                        .trim()
-                        .parse::<u64>()
-                        .ok()
-                })
-                .map(|v| v.saturating_mul(1024))
-        };
-        let free = kb("MemAvailable:")?;
-        let available = free.saturating_add(kb("SwapFree:").unwrap_or(0));
-        Some((available, free, kb("MemTotal:")?))
-    }
+    return linux_memory::status();
     #[cfg(not(any(windows, target_os = "linux")))]
     None
 }

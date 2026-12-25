@@ -223,6 +223,9 @@ impl eframe::App for CaptureApp {
         if let Some(e) = self.capture.error.take() {
             message(&format!("Capture failed: {e}"));
         }
+        if let Some(n) = self.capture.notice.take() {
+            message(&n);
+        }
         // Closing the Capture Window hides it; the program keeps running in
         // the tray until Exit.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {

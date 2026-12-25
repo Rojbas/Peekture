@@ -449,15 +449,20 @@ impl PeektureApp {
 
     fn open_file(&mut self, p: &Path) -> Result<(), String> {
         self.guard_path(p)?;
-        // From its header, before decoding: the decoder's buffer and the image.
-        if let Some((w, h)) = peekture_io::file_dimensions(p) {
-            self.memory_problem(2 * memory::image_bytes(w.into(), h.into()))?;
-        }
-        let doc = peekture_io::open(p).map_err(|e| e.to_string())?;
+        let doc = self.open_checked(p)?;
         self.editor.open(doc, Some(p.to_path_buf()));
         self.settings.push_recent(p.to_path_buf());
         self.view = MainView::Editor;
         Ok(())
+    }
+
+    /// Read an image or capture file, if the memory it takes is free.
+    fn open_checked(&self, p: &Path) -> Result<Document, String> {
+        // From its header, before decoding: the decoder's buffer and the image.
+        if let Some((w, h)) = peekture_io::file_dimensions(p) {
+            self.memory_problem(2 * memory::image_bytes(w.into(), h.into()))?;
+        }
+        peekture_io::open(p).map_err(|e| e.to_string())
     }
 
     fn open_dialog(&mut self) {
@@ -1075,22 +1080,22 @@ impl PeektureApp {
         for f in files {
             self.guard_path(f)?;
         }
-        let lib = self
-            .library
-            .as_mut()
-            .ok_or("The library is not available.")?;
+        if self.library.is_none() {
+            return Err("The library is not available.".into());
+        }
         let (mut done, mut failed) = (0, Vec::new());
         for f in files {
-            let doc = peekture_io::open(f).map(|mut d| {
+            let added = self.open_checked(f).and_then(|mut d| {
                 if d.meta.source.is_none() {
                     d.meta.source = f.file_name().map(|n| n.to_string_lossy().into_owned());
                 }
-                d
+                let lib = self
+                    .library
+                    .as_mut()
+                    .ok_or("The library is not available.")?;
+                lib.add(&d).map_err(|e| e.to_string())
             });
-            match doc
-                .map_err(|e| e.to_string())
-                .and_then(|d| lib.add(&d).map_err(|e| e.to_string()))
-            {
+            match added {
                 Ok(_) => done += 1,
                 Err(e) => failed.push(format!("{}: {e}", f.display())),
             }
@@ -4978,6 +4983,11 @@ mod tests {
             .unwrap_or_default();
         assert!(status.contains("memory"), "{status}");
         let tabs = app.editor.tabs.len();
+        let kept = app.library.as_ref().unwrap().entries().len();
+        let (done, failed) = app.import_files(std::slice::from_ref(&png)).unwrap();
+        assert_eq!((done, failed.len()), (0, 1));
+        assert!(failed[0].contains("GB of memory"), "{failed:?}");
+        assert_eq!(app.library.as_ref().unwrap().entries().len(), kept);
         let why = app.new_blank(5000, 4000, egui::Color32::WHITE).unwrap_err();
         assert!(why.contains("memory"), "{why}");
         assert!(app.open_file(&png).unwrap_err().contains("memory"));

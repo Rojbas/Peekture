@@ -124,7 +124,13 @@ pub struct CaptureController {
     /// takes (resets) it and asks the Editor.
     pub open_editor: bool,
     pub error: Option<String>,
+    /// What the user is to know about a capture that did finish.
+    pub notice: Option<String>,
 }
+
+/// It looks like a complete one, only shorter.
+const CUT_SHORT: &str = "There was not enough memory for the whole capture, so it ends early. \
+     What was captured until then is kept.";
 
 impl Default for CaptureController {
     fn default() -> Self {
@@ -150,6 +156,7 @@ impl Default for CaptureController {
             root_is_window: false,
             open_editor: false,
             error: None,
+            notice: None,
         }
     }
 }
@@ -436,11 +443,16 @@ impl CaptureController {
     ) -> Option<Captured> {
         self.finish(ctx);
         match r {
-            Ok(Some(image)) => Some(Captured {
-                image,
-                source,
-                options: self.options,
-            }),
+            Ok(Some(done)) => {
+                if done.out_of_memory {
+                    self.notice = Some(CUT_SHORT.into());
+                }
+                Some(Captured {
+                    image: done.image,
+                    source,
+                    options: self.options,
+                })
+            }
             Ok(None) => None,
             Err(e) => {
                 self.error = Some(e);
@@ -2056,6 +2068,25 @@ mod tests {
             height: 0,
         };
         assert_eq!(clamp_to_bounds(empty, (0, 9), false), (5, 5));
+    }
+
+    /// It is kept, and the user is told that it is not the whole page.
+    #[test]
+    fn a_capture_cut_short_by_memory_says_so() {
+        use super::{CaptureController, capture_stitch::Stitched};
+        let ctx = egui::Context::default();
+        for out_of_memory in [true, false] {
+            let mut c = CaptureController::default();
+            let image = image::RgbaImage::new(3, 2);
+            let done = Stitched {
+                image,
+                out_of_memory,
+            };
+            let kept = c.deliver(&ctx, Ok(Some(done)), None);
+            assert_eq!(kept.map(|k| k.image.dimensions()), Some((3, 2)));
+            assert_eq!(c.notice.is_some(), out_of_memory);
+            assert!(c.error.is_none());
+        }
     }
 
     #[test]
