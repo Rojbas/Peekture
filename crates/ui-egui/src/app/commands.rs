@@ -113,6 +113,17 @@ fn find(id: &str) -> Option<&'static AppCommand> {
 /// shortcut handler leaves them alone.
 const CLIPBOARD_KEYS: &[&str] = &["edit.cut", "edit.copy", "edit.copyAll", "edit.paste"];
 
+/// What acts on what is selected on the canvas: not from a menu or a key while
+/// the Library hides it
+/// (`the_capture_behind_the_library_is_not_cut_or_copied`).
+const ON_THE_CANVAS: &[&str] = &[
+    "edit.cut",
+    "edit.copy",
+    "edit.duplicate",
+    "edit.delete",
+    "edit.selectAll",
+];
+
 /// Shortcuts that still work while typing in a text field.
 const WHILE_TYPING: &[&str] = &[
     "file.open",
@@ -266,6 +277,9 @@ impl PeektureApp {
 
     /// Why a command is unavailable right now, if it is.
     pub fn command_enabled(&mut self, id: &str) -> std::result::Result<(), &'static str> {
+        if self.view == MainView::Library && ON_THE_CANVAS.contains(&id) {
+            return Err("Show the capture in the Editor first.");
+        }
         if let Some(c) = find(id) {
             return (c.enabled)(self);
         }
@@ -273,10 +287,12 @@ impl PeektureApp {
             return Err("Unknown command.");
         };
         let selection = self.editor.selection();
+        let whole = self.editor.everything_selected();
         let Some(t) = self.editor.tab_mut() else {
             return Err("No image is open.");
         };
-        let s = peekture_engine::Session::new(&mut t.doc, &mut t.history, selection);
+        let mut s = peekture_engine::Session::new(&mut t.doc, &mut t.history, selection);
+        s.whole = whole;
         (spec.enabled)(&s)
     }
 
@@ -462,9 +478,9 @@ fn has_file(app: &PeektureApp) -> std::result::Result<(), &'static str> {
 }
 
 fn has_selection(app: &PeektureApp) -> std::result::Result<(), &'static str> {
-    match app.editor.selected {
-        Some(_) => Ok(()),
-        None => Err("Select one or more objects first."),
+    match app.editor.selected.is_some() || app.editor.everything_selected() {
+        true => Ok(()),
+        false => Err("Select one or more objects first."),
     }
 }
 
@@ -508,7 +524,7 @@ fn new_capture(app: &mut PeektureApp, ctx: &Context, p: &Value) -> Result<Value>
 }
 
 fn new_from_clipboard(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
-    match PeektureApp::clipboard_image() {
+    match app.clipboard.image() {
         Some(img) => {
             PeektureApp::image_allowed(&img).map_err(bad)?;
             app.memory_problem(peekture_engine::memory::image_bytes(
@@ -648,20 +664,14 @@ fn exit(app: &mut PeektureApp, ctx: &Context, p: &Value) -> Result<Value> {
 }
 
 fn cut(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
-    if let Some(img) = app.selected_image() {
-        app.copy_image(&img);
-    }
-    if app.editor.copy_selected() {
+    if app.copy_selection() {
         app.editor.delete_selected();
     }
     ok()
 }
 
 fn copy(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
-    app.editor.copy_selected();
-    if let Some(img) = app.selected_image() {
-        app.copy_image(&img);
-    }
+    app.copy_selection();
     ok()
 }
 

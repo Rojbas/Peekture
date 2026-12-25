@@ -913,7 +913,9 @@ fn handle_keys(ui: &Ui, ed: &mut Editor, keys: &CanvasKeys) {
             continue;
         }
         match key {
-            Key::Delete | Key::Backspace if ed.selected.is_some() => ed.delete_selected(),
+            Key::Delete | Key::Backspace if ed.selected.is_some() || ed.everything_selected() => {
+                ed.delete_selected()
+            }
             Key::Escape => {
                 if !matches!(ed.drag, Drag::None) {
                     cancel_drag(ed);
@@ -925,7 +927,7 @@ fn handle_keys(ui: &Ui, ed: &mut Editor, keys: &CanvasKeys) {
             }
             Key::Enter if ed.crop.is_some() || ed.tool == Tool::Crop => apply_crop(ed),
             Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
-                if ed.selected.is_some() =>
+                if ed.selected.is_some() || ed.everything_selected() =>
             {
                 let step = if mods.shift { 10.0 } else { 1.0 };
                 let d = match key {
@@ -953,8 +955,9 @@ fn handle_keys(ui: &Ui, ed: &mut Editor, keys: &CanvasKeys) {
 pub fn select_tool(ed: &mut Editor, t: Tool) {
     ed.commit_text_edit();
     // Picking another tool drops a selection of a different kind, so the
-    // properties panel shows the new tool.
-    if ed.target_tool() != t {
+    // properties panel shows the new tool. The whole image stays selected for
+    // the Selection tool (`Editor::set_tool`).
+    if ed.target_tool() != t && !ed.everything_selected() {
         ed.clear_selection();
     }
     ed.set_tool(t);
@@ -1223,6 +1226,14 @@ fn hover_cursor(ed: &Editor, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
         }
         return CursorIcon::Crosshair;
     }
+    if ed.everything_selected() && ed.tool == Tool::Selection {
+        let over = ed.doc().is_some_and(|d| d.bounds().contains(p));
+        return if over {
+            CursorIcon::Move
+        } else {
+            CursorIcon::Crosshair
+        };
+    }
     if grabbed_at(ed, p, 4.0 / xf.scale).is_some() {
         return CursorIcon::Move;
     }
@@ -1257,6 +1268,17 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
     let before = doc.clone();
     let tol = 4.0 / xf.scale;
     ed.pressed = Some((p, tol / 2.0));
+    // The whole image is moved with the Selection tool only; any other press
+    // ends its selection and does what the tool does.
+    if ed.everything_selected() {
+        if ed.tool == Tool::Selection && before.bounds().contains(p) {
+            if ed.room_for(2 * ed.image_bytes()) {
+                ed.drag = Drag::Whole { start: p };
+            }
+            return;
+        }
+        ed.clear_selection();
+    }
 
     if let Some((id, handle)) = handle_at(ed, pos, xf) {
         ed.drag = if handle == HandleId::MoveBox {
@@ -1307,7 +1329,8 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
         let picks = mods.shift || mods.command;
         // Taken out of the selection only when let go in place: Ctrl may be
         // the start of a move in a straight line.
-        let deselect = picks && ed.is_selected(id);
+        let was_selected = ed.is_selected(id);
+        let deselect = picks && was_selected;
         if picks && !deselect {
             ed.toggle_select(id);
         } else if !ed.is_selected(id) {
@@ -1320,10 +1343,10 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             last: p,
             moved: false,
             deselect,
+            only: !picks && was_selected && !ed.extra.is_empty(),
         };
         return;
     }
-
     // The first object on a capture with nothing drawn on it: the canvas then
     // shows a rendered copy instead of the image itself. Checked here for every
     // tool that draws one (Fill and the eraser check their own work).
@@ -1423,6 +1446,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
                 last: p,
                 moved: true,
                 deselect: false,
+                only: false,
             };
         }
         Tool::Pen | Tool::Highlight => {
@@ -1761,13 +1785,34 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
     }
     if matches!(
         ed.drag,
-        Drag::Move { .. } | Drag::Handle { .. } | Drag::BoxMove { .. }
+        Drag::Move { .. } | Drag::Handle { .. } | Drag::BoxMove { .. } | Drag::Whole { .. }
     ) && let Some((at, far)) = ed.pressed
     {
         if p.distance(at) < far {
             return;
         }
         ed.pressed = None;
+    }
+    if let Drag::Whole { start } = ed.drag {
+        let to = if mods.command { on_axis(start, p) } else { p };
+        let d = to - start;
+        if d.x.round() == 0.0 && d.y.round() == 0.0 {
+            return;
+        }
+        let Some(t) = ed.tab_mut() else { return };
+        let before = t.doc.clone();
+        let ids = ops::lift_everything(&mut t.doc);
+        t.version += 1;
+        ed.select_many(&ids);
+        ed.drag = Drag::Move {
+            before,
+            id: ids.first().copied().unwrap_or_default(),
+            start,
+            last: start,
+            moved: false,
+            deselect: false,
+            only: false,
+        };
     }
     let Some(i) = ed.active else { return };
     let group = ed.selection();
@@ -2043,7 +2088,7 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
         // The cut snaps to the image border when the cursor goes past it.
         Drag::CutOut { cur, .. } => *cur = snap_cut(p, &tab.doc),
         Drag::Marquee { cur, .. } | Drag::SelectBox { cur, .. } => *cur = p,
-        Drag::Pan | Drag::None | Drag::Pending { .. } => {}
+        Drag::Pan | Drag::None | Drag::Pending { .. } | Drag::Whole { .. } => {}
     }
     // Only for what snaps: text is resized freely, and stamps and callouts
     // are drawn freely.
@@ -2172,10 +2217,13 @@ fn on_release(ed: &mut Editor) {
             id,
             moved,
             deselect,
+            only,
             ..
         } => {
             if deselect && !moved {
                 ed.toggle_select(id);
+            } else if only && !moved {
+                ed.select_only(id);
             } else if moved {
                 // A step just placed, as any object just drawn.
                 let placed = before.get(id).is_none();
@@ -2270,12 +2318,26 @@ fn on_release(ed: &mut Editor) {
             }
         }
         // A click.
+        Drag::Whole { .. } => ed.clear_selection(),
         Drag::Pending { over: Some(id), .. } => ed.select_only(id),
         Drag::Pan | Drag::None | Drag::Pending { .. } => {}
     }
 }
 
 // ------------------------------------------------------------------ overlays
+
+/// Width of the line around the whole image when it is selected.
+const WHOLE_LINE: f32 = 2.0;
+
+/// The outer edge of a line `width` wide around `image`, brought inside
+/// `canvas` where the image reaches out of it: zoomed in, the line was off the
+/// screen and nothing showed that Delete would empty the image. None when the
+/// image is out of view.
+fn outline_in_view(image: ERect, canvas: ERect, width: f32) -> Option<ERect> {
+    image
+        .intersects(canvas)
+        .then(|| image.expand(width).intersect(canvas))
+}
 
 fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui: &Ui) {
     let accent = pal.accent;
@@ -2398,6 +2460,15 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
                 [at(g.from) - past, at(g.to) + past],
                 Stroke::new(1.0, pal.capture_red),
             );
+        }
+    }
+
+    // The whole image is selected: a line around it.
+    if ed.everything_selected() {
+        let [w, h] = ed.cache.size;
+        let image = ERect::from_min_size(xf.img_min, vec2(w as f32, h as f32) * xf.scale);
+        if let Some(r) = outline_in_view(image, painter.clip_rect(), WHOLE_LINE) {
+            painter.rect_stroke(r, 0, Stroke::new(WHOLE_LINE, accent), StrokeKind::Inside);
         }
     }
 
@@ -2856,7 +2927,9 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
     {
         ed.commit_text_edit();
         let p = xf.to_doc(pos);
+        let whole = ed.everything_selected() && ed.doc().is_some_and(|d| d.bounds().contains(p));
         match ed.doc().and_then(|d| d.hit_test(p, 4.0 / xf.scale)) {
+            _ if whole => {}
             Some(id) if !ed.is_selected(id) => ed.select_only(id),
             Some(_) => {}
             None => ed.clear_selection(),
@@ -2866,6 +2939,7 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
         ui.set_min_width(230.0);
         let sel = ed.selection();
         let n = sel.len();
+        let whole = ed.everything_selected();
         let has_objects = ed.doc().is_some_and(|d| !d.objects.is_empty());
         let item = |ui: &mut Ui, text: &str, enabled: bool| {
             ui.add_enabled(enabled, crate::theme::menu_item(text))
@@ -2881,18 +2955,19 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
         {
             ed.begin_text_edit(id);
         }
-        if n > 0 {
-            if item(ui, "Cut\tCtrl+X", true) && ed.copy_selected() {
-                ed.delete_selected();
+        // The clipboard is the app's: these are its commands.
+        if n > 0 || whole {
+            if item(ui, "Cut\tCtrl+X", true) {
+                ed.chosen = Some("edit.cut");
             }
             if item(ui, "Copy\tCtrl+C", true) {
-                ed.copy_selected();
+                ed.chosen = Some("edit.copy");
             }
         }
-        if item(ui, "Paste\tCtrl+V", !ed.clipboard_objects.is_empty()) {
-            ed.paste_object();
+        if item(ui, "Paste\tCtrl+V", true) {
+            ed.chosen = Some("edit.paste");
         }
-        if n > 0 && item(ui, "Delete\tDel", true) {
+        if (n > 0 || whole) && item(ui, "Delete\tDel", true) {
             ed.delete_selected();
         }
         ui.separator();
@@ -2900,10 +2975,10 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
             select_tool(ed, Tool::GrabText);
         }
         ui.separator();
-        if item(ui, "Select All Objects\tCtrl+A", has_objects) {
+        if item(ui, "Select All\tCtrl+A", true) {
             ed.select_all();
         }
-        if n > 0 && item(ui, "Deselect All\tCtrl+D", true) {
+        if (n > 0 || whole) && item(ui, "Deselect All\tCtrl+D", true) {
             ed.clear_selection();
         }
         if n > 0 {
@@ -2936,6 +3011,22 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_outline_of_the_whole_image_is_in_view() {
+        let rect = |x0, y0, x1, y1| ERect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+        let canvas = rect(10.0, 20.0, 110.0, 120.0);
+        let line = |image| outline_in_view(image, canvas, 2.0);
+        // All in view: around it. Larger than the canvas, or as large: along
+        // the canvas's edges. Partly: each side on its own.
+        let inner = rect(30.0, 40.0, 90.0, 100.0);
+        assert_eq!(line(inner), Some(rect(28.0, 38.0, 92.0, 102.0)));
+        assert_eq!(line(rect(-500.0, -500.0, 900.0, 900.0)), Some(canvas));
+        assert_eq!(line(canvas), Some(canvas));
+        let partly = rect(50.0, -30.0, 300.0, 80.0);
+        assert_eq!(line(partly), Some(rect(48.0, 20.0, 110.0, 82.0)));
+        assert_eq!(line(rect(200.0, 40.0, 300.0, 80.0)), None);
+    }
 
     /// On a canvas narrower than Crop and Cancel side by side (184 points),
     /// the buttons start at its left edge, in order and apart; the placement

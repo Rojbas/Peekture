@@ -29,6 +29,10 @@ trash.workspace = true
 # The main window's handle, for the New Image dialog's owner (eframe's own version).
 raw-window-handle = "0.6"
 
+[target.'cfg(windows)'.dependencies]
+# Whether another program changed the clipboard (arboard's own version).
+clipboard-win = "5"
+
 [dev-dependencies]
 egui_kittest.workspace = true
 

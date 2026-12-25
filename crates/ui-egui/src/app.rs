@@ -1,6 +1,7 @@
 //! The Peekture application: window layout, menus, shortcuts, dialogs and
 //! file/clipboard plumbing around the Editor, Library and Capture flows.
 
+mod clipboard;
 mod commands;
 mod control;
 mod new_image;
@@ -129,6 +130,10 @@ pub struct PeektureApp {
     library_view: LibraryView,
     capture: CaptureController,
     events: Option<Receiver<AppEvent>>,
+    clipboard: clipboard::Clipboard,
+    /// The clipboard as our last copy left it: something newer on it is
+    /// pasted instead (`what_another_program_copied_since_is_pasted`).
+    copied: Option<clipboard::Copied>,
     dialog: Option<Dialog>,
     /// Whether the dark theme is the one applied (`None` before the first frame).
     applied_dark: Option<bool>,
@@ -284,6 +289,8 @@ impl PeektureApp {
             library_view: LibraryView::default(),
             capture: CaptureController::default(),
             events,
+            clipboard: Default::default(),
+            copied: None,
             dialog: None,
             applied_dark: None,
             exit_confirmed: false,
@@ -1291,14 +1298,7 @@ impl PeektureApp {
 
     /// Puts `img` on the clipboard; true when it worked.
     fn copy_image(&mut self, img: &RgbaImage) -> bool {
-        let res = arboard::Clipboard::new().and_then(|mut c| {
-            c.set_image(arboard::ImageData {
-                width: img.width() as usize,
-                height: img.height() as usize,
-                bytes: std::borrow::Cow::Borrowed(img.as_raw()),
-            })
-        });
-        match res {
+        match self.clipboard.set_image(img) {
             Ok(()) => {
                 self.editor.set_status("Copied to clipboard");
                 true
@@ -1310,34 +1310,86 @@ impl PeektureApp {
         }
     }
 
-    fn copy_all(&mut self) {
+    /// Copy the whole capture: a flat picture for other programs, picture and
+    /// objects for Peekture. False when it was not copied.
+    fn copy_all(&mut self) -> bool {
         if !self.editor.room_for(3 * self.rendered_bytes()) {
-            return;
+            return false;
         }
-        if let Some(doc) = self.editor.doc() {
-            let img = peekture_render::render(doc, &Default::default()).image;
-            if self.copy_image(&img) {
-                self.editor.copied_at = Some(std::time::Instant::now());
-            }
+        let Some(doc) = self.editor.doc() else {
+            return false;
+        };
+        let img = peekture_render::render(doc, &Default::default()).image;
+        let copied = self.copy_image(&img);
+        if copied {
+            self.editor.copied_at = Some(std::time::Instant::now());
         }
+        self.editor.copy_whole();
+        let picture = copied.then_some(&img);
+        self.copied = Some(clipboard::Copied::now(&self.clipboard, picture));
+        true
     }
 
-    fn clipboard_image() -> Option<RgbaImage> {
-        let mut c = arboard::Clipboard::new().ok()?;
-        let img = c.get_image().ok()?;
-        RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())
+    /// Copy what is selected: objects, or the whole capture after Select All.
+    /// False when nothing was copied.
+    fn copy_selection(&mut self) -> bool {
+        if self.editor.everything_selected() {
+            return self.copy_all();
+        }
+        if !self.editor.copy_selected() {
+            return false;
+        }
+        let img = self.selected_image().filter(|img| self.copy_image(img));
+        self.copied = Some(clipboard::Copied::now(&self.clipboard, img.as_ref()));
+        true
     }
 
+    /// Paste what was copied last: objects or a capture copied here, or an
+    /// image another program put on the clipboard since. Not our old copy when
+    /// the clipboard holds something else by now. The Editor is shown for it.
     fn paste(&mut self) {
-        if !self.editor.clipboard_objects.is_empty() && self.editor.active.is_some() {
-            self.editor.paste_object();
-            return;
-        }
-        if let Some(img) = Self::clipboard_image()
-            && let Err(e) = self.paste_image_data(img)
-        {
+        use clipboard::Holds;
+        let open = self.editor.active.is_some();
+        let whole = self.editor.clipboard_whole.clone();
+        let holds = if whole.is_some() || (open && !self.editor.clipboard_objects.is_empty()) {
+            let copied = self.copied.as_ref();
+            copied.map_or(Holds::Copy, |c| c.since(&self.clipboard))
+        } else {
+            self.clipboard.image().map_or(Holds::NoImage, Holds::Image)
+        };
+        let done = match (holds, whole) {
+            (Holds::NoImage, _) => {
+                self.editor.set_status("The clipboard holds no image");
+                return;
+            }
+            (Holds::Image(img), _) => self.paste_image_data(img),
+            (Holds::Copy, Some(copy)) => self.paste_capture(copy),
+            (Holds::Copy, None) => {
+                self.editor.paste_object();
+                Ok(())
+            }
+        };
+        self.view = MainView::Editor;
+        if let Err(e) = done {
             self.dialog = Some(Dialog::Message(e));
         }
+    }
+
+    /// Paste a copied capture with its objects, where [`Self::paste_image_data`]
+    /// puts a picture.
+    fn paste_capture(&mut self, copy: Document) -> Result<(), String> {
+        let (w, h) = (u64::from(copy.width()), u64::from(copy.height()));
+        if self.editor.active.is_none() {
+            self.memory_problem(2 * memory::image_bytes(w, h))?;
+            self.new_from_document(copy, Some("Clipboard".into()));
+            return Ok(());
+        }
+        // As a pasted picture; drawing it first takes two more.
+        let (w, h) = peekture_render::effects_size(w, h, &copy.effects);
+        let pictures = if ops::paste_draws(&copy) { 4 } else { 2 };
+        self.memory_problem(pictures * memory::image_bytes(w, h))?;
+        self.editor.paste_whole(copy);
+        Ok(())
     }
 
     /// Paste `img` into the open capture as an object, or as a new capture
@@ -1417,9 +1469,16 @@ impl PeektureApp {
     /// there. Why it could not be is said in the status bar, and returned
     /// for a caller that sets another status after it.
     fn new_from_image(&mut self, img: RgbaImage, source: Option<String>) -> Option<String> {
-        let mut doc = Document::new(img);
-        doc.meta.captured_at = Some(chrono::Local::now().to_rfc3339());
-        doc.meta.source = source;
+        self.new_from_document(Document::new(img), source)
+    }
+
+    /// [`Self::new_from_image`] with objects on it.
+    fn new_from_document(&mut self, mut doc: Document, source: Option<String>) -> Option<String> {
+        doc.meta = peekture_doc::CaptureMeta {
+            captured_at: Some(chrono::Local::now().to_rfc3339()),
+            source,
+            ..Default::default()
+        };
         let (path, problem) = self.keep_in_library(&doc);
         self.editor.open(doc, path);
         self.view = MainView::Editor;
@@ -1665,12 +1724,12 @@ impl PeektureApp {
             }
             c
         });
-        let selected = self.editor.selected.is_some();
+        let selected = self.command_enabled("edit.copy").is_ok();
         let id = match (copy_all, cut, copy) {
             (true, _, _) => Some("edit.copyAll"),
             (_, true, _) if selected => Some("edit.cut"),
             (_, _, true) if selected => Some("edit.copy"),
-            (_, _, true) => Some("edit.copyAll"),
+            (_, _, true) if self.view == MainView::Editor => Some("edit.copyAll"),
             _ => None,
         };
         if let Some(id) = id.filter(|id| self.command_enabled(id).is_ok()) {
@@ -1686,12 +1745,25 @@ impl PeektureApp {
         }
     }
 
-    /// Pixels of a selected Image layer (for copying selections to the OS clipboard).
-    fn selected_image(&self) -> Option<RgbaImage> {
-        match &self.editor.selected_object()?.kind {
-            peekture_doc::ObjectKind::Image { pixels, .. } => Some((**pixels).clone()),
+    /// The selection as other programs get it, when an Image layer is in it:
+    /// its pixels, or, of several objects, what they look like together. A blur
+    /// over the layer is drawn, selected or not: other programs would get what
+    /// it covers (`a_pasted_capture_copied_again_keeps_its_blur`,
+    /// `a_layer_copied_alone_keeps_what_a_blur_hides`).
+    fn selected_image(&mut self) -> Option<RgbaImage> {
+        let ids = self.editor.selection();
+        let layer = |id: &u64| match &self.editor.doc()?.get(*id)?.kind {
+            peekture_doc::ObjectKind::Image { pixels, .. } => Some(pixels.clone()),
             _ => None,
+        };
+        let first = ids.iter().find_map(layer)?;
+        if ids.len() == 1 && ops::blurs_over(self.editor.doc()?, &ids).is_empty() {
+            return Some((*first).clone());
         }
+        if !self.editor.room_for(4 * self.editor.image_bytes()) {
+            return None;
+        }
+        ops::picture_of(self.editor.doc()?, &ids)
     }
 
     // --------------------------------------------------------------- menus
@@ -2723,6 +2795,10 @@ impl eframe::App for PeektureApp {
         // belong to what is on top: no command shortcuts under a dialog, a
         // menu or a popup either (Delete under the Edit menu deleted).
         self.editor.covered = self.editor_covered(ctx);
+        // Out of sight in the Library, where Delete and Cut are not about it.
+        if self.view != MainView::Editor && self.editor.everything_selected() {
+            self.editor.clear_selection();
+        }
         if !self.editor.covered {
             self.guarded("Shortcut", |app| app.shortcuts(ctx));
         }
@@ -2894,6 +2970,9 @@ impl eframe::App for PeektureApp {
             }
         }
 
+        if let Some(id) = self.editor.chosen.take() {
+            self.invoke(ctx, id);
+        }
         // The canvas ran a command that stopped before work that may slow the
         // computer down (a crop by Enter or the Crop button): ask, as for one
         // started from a menu (`cropping_on_the_canvas_asks_before_slow_work`).
@@ -2962,8 +3041,10 @@ impl PeektureApp {
     }
 
     /// Never open native file dialogs or file-manager windows (for tests).
+    /// Copies go to a clipboard in memory, not to the user's.
     pub fn disable_native_ui(&mut self) {
         self.native_ui = false;
+        self.clipboard.keep_in_memory();
     }
 }
 
@@ -3283,6 +3364,269 @@ mod tests {
         assert!(err.contains("megapixels"), "{err}");
         assert_eq!(app.editor.tabs.len(), tabs);
         assert!(PeektureApp::image_allowed(&RgbaImage::new(1, 1_000_000)).is_ok());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    fn boxed(x: f32) -> peekture_doc::ObjectKind {
+        peekture_doc::ObjectKind::Shape {
+            rect: peekture_doc::Rect::from_xywh(x, 20.0, 30.0, 20.0),
+        }
+    }
+
+    /// An app on one capture, 200 × 100 with two objects, the second a solid
+    /// blur over part of the image.
+    fn copy_rig(tag: &str) -> (PathBuf, egui_kittest::Harness<'static, PeektureApp>) {
+        let (data, paths) = inbox_rig(tag);
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let app = harness.state_mut();
+        app.editor.memory = || None;
+        app.editor.tabs.clear();
+        app.editor.active = None;
+        let mut doc = Document::new(RgbaImage::from_pixel(
+            200,
+            100,
+            image::Rgba([10, 200, 30, 255]),
+        ));
+        doc.add(boxed(10.0), Default::default());
+        let rect = peekture_doc::Rect::from_xywh(100.0, 40.0, 40.0, 30.0);
+        let solid = peekture_doc::Style {
+            blur: peekture_doc::BlurMode::Solid,
+            ..Default::default()
+        };
+        doc.add(peekture_doc::ObjectKind::Blur { rect }, solid);
+        app.editor.open(doc, None);
+        (data, harness)
+    }
+
+    /// A copied capture, by Copy All or by Select All and Copy, pastes with
+    /// its objects: into itself, again, into another capture and, its own
+    /// closed, as a new one. Other programs get the flat picture.
+    #[test]
+    fn a_copied_capture_pastes_with_its_objects() {
+        use peekture_doc::ObjectKind;
+        for all in [false, true] {
+            let (data, mut harness) = copy_rig(&format!("copy-whole-{all}"));
+            let ctx = harness.ctx.clone();
+            let app = harness.state_mut();
+            let none = serde_json::Value::Null;
+            let was = app.editor.doc().unwrap().clone();
+            if all {
+                app.run(&ctx, "edit.copyAll", &none).unwrap();
+            } else {
+                app.run(&ctx, "edit.selectAll", &none).unwrap();
+                app.run(&ctx, "edit.copy", &none).unwrap();
+            }
+            let flat = peekture_render::render(&was, &Default::default()).image;
+            assert!(app.clipboard.image() == Some(flat), "for other programs");
+
+            let kinds = |app: &PeektureApp| -> Vec<&'static str> {
+                let objects = &app.editor.doc().unwrap().objects;
+                objects.iter().map(|o| o.kind.name()).collect()
+            };
+            app.run(&ctx, "edit.paste", &none).unwrap();
+            let once = ["Shape", "Blur", "Image", "Shape", "Blur"];
+            assert_eq!(kinds(app), once);
+            let d = app.editor.doc().unwrap();
+            let mut ids: Vec<u64> = d.objects.iter().map(|o| o.id).collect();
+            assert_eq!(app.editor.selection(), ids[2..], "all of them selected");
+            ids.dedup();
+            assert_eq!(ids.len(), 5);
+            let ObjectKind::Image { pixels, rect } = &d.objects[2].kind else {
+                panic!("no picture");
+            };
+            assert!(std::sync::Arc::ptr_eq(pixels, &was.base), "copied");
+            assert_eq!(rect.min, peekture_doc::Pt::ZERO, "in the middle");
+            app.run(&ctx, "edit.paste", &none).unwrap();
+            assert_eq!(kinds(app).len(), 8, "twice");
+            app.editor.undo();
+            assert_eq!(kinds(app), once);
+            app.editor.undo();
+            assert!(app.editor.doc().unwrap().same_as(&was), "one step each");
+
+            // Another capture; then with nothing open.
+            let other = Document::new(RgbaImage::new(600, 400));
+            app.editor.open(other, None);
+            app.run(&ctx, "edit.paste", &none).unwrap();
+            assert_eq!(kinds(app), once[2..]);
+            app.editor.close(1);
+            app.editor.close(0);
+            app.run(&ctx, "edit.paste", &none).unwrap();
+            let d = app.editor.doc().unwrap();
+            assert!(std::sync::Arc::ptr_eq(&d.base, &was.base));
+            assert_eq!(d.objects, was.objects);
+            assert!(app.editor.tab().unwrap().path.is_some(), "in the Library");
+            drop(harness);
+            std::fs::remove_dir_all(&data).ok();
+        }
+    }
+
+    /// Cut with everything selected copies the capture and leaves an empty
+    /// image of its size, onto which Paste brings everything back.
+    #[test]
+    fn cutting_everything_empties_the_image() {
+        let (data, mut harness) = copy_rig("cut-whole");
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let none = serde_json::Value::Null;
+        let flat = |app: &PeektureApp| peekture_render::flatten(app.editor.doc().unwrap());
+        let was = flat(app);
+        app.run(&ctx, "edit.selectAll", &none).unwrap();
+        for id in ["edit.cut", "edit.delete", "image.flatten"] {
+            assert_eq!(app.command_enabled(id), Ok(()), "{id}");
+        }
+        app.run(&ctx, "edit.cut", &none).unwrap();
+        let d = app.editor.doc().unwrap();
+        assert_eq!((d.width(), d.height(), d.objects.len()), (200, 100, 0));
+        assert!(d.base.pixels().all(|p| p.0[3] == 0), "the picture stayed");
+        app.run(&ctx, "edit.paste", &none).unwrap();
+        assert!(flat(app) == was);
+        assert_eq!(app.editor.selection().len(), 3);
+        app.editor.undo();
+        app.editor.undo();
+        let d = app.editor.doc().unwrap();
+        assert_eq!(d.objects.len(), 2, "one step each");
+        assert!(flat(app) == was);
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// An image another program put on the clipboard after a copy here is
+    /// pasted, not the copy. The copy's own picture put back by a clipboard
+    /// manager is no newer, nor is what was there before.
+    #[test]
+    fn what_another_program_copied_since_is_pasted() {
+        let (data, mut harness) = copy_rig("newer-copy");
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let none = serde_json::Value::Null;
+        let id = app.editor.doc().unwrap().objects[0].id;
+        let foreign = RgbaImage::new(7, 5);
+        app.clipboard.set_image(&foreign).unwrap();
+        for whole in [true, false] {
+            let pasted = |app: &mut PeektureApp| {
+                app.run(&ctx, "edit.paste", &none).unwrap();
+                let n = app.editor.selection().len();
+                let b = app.editor.selected_object().unwrap().bounds();
+                app.editor.undo();
+                (n, b.width())
+            };
+            if whole {
+                app.run(&ctx, "edit.copyAll", &none).unwrap();
+            } else {
+                app.editor.select_only(id);
+                app.run(&ctx, "edit.copy", &none).unwrap();
+            }
+            let ours = if whole { (3, 200.0) } else { (1, 30.0) };
+            assert_eq!(pasted(app), ours, "{whole}");
+            if whole {
+                let same = app.clipboard.image().unwrap();
+                app.clipboard.set_image(&same).unwrap();
+                assert_eq!(pasted(app), ours, "put back");
+            }
+            app.clipboard.set_image(&foreign).unwrap();
+            assert_eq!(pasted(app), (1, 7.0), "{whole}: newer");
+            // Text is not pasted as the old copy.
+            app.clipboard.hold_text();
+            let n = app.editor.doc().unwrap().objects.len();
+            app.run(&ctx, "edit.paste", &none).unwrap();
+            assert_eq!(app.editor.doc().unwrap().objects.len(), n, "{whole}: text");
+            let (said, _) = app.editor.status.as_ref().unwrap();
+            assert!(said.contains("no image"), "{said}");
+        }
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// While the Library is shown, Cut, Copy and Delete from the keys
+    /// or the Edit menu leave the capture behind it alone, the whole of it
+    /// selected before or an object. Paste shows the Editor.
+    #[test]
+    fn the_capture_behind_the_library_is_not_cut_or_copied() {
+        let (data, mut harness) = copy_rig("library-cut");
+        let ctx = harness.ctx.clone();
+        let none = serde_json::Value::Null;
+        let was = harness.state().editor.doc().unwrap().clone();
+        for whole in [true, false] {
+            let app = harness.state_mut();
+            if whole {
+                app.run(&ctx, "edit.selectAll", &none).unwrap();
+            } else {
+                app.editor.select_only(was.objects[0].id);
+            }
+            app.run(&ctx, "view.library", &none).unwrap();
+            for event in [egui::Event::Cut, egui::Event::Copy] {
+                harness.event(event);
+                harness.run();
+            }
+            let app = harness.state_mut();
+            assert!(!app.editor.everything_selected());
+            for id in ["edit.cut", "edit.copy", "edit.delete"] {
+                app.invoke(&ctx, id);
+            }
+            assert!(app.editor.doc().unwrap().same_as(&was), "{whole}");
+            assert!(app.clipboard.image().is_none(), "{whole}");
+            assert!(app.view == MainView::Library);
+        }
+        let app = harness.state_mut();
+        app.clipboard.set_image(&RgbaImage::new(7, 5)).unwrap();
+        app.invoke(&ctx, "edit.paste");
+        assert!(app.view == MainView::Editor);
+        assert_eq!(app.editor.doc().unwrap().objects.len(), 3);
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Only the picture of a pasted capture copied: other programs get it with
+    /// the blur above it, Peekture the picture alone.
+    #[test]
+    fn a_layer_copied_alone_keeps_what_a_blur_hides() {
+        let (data, mut harness) = copy_rig("copy-layer");
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let none = serde_json::Value::Null;
+        app.run(&ctx, "edit.copyAll", &none).unwrap();
+        let flat = app.clipboard.image().unwrap();
+        app.run(&ctx, "edit.paste", &none).unwrap();
+        let layer = app.editor.selection()[0];
+        app.editor.select_only(layer);
+        app.run(&ctx, "edit.copy", &none).unwrap();
+        let got = app.clipboard.image().unwrap();
+        assert_eq!(got.dimensions(), (200, 100));
+        let green = image::Rgba([10, 200, 30, 255]);
+        assert_ne!(flat.get_pixel(120, 55), &green, "no blur there");
+        assert_eq!(got.get_pixel(120, 55), flat.get_pixel(120, 55));
+        assert_eq!(got.get_pixel(10, 30), &green, "the box is not on it");
+        assert_eq!(app.editor.clipboard_objects.len(), 1);
+        // Without the blur, its own pixels.
+        let blur = app.editor.doc().unwrap().objects[4].id;
+        app.editor.edit("Delete", |d| {
+            d.remove(blur);
+        });
+        app.run(&ctx, "edit.copy", &none).unwrap();
+        let got = app.clipboard.image().unwrap();
+        assert!(got.pixels().all(|p| p == &green));
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Pasted, a capture is an image object with its blur above it. Copied
+    /// again, other programs get what they look like together, not the bare
+    /// image.
+    #[test]
+    fn a_pasted_capture_copied_again_keeps_its_blur() {
+        let (data, mut harness) = copy_rig("copy-again");
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let none = serde_json::Value::Null;
+        app.run(&ctx, "edit.copyAll", &none).unwrap();
+        let flat = app.clipboard.image().unwrap();
+        app.run(&ctx, "edit.paste", &none).unwrap();
+        app.run(&ctx, "edit.copy", &none).unwrap();
+        assert!(app.clipboard.image() == Some(flat));
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

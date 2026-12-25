@@ -174,7 +174,7 @@ fn main() -> Result<()> {
             let input = args.get(1).map(PathBuf::from).unwrap_or_else(|| usage());
             let mut doc = peekture_io::open(&input)?;
             let mut history = peekture_engine::History::default();
-            let mut selection = Vec::new();
+            let (mut selection, mut whole) = (Vec::new(), false);
             let cmds = args
                 .iter()
                 .zip(args.iter().skip(1))
@@ -189,8 +189,9 @@ fn main() -> Result<()> {
                     None => (c.as_str(), serde_json::Value::Null),
                 };
                 let mut s = peekture_engine::Session::new(&mut doc, &mut history, selection);
+                s.whole = whole;
                 let out = peekture_engine::commands::execute_id(&mut s, id, &params);
-                selection = s.selection;
+                (selection, whole) = (s.selection, s.whole);
                 let out = out.map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
                 println!("{}", serde_json::json!({ "command": id, "result": out }));
             }

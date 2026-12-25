@@ -20,7 +20,7 @@ Run them with `peekture-cli run` (document commands) or over the control channel
 | Edit | Revert to Original | `edit.revert` |  | `{}` |
 | Edit | Duplicate | `edit.duplicate` |  | `{"ids":[id]=selection}` |
 | Edit | Delete | `edit.delete` | Del | `{"ids":[id]=selection}` |
-| Edit | Select All Objects | `edit.selectAll` | Ctrl+A | `{}` |
+| Edit | Select All | `edit.selectAll` | Ctrl+A | `{}` |
 | Edit | Deselect All | `edit.deselectAll` | Ctrl+D | `{}` |
 | File | Open… (dialog) | `file.open` | Ctrl+O | `{"path":"file"}` |
 | File | Recover… (dialog) | `file.recover` |  | `{"discard":bool=false}` |

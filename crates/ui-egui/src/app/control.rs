@@ -294,6 +294,7 @@ impl PeektureApp {
             "tabs": tabs,
             "active": ed.active,
             "selection": ed.selection(),
+            "everythingSelected": ed.everything_selected(),
             "zoomPercent": ed.tab().map(|t| (t.view.zoom * 100.0).round()),
             "sidePanel": match self.right_tab {
                 RightTab::Effects => "effects",

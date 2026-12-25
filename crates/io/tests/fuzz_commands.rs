@@ -207,11 +207,12 @@ fn random_command_sequences_keep_their_invariants() {
             // Every state the history can reach, and the one shown.
             let mut states = vec![fingerprint(&doc)];
             let mut pos = 0usize;
-            let mut selection = Vec::new();
+            let (mut selection, mut whole) = (Vec::new(), false);
             for step in 0..150 {
                 let c = r.pick(specs);
                 let p = params(&mut r, c.id, &doc);
                 let mut s = Session::new(&mut doc, &mut history, selection.clone());
+                s.whole = whole;
                 let before = r.below(4) == 0;
                 let out = commands::execute(&mut s, c, &p);
                 if let Err(e) = &out {
@@ -223,7 +224,7 @@ fn random_command_sequences_keep_their_invariants() {
                     );
                 }
                 let changed = s.changed;
-                selection = s.selection;
+                (selection, whole) = (s.selection, s.whole);
                 check(&doc, seed, step, before);
                 let now = fingerprint(&doc);
                 let moved = |v: &str| out.as_ref().ok().and_then(|o| o.get(v).cloned());

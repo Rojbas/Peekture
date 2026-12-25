@@ -53,6 +53,8 @@ pub struct Session<'a> {
     pub history: &'a mut History,
     /// Selected object ids, primary first. Commands may change it.
     pub selection: Vec<u64>,
+    /// The whole image is selected, as one area, and no object by itself.
+    pub whole: bool,
     /// The document changed (an edit was recorded, undone or redone).
     pub changed: bool,
     /// The image size changed: views should zoom to fit again.
@@ -112,6 +114,7 @@ impl<'a> Session<'a> {
             doc,
             history,
             selection,
+            whole: false,
             changed: false,
             resized: false,
             status: None,
@@ -226,12 +229,14 @@ fn guarded(
     let doc = s.doc.clone();
     let history = s.history.clone();
     let selection = s.selection.clone();
+    let whole = s.whole;
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(s))) {
         Ok(out) => out,
         Err(payload) => {
             *s.doc = doc;
             *s.history = history;
             s.selection = selection;
+            s.whole = whole;
             s.changed = false;
             s.resized = false;
             s.status = None;
@@ -603,6 +608,10 @@ fn has_selection(s: &Session) -> std::result::Result<(), &'static str> {
     }
 }
 
+fn has_any_selection(s: &Session) -> std::result::Result<(), &'static str> {
+    if s.whole { Ok(()) } else { has_selection(s) }
+}
+
 // --------------------------------------------------------------- commands
 
 fn undo(s: &mut Session, _: &Value) -> Result<Value> {
@@ -644,20 +653,36 @@ fn revert(s: &mut Session, _: &Value) -> Result<Value> {
 
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     s.selection = target_ids(s, p)?;
+    s.whole = false;
     Ok(json!({ "selection": s.selection }))
 }
 
+/// Selects the image as one area, whatever is on it: Delete empties it,
+/// Flatten takes every object.
 fn select_all(s: &mut Session, _: &Value) -> Result<Value> {
-    s.selection = s.doc.objects.iter().map(|o| o.id).collect();
-    Ok(json!({ "selection": s.selection }))
+    s.selection.clear();
+    s.whole = true;
+    // Its outline may be hard to see, and Delete empties the image.
+    s.status = Some("Whole image selected".into());
+    Ok(json!({ "everything": true }))
 }
 
 fn deselect_all(s: &mut Session, _: &Value) -> Result<Value> {
     s.selection.clear();
+    s.whole = false;
     Ok(json!({ "selection": [] }))
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
+    if s.whole && field(p, "ids").is_none() {
+        s.room_for(s.image_bytes())?;
+        s.edit("Delete", |d| {
+            ops::clear(d);
+            Ok(())
+        })?;
+        s.whole = false;
+        return Ok(json!({ "deleted": "everything" }));
+    }
     let ids = target_ids(s, p)?;
     s.selection.retain(|id| !ids.contains(id));
     s.edit("Delete", |d| {
@@ -694,6 +719,9 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn flatten(s: &mut Session, p: &Value) -> Result<Value> {
+    if s.whole && field(p, "ids").is_none() {
+        return flatten_all(s, p);
+    }
     let ids = target_ids(s, p)?;
     // A render (two copies while converted) and the new image.
     s.room_for(3 * s.image_bytes())?;
@@ -1095,7 +1123,7 @@ const SPECS: &[CommandSpec] = &[
         menu: "Edit",
         keys: &["Del"],
         params: r#"{"ids":[id]=selection}"#,
-        enabled: has_selection,
+        enabled: has_any_selection,
         run: delete,
     },
     CommandSpec {
@@ -1109,11 +1137,11 @@ const SPECS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "edit.selectAll",
-        label: "Select All Objects",
+        label: "Select All",
         menu: "Edit",
         keys: &["Ctrl+A"],
         params: "{}",
-        enabled: has_objects,
+        enabled: always,
         run: select_all,
     },
     CommandSpec {
@@ -1122,7 +1150,7 @@ const SPECS: &[CommandSpec] = &[
         menu: "Edit",
         keys: &["Ctrl+D"],
         params: "{}",
-        enabled: has_selection,
+        enabled: has_any_selection,
         run: deselect_all,
     },
     CommandSpec {
@@ -1131,7 +1159,7 @@ const SPECS: &[CommandSpec] = &[
         menu: "Image",
         keys: &["Ctrl+T"],
         params: r#"{"ids":[id]=selection}"#,
-        enabled: has_selection,
+        enabled: has_any_selection,
         run: flatten,
     },
     CommandSpec {
@@ -1671,13 +1699,57 @@ mod tests {
         run(&mut d, &mut h, "object.add", arrow()).unwrap();
         let mut s = Session::new(&mut d, &mut h, Vec::new());
         assert!(execute_id(&mut s, "edit.delete", &json!({})).is_err());
-        execute_id(&mut s, "edit.selectAll", &json!({})).unwrap();
-        assert_eq!(s.selection.len(), 2);
+        let ids: Vec<u64> = s.doc.objects.iter().map(|o| o.id).collect();
+        execute_id(&mut s, "edit.select", &json!({ "ids": ids })).unwrap();
         execute_id(&mut s, "edit.duplicate", &json!({})).unwrap();
         assert_eq!(s.doc.objects.len(), 4);
         execute_id(&mut s, "edit.delete", &json!({})).unwrap();
         assert_eq!(s.doc.objects.len(), 2);
         assert!(s.selection.is_empty());
+    }
+
+    /// Select All selects the image as one area. Delete leaves an image of
+    /// the size it has, in the canvas colour, with its effects, though the
+    /// canvas had grown around an object; one undo step brings all back.
+    #[test]
+    fn deleting_the_whole_image_leaves_its_canvas() {
+        let (mut d, mut h) = (doc(), History::default());
+        let size = (d.width(), d.height());
+        d.canvas_color = peekture_doc::Color::RED;
+        d.original = Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0));
+        run(&mut d, &mut h, "object.add", arrow()).unwrap();
+        run(
+            &mut d,
+            &mut h,
+            "effects.add",
+            json!({ "effect": "Grayscale" }),
+        )
+        .unwrap();
+        let was = d.clone();
+        let id = d.objects[0].id;
+        let mut s = Session::new(&mut d, &mut h, vec![id]);
+        execute_id(&mut s, "edit.selectAll", &json!({})).unwrap();
+        assert!(s.whole && s.selection.is_empty());
+        assert_eq!(s.status.as_deref(), Some("Whole image selected"));
+        assert!(execute_id(&mut s, "edit.duplicate", &json!({})).is_err());
+        execute_id(&mut s, "edit.deselectAll", &json!({})).unwrap();
+        assert!(execute_id(&mut s, "edit.delete", &json!({})).is_err());
+        execute_id(&mut s, "edit.selectAll", &json!({})).unwrap();
+        execute_id(&mut s, "edit.delete", &json!({})).unwrap();
+        assert!(!s.whole);
+        assert_eq!((s.doc.width(), s.doc.height()), size);
+        assert!(s.doc.objects.is_empty());
+        let c = was.canvas_color;
+        assert!(s.doc.base.pixels().all(|p| p.0 == [c.r, c.g, c.b, c.a]));
+        assert_eq!(s.doc.effects, was.effects);
+        ops::fit_canvas_to_objects(s.doc);
+        assert_eq!((s.doc.width(), s.doc.height()), size, "shrunk");
+        execute_id(&mut s, "edit.undo", &json!({})).unwrap();
+        assert!(s.doc.same_as(&was));
+        // Flatten takes every object, and the image stays selected.
+        execute_id(&mut s, "edit.selectAll", &json!({})).unwrap();
+        execute_id(&mut s, "image.flatten", &json!({})).unwrap();
+        assert!(s.whole && s.doc.objects.is_empty());
     }
 
     #[test]

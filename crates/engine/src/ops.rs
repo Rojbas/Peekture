@@ -1102,17 +1102,39 @@ pub fn lift_selection(doc: &mut Document, rect: Rect) -> Option<u64> {
     let pixels = imageops::crop_imm(&*doc.base, x, y, w, h).to_image();
     let hole = RgbaImage::from_pixel(w, h, rgba(doc.canvas_color));
     imageops::replace(doc.base_mut(), &hole, x as i64, y as i64);
+    Some(add_picture(doc, r, Arc::new(pixels)))
+}
+
+fn add_picture(doc: &mut Document, rect: Rect, pixels: Arc<RgbaImage>) -> u64 {
     let style = Style {
         shadow: false,
         ..Style::default()
     };
-    Some(doc.add(
-        ObjectKind::Image {
-            rect: r,
-            pixels: Arc::new(pixels),
-        },
-        style,
-    ))
+    doc.add(ObjectKind::Image { rect, pixels }, style)
+}
+
+/// Empty the whole image: its size, in the canvas color, stays, and so do
+/// its effects. The whole of it is then the original area, or the canvas
+/// shrank to what it was before it grew around an object.
+pub fn clear(doc: &mut Document) {
+    let (w, h) = (doc.width(), doc.height());
+    doc.base = Arc::new(RgbaImage::from_pixel(w, h, rgba(doc.canvas_color)));
+    doc.objects.clear();
+    doc.original = None;
+}
+
+/// Lift the whole image to be moved (Selection tool): the pixels become an
+/// Image object beneath the others, which stay editable. Behind it is the
+/// canvas color. Objects a crop cut off become part of the pixels: moved,
+/// what was cut off would show. Returns every object, the pixels first.
+pub fn lift_everything(doc: &mut Document) -> Vec<u64> {
+    let cut: Vec<u64> = (doc.objects.iter().filter(|o| o.cut).map(|o| o.id)).collect();
+    flatten_objects(doc, &cut);
+    let (pixels, objects) = (doc.base.clone(), std::mem::take(&mut doc.objects));
+    clear(doc);
+    add_picture(doc, doc.bounds(), pixels);
+    doc.objects.extend(objects);
+    doc.objects.iter().map(|o| o.id).collect()
 }
 
 /// Copy the flattened pixels under `rect`.
@@ -1126,18 +1148,91 @@ pub fn copy_region(doc: &Document, rect: Rect) -> Option<RgbaImage> {
 pub fn paste_image(doc: &mut Document, img: RgbaImage, at: Option<Pt>) -> u64 {
     let c = at.unwrap_or_else(|| doc.bounds().center());
     let (w, h) = (img.width() as f32, img.height() as f32);
-    let r = Rect::from_center(c, w * 0.5, h * 0.5);
-    let style = Style {
-        shadow: false,
-        ..Style::default()
+    add_picture(doc, Rect::from_center(c, w * 0.5, h * 0.5), Arc::new(img))
+}
+
+/// The objects of `copy` that become part of its picture when it is pasted
+/// into another image: those a crop cut off, as they would show there again,
+/// and spotlights that dim, as they would dim all of that image.
+fn merged_by_paste(copy: &Document) -> Vec<u64> {
+    let dims = |o: &Object| matches!(o.kind, ObjectKind::Spotlight { .. }) && o.style.dim > 0.0;
+    copy.objects
+        .iter()
+        .filter(|o| o.cut || dims(o))
+        .map(|o| o.id)
+        .collect()
+}
+
+fn has_effects(doc: &Document) -> bool {
+    !doc.effects.is_empty() || doc.corner_radius > 0.5
+}
+
+/// Whether [`paste_document`] draws a new picture for `copy`; otherwise it
+/// shares the pixels of the copy.
+pub fn paste_draws(copy: &Document) -> bool {
+    has_effects(copy) || !merged_by_paste(copy).is_empty()
+}
+
+/// Paste a whole capture, centered at `at` (or the canvas): its picture,
+/// with the effects around it, as an image object and its objects above it,
+/// so that it looks as it did. Objects that would look different on another
+/// image are part of the picture (`merged_by_paste`). Returns the new ids,
+/// the picture's first.
+pub fn paste_document(doc: &mut Document, mut copy: Document, at: Option<Pt>) -> Vec<u64> {
+    let merged = merged_by_paste(&copy);
+    flatten_objects(&mut copy, &merged);
+    let objects = std::mem::take(&mut copy.objects);
+    let (pixels, origin) = if has_effects(&copy) {
+        let out = peekture_render::render(&copy, &Default::default());
+        (Arc::new(out.image), out.origin)
+    } else {
+        (copy.base, Pt::ZERO)
     };
-    doc.add(
-        ObjectKind::Image {
-            rect: r,
-            pixels: Arc::new(img),
-        },
-        style,
-    )
+    let c = at.unwrap_or_else(|| doc.bounds().center());
+    let (w, h) = (pixels.width() as f32, pixels.height() as f32);
+    // On whole pixels, so that picture and objects stay in place against
+    // each other.
+    let min = Pt::new((c.x - w * 0.5).round(), (c.y - h * 0.5).round());
+    let picture = add_picture(doc, Rect::from_xywh(min.x, min.y, w, h), pixels);
+    let mut ids = vec![picture];
+    for mut o in objects {
+        o.translate(min + origin);
+        ids.push(doc.add_copy(o));
+    }
+    ids
+}
+
+/// The blurs (solid ones too) over an image object in `ids` that are not in
+/// it themselves: they hide a part of it.
+pub fn blurs_over(doc: &Document, ids: &[u64]) -> Vec<u64> {
+    let mut pictures = Vec::new();
+    let mut blurs = Vec::new();
+    for o in &doc.objects {
+        match o.kind {
+            ObjectKind::Image { .. } if ids.contains(&o.id) => pictures.push(o.bounds()),
+            ObjectKind::Blur { .. }
+                if !ids.contains(&o.id) && pictures.iter().any(|p| overlap(p, &o.bounds())) =>
+            {
+                blurs.push(o.id);
+            }
+            _ => {}
+        }
+    }
+    blurs
+}
+
+/// The objects `ids` as they look together, on nothing, with what hides a
+/// part of them ([`blurs_over`]): what other programs get of copied ones.
+pub fn picture_of(doc: &Document, ids: &[u64]) -> Option<RgbaImage> {
+    let blurs = blurs_over(doc, ids);
+    let mut only = doc.clone();
+    (only.objects).retain(|o| ids.contains(&o.id) || blurs.contains(&o.id));
+    only.base = Arc::new(RgbaImage::new(doc.width(), doc.height()));
+    let area = (only.objects.iter())
+        .filter(|o| ids.contains(&o.id))
+        .map(visible_bounds)
+        .reduce(|a, b| a.union(&b))?;
+    copy_region(&only, area)
 }
 
 /// How high a text box must be for its text, inside its outline and the
@@ -2560,6 +2655,105 @@ mod tests {
         fit_canvas_to_objects(&mut d);
         assert_eq!((d.width(), d.height()), (100, 100));
         assert_eq!(d.base.get_pixel(0, 0).0, [1, 2, 3, 255]);
+    }
+
+    /// A capture pasted into another image looks as it did, with its border,
+    /// shadow and round corners, with what a crop cut off still cut off and
+    /// a spotlight that dims it alone. The objects that can stay do.
+    #[test]
+    fn a_pasted_capture_looks_as_it_did() {
+        let shape = |x: f32, y: f32, w: f32, h: f32| ObjectKind::Shape {
+            rect: Rect::from_xywh(x, y, w, h),
+        };
+        // Without a shadow: its end, hardly seen, reaches out of the capture.
+        let filled = || Style {
+            shadow: false,
+            ..Style::default_for_fill()
+        };
+        let mut plain = Document::new(RgbaImage::from_fn(121, 90, |x, y| {
+            Rgba([(x * 2) as u8, (y * 2) as u8, 90, 255])
+        }));
+        plain.add(shape(20.0, 20.0, 30.0, 20.0), filled());
+        let blur = Rect::from_xywh(40.0, 30.0, 30.0, 20.0);
+        plain.add(ObjectKind::Blur { rect: blur }, Style::default());
+        let step = ObjectKind::Step {
+            center: Pt::new(85.0, 60.0),
+            number: 7,
+        };
+        let small = Style {
+            font_size: 8.0,
+            ..filled()
+        };
+        plain.add(step, small);
+
+        let mut effects = plain.clone();
+        effects.corner_radius = 12.0;
+        effects.effects = vec![
+            peekture_doc::Effect::Border {
+                width: 5.0,
+                color: Color::BLUE,
+            },
+            peekture_doc::Effect::Shadow {
+                offset: 4.0,
+                blur: 6.0,
+                color: Color::BLACK,
+            },
+        ];
+        let mut cropped = plain.clone();
+        cropped.add(shape(80.0, 10.0, 60.0, 10.0), filled());
+        let area = Rect::from_xywh(5.0, 5.0, 101.0, 80.0);
+        assert!(crop(&mut cropped, area));
+        let mut spot = plain.clone();
+        let rect = Rect::from_xywh(10.0, 10.0, 50.0, 40.0);
+        let dim = Style {
+            dim: 0.6,
+            ..Style::default()
+        };
+        spot.add(ObjectKind::Spotlight { rect }, dim);
+        spot.add(shape(70.0, 20.0, 20.0, 20.0), filled());
+
+        // The last object of each: the picture's, then those kept.
+        for (name, copy, kept) in [
+            ("plain", plain.clone(), 3),
+            ("effects", effects, 3),
+            ("cropped", cropped, 3),
+            ("spotlight", spot, 1),
+        ] {
+            let target = || {
+                Document::new(RgbaImage::from_fn(400, 300, |x, _| {
+                    Rgba([200, (x / 2) as u8, 255, 255])
+                }))
+            };
+            let at = Some(Pt::new(190.3, 140.6));
+            let mut want = target();
+            let flat = peekture_render::render(&copy, &Default::default()).image;
+            paste_image(&mut want, flat, at);
+            // On whole pixels, not drawn between them.
+            let min = want.objects[0].bounds().min;
+            want.translate_objects(Pt::new(min.x.round() - min.x, min.y.round() - min.y));
+            let mut got = target();
+            let base = copy.base.clone();
+            assert_eq!(paste_draws(&copy), name != "plain");
+            let ids = paste_document(&mut got, copy, at);
+            got.align_to_pixels();
+            assert_eq!(ids.len(), 1 + kept, "{name}");
+            let order: Vec<u64> = got.objects.iter().map(|o| o.id).collect();
+            assert_eq!(ids, order, "{name}");
+            assert_eq!(fit_canvas_growth(&got), None, "{name}");
+            if let ObjectKind::Image { pixels, .. } = &got.objects[0].kind {
+                assert_eq!(Arc::ptr_eq(pixels, &base), name == "plain", "{name}");
+            } else {
+                panic!("{name}: the picture is not first");
+            }
+            let (want, got) = (picture(&want), picture(&got));
+            for (x, y, p) in want.enumerate_pixels() {
+                let q = got.get_pixel(x, y);
+                assert!(
+                    p.0.iter().zip(&q.0).all(|(a, b)| a.abs_diff(*b) <= 3),
+                    "{name} at {x},{y}: {q:?}, not {p:?}"
+                );
+            }
+        }
     }
 
     #[test]

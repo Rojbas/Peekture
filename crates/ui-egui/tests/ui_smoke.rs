@@ -919,6 +919,180 @@ fn objects_copied_from_another_image_paste_in_the_middle_of_the_view() {
     );
 }
 
+/// With the keys and the mouse: Ctrl+A, Ctrl+C, Ctrl+V pastes the capture
+/// with its objects, a click on one of them selects it alone, so that it is
+/// moved without the others. A click ends Select All too, a right click on
+/// the image does not: its menu has Copy.
+#[test]
+fn everything_is_selected_copied_and_pasted_and_one_object_moved() {
+    use egui::{Event, Key, Modifiers};
+    let mut rig = Rig::new("select-everything", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let everything = |rig: &mut Rig| rig.harness.state_mut().editor_mut().everything_selected();
+    let count = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.doc().unwrap().objects.len()
+    };
+    let select_all = |rig: &mut Rig| {
+        rig.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        rig.frames("Ctrl+A");
+    };
+    // Without objects: only the picture. The Fill tool selects nothing itself.
+    for tool in ["Arrow", "Eraser"] {
+        rig.harness
+            .state_mut()
+            .run(&ctx, "tool.select", &json!({ "tool": tool }))
+            .unwrap();
+        select_all(&mut rig);
+        assert!(everything(&mut rig));
+        let at = screen_at(&mut rig, 300.0, 250.0);
+        click_at(&mut rig, at);
+        assert!(!everything(&mut rig), "a click with {tool}");
+    }
+    select_all(&mut rig);
+    rig.escape();
+    assert!(!everything(&mut rig), "Escape");
+
+    for y in [40, 100] {
+        let line = json!({
+            "kind": { "Line": { "a": { "x": 20, "y": y }, "b": { "x": 200, "y": y } } },
+        });
+        rig.harness
+            .state_mut()
+            .run(&ctx, "object.add", &line)
+            .unwrap();
+    }
+    select_all(&mut rig);
+    let at = screen_at(&mut rig, 300.0, 250.0);
+    for pressed in [true, false] {
+        rig.harness.hover_at(at);
+        rig.harness.event(Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    rig.frames("context menu");
+    assert!(everything(&mut rig), "a right click on the image");
+    rig.harness.get_by_label("Copy Ctrl+C").click();
+    rig.frames("Copy");
+    let copied = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.clipboard_whole.take().map(|d| d.objects.len())
+    };
+    assert_eq!(copied(&mut rig), Some(2), "copied from the menu");
+    assert!(everything(&mut rig));
+    rig.harness.event(Event::Copy);
+    rig.frames("Ctrl+C");
+    rig.harness.event(Event::Paste(String::new()));
+    rig.frames("Ctrl+V");
+    assert_eq!(count(&mut rig), 5);
+
+    let ed = rig.harness.state_mut().editor_mut();
+    assert_eq!(ed.selection().len(), 3);
+    let objects = ed.doc().unwrap().objects.clone();
+    let line = objects[3].bounds().center();
+    let at = screen_at(&mut rig, line.x, line.y);
+    click_at(&mut rig, at);
+    let ed = rig.harness.state_mut().editor_mut();
+    assert_eq!(ed.selection(), [objects[3].id]);
+    drag_doc(&mut rig, (line.x, line.y), (line.x + 30.0, line.y + 20.0));
+    let now = rig.harness.state_mut().editor_mut().doc().unwrap();
+    let moved: Vec<bool> = objects
+        .iter()
+        .map(|o| now.get(o.id).unwrap().kind != o.kind)
+        .collect();
+    assert_eq!(moved, [false, false, false, true, false]);
+}
+
+/// With the whole image selected, a drag with the Selection tool moves the
+/// picture and its objects in one undo step; with another tool it does what
+/// that tool does. Delete empties the image.
+#[test]
+fn the_whole_image_is_moved_by_the_selection_tool_and_deleted() {
+    use egui::{Key, Modifiers};
+    let mut rig = Rig::new("whole-image", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let line = json!({
+        "kind": { "Line": { "a": { "x": 40, "y": 60 }, "b": { "x": 200, "y": 60 } } },
+    });
+    rig.harness
+        .state_mut()
+        .run(&ctx, "object.add", &line)
+        .unwrap();
+    let doc = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.doc().unwrap().clone()
+    };
+    let was = doc(&mut rig);
+    let kinds = |d: &peekture_doc::Document| -> Vec<&str> {
+        d.objects.iter().map(|o| o.kind.name()).collect()
+    };
+    for (tool, over) in [
+        ("Selection", false),
+        ("Selection", true),
+        ("Move", true),
+        ("Arrow", false),
+    ] {
+        rig.harness
+            .state_mut()
+            .run(&ctx, "tool.select", &json!({ "tool": tool }))
+            .unwrap();
+        rig.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        rig.frames("Ctrl+A");
+        let from = if over { (100.0, 60.0) } else { (100.0, 200.0) };
+        drag_doc(&mut rig, from, (from.0 + 30.0, from.1 + 20.0));
+        let now = doc(&mut rig);
+        let at = |i: usize| now.objects[i].bounds().min - was.objects[0].bounds().min;
+        let by = peekture_doc::Pt::new(30.0, 20.0);
+        match tool {
+            "Selection" => {
+                assert_eq!(kinds(&now), ["Image", "Line"]);
+                assert_eq!(now.objects[0].bounds().min, by);
+                assert_eq!(at(1), by);
+            }
+            "Move" => {
+                assert_eq!(kinds(&now), ["Line"]);
+                assert_eq!(at(0), by);
+            }
+            _ => {
+                assert_eq!(kinds(&now), ["Line", "Arrow"]);
+                assert_eq!(at(0), peekture_doc::Pt::ZERO);
+            }
+        }
+        let ed = rig.harness.state_mut().editor_mut();
+        assert!(!ed.everything_selected(), "{tool}");
+        ed.undo();
+        assert!(doc(&mut rig).same_as(&was), "{tool}: one step");
+        rig.escape();
+    }
+
+    // A click with the Selection tool only ends it.
+    rig.harness
+        .state_mut()
+        .run(&ctx, "tool.select", &json!({ "tool": "Selection" }))
+        .unwrap();
+    rig.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    rig.frames("Ctrl+A");
+    let at = screen_at(&mut rig, 100.0, 200.0);
+    click_at(&mut rig, at);
+    assert!(!rig.harness.state_mut().editor_mut().everything_selected());
+    assert!(doc(&mut rig).same_as(&was));
+
+    rig.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    rig.frames("Ctrl+A");
+    rig.harness.key_press(Key::Delete);
+    rig.frames("Delete");
+    let now = doc(&mut rig);
+    assert_eq!((now.width(), now.height()), (was.width(), was.height()));
+    assert!(now.objects.is_empty());
+    assert!(now.base.pixels().all(|p| p.0[3] == 0));
+    rig.harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    rig.frames("Ctrl+Z");
+    assert!(doc(&mut rig).same_as(&was));
+}
+
 #[test]
 fn the_splitter_keeps_the_panel_width_and_meets_both_ends() {
     let mut rig = Rig::new("splitter-ends", false, 1.0);
@@ -1380,10 +1554,7 @@ fn a_property_changes_only_that_property_on_every_selected_object() {
             .run(&ctx, "object.add", &arrow)
             .unwrap();
     }
-    rig.harness
-        .state_mut()
-        .run(&ctx, "edit.selectAll", &json!({}))
-        .unwrap();
+    select_objects(rig.harness.state_mut());
     rig.harness.state_mut().editor_mut().tool = Tool::Arrow;
     rig.frames("two arrows selected");
     let arrows = |rig: &mut Rig| -> Vec<(Color, f32)> {
@@ -1429,10 +1600,7 @@ fn selecting_an_object_leaves_its_style_alone() {
         .state_mut()
         .run(&ctx, "object.add", &arrow)
         .unwrap();
-    rig.harness
-        .state_mut()
-        .run(&ctx, "edit.selectAll", &json!({}))
-        .unwrap();
+    select_objects(rig.harness.state_mut());
     let style = |rig: &mut Rig| {
         let ed = rig.harness.state_mut().editor_mut();
         let objects = &ed.doc().unwrap().objects;
@@ -1548,7 +1716,7 @@ fn a_resized_objects_style_is_kept_in_range_for_the_tool() {
         &json!({ "width": w * 10, "height": h * 10 }),
     )
     .unwrap();
-    app.run(&ctx, "edit.selectAll", &json!({})).unwrap();
+    select_objects(app);
     app.editor_mut().tool = Tool::Arrow;
     rig.frames("the resized arrow selected");
     let object = |rig: &mut Rig| {
@@ -1580,7 +1748,7 @@ fn a_selected_objects_new_style_can_be_added() {
     });
     let app = rig.harness.state_mut();
     app.run(&ctx, "object.add", &arrow).unwrap();
-    app.run(&ctx, "edit.selectAll", &json!({})).unwrap();
+    select_objects(app);
     app.editor_mut().tool = Tool::Arrow;
     rig.frames("a default arrow selected");
     assert_eq!(
@@ -1596,7 +1764,7 @@ fn a_selected_objects_new_style_can_be_added() {
         &json!({ "width": 4000, "height": 3000 }),
     )
     .unwrap();
-    app.run(&ctx, "edit.selectAll", &json!({})).unwrap();
+    select_objects(app);
     rig.frames("the resized arrow selected");
     let style = rig.harness.state_mut().editor_mut().doc().unwrap().objects[0]
         .style
@@ -3363,7 +3531,6 @@ fn the_tray_and_the_library_make_thumbnails_off_the_ui_thread() {
 fn a_step_number_beyond_the_box_survives_being_shown() {
     use peekture_doc::{ObjectKind, Pt, Style};
     let mut rig = Rig::new("step-number", false, 1.0);
-    let ctx = rig.harness.ctx.clone();
     rig.harness.state_mut().editor_mut().edit("Add Step", |d| {
         d.add(
             ObjectKind::Step {
@@ -3374,7 +3541,7 @@ fn a_step_number_beyond_the_box_survives_being_shown() {
         );
     });
     let app = rig.harness.state_mut();
-    app.run(&ctx, "edit.selectAll", &json!({})).unwrap();
+    select_objects(app);
     app.editor_mut().tool = Tool::Step;
     rig.frames("the step selected");
     assert!(
@@ -3397,6 +3564,14 @@ fn drag_doc_holding(rig: &mut Rig, mods: egui::Modifiers, from: (f32, f32), to: 
     let none = egui::Modifiers::NONE;
     rig.harness.event(egui::Event::ModifiersChanged(none));
     rig.frames("keys up");
+}
+
+/// Selects every object (Select All selects the image, not them).
+fn select_objects(app: &mut PeektureApp) {
+    let ed = app.editor_mut();
+    let objects = &ed.doc().unwrap().objects;
+    let ids: Vec<u64> = objects.iter().map(|o| o.id).collect();
+    ed.run("edit.select", &json!({ "ids": ids })).unwrap();
 }
 
 /// Selects the object drawn last: drawing leaves it unselected.
@@ -5217,7 +5392,7 @@ fn what_was_drawn_is_moved_with_the_move_tool() {
     rig.frames("blur tool");
     drag_doc(&mut rig, (250.0, 50.0), (300.0, 100.0));
     let app = rig.harness.state_mut();
-    app.run(&ctx, "edit.selectAll", &json!({})).unwrap();
+    select_objects(app);
     rig.frames("all");
     drag_doc(&mut rig, (275.0, 75.0), (275.0, 95.0));
     let moved = [[100.0, 170.0, 200.0, 230.0], [250.0, 70.0, 300.0, 120.0]];

@@ -334,9 +334,7 @@ fn select_all_of_kind(ui: &mut Ui, ed: &mut Editor, tool: Tool) {
         .on_hover_text(format!("Select every {} to edit them at once", tool.name()))
         .clicked()
     {
-        ed.clear_selection();
-        ed.selected = ids.first().copied();
-        ed.extra = ids.get(1..).unwrap_or_default().to_vec();
+        ed.select_many(&ids);
     }
 }
 

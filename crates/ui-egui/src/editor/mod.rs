@@ -173,11 +173,19 @@ pub enum Drag {
         /// Pressed with Ctrl or Shift on an object that was selected already:
         /// it leaves the selection when let go without having moved.
         deselect: bool,
+        /// Pressed without them on one of several selected: let go without
+        /// having moved, a click, it is the only one selected.
+        only: bool,
     },
     Handle {
         before: Document,
         id: u64,
         handle: HandleId,
+    },
+    /// Pressed on the whole image, selected, with the Selection tool: it is
+    /// lifted once dragged, a [`Self::Move`] from then on.
+    Whole {
+        start: Pt,
     },
     /// Moving only a callout's box (its tail tip stays).
     BoxMove {
@@ -360,6 +368,8 @@ pub struct Editor {
     pub selected: Option<u64>,
     /// Additional selected objects (multi-select with Shift/Ctrl or a selection box).
     pub extra: Vec<u64>,
+    /// Select All: see [`Editor::everything_selected`].
+    whole: bool,
     /// The objects drawn one after the other with the current tool, until
     /// one is selected: a drag that starts on them draws the next one.
     pub drawn: Vec<u64>,
@@ -383,6 +393,11 @@ pub struct Editor {
     pub clipboard_objects: Vec<Object>,
     /// The tab (by id) the copied objects came from.
     pub clipboard_from: Option<u64>,
+    /// A whole capture copied (its pixels shared), in place of
+    /// `clipboard_objects`. In memory only: it holds what a blur covers.
+    pub clipboard_whole: Option<Document>,
+    /// A command chosen in the canvas's context menu, for the app to run.
+    pub chosen: Option<&'static str>,
     pub cache: CanvasCache,
     /// Snapshot taken when a continuous style edit (slider drag) began.
     pub style_edit_before: Option<Document>,
@@ -458,6 +473,7 @@ impl Default for Editor {
             tool: Tool::Arrow,
             selected: None,
             extra: Vec::new(),
+            whole: false,
             drawn: Vec::new(),
             drag: Drag::None,
             text_edit: None,
@@ -467,6 +483,8 @@ impl Default for Editor {
             tray_selection: Default::default(),
             clipboard_objects: Vec::new(),
             clipboard_from: None,
+            clipboard_whole: None,
+            chosen: None,
             cache: CanvasCache {
                 pixels: CanvasPixels::default(),
                 tiles: Default::default(),
@@ -591,6 +609,8 @@ impl Editor {
             self.tool = t;
             self.drawn.clear();
             self.edited_style_tool = None;
+            // The Selection tool may be picked to move it.
+            self.whole &= t == Tool::Selection;
             if t != Tool::Crop {
                 self.drop_crop();
             }
@@ -636,6 +656,7 @@ impl Editor {
             .ok_or_else(|| CommandError::new(format!("unknown command “{id}”")))?;
         self.finish_interactions();
         let before = self.selection();
+        let whole = self.everything_selected();
         let Some(t) = self.tab_mut() else {
             return Err(CommandError::new("No image is open."));
         };
@@ -646,11 +667,13 @@ impl Editor {
             .is_some_and(|v| v.contains(bounds.min) && v.contains(bounds.max));
         let approved = t.slow_approved;
         let mut s = Session::new(&mut t.doc, &mut t.history, before.clone());
+        s.whole = whole;
         s.memory = memory;
         s.ask_if_slow = ask_if_slow;
         s.slow_approved = approved;
         let out = commands::execute(&mut s, c, params);
         let (changed, resized, selection, status) = (s.changed, s.resized, s.selection, s.status);
+        let whole = s.whole && selection.is_empty();
         let slow = s.slow;
         if changed {
             t.version += 1;
@@ -674,7 +697,7 @@ impl Editor {
         }
         self.selected = selection.first().copied();
         self.extra = selection.iter().skip(1).copied().collect();
-        // Several objects at once (Select All) leave the tool alone, but for
+        // Several objects at once leave the tool alone, but for
         // Crop: they were selected and changed under its box
         // (`selecting_everything_under_crop_drops_the_box`).
         if selection != before
@@ -682,6 +705,11 @@ impl Editor {
         {
             self.sync_tool_to_selection();
         }
+        // Nothing is selected under the Crop tool's box.
+        if whole && self.tool == Tool::Crop {
+            self.set_tool(Tool::Move);
+        }
+        self.whole = whole;
         if changed {
             self.auto_fit_canvas();
         }
@@ -831,6 +859,10 @@ impl Editor {
     /// step: each press was its own, so holding an arrow key for about seven
     /// seconds pushed the whole history out (`nudges_in_a_row_are_one_undo_step`).
     pub fn nudge(&mut self, d: Pt) {
+        if self.everything_selected() {
+            self.nudge_everything(d);
+            return;
+        }
         let ids = self.selection();
         let move_all = |doc: &mut Document| {
             for id in &ids {
@@ -863,6 +895,22 @@ impl Editor {
             return;
         }
         self.last_nudge = self.tab().map(|t| (t.id, t.history.mark(), ids.clone()));
+    }
+
+    /// The first nudge of the whole image, with the Selection tool only,
+    /// lifts it, as a drag does; the next ones move what it lifted.
+    fn nudge_everything(&mut self, d: Pt) {
+        if self.tool != Tool::Selection || !self.room_for(2 * self.image_bytes()) {
+            return;
+        }
+        let mut ids = Vec::new();
+        if self.edit_placing("Nudge", |doc| {
+            ids = peekture_engine::ops::lift_everything(doc);
+            doc.objects.iter_mut().for_each(|o| o.translate(d));
+        }) {
+            self.select_many(&ids);
+            self.last_nudge = self.tab().map(|t| (t.id, t.history.mark(), ids));
+        }
     }
 
     /// Start a style edit (see [`Self::end_style_edit`]) unless one is in
@@ -1194,12 +1242,28 @@ impl Editor {
     }
 
     pub fn delete_selected(&mut self) {
-        self.run("edit.delete", &Value::Null).ok();
+        self.invoke_with("edit.delete", Value::Null);
     }
 
     pub fn clear_selection(&mut self) {
         self.selected = None;
         self.extra.clear();
+        self.whole = false;
+    }
+
+    /// The whole image is selected as one area (Select All) and no object by
+    /// itself, until something else is selected, a press or another tool:
+    /// Copy, Cut and Delete take picture and objects, and the Selection tool
+    /// moves them.
+    pub fn everything_selected(&self) -> bool {
+        self.whole && self.active.is_some() && self.selected.is_none()
+    }
+
+    /// Select `ids`, the first as the primary one; the tool stays.
+    pub fn select_many(&mut self, ids: &[u64]) {
+        self.selected = ids.first().copied();
+        self.extra = ids.get(1..).unwrap_or_default().to_vec();
+        self.whole = false;
     }
 
     /// All selected object ids (primary first).
@@ -1240,11 +1304,13 @@ impl Editor {
     pub fn select_only(&mut self, id: u64) {
         self.selected = Some(id);
         self.extra.clear();
+        self.whole = false;
         self.sync_tool_to_selection();
     }
 
     /// Shift/Ctrl+click: add or remove an object from the selection.
     pub fn toggle_select(&mut self, id: u64) {
+        self.whole = false;
         if self.selected == Some(id) {
             self.selected = self.extra.pop();
         } else if let Some(pos) = self.extra.iter().position(|x| *x == id) {
@@ -1309,7 +1375,29 @@ impl Editor {
         }
         self.clipboard_objects = objs;
         self.clipboard_from = self.tab().map(|t| t.id);
+        self.clipboard_whole = None;
         true
+    }
+
+    /// Keep the active capture, picture and objects, for [`Self::paste_whole`].
+    pub fn copy_whole(&mut self) {
+        self.clipboard_whole = self.doc().cloned();
+        self.clipboard_objects.clear();
+        self.clipboard_from = None;
+    }
+
+    /// Paste a copied capture into the active one, where a pasted picture
+    /// goes: its picture and its objects above it, all selected.
+    pub fn paste_whole(&mut self, copy: Document) {
+        self.finish_interactions();
+        let at = self.view_center();
+        let mut ids = Vec::new();
+        if self.edit_placing("Paste", |d| {
+            ids = peekture_engine::ops::paste_document(d, copy, at);
+        }) {
+            self.set_tool(Tool::Move);
+            self.select_many(&ids);
+        }
     }
 
     /// Paste the copied objects and select all of them: 16 px down-right
@@ -1372,8 +1460,7 @@ impl Editor {
             (self.clipboard_objects, self.clipboard_from) = was;
             return true;
         }
-        self.selected = new_ids.first().copied();
-        self.extra = new_ids.iter().skip(1).copied().collect();
+        self.select_many(&new_ids);
         self.sync_tool_to_selection();
         true
     }
@@ -1792,6 +1879,7 @@ mod tests {
                 last: Pt::new(30.0, 30.0),
                 moved: true,
                 deselect: false,
+                only: false,
             };
             ed.finish_interactions();
             check(&mut ed, &was, 2, "moved");
@@ -1915,7 +2003,7 @@ mod tests {
                 )
             })
             .collect();
-        ed.select_all();
+        ed.select_many(&ids);
         assert_eq!(ed.selection().len(), 2);
         ed.set_tool(Tool::Crop);
         ed.crop = Some(Rect::from_xywh(50.0, 50.0, 150.0, 150.0));
@@ -1930,6 +2018,110 @@ mod tests {
         assert_eq!(ed.crop, None);
     }
 
+    /// Select All selects the image as one area and no object by itself,
+    /// with objects on it or without, until something else is selected, the
+    /// tool or the capture is another. The Selection tool keeps it, to move it.
+    #[test]
+    fn select_all_selects_the_whole_image() {
+        type End = fn(&mut Editor);
+        let ends: [(&str, End); 7] = [
+            ("deselected", |ed| ed.clear_selection()),
+            ("deselect command", |ed| {
+                ed.run("edit.deselectAll", &Value::Null).unwrap();
+            }),
+            ("another tool", |ed| canvas::select_tool(ed, Tool::Text)),
+            ("an object", |ed| {
+                add_box(ed, 200.0, 100.0, 9.0, 9.0);
+                let id = ed.doc().unwrap().objects[0].id;
+                ed.select_only(id);
+            }),
+            ("another capture", |ed| ed.activate(0)),
+            ("a new capture", |ed| {
+                ed.open(Document::new(image::RgbaImage::new(5, 5)), None);
+            }),
+            ("closed", |ed| {
+                ed.close(1);
+            }),
+        ];
+        for objects in 0..3 {
+            for (name, end) in &ends {
+                let mut ed = crop_rig(400, 300);
+                ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+                ed.set_tool(Tool::Arrow);
+                for i in 0..objects {
+                    add_box(&mut ed, 20.0 + 100.0 * i as f32, 20.0, 50.0, 50.0);
+                }
+                assert!(!ed.everything_selected());
+                ed.select_all();
+                ed.select_all();
+                assert!(ed.everything_selected(), "{objects}");
+                assert!(ed.selection().is_empty(), "{objects}");
+                assert_eq!(ed.target_tool(), Tool::Arrow, "its properties");
+                canvas::select_tool(&mut ed, Tool::Selection);
+                assert!(ed.everything_selected(), "{objects}: Selection tool");
+                end(&mut ed);
+                assert!(!ed.everything_selected(), "{objects} {name}");
+                ed.clear_selection();
+                assert!(!ed.everything_selected(), "{objects} {name}: came back");
+            }
+        }
+    }
+
+    /// Without room for the emptied image, Delete changes nothing and says why.
+    #[test]
+    fn a_refused_delete_says_why() {
+        let mut ed = Editor {
+            memory: || {
+                Some(peekture_engine::memory::MemoryStatus {
+                    available: 1 << 20,
+                    physical: 1 << 20,
+                    total: 8 << 30,
+                })
+            },
+            ..Editor::default()
+        };
+        ed.open(Document::new(image::RgbaImage::new(5000, 4000)), None);
+        let was = ed.doc().unwrap().clone();
+        ed.select_all();
+        ed.delete_selected();
+        assert!(ed.doc().unwrap().same_as(&was));
+        let (said, _) = ed.status.as_ref().unwrap();
+        assert!(said.contains("memory"), "{said}");
+    }
+
+    /// The arrow keys move the whole image with the Selection tool only:
+    /// picture and objects, which stay editable, in one undo step however
+    /// often they are pressed; behind it is the canvas colour. What a crop
+    /// cut off an object stays cut off.
+    #[test]
+    fn the_whole_image_is_nudged_with_the_selection_tool_only() {
+        let mut ed = crop_rig(400, 300);
+        let a = add_box(&mut ed, 20.0, 20.0, 50.0, 50.0);
+        let b = add_box(&mut ed, 330.0, 200.0, 50.0, 50.0);
+        add_box(&mut ed, 370.0, 20.0, 60.0, 50.0);
+        crop_to(&mut ed, 0.0, 0.0, 400.0, 300.0);
+        let was = ed.doc().unwrap().clone();
+        assert!(was.objects[2].cut);
+        let picture = peekture_render::flatten(&was);
+        ed.set_tool(Tool::Move);
+        ed.select_all();
+        ed.nudge(Pt::new(5.0, 0.0));
+        assert!(ed.doc().unwrap().same_as(&was), "moved with the Move tool");
+        canvas::select_tool(&mut ed, Tool::Selection);
+        ed.nudge(Pt::new(5.0, 0.0));
+        ed.nudge(Pt::new(5.0, 0.0));
+        let d = ed.doc().unwrap();
+        let x = |id| d.get(id).unwrap().bounds().min.x;
+        assert_eq!((x(a), x(b)), (30.0, 340.0));
+        let now = peekture_render::flatten(d);
+        assert_eq!(now.dimensions(), (410, 300));
+        assert!((0..10).all(|x| now.get_pixel(x, 150).0[3] == 0));
+        let moved = image::imageops::crop_imm(&now, 10, 0, 400, 300).to_image();
+        assert!(moved == picture, "looks different");
+        ed.undo();
+        assert!(ed.doc().unwrap().same_as(&was), "one step");
+    }
+
     fn add_box(ed: &mut Editor, x: f32, y: f32, w: f32, h: f32) -> u64 {
         let rect = Rect::from_xywh(x, y, w, h);
         let kind = ObjectKind::Shape { rect };
@@ -1939,8 +2131,7 @@ mod tests {
     }
 
     /// Select All leaves Crop and drops its box, however many objects there
-    /// are: two or more stayed selected and could be changed under it. With
-    /// nothing to select, the tool stays.
+    /// are: nothing may be selected and changed under it.
     #[test]
     fn selecting_everything_under_crop_drops_the_box() {
         for n in 0..3 {
@@ -1949,13 +2140,8 @@ mod tests {
                 add_box(&mut ed, 20.0 + 100.0 * i as f32, 20.0, 50.0, 50.0);
             }
             ed.select_all();
-            assert_eq!(ed.selection().len(), n);
-            let (tool, boxed) = if n == 0 {
-                (Tool::Crop, true)
-            } else {
-                (Tool::Shape, false)
-            };
-            assert_eq!((ed.tool, ed.crop.is_some()), (tool, boxed), "{n}");
+            assert!(ed.everything_selected());
+            assert_eq!((ed.tool, ed.crop.is_some()), (Tool::Move, false), "{n}");
         }
         // Another tool stays.
         let mut ed = crop_rig(400, 300);
@@ -2049,6 +2235,7 @@ mod tests {
                             last: Pt::ZERO,
                             moved: true,
                             deselect: false,
+                            only: false,
                         };
                         ed.finish_interactions();
                     }
