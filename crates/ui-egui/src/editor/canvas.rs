@@ -2,7 +2,7 @@
 //! input into tool actions.
 
 use super::canvas_keys::CanvasKeys;
-use super::{CanvasTile, Drag, Editor, align, default_rect, grow_text_box};
+use super::{CanvasTile, Drag, Editor, align, border, default_rect, grow_text_box};
 use crate::settings::Settings;
 use crate::theme::Palette;
 use egui::{
@@ -582,7 +582,7 @@ fn store_render(ed: &mut Editor, out: peekture_render::DisplayImage) {
 
 /// Room (points) kept around an image shown whole, and how far past its
 /// edge a larger image can be moved.
-const VIEW_MARGIN: f32 = 24.0;
+pub(super) const VIEW_MARGIN: f32 = 24.0;
 
 /// How far the image may sit off centre along each axis: not at all along
 /// an axis where it fits in the canvas with the margin either side;
@@ -711,8 +711,18 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     let Some(view) = ed.tab().map(|t| t.view) else {
         return;
     };
-    let scale = view.zoom / ppp;
-    let img_rect = ERect::from_center_size(rect.center() + view.pan, vec2(w, h) * scale);
+    let mut scale = view.zoom / ppp;
+    let mut img_rect = ERect::from_center_size(rect.center() + view.pan, vec2(w, h) * scale);
+    // Dragged before the picture is drawn, so that both are of one view
+    // (`the_frame_stays_on_the_picture_while_a_side_runs_on`).
+    if let Drag::Border(b) = &mut ed.drag {
+        if let Some(pos) = ctx.pointer_interact_pos() {
+            border::drag(b, &ctx, pos);
+        }
+        let min;
+        (min, scale) = b.view(vec2(ed.cache.origin.x, ed.cache.origin.y));
+        img_rect = ERect::from_min_size(min, vec2(w, h) * scale);
+    }
     let xf = Xf {
         img_min: img_rect.min,
         scale,
@@ -723,36 +733,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     }
 
     // ---- image
-    // Transparency: checks about 8 points on screen at any zoom, so zoomed
-    // out they stay checks instead of blending to grey (`checker_size`).
-    // A light fill and one mesh of the darker checks, on whole pixels, over
-    // the part on screen only.
-    let shown = img_rect.intersect(rect);
-    let side = checker_size(scale) * scale;
-    if side > 0.0 && shown.is_positive() {
-        painter.rect_filled(shown, 0, CHECK_LIGHT);
-        let snap = |v: f32| (v * ppp).round() / ppp;
-        let first = ((shown.min - img_rect.min) / side).floor();
-        let last = ((shown.max - img_rect.min) / side).ceil();
-        let mut mesh = egui::Mesh::default();
-        let mut y = first.y;
-        while y < last.y {
-            // Start each row on a dark check: (x + y) odd.
-            let mut x = first.x + (first.x + y + 1.0).rem_euclid(2.0);
-            while x < last.x {
-                let a = img_rect.min + vec2(x, y) * side;
-                let b = a + vec2(side, side);
-                let r = ERect::from_min_max(pos2(snap(a.x), snap(a.y)), pos2(snap(b.x), snap(b.y)))
-                    .intersect(shown);
-                if r.is_positive() {
-                    mesh.add_colored_rect(r, CHECK_DARK);
-                }
-                x += 2.0;
-            }
-            y += 1.0;
-        }
-        painter.add(mesh);
-    }
+    checks(&painter, img_rect, img_rect.intersect(rect), scale);
     // The part of the image on the canvas, in full-resolution image pixels.
     let seen = rect.intersect(img_rect);
     let visible = [
@@ -761,7 +742,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         (seen.max.x - img_rect.min.x) / scale,
         (seen.max.y - img_rect.min.y) / scale,
     ];
-    ensure_tiles(&ctx, ed, view.zoom, visible);
+    ensure_tiles(&ctx, ed, scale * ppp, visible);
     for t in ed.cache.tiles.values() {
         let [x0, y0, x1, y1] = t.rect;
         painter.image(
@@ -808,6 +789,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     }
 
     // ---- overlays
+    border::paint(&painter, ed, xf, rect, &pal);
     draw_overlays(&painter, ed, xf, &pal, ui);
     // None while the crop box is dragged: the card stays where it is.
     let buttons = crop_button_rects(ed, xf, rect);
@@ -825,6 +807,39 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     }
     crop_buttons(ui, ed, xf, rect, &pal);
     text_edit_area(ui, ed, xf, rect);
+}
+
+/// Transparency in `shown`, a part of `image` (on screen): checks about 8
+/// points large at any zoom, so zoomed out they stay checks instead of
+/// blending to grey (`checker_size`). A light fill and one mesh of the darker
+/// checks, on whole pixels, over the part on screen only.
+pub(super) fn checks(painter: &egui::Painter, image: ERect, shown: ERect, scale: f32) {
+    let ppp = painter.ctx().pixels_per_point();
+    let side = checker_size(scale) * scale;
+    if side > 0.0 && shown.is_positive() {
+        painter.rect_filled(shown, 0, CHECK_LIGHT);
+        let snap = |v: f32| (v * ppp).round() / ppp;
+        let first = ((shown.min - image.min) / side).floor();
+        let last = ((shown.max - image.min) / side).ceil();
+        let mut mesh = egui::Mesh::default();
+        let mut y = first.y;
+        while y < last.y {
+            // Start each row on a dark check: (x + y) odd.
+            let mut x = first.x + (first.x + y + 1.0).rem_euclid(2.0);
+            while x < last.x {
+                let a = image.min + vec2(x, y) * side;
+                let b = a + vec2(side, side);
+                let r = ERect::from_min_max(pos2(snap(a.x), snap(a.y)), pos2(snap(b.x), snap(b.y)))
+                    .intersect(shown);
+                if r.is_positive() {
+                    mesh.add_colored_rect(r, CHECK_DARK);
+                }
+                x += 2.0;
+            }
+            y += 1.0;
+        }
+        painter.add(mesh);
+    }
 }
 
 /// The eyedropper on the image (where the whole desktop cannot be used:
@@ -1107,7 +1122,11 @@ fn handle_pointer(
     }
 
     if over_canvas && matches!(ed.drag, Drag::None) {
-        ctx.set_cursor_icon(hover_cursor(ed, p, pos, xf));
+        let icon = match border::handle_at(ed, xf, resp.rect, pos) {
+            Some(h) => resize_cursor(HandleId::Rect(h)),
+            None => hover_cursor(ed, p, pos, xf),
+        };
+        ctx.set_cursor_icon(icon);
     }
 
     if double
@@ -1126,11 +1145,19 @@ fn handle_pointer(
 
     if pressed && over_canvas {
         ed.guides.clear();
-        on_press(ed, settings, p, pos, xf, mods);
+        if !border::press(ed, xf, resp.rect, pos) {
+            on_press(ed, settings, p, pos, xf, mods);
+        }
     } else if down && !matches!(ed.drag, Drag::None) {
         on_drag(ed, p, mods, snap_tolerance(xf, mods));
     }
     if released && !matches!(ed.drag, Drag::None) {
+        if let Drag::Border(b) = &ed.drag {
+            let b = b.clone();
+            ed.drag = Drag::None;
+            border::release(ed, &b, resp.rect);
+            return;
+        }
         on_release(ed);
     }
 }
@@ -2110,7 +2137,7 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
         // The cut snaps to the image border when the cursor goes past it.
         Drag::CutOut { cur, .. } => *cur = snap_cut(p, &tab.doc),
         Drag::Marquee { cur, .. } | Drag::SelectBox { cur, .. } => *cur = p,
-        Drag::Pan | Drag::None | Drag::Pending { .. } | Drag::Whole { .. } => {}
+        Drag::Border(_) | Drag::Pan | Drag::None | Drag::Pending { .. } | Drag::Whole { .. } => {}
     }
     // Only for what snaps: text is resized freely, and stamps and callouts
     // are drawn freely.
@@ -2342,7 +2369,7 @@ fn on_release(ed: &mut Editor) {
         // A click.
         Drag::Whole { .. } => ed.clear_selection(),
         Drag::Pending { over: Some(id), .. } => ed.select_only(id),
-        Drag::Pan | Drag::None | Drag::Pending { .. } => {}
+        Drag::Border(_) | Drag::Pan | Drag::None | Drag::Pending { .. } => {}
     }
 }
 
@@ -2730,7 +2757,7 @@ fn dashed_rect(painter: &egui::Painter, r: ERect, px: f32, a: Color32, b: Color3
     }
 }
 
-fn pill(painter: &egui::Painter, at: Pos2, text: &str) {
+pub(super) fn pill(painter: &egui::Painter, at: Pos2, text: &str) {
     let galley =
         painter.layout_no_wrap(text.to_owned(), FontId::proportional(12.0), Color32::WHITE);
     let r = ERect::from_center_size(at, galley.size() + vec2(12.0, 6.0));

@@ -85,7 +85,7 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             ui.label(if tool == Tool::Selection {
                 "Drag to select part of the image. The selection becomes a movable layer; press Delete to remove it, Ctrl+C to copy."
             } else {
-                "Click an object to select it. Drag to move, drag handles to resize."
+                "Click an object to select it. Drag to move, drag handles to resize. Drag the squares around the image to make it larger or smaller."
             });
             return;
         }

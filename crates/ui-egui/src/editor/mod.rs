@@ -2,6 +2,7 @@
 //! the active tool, selection and in-progress interactions.
 
 pub mod align;
+mod border;
 pub mod canvas;
 pub mod canvas_keys;
 pub mod color_picker;
@@ -221,6 +222,8 @@ pub enum Drag {
         start: Pt,
         cur: Pt,
     },
+    /// A square of the frame around the image: the canvas grows or shrinks.
+    Border(border::Border),
     /// Rubber-band selection of objects (Move tool).
     SelectBox {
         start: Pt,
@@ -1174,6 +1177,15 @@ impl Editor {
 
     pub fn redo(&mut self) {
         self.run("edit.redo", &Value::Null).ok();
+    }
+
+    /// Where a border drag draws the image with what it adds, on screen.
+    #[doc(hidden)]
+    pub fn border_drag(&self) -> Option<egui::Rect> {
+        match &self.drag {
+            Drag::Border(b) => Some(b.target()),
+            _ => None,
+        }
     }
 
     /// Whether the user is in the middle of an edit that records its undo
