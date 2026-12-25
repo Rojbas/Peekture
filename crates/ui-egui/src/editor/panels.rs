@@ -35,6 +35,9 @@ pub enum RightTab {
 /// is chosen in the status bar (like the reference app's Effects / Properties toggle).
 pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tab: RightTab) {
     match tab {
+        RightTab::Properties if crate::redact_panel::is_shown(ed) => {
+            crate::redact_panel::show(ui, ed);
+        }
         // No outer scroll for Properties: a scrollbar that comes and goes
         // changes the width every frame and makes the centered rows jitter.
         // The Quick Styles grid and the Tool Properties rows scroll on their own.

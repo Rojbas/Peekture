@@ -35,6 +35,19 @@ impl RedactOptions {
             || !self.keyword_list().is_empty()
     }
 
+    /// Whether `kind` is looked for.
+    pub fn looks_for(&self, kind: MatchKind) -> bool {
+        match kind {
+            MatchKind::Email => self.emails,
+            MatchKind::Phone => self.phones,
+            MatchKind::Card => self.cards,
+            MatchKind::Ip => self.ips,
+            MatchKind::Url => self.urls,
+            MatchKind::Address => self.addresses,
+            MatchKind::Keyword => !self.keyword_list().is_empty(),
+        }
+    }
+
     pub fn keyword_list(&self) -> Vec<&str> {
         self.keywords
             .split([',', '\n', ';'])
@@ -45,14 +58,23 @@ impl RedactOptions {
 }
 
 /// Kind of sensitive item found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MatchKind {
     Email,
     Phone,
     Card,
     Ip,
     Url,
+    Address,
     Keyword,
+}
+
+/// One sensitive item, as a person counts them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Redaction {
+    pub kind: MatchKind,
+    /// What covers it: several boxes where it goes on in another line.
+    pub rects: Vec<Rect>,
 }
 
 /// Compile one of the pattern literals below. They are constants, exercised by
@@ -794,12 +816,15 @@ fn find_in_text(
         }
     }
     if opts.phones {
-        // A card found above is no phone too. Not what only counts like one:
-        // "0049 (30) 1234560" has the checksum of a card, and was neither.
+        // A card found above is no phone too, unless it can be one: about one
+        // number in ten has the checksum of a card by chance, and must stay
+        // covered with the cards left out
+        // (`a_phone_with_the_checksum_of_a_card_is_found`).
         let cards: Vec<Range<usize>> = out
             .iter()
             .filter(|(_, kind)| *kind == MatchKind::Card)
             .map(|(r, _)| r.clone())
+            .filter(|r| !text.get(r.clone()).is_some_and(is_phone))
             .collect();
         let mut phones: Vec<Range<usize>> = Vec::new();
         let text = &without_times(text);
@@ -859,36 +884,52 @@ fn find_in_text(
 /// rules that out.
 pub const HIDING_STRENGTH: f32 = 0.5;
 
-/// Rectangles (one per matched item, covering every word it touches) to
-/// redact in the image the lines were recognized from.
+/// Rectangles to redact in the image the lines were recognized from.
 pub fn find_redactions(lines: &[TextLine], opts: &RedactOptions) -> Vec<Rect> {
-    let mut rects: Vec<Rect> = Vec::new();
-    let mut cover = |line: &TextLine, spans: &[Range<usize>], range: Range<usize>| {
-        let mut hit = line
-            .words
-            .iter()
-            .zip(spans)
-            .filter(|(_, s)| s.start < range.end && range.start < s.end)
-            .map(|(w, _)| w.rect);
-        if let Some(first) = hit.next() {
-            push_unique(&mut rects, hit.fold(first, |a, r| a.union(&r)));
-        }
-    };
+    cover(&find_matches(lines, opts))
+}
+
+/// The boxes that cover all of `found`: those of its items, but for the ones
+/// inside another.
+pub fn cover<'a>(found: impl IntoIterator<Item = &'a Redaction>) -> Vec<Rect> {
+    let mut rects = Vec::new();
+    for r in found.into_iter().flat_map(|f| &f.rects) {
+        push_unique(&mut rects, *r);
+    }
+    rects
+}
+
+/// A part of the text of a line, by the line's place in `lines`.
+struct Span {
+    line: usize,
+    range: Range<usize>,
+}
+
+/// The sensitive items in `lines`, each once for every kind that claims it. A
+/// box covers every word its item touches.
+pub fn find_matches(lines: &[TextLine], opts: &RedactOptions) -> Vec<Redaction> {
+    let mut matches: Vec<(MatchKind, Vec<Span>)> = Vec::new();
     let joined: Vec<_> = lines.iter().map(|l| join_words(&l.words)).collect();
     let keywords = Keywords::new(opts);
-    for (line, (text, spans)) in lines.iter().zip(&joined) {
-        for (range, _) in find_in_text(text, opts, &keywords) {
-            cover(line, spans, range);
+    for (line, (text, _)) in joined.iter().enumerate() {
+        for (range, kind) in find_in_text(text, opts, &keywords) {
+            matches.push((kind, vec![Span { line, range }]));
         }
     }
     if !keywords.phrases.is_empty() {
-        for (over, (text, spans)) in lines.iter().zip(&joined) {
+        for (line, (over, (text, _))) in lines.iter().zip(&joined).enumerate() {
             // By where they are: other columns may come between in `lines`.
-            let below = lines.iter().zip(&joined);
-            for (under, (text2, spans2)) in below.filter(|(l, _)| is_under(l, over, 1.2)) {
+            let below = lines.iter().zip(&joined).enumerate();
+            for (line2, (_, (text2, _))) in below.filter(|(_, (l, _))| is_under(l, over, 1.2)) {
                 for (range, range2) in keywords.find_wrapped(text, text2) {
-                    cover(over, spans, range);
-                    cover(under, spans2, range2);
+                    let (range, range2) = (
+                        Span { line, range },
+                        Span {
+                            line: line2,
+                            range: range2,
+                        },
+                    );
+                    matches.push((MatchKind::Keyword, vec![range, range2]));
                 }
             }
         }
@@ -898,14 +939,86 @@ pub fn find_redactions(lines: &[TextLine], opts: &RedactOptions) -> Vec<Rect> {
         let sure = found
             .iter()
             .enumerate()
-            .flat_map(|(i, f)| f.sure.iter().map(move |r| (i, r.clone())));
-        for (i, range) in sure.chain(address::across_lines(lines, &found)) {
-            if let (Some(line), Some((_, spans))) = (lines.get(i), joined.get(i)) {
-                cover(line, spans, range);
-            }
+            .flat_map(|(i, f)| f.sure.iter().map(move |r| vec![(i, r.clone())]));
+        for parts in sure.chain(address::across_lines(lines, &found)) {
+            let spans = parts.into_iter().map(|(line, range)| Span { line, range });
+            matches.push((MatchKind::Address, spans.collect()));
         }
     }
-    rects
+    let boxed = |span: &Span| {
+        let (line, (_, spans)) = (lines.get(span.line)?, joined.get(span.line)?);
+        let range = &span.range;
+        let mut hit = line
+            .words
+            .iter()
+            .zip(spans)
+            .filter(|(_, s)| s.start < range.end && range.start < s.end)
+            .map(|(w, _)| w.rect);
+        let first = hit.next()?;
+        Some(hit.fold(first, |a, r| a.union(&r)))
+    };
+    let item_of = items(&matches, &joined);
+    let mut found: Vec<Redaction> = Vec::new();
+    // The item of each match that began one, by its place in `found`.
+    let mut places: HashMap<usize, usize> = HashMap::new();
+    for ((kind, spans), item) in matches.iter().zip(item_of) {
+        let rects: Vec<Rect> = spans.iter().filter_map(boxed).collect();
+        if rects.is_empty() {
+            continue;
+        }
+        let place = *places.entry(item).or_insert(found.len());
+        match found.get_mut(place) {
+            Some(f) => rects.into_iter().for_each(|r| push_unique(&mut f.rects, r)),
+            None => found.push(Redaction { kind: *kind, rects }),
+        }
+    }
+    found
+}
+
+/// Which item each of `matches` belongs to, as the place of the first match
+/// of it. Matches of one kind that share letters are one item to a person:
+/// "Ann" and "Ann Smith", both custom text. So are a street and a town with
+/// only a comma between them. `joined` has the text of each line.
+fn items(matches: &[(MatchKind, Vec<Span>)], joined: &[(String, Vec<Range<usize>>)]) -> Vec<usize> {
+    let mut first: Vec<usize> = (0..matches.len()).collect();
+    fn root(first: &mut [usize], mut i: usize) -> usize {
+        while let Some(up) = first.get(i).copied().filter(|up| *up != i) {
+            // Shorter for the next one: a long chain is walked once.
+            let upper = first.get(up).copied().unwrap_or(up);
+            if let Some(f) = first.get_mut(i) {
+                *f = upper;
+            }
+            i = upper;
+        }
+        i
+    }
+    let mut spans: Vec<(MatchKind, &Span, usize)> = matches
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (kind, spans))| spans.iter().map(move |s| (*kind, s, i)))
+        .collect();
+    spans.sort_by_key(|(kind, s, i)| (*kind, s.line, s.range.start, *i));
+    // The match that reaches farthest so far, and to where.
+    let mut last: Option<(MatchKind, usize, usize, usize)> = None;
+    for (kind, span, i) in spans {
+        let (line, start, end) = (span.line, span.range.start, span.range.end);
+        let beside = |to: usize| {
+            let between = joined.get(line).and_then(|(text, _)| text.get(to..start));
+            kind == MatchKind::Address
+                && between.is_some_and(|t| !t.contains(char::is_alphanumeric))
+        };
+        last = match last {
+            Some((k, l, to, of)) if (k, l) == (kind, line) && (start < to || beside(to)) => {
+                let (a, b) = (root(&mut first, of), root(&mut first, i));
+                if let Some(f) = first.get_mut(a.max(b)) {
+                    *f = a.min(b);
+                }
+                Some((kind, line, to.max(end), i))
+            }
+            _ => Some((kind, line, end, i)),
+        };
+    }
+    (0..matches.len()).map(|i| root(&mut first, i)).collect()
 }
 
 /// Line text built from its words, with each word's byte span.
@@ -1262,6 +1375,13 @@ mod tests {
         let phone = "0049 (30) 1234560";
         assert!(luhn_valid(phone));
         assert_eq!(kinds(phone, &all()), [(phone.into(), MatchKind::Phone)]);
+        // Taken for a card as well: covered with either of the two left out.
+        let phone = line("0049 170 73330764", 0.0);
+        let found = find_matches(std::slice::from_ref(&phone), &all());
+        for kind in [MatchKind::Phone, MatchKind::Card] {
+            let boxes = cover(found.iter().filter(|f| f.kind == kind));
+            assert_eq!(boxes, [phone.rect], "{kind:?}");
+        }
     }
 
     #[test]
@@ -1670,6 +1790,98 @@ mod tests {
                 .collect();
             assert_eq!(found(&lines), covered, "{lines:?} {what}");
         }
+    }
+
+    /// How many of each kind there are, and the boxes over all.
+    fn counts(lines: &[&str], opts: &RedactOptions) -> (Vec<(MatchKind, usize)>, usize) {
+        let lines: Vec<TextLine> = (0u8..)
+            .zip(lines)
+            .map(|(i, t)| line(t, f32::from(i) * 16.0))
+            .collect();
+        let found = find_matches(&lines, opts);
+        let mut kinds: Vec<MatchKind> = found.iter().map(|f| f.kind).collect();
+        kinds.sort();
+        let n = |k: MatchKind| kinds.iter().filter(|o| **o == k).count();
+        let mut each: Vec<_> = kinds.iter().map(|k| (*k, n(*k))).collect();
+        each.dedup();
+        (each, cover(&found).len())
+    }
+
+    #[test]
+    fn a_person_counts_as_many() {
+        use MatchKind::*;
+        let o = RedactOptions {
+            keywords: "Ann, Ann Smith, Smith Street, Project Blue Sky, Sky".into(),
+            ..all()
+        };
+        for (lines, each, boxes) in [
+            // Of many words; two in one word.
+            (&["+49 (0)30 / 123 45 67"][..], &[(Phone, 1)][..], 1),
+            (&["a@example.org,b@example.org"], &[(Email, 2)], 1),
+            // Custom words that share letters, over two lines too.
+            (&["Ann Smith Street"], &[(Keyword, 1)], 2),
+            (&["Ann and Ann"], &[(Keyword, 2)], 2),
+            (&["the project", "Blue Sky"], &[(Keyword, 1)], 2),
+            // A street and its town.
+            (&["Hauptstraße 5, 10115 Berlin"], &[(Address, 1)], 1),
+            (&["Hauptstraße 5", "10115 Berlin"], &[(Address, 1)], 2),
+            (&["Unter den Linden 77", "10117 Berlin"], &[(Address, 1)], 2),
+            (
+                &["Hauptstraße 5", "Hinterhaus", "10115 Berlin"],
+                &[(Address, 1)],
+                3,
+            ),
+            (&["10115 Berlin", "Hauptstraße 5"], &[(Address, 1)], 2),
+            // "Apt 4" is like a street too, and nearer to the town.
+            (
+                &["123 Main Street", "Apt 4", "Springfield, IL 62704"],
+                &[(Address, 1)],
+                3,
+            ),
+            // Lists of them.
+            (
+                &[
+                    "Hauptstraße 5",
+                    "10115 Berlin",
+                    "Lindenweg 3",
+                    "80331 München",
+                    "Bergstraße 7",
+                    "50667 Köln",
+                ],
+                &[(Address, 3)],
+                6,
+            ),
+            (
+                &["Hauptstraße 5", "Lindenweg 3", "Bergstraße 7"],
+                &[(Address, 3)],
+                3,
+            ),
+            // Claimed by two kinds: once for each.
+            (
+                &["Ann@example.org", "4111 1111 1111 1111"],
+                &[(Email, 1), (Card, 1), (Keyword, 1)],
+                2,
+            ),
+        ] {
+            let (found, covering) = counts(lines, &o);
+            assert_eq!((found.as_slice(), covering), (each, boxes), "{lines:?}");
+        }
+    }
+
+    /// Covered for one kind, a word stays covered without the other one.
+    #[test]
+    fn what_two_kinds_claim_is_covered_for_either() {
+        let o = RedactOptions {
+            keywords: "Berlin".into(),
+            ..all()
+        };
+        let lines = [line("Hauptstraße 5, 10115 Berlin", 0.0)];
+        let found = find_matches(&lines, &o);
+        let boxes = |kind| cover(found.iter().filter(|f| f.kind == kind));
+        let w = &lines[0].words;
+        assert_eq!(boxes(MatchKind::Address), [lines[0].rect]);
+        assert_eq!(boxes(MatchKind::Keyword), [w[3].rect]);
+        assert_eq!(cover(&found), [lines[0].rect]);
     }
 
     #[test]

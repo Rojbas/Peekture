@@ -11,6 +11,7 @@ pub mod multi_select;
 mod ocr_card;
 pub mod ocr_ui;
 mod recovery;
+mod redact_panel;
 pub mod thumbs;
 
 pub use app::{

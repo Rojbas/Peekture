@@ -712,6 +712,8 @@ fn smart_redact(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> 
     // Its options are over a button in the Editor's side panel.
     app.view = MainView::Editor;
     app.settings.show_side_panel = true;
+    // They take the place of what the last one found; that stays redacted.
+    app.editor.ocr.review = None;
     app.editor.ocr.show_redact = true;
     ok()
 }

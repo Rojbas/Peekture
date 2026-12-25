@@ -3040,8 +3040,13 @@ impl eframe::App for PeektureApp {
         }
         self.guarded("Thumbnails", |app| app.thumbnails(ctx));
         self.guarded("Dialog", |app| app.dialogs(ctx));
+        self.editor.ocr.panel_hidden =
+            !self.settings.show_side_panel || self.editor.tool == Tool::Crop;
         self.editor
             .guarded_ui("Text recognition", |ed| crate::ocr_ui::show(ctx, ed));
+        if std::mem::take(&mut self.editor.ocr.show_review) {
+            self.right_tab = RightTab::Properties;
+        }
 
         let title = match self.editor.tab() {
             Some(t) => format!(

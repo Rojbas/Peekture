@@ -35,7 +35,7 @@
 //! * `--edit-text`         open the first text or callout for typing (after the steps)
 //! * `--grab-text`         show the Grab Text result window with sample text
 //! * `--redacting STEP`    show the card of a Smart Redact: `download`, `find`, `read`,
-//!   `done` or `failed`
+//!   `done` or `failed`, or its `panel` with made-up text found
 //!
 //! Settings and the capture library live in a temporary folder, so the picture does not
 //! depend on (or change) the user's own data.
@@ -260,6 +260,29 @@ fn demo_document() -> Document {
     d
 }
 
+/// Lines of text for Smart Redact, as if they stood on the demo document.
+fn sample_text() -> Vec<peekture_ocr::TextLine> {
+    let line = |text: &str, x: f32, y: f32| {
+        let rect = Rect::from_xywh(x, y, 9.0 * text.len() as f32, 18.0);
+        peekture_ocr::TextLine {
+            text: text.into(),
+            rect,
+            words: vec![peekture_ocr::Word {
+                text: text.into(),
+                rect,
+            }],
+        }
+    };
+    vec![
+        line("jane@example.org", 600.0, 60.0),
+        line("555-123-4567", 600.0, 100.0),
+        line("555-987-6543", 600.0, 140.0),
+        line("Hauptstraße 5", 600.0, 180.0),
+        line("www.example.com", 100.0, 400.0),
+        line("Hello", 90.0, 310.0),
+    ]
+}
+
 fn click(harness: &Harness<'_, PeektureApp>, pos: Pos2, button: PointerButton) {
     click_with(harness, pos, button, Modifiers::NONE);
 }
@@ -419,6 +442,7 @@ fn run(args: &Args) -> Result<()> {
                 "failed" => editor.show_redact_result(
                     "Could not download the text recognition. Check the internet connection.",
                 ),
+                "panel" => editor.redact_lines(sample_text(), "Hello, a long custom word"),
                 _ => return Err(format!("unknown step `{at}`").into()),
             }
         }

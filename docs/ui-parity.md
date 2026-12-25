@@ -127,7 +127,7 @@ The layout, sizes and colours measured above still apply.
 | Centre | Favorites heart, Undo/Redo as turning arrows with open heads |
 | Panel and status bar | Select All dashed frame round objects, Smart Redact text line partly covered with a sparkle, Effects sparkles, Properties sliders, Tag outline |
 | Cut Out Quick Styles | the two parts tinted with the accent, the cut edges in the accent, no frame; Fade fades the parts out towards the cut; Tear shows uneven teeth opening like a ripped sheet (the real tear is random and too fine at tile size) |
-| Blur panel | Quick Styles: a row of 4 blurs, softer and softer, over a row of 4 pixel sizes; Type (blur, pixelate, solid) and Shape (rectangle, ellipse) tiles over Intensity; Actions: Smart Redact, its options in a popover, over Select All |
+| Blur panel | Quick Styles: a row of 4 blurs, softer and softer, over a row of 4 pixel sizes; Type (blur, pixelate, solid) and Shape (rectangle, ellipse) tiles over Intensity; Actions: Smart Redact, its options in a popover, over Select All; what it found in a panel of its own: Type and Color of the redactions, a count and a switch for each kind, Remove and Done |
 
 ## Menus
 

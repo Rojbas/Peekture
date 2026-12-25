@@ -3430,6 +3430,135 @@ fn the_text_recognition_card_leaves_the_canvas_usable() {
     }
 }
 
+/// What Smart Redact found takes the place of the tool's properties: a switch
+/// for each kind, by mouse and keyboard, Remove, and Done or Escape. In a small
+/// window the rows scroll and the buttons stay.
+#[test]
+fn the_smart_redact_panel_switches_kinds_off_and_on() {
+    use egui::accesskit::Role;
+    use peekture_ocr::{TextLine, Word};
+    let lines = || -> Vec<TextLine> {
+        let texts = ["jane@example.org", "555-123-4567", "555-987-6543"];
+        (0u8..)
+            .zip(texts)
+            .map(|(i, text)| {
+                let y = 20.0 + 40.0 * f32::from(i);
+                let rect = peekture_doc::Rect::from_xywh(20.0, y, 120.0, 12.0);
+                let text = String::from(text);
+                let words = vec![Word {
+                    text: text.clone(),
+                    rect,
+                }];
+                TextLine { text, rect, words }
+            })
+            .collect()
+    };
+    const TITLE: &str = "What is switched on is redacted.";
+    for (n, scale) in [1.0, 1.5].into_iter().enumerate() {
+        let mut rig = Rig::new(&format!("redact-panel-{n}"), n == 1, scale);
+        let ctx = rig.harness.ctx.clone();
+        let run = |rig: &mut Rig, id: &str, p: serde_json::Value| {
+            rig.harness.state_mut().run(&ctx, id, &p).unwrap();
+            rig.frames(id);
+        };
+        let find = |rig: &mut Rig| {
+            let editor = rig.harness.state_mut().editor_mut();
+            editor.redact_lines(lines(), "");
+            rig.frames("found");
+        };
+        let objects = |rig: &mut Rig| {
+            let editor = rig.harness.state_mut().editor_mut();
+            editor.doc().unwrap().objects.len()
+        };
+        let open = |rig: &Rig| rig.harness.query_by_label(TITLE).is_some();
+        let click = |rig: &mut Rig, role: Role, label: &str| {
+            rig.harness.get_by_role_and_label(role, label).click();
+            rig.frames(label);
+        };
+        let phones = "Phone numbers (2)";
+        run(&mut rig, "tool.select", json!({ "tool": "Blur" }));
+        // Out of the Effects too.
+        run(&mut rig, "view.effects", json!({}));
+        find(&mut rig);
+        assert!(open(&rig));
+        assert!(rig.harness.query_by_label("Quick Styles").is_none());
+        assert_eq!(objects(&mut rig), 3);
+        let none = rig
+            .harness
+            .get_by_role_and_label(Role::CheckBox, "IP addresses (0)");
+        assert!(none.accesskit_node().is_disabled());
+        click(&mut rig, Role::CheckBox, phones);
+        assert_eq!(objects(&mut rig), 1);
+        click(&mut rig, Role::Label, phones);
+        assert_eq!(objects(&mut rig), 3, "the name does too");
+
+        // Tab goes from one kind found to the next, Space switches it.
+        let email = "Email addresses (1)";
+        rig.harness
+            .get_by_role_and_label(Role::CheckBox, email)
+            .focus();
+        rig.frames("focus");
+        rig.harness.key_press(egui::Key::Tab);
+        rig.frames("Tab");
+        rig.harness.key_press(egui::Key::Space);
+        rig.frames("Space");
+        assert_eq!(objects(&mut rig), 1, "the phones");
+
+        // The Effects button hides it, the Properties button shows it again.
+        run(&mut rig, "view.effects", json!({}));
+        assert!(!open(&rig));
+        run(&mut rig, "view.properties", json!({}));
+        assert!(open(&rig));
+
+        // Escape closes the list of types first, then the panel.
+        rig.harness
+            .get_all_by_role(Role::ComboBox)
+            .next()
+            .unwrap()
+            .click();
+        rig.frames("types");
+        rig.escape();
+        rig.frames("Escape");
+        assert!(open(&rig), "the list only");
+        rig.escape();
+        rig.frames("Escape");
+        assert!(!open(&rig));
+        assert_eq!(objects(&mut rig), 1);
+        run(&mut rig, "edit.undo", json!({}));
+        assert_eq!(objects(&mut rig), 0);
+
+        find(&mut rig);
+        click(&mut rig, Role::Button, "Remove");
+        assert!(!open(&rig));
+        assert_eq!(objects(&mut rig), 0);
+
+        find(&mut rig);
+        rig.harness.set_size(egui::vec2(560.0, 420.0));
+        rig.frames("small window");
+        let canvas = rig.harness.get_by_label("Canvas").rect();
+        let done = rig.harness.get_by_role_and_label(Role::Button, "Done");
+        assert!(done.rect().bottom() <= canvas.bottom(), "{canvas:?}");
+        click(&mut rig, Role::Button, "Done");
+        assert!(!open(&rig));
+        assert_eq!(objects(&mut rig), 3);
+
+        // The options for a new run take its place.
+        find(&mut rig);
+        rig.harness.set_size(egui::vec2(1360.0, 860.0));
+        run(&mut rig, "image.smartRedact", json!({}));
+        assert!(!open(&rig));
+        assert!(rig.harness.query_by_label("Email addresses").is_some());
+        rig.escape();
+
+        // No panel to show it in: on the card.
+        run(&mut rig, "view.sideBar", json!({}));
+        find(&mut rig);
+        assert!(rig.harness.query_by_label("3 items redacted").is_some());
+        run(&mut rig, "view.sideBar", json!({}));
+        assert!(!open(&rig));
+    }
+}
+
 /// With the Crop tool the card moves out of the way of Crop and Cancel (its own
 /// Cancel was the only one in sight) and of the handles, wherever the crop box
 /// is, and in small windows of the buttons at least and the top handle. It

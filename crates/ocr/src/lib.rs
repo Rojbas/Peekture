@@ -26,7 +26,9 @@ use std::ops::ControlFlow;
 
 pub use layout::reading_order;
 pub use models::{ModelDirs, ensure_models};
-pub use redact::{HIDING_STRENGTH, MatchKind, RedactOptions, find_redactions};
+pub use redact::{
+    HIDING_STRENGTH, MatchKind, RedactOptions, Redaction, cover, find_matches, find_redactions,
+};
 
 /// Lines whose mean character confidence is below this are no text to show.
 /// Measured on screenshots: real text scores ≥ 0.96, icons misread as text ≤ 0.71.

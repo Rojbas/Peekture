@@ -361,11 +361,16 @@ pub(crate) fn find(text: &str) -> Found {
     found
 }
 
+/// Parts of lines, as (line, range in its text).
+type Parts = Vec<(usize, Range<usize>)>;
+
 /// The parts of `lines` that are an address only together with the line
-/// under or over them, as (line, range in its text), and the lines between a
-/// street and its town ("Hinterhaus"). `found` is what [`find`] found in
-/// each line.
-pub(crate) fn across_lines(lines: &[TextLine], found: &[Found]) -> Vec<(usize, Range<usize>)> {
+/// under or over them, and the lines between a street and its town
+/// ("Hinterhaus"). `found` is what [`find`] found in each line. The parts of
+/// one address are together, with what [`find`] was sure of in its lines: a
+/// town belongs to the first street that goes with it, not to an "Apt 4"
+/// between them (`a_person_counts_as_many` in `redact.rs`).
+pub(crate) fn across_lines(lines: &[TextLine], found: &[Found]) -> Vec<Parts> {
     let mut out = Vec::new();
     for (i, (line, here)) in lines.iter().zip(found).enumerate() {
         let sure_town = !here.sure.is_empty() && !here.street;
@@ -373,6 +378,7 @@ pub(crate) fn across_lines(lines: &[TextLine], found: &[Found]) -> Vec<(usize, R
         if !sure_town && here.maybe_towns.is_empty() {
             continue;
         }
+        let mut has_street = false;
         for (j, (over, above)) in lines.iter().zip(found).enumerate() {
             // The town may come first, right over the street.
             let town_first = || here.only_town && is_under(over, line, 1.2);
@@ -392,11 +398,21 @@ pub(crate) fn across_lines(lines: &[TextLine], found: &[Found]) -> Vec<(usize, R
             if i == j || !goes_with {
                 continue;
             }
+            let mut parts = Vec::new();
             if here.only_town && (above.only_street || above.begins_like_one) {
-                out.extend(between(lines, found, over, line));
+                parts.extend(between(lines, found, over, line));
             }
-            out.extend(above.maybe_street.clone().map(|r| (j, r)));
-            out.extend(here.maybe_towns.iter().map(|t| (i, t.range.clone())));
+            parts.extend(above.maybe_street.clone().map(|r| (j, r)));
+            parts.extend(here.maybe_towns.iter().map(|t| (i, t.range.clone())));
+            if has_street {
+                // Another street: covered as well, each part by itself.
+                out.extend(parts.into_iter().map(|p| vec![p]));
+            } else {
+                let sure = [(i, here), (j, above)].into_iter();
+                parts.extend(sure.flat_map(|(n, f)| f.sure.iter().map(move |r| (n, r.clone()))));
+                out.push(parts);
+                has_street = true;
+            }
         }
     }
     out
@@ -404,12 +420,7 @@ pub(crate) fn across_lines(lines: &[TextLine], found: &[Found]) -> Vec<(usize, R
 
 /// The lines from `street` down to `town`, whole, unless they have another
 /// address in them: then the two are not of one.
-fn between(
-    lines: &[TextLine],
-    found: &[Found],
-    street: &TextLine,
-    town: &TextLine,
-) -> Vec<(usize, Range<usize>)> {
+fn between(lines: &[TextLine], found: &[Found], street: &TextLine, town: &TextLine) -> Parts {
     let mut out = Vec::new();
     for (i, (line, has)) in lines.iter().zip(found).enumerate() {
         if is_under(line, street, 3.5) && is_under(town, line, 3.5) {

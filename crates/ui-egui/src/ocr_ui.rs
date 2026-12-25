@@ -12,7 +12,9 @@ use egui::{Context, RichText, Ui};
 use image::RgbaImage;
 use peekture_doc::{Document, Object, ObjectKind, Pt, Rect, ShapeKind, Style};
 use peekture_engine::ops;
-use peekture_ocr::{Lines, ModelDirs, OcrEngine, OcrError, RedactOptions, Step, TextLine, Watch};
+use peekture_ocr::{
+    Lines, ModelDirs, OcrEngine, OcrError, RedactOptions, Redaction, Step, TextLine, Watch,
+};
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
@@ -115,6 +117,19 @@ pub struct OcrUi {
     /// A Smart Redact result waiting for the edit in progress to end (see
     /// [`settle_held`]). One at most: Smart Redact does not start while busy.
     held: Option<(Job, Result<Vec<TextLine>, String>)>,
+    /// Smart Redact results of captures that are not shown: each is held once
+    /// its capture is. Nothing is busy with them, however long that takes
+    /// (`a_redact_result_waits_for_its_capture`).
+    waiting: Vec<(Job, Result<Vec<TextLine>, String>)>,
+    /// What the last Smart Redact found, shown in the side panel to choose
+    /// from.
+    pub(crate) review: Option<crate::redact_panel::Review>,
+    /// The side panel is hidden: what is found is redacted and said on the
+    /// card. Set by the app each frame.
+    pub panel_hidden: bool,
+    /// Smart Redact has just found something: the app shows its panel, not
+    /// the Effects.
+    pub show_review: bool,
     /// Recognized text shown in the Grab Text window.
     result: Option<String>,
     focus_result: bool,
@@ -143,6 +158,10 @@ impl Default for OcrUi {
             canvas: None,
             keep_clear: Vec::new(),
             held: None,
+            waiting: Vec::new(),
+            review: None,
+            panel_hidden: false,
+            show_review: false,
             result: None,
             focus_result: false,
         }
@@ -217,8 +236,8 @@ pub fn grab_text_image(ed: &mut Editor, image: RgbaImage) {
 }
 
 /// Smart Redact on the capture shown: queues its text to be read; the
-/// result blurs what `opts` finds, in `style` or stronger ([`hiding`]). Says
-/// why when it cannot start.
+/// result blurs what `opts` finds, in `style` or stronger ([`hiding`]), and
+/// shows it in the side panel. Says why when it cannot start.
 pub fn smart_redact(ed: &mut Editor, style: &Style, opts: RedactOptions) -> Result<(), String> {
     if !opts.any() {
         return Err("Smart Redact: choose what to look for first".into());
@@ -233,7 +252,13 @@ pub fn smart_redact(ed: &mut Editor, style: &Style, opts: RedactOptions) -> Resu
         ..style.clone()
     };
     ed.ocr.card.restart();
-    read_to_redact(ed, style, opts, 1)
+    read_to_redact(ed, style, opts, 1)?;
+    // What the last one redacted stays; a result that still waits for this
+    // capture is replaced by the new one.
+    ed.ocr.review = None;
+    let tab = ed.tab().map(|t| t.id);
+    ed.ocr.waiting.retain(|(job, _)| job.tab() != tab);
+    Ok(())
 }
 
 /// Queues the text of the capture shown to be read for Smart Redact, for the
@@ -437,7 +462,10 @@ pub fn show(ctx: &Context, ed: &mut Editor) {
             }
         }
     }
-    settle_held(ed);
+    if settle_held(ed) {
+        ctx.request_repaint();
+    }
+    crate::redact_panel::end_if_changed(ed);
     // After the results: one that has its image read again queues that here,
     // and nothing asks for another frame to send it in
     // (`a_changed_image_is_sent_to_be_read_again_at_once`).
@@ -460,13 +488,15 @@ pub fn show(ctx: &Context, ed: &mut Editor) {
 fn drop_closed(ed: &mut Editor) {
     let open = |tab: Option<u64>| tab.is_none_or(|id| ed.tabs.iter().any(|t| t.id == id));
     let ocr = &mut ed.ocr;
-    if ocr.tabs().all(open) {
+    let waiting = ocr.waiting.iter().map(|(job, _)| job.tab());
+    if ocr.tabs().chain(waiting).all(open) {
         return;
     }
     if let Some(r) = ocr.running.as_ref().filter(|r| !open(r.tab)) {
         r.stop.store(true, Ordering::Relaxed);
     }
     ocr.held.take_if(|(job, _)| !open(job.tab()));
+    ocr.waiting.retain(|(job, _)| open(job.tab()));
     ocr.pending.retain(|job| open(job.tab()));
     ocr.card.say(
         "Smart Redact: the capture was closed, nothing redacted",
@@ -559,10 +589,19 @@ fn cancel(ed: &mut Editor) {
     ocr.card.restart();
 }
 
-/// What the card says, for scripts.
+/// What the card says, or else what the Smart Redact panel shows, for scripts.
 pub fn says(ed: &Editor) -> Option<String> {
     let said = || ed.ocr.card.said().map(str::to_owned);
-    progress(ed).map(|p| p.text).or_else(said)
+    let redacted = || {
+        let review = ed.ocr.review.as_ref()?;
+        Some(items_redacted(review.redacted()))
+    };
+    progress(ed).map(|p| p.text).or_else(said).or_else(redacted)
+}
+
+fn items_redacted(n: usize) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("{n} item{s} redacted")
 }
 
 /// Why a button that starts text recognition is disabled, as its label; `None`
@@ -617,17 +656,28 @@ fn dispatch(ctx: &Context, ed: &mut Editor) {
 /// What the card says while a Smart Redact result waits.
 const WAITING: &str = "Smart Redact waits for the edit in progress to end";
 
+/// Said, as a warning, when a result has to wait for a capture not shown:
+/// nobody may take that one for redacted.
+const ELSEWHERE: &str = "Not redacted yet: Smart Redact finishes when you open that capture again.";
+
 /// A finished job: a Smart Redact result waits for [`settle_held`]; Grab
-/// Text (which does not change the document) shows at once.
+/// Text (which does not change the document) shows at once, and so does a
+/// failure.
 fn deliver(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
     match job.kind {
+        JobKind::Redact(_) if res.is_err() => finish(ed, job, res),
         // Its image is not used any more: it goes while the result waits.
         JobKind::Redact(_) => {
             let job = Job {
                 image: RgbaImage::new(0, 0),
                 ..job
             };
-            ed.ocr.held = Some((job, res));
+            if ed.tab().map(|t| t.id) == job.tab() {
+                ed.ocr.held = Some((job, res));
+            } else {
+                ed.ocr.card.warn(ELSEWHERE, None);
+                ed.ocr.waiting.push((job, res));
+            }
         }
         JobKind::GrabText => finish(ed, job, res),
     }
@@ -642,14 +692,28 @@ fn deliver(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
 /// runs after the canvas and the side panel, so the frame that ends the
 /// edit applies the result. An open text box does not hold it: a box can
 /// stay open for good, and the result goes beneath it (`Editor::add_objects`).
-fn settle_held(ed: &mut Editor) {
-    let waits = !matches!(ed.drag, crate::editor::Drag::None) || ed.style_edit_before.is_some();
-    if ed.ocr.held.is_none() || waits {
-        return;
+/// The result of a capture not shown waits until it is. Whether one was
+/// applied.
+fn settle_held(ed: &mut Editor) -> bool {
+    let shown = ed.tab().map(|t| t.id);
+    let ocr = &mut ed.ocr;
+    if let Some(left) = ocr.held.take_if(|(job, _)| job.tab() != shown) {
+        ocr.card.warn(ELSEWHERE, None);
+        ocr.waiting.push(left);
     }
-    if let Some((job, res)) = ed.ocr.held.take() {
-        finish(ed, job, res);
+    if ocr.held.is_none()
+        && let Some(i) = ocr.waiting.iter().position(|(job, _)| job.tab() == shown)
+    {
+        ocr.held = Some(ocr.waiting.remove(i));
     }
+    if !matches!(ed.drag, crate::editor::Drag::None) || ed.style_edit_before.is_some() {
+        return false;
+    }
+    let Some((job, res)) = ed.ocr.held.take() else {
+        return false;
+    };
+    finish(ed, job, res);
+    true
 }
 
 fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
@@ -683,12 +747,8 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
                 seen,
                 reading,
             } = *redact;
-            if ed.tab().map(|t| t.id) != Some(tab) {
-                let said = "Smart Redact: another capture is shown, nothing redacted";
-                ed.ocr.card.warn(said, None);
-                return;
-            }
-            let Some(doc) = ed.doc() else {
+            // Never on another capture ([`settle_held`] sees to it).
+            let Some(doc) = ed.tab().filter(|t| t.id == tab).map(|t| &t.doc) else {
                 return;
             };
             let bounds = doc.bounds();
@@ -721,27 +781,26 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
                 ed.ocr.card.warn(said, Some(tab));
                 return;
             }
-            let found: Vec<Rect> = peekture_ocr::find_redactions(&lines, &opts)
-                .into_iter()
-                .map(|r| r.translate(job.offset).expand(2.0))
-                .collect();
-            // Each as strong as its text needs, whole: also where the image
-            // cuts it off.
-            let blurs: Vec<_> = found
-                .into_iter()
-                .map(|r| (r.intersect(&bounds), hiding(&style, r.height())))
-                .filter(|(r, _)| !r.is_empty())
-                .map(|(rect, style)| (ObjectKind::Blur { rect }, style))
-                .collect();
-            let n = blurs.len();
-            if n > 0 {
-                ed.add_objects("Smart Redact", blurs);
+            let mut found: Vec<Redaction> = peekture_ocr::find_matches(&lines, &opts);
+            for r in found.iter_mut().flat_map(|f| &mut f.rects) {
+                *r = r.translate(job.offset).expand(2.0);
             }
+            let seen = |r: &Rect| !r.intersect(&bounds).is_empty();
+            found.retain(|f| f.rects.iter().any(seen));
+            let n = found.len();
             let mut said = match n {
                 0 => "Nothing found".to_string(),
-                1 => "1 item redacted".to_string(),
-                n => format!("{n} items redacted"),
+                n => items_redacted(n),
             };
+            if n > 0 && crate::redact_panel::open(ed, tab, found, &opts, style) {
+                // The panel says it.
+                ed.ocr.card.restart();
+                if unread {
+                    let said = "The text being typed was not checked";
+                    ed.ocr.card.say(said, Some(tab));
+                }
+                return;
+            }
             if unread {
                 said.push_str(" (the text being typed was not checked)");
             }
@@ -754,7 +813,7 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
 /// strength is: weaker ones leave text readable. Larger still for text so large that
 /// this would not hide it, in a box `height` high
 /// (`smart_redact_hides_text_whatever_the_strength`).
-fn hiding(style: &Style, height: f32) -> Style {
+pub(crate) fn hiding(style: &Style, height: f32) -> Style {
     let mut s = style.clone();
     // A solid one too: its type may be changed later.
     s.intensity = s
@@ -987,6 +1046,38 @@ impl Editor {
         self.ocr.card.show_at_once();
     }
 
+    /// Smart Redact of `lines`, as if they had been read in the capture shown,
+    /// for everything it can look for and the custom words `text`.
+    pub fn redact_lines(&mut self, lines: Vec<TextLine>, text: &str) {
+        let Some((tab, seen)) = self.tab().map(|t| (t.id, t.doc.clone())) else {
+            return;
+        };
+        let opts = RedactOptions {
+            emails: true,
+            phones: true,
+            cards: true,
+            ips: true,
+            urls: true,
+            addresses: true,
+            keywords: text.to_owned(),
+        };
+        let redact = Redact {
+            tab,
+            style: peekture_engine::Tool::Blur.default_style(),
+            opts,
+            seen,
+            reading: 1,
+        };
+        let job = Job {
+            kind: JobKind::Redact(Box::new(redact)),
+            image: RgbaImage::new(0, 0),
+            offset: Pt::ZERO,
+            stop: Arc::default(),
+        };
+        self.ocr.running = None;
+        deliver(self, job, Ok(lines));
+    }
+
     /// Shows the card with a result, as after Smart Redact.
     pub fn show_redact_result(&mut self, text: impl Into<String>) {
         self.ocr.running = None;
@@ -1002,9 +1093,11 @@ mod tests {
     use peekture_ocr::Word;
     use serde_json::json;
 
-    /// An editor with one 200 × 100 capture per entry, the first active.
+    /// An editor with one 200 × 100 capture per entry, the first active, and
+    /// no side panel: the card has the result.
     fn editor(captures: usize) -> Editor {
         let mut ed = Editor::default();
+        ed.ocr.panel_hidden = true;
         for _ in 0..captures {
             ed.open(Document::new(RgbaImage::new(200, 100)), None);
         }
@@ -1104,7 +1197,11 @@ mod tests {
                 let objects = &ed.doc().unwrap().objects;
                 let strengths: Vec<f32> = objects.iter().map(|o| o.style.intensity).collect();
                 assert_eq!(strengths, used, "{blur:?} {chosen}");
-                let opaque = Color::rgb(10, 20, 30);
+                // The others have no colour: black once made solid.
+                let opaque = match blur {
+                    BlurMode::Solid => Color::rgb(10, 20, 30),
+                    _ => Color::BLACK,
+                };
                 assert!(objects.iter().all(|o| o.style.fill == opaque));
             }
         }
@@ -1178,17 +1275,15 @@ mod tests {
         answer_in_a_frame(&mut ed, job);
         assert!(ed.tabs.iter().all(|t| blurs(&t.doc) == 0));
 
-        // A capture that is only hidden is not redacted either (the result
-        // only goes to the capture shown).
+        // Closed while its result waits.
         let mut ed = editor(2);
         let job = start_redact(&mut ed);
         ed.activate(1);
-        finish(&mut ed, job, Ok(email_line()));
-        assert!(ed.tabs.iter().all(|t| blurs(&t.doc) == 0));
-        assert_eq!(
-            said(&ed),
-            "Smart Redact: another capture is shown, nothing redacted"
-        );
+        answer_in_a_frame(&mut ed, job);
+        ed.close(0);
+        show(&Context::default(), &mut ed);
+        assert!(ed.ocr.waiting.is_empty());
+        assert_eq!((said(&ed), total_blurs(&ed)), (CLOSED, 0));
 
         // The only capture closed.
         let mut ed = editor(1);
@@ -1204,6 +1299,88 @@ mod tests {
         ed.activate(0);
         finish(&mut ed, job, Ok(email_line()));
         assert_eq!(blurs(&ed.tab().unwrap().doc), 1);
+    }
+
+    /// Another capture is shown when the text has been read: the result was
+    /// thrown away. It waits, while others can be redacted, and is applied
+    /// where it belongs once that is shown, unless it changed.
+    #[test]
+    fn a_redact_result_waits_for_its_capture() {
+        for change in [false, true] {
+            let mut ed = editor(3);
+            ed.ocr.panel_hidden = false;
+            // No folder can be made there, so a new worker downloads nothing.
+            ed.ocr.models.downloaded = std::env::current_exe().unwrap();
+            let ctx = Context::default();
+            let first = start_redact(&mut ed);
+            ed.activate(1);
+            answer_in_a_frame(&mut ed, first);
+            assert_eq!((said(&ed), total_blurs(&ed)), (ELSEWHERE, 0));
+            assert!(!ed.ocr.is_busy() && busy_label(&ed).is_none());
+            let second = start_redact(&mut ed);
+            ed.activate(2);
+            answer_in_a_frame(&mut ed, second);
+            assert_eq!((ed.ocr.waiting.len(), total_blurs(&ed)), (2, 0));
+
+            ed.activate(0);
+            if change {
+                ed.run("image.rotate", &json!({})).unwrap();
+            }
+            show(&ctx, &mut ed);
+            assert_eq!(total_blurs(&ed), usize::from(!change));
+            assert_eq!(blurs(ed.doc().unwrap()), usize::from(!change));
+            assert_eq!(crate::redact_panel::is_shown(&mut ed), !change);
+            assert_eq!(ed.ocr.is_busy(), change, "read again");
+            assert_eq!(ed.ocr.waiting.len(), 1);
+            // Run again at once, instead of the result that waits.
+            if !change {
+                ed.activate(1);
+                start_redact(&mut ed);
+                assert!(ed.ocr.waiting.is_empty());
+            }
+        }
+
+        // Left during the drag it waited for, which ends then.
+        let mut ed = editor(2);
+        let job = start_redact(&mut ed);
+        start_drawing(&mut ed);
+        deliver(&mut ed, job, Ok(email_line()));
+        settle_held(&mut ed);
+        ed.activate(1);
+        settle_held(&mut ed);
+        assert!(!ed.ocr.is_busy());
+        assert_eq!(said(&ed), ELSEWHERE);
+        assert_eq!(total_blurs(&ed), 1, "the one drawn");
+        ed.activate(0);
+        settle_held(&mut ed);
+        assert_eq!(blurs(ed.doc().unwrap()), 2);
+
+        // Nothing to wait for: a failure is said at once.
+        let job = start_redact(&mut ed);
+        ed.activate(1);
+        deliver(&mut ed, job, Err("no text".into()));
+        assert_eq!(said(&ed), "no text");
+        assert!(ed.ocr.waiting.is_empty());
+    }
+
+    /// With something found the panel says it, not the card too.
+    #[test]
+    fn the_card_or_the_panel_says_what_was_found() {
+        for (lines, hidden, card, all) in [
+            (Vec::new(), false, "Nothing found", "Nothing found"),
+            (email_line(), false, "", "1 item redacted"),
+            (email_line(), true, "1 item redacted", "1 item redacted"),
+        ] {
+            let mut ed = editor(1);
+            ed.ocr.panel_hidden = hidden;
+            let job = start_redact(&mut ed);
+            let panel = !hidden && !lines.is_empty();
+            finish(&mut ed, job, Ok(lines));
+            assert_eq!(said(&ed), card);
+            assert_eq!(says(&ed).as_deref(), Some(all), "for scripts");
+            assert_eq!(crate::redact_panel::is_shown(&mut ed), panel);
+            assert_eq!(ed.ocr.show_review, panel);
+        }
     }
 
     /// An editor in a window of its own, a tenth of a second per frame, and the
@@ -1704,6 +1881,7 @@ mod tests {
             image::Rgba([v, v, v, 255])
         });
         let mut ed = Editor::default();
+        ed.ocr.panel_hidden = true;
         ed.open(Document::new(image), None);
         ed
     }
@@ -1828,25 +2006,33 @@ mod tests {
     /// that was read, the new text was not: that is said.
     #[test]
     fn typing_does_not_read_the_image_again() {
-        let mut ed = marked_editor();
-        let kind = ObjectKind::Text {
-            rect: Rect::from_xywh(120.0, 60.0, 60.0, 20.0),
-            text: "hi".into(),
-        };
-        let id = ed.tab_mut().unwrap().doc.add(kind, no_shadow());
-        let job = start_redact(&mut ed);
-        ed.begin_text_edit(id);
-        if let Some(o) = ed.tab_mut().unwrap().doc.get_mut(id)
-            && let ObjectKind::Text { text, .. } = &mut o.kind
-        {
-            *text = "hello".into();
+        for (hidden, says) in [
+            (
+                true,
+                "1 item redacted (the text being typed was not checked)",
+            ),
+            // The panel says the number.
+            (false, "The text being typed was not checked"),
+        ] {
+            let mut ed = marked_editor();
+            ed.ocr.panel_hidden = hidden;
+            let kind = ObjectKind::Text {
+                rect: Rect::from_xywh(120.0, 60.0, 60.0, 20.0),
+                text: "hi".into(),
+            };
+            let id = ed.tab_mut().unwrap().doc.add(kind, no_shadow());
+            let job = start_redact(&mut ed);
+            ed.begin_text_edit(id);
+            if let Some(o) = ed.tab_mut().unwrap().doc.get_mut(id)
+                && let ObjectKind::Text { text, .. } = &mut o.kind
+            {
+                *text = "hello".into();
+            }
+            answer(&mut ed, job);
+            assert_eq!(said(&ed), says);
+            assert_eq!(crate::redact_panel::is_shown(&mut ed), !hidden);
+            assert!(!ed.ocr.is_busy());
         }
-        answer(&mut ed, job);
-        assert_eq!(
-            said(&ed),
-            "1 item redacted (the text being typed was not checked)"
-        );
-        assert!(!ed.ocr.is_busy());
     }
 
     /// Three readings, each of an image changed meanwhile: it stops, and says
