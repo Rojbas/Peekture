@@ -685,7 +685,7 @@ impl PeektureApp {
             if let Some(ext) = ext {
                 new.set_extension(ext);
             }
-            if new.exists() {
+            if peekture_io::name_taken(&old, &new) {
                 Err(format!("“{}” already exists", new.display()))
             } else {
                 std::fs::rename(&old, &new)
@@ -791,11 +791,21 @@ impl PeektureApp {
         }
     }
 
-    /// Move the active document's file to the recycle bin and close it.
-    /// Delete Library captures: their open tabs close without asking, the
-    /// files and their index entries go.
+    /// Delete Library captures: the files and their index entries go, and
+    /// their open tabs close without asking. One that cannot be deleted
+    /// (another program holds it) stays, open if it was, and is named in the
+    /// status bar.
     fn delete_from_library(&mut self, paths: &[PathBuf]) {
+        let mut failed = Vec::new();
         for p in paths {
+            if let Some(lib) = &mut self.library
+                && let Err(e) = lib.delete(p)
+            {
+                log::warn!("deleting {}: {e}", p.display());
+                let name = p.file_stem().unwrap_or_default().to_string_lossy();
+                failed.push(format!("“{name}” ({e})"));
+                continue;
+            }
             if let Some(i) = self
                 .editor
                 .tabs
@@ -807,19 +817,24 @@ impl PeektureApp {
                 }
                 self.editor.close(i);
             }
-            if let Some(lib) = &mut self.library
-                && let Err(e) = lib.delete(p)
-            {
-                log::warn!("deleting {}: {e}", p.display());
-            }
             self.library_view.invalidate(p);
         }
-        if paths.len() > 1 {
-            self.editor
-                .set_status(format!("Deleted {} captures from the Library", paths.len()));
+        let deleted = paths.len() - failed.len();
+        let s = if deleted == 1 { "" } else { "s" };
+        let done = format!("Deleted {deleted} capture{s} from the Library");
+        if !failed.is_empty() {
+            let why = format!("Could not delete {}", failed.join(", "));
+            self.editor.set_status(if deleted > 0 {
+                format!("{why}. {done}")
+            } else {
+                why
+            });
+        } else if paths.len() > 1 {
+            self.editor.set_status(done);
         }
     }
 
+    /// Move the active document's file to the recycle bin and close it.
     fn move_to_recycle_bin(&mut self) -> Result<(), String> {
         let i = self.editor.active.ok_or("No image is open.")?;
         let tab = self.editor.tabs.get(i).ok_or("No image is open.")?;
@@ -3667,6 +3682,71 @@ mod tests {
         app.run(&ctx, "edit.paste", &none).unwrap();
         app.run(&ctx, "edit.copy", &none).unwrap();
         assert!(app.clipboard.image() == Some(flat));
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A Library capture that cannot be deleted stays in the Library, and open
+    /// with its changes; the status bar names it. The others go.
+    #[test]
+    fn a_capture_that_cannot_be_deleted_stays_and_is_named() {
+        let (data, mut harness) = copy_rig("delete-fails");
+        let app = harness.state_mut();
+        let files: Vec<PathBuf> = (1..=3)
+            .map(|w| {
+                let doc = Document::new(RgbaImage::new(w * 10, 10));
+                let path = app.library.as_mut().unwrap().add(&doc).unwrap();
+                app.editor.open(doc, Some(path.clone()));
+                path
+            })
+            .collect();
+        // No file any more, so that it cannot be deleted as one.
+        std::fs::remove_file(&files[1]).unwrap();
+        std::fs::create_dir(&files[1]).unwrap();
+        let name = files[1].file_stem().unwrap().to_string_lossy().into_owned();
+        for (paths, others) in [(&files[..], true), (&files[1..2], false)] {
+            app.delete_from_library(paths);
+            let open: Vec<_> = app.editor.tabs.iter().map(|t| t.path.as_ref()).collect();
+            assert_eq!(open, [None, Some(&files[1])]);
+            let lib = app.library.as_ref().unwrap();
+            assert_eq!(files.iter().filter(|f| lib.contains(f)).count(), 1);
+            let (said, _) = app.editor.status.take().unwrap();
+            assert!(said.contains("Could not delete") && said.contains(&name));
+            assert_eq!(said.contains("Deleted 2 captures"), others, "{said}");
+        }
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Renamed only in case, an open capture keeps its file, in the Library
+    /// and elsewhere; the name of another file is refused.
+    #[test]
+    fn a_capture_can_be_renamed_in_case_only() {
+        let (data, mut harness) = copy_rig("rename-case");
+        let app = harness.state_mut();
+        let elsewhere = data.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        for library in [true, false] {
+            for name in ["other", "shot"] {
+                let doc = Document::new(RgbaImage::new(20, 10));
+                let path = if library {
+                    app.library.as_mut().unwrap().add(&doc).unwrap()
+                } else {
+                    let path = elsewhere.join(format!("{name} new.peekture"));
+                    peekture_io::save(&doc, &path).unwrap();
+                    path
+                };
+                app.editor.open(doc, Some(path));
+                app.rename_to(name).unwrap();
+            }
+            app.rename_to("Shot").unwrap();
+            assert!(app.rename_to("other").is_err(), "taken");
+            let path = app.editor.tab().unwrap().path.clone().unwrap();
+            assert_eq!(path.file_name().unwrap(), "Shot.peekture");
+            let mut there = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten();
+            assert!(there.any(|f| f.file_name() == "Shot.peekture"));
+            assert_eq!(app.library.as_ref().unwrap().contains(&path), library);
+        }
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

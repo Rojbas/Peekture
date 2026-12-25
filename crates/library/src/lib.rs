@@ -272,11 +272,11 @@ impl Library {
     }
 
     /// Rename the library document at `path` to `name` (without extension);
-    /// returns the new path. Fails if a file of that name exists.
+    /// returns the new path. Fails if another file has that name.
     pub fn rename(&mut self, path: &Path, name: &str) -> Result<PathBuf> {
         let file = format!("{name}.{}", peekture_io::EXTENSION);
         let to = self.dir.join(&file);
-        if to.exists() {
+        if peekture_io::name_taken(path, &to) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 format!("“{name}” already exists in the library"),
@@ -537,6 +537,16 @@ mod tests {
         // A name that is taken is refused and nothing changes.
         assert!(lib.rename(&q, "Login screen").is_err());
         assert!(q.exists() && lib.contains(&q));
+        // Nor, where case makes no other file, one that differs from it in case.
+        if dir.join("LOGIN SCREEN.peekture").exists() {
+            assert!(lib.rename(&q, "LOGIN screen").is_err());
+            assert!(q.exists() && lib.contains(&q));
+        }
+        // The case of its own name can change.
+        let renamed = lib.rename(&renamed, "login Screen").unwrap();
+        let on_disk = || std::fs::read_dir(&dir).unwrap().flatten();
+        assert!(on_disk().any(|f| f.file_name() == "login Screen.peekture"));
+        assert!(lib.contains(&renamed));
         // The renamed entry survives reopening.
         assert!(Library::open(&dir).unwrap().contains(&renamed));
         lib.forget(&q);

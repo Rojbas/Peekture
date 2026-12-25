@@ -327,6 +327,14 @@ pub fn save(doc: &Document, path: &Path) -> Result<()> {
     write_atomic(path, &to_bytes(doc)?)
 }
 
+/// Whether renaming `from` to `to` would hit another file. A name that only
+/// changes the case of its own is not taken, though a file system that ignores
+/// case finds a file there: `from` itself.
+pub fn name_taken(from: &Path, to: &Path) -> bool {
+    let itself = || matches!((from.canonicalize(), to.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    to.exists() && !itself()
+}
+
 /// Write `bytes` to `path` so that a crash or power cut leaves either the old
 /// file or the complete new one: write a temporary file next to it, flush it
 /// to disk, rename it over `path`, then flush the folder so the rename sticks.
