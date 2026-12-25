@@ -25,6 +25,7 @@
 //! * `--hold X1,Y1:X2,Y2`  the same without releasing (the picture shows the drag)
 //! * `--wheel X,Y:DY`      turn the mouse wheel over a point (negative DY scrolls down)
 //! * `--key NAME`          press a key (`Tab`, `Enter`, `ArrowDown`, …)
+//! * `--type TEXT`         type into the field that has the cursor
 //! * `--close`           press the window's close button (shows Save Changes? if needed)
 //!
 //! * `--rects TEXT`        after the last frame, print role, label and rectangle (points)
@@ -35,7 +36,8 @@
 //! * `--edit-text`         open the first text or callout for typing (after the steps)
 //! * `--grab-text`         show the Grab Text result window with sample text
 //! * `--redacting STEP`    show the card of a Smart Redact: `download`, `find`, `read`,
-//!   `done` or `failed`, or its `panel` with made-up text found
+//!   `done` or `failed`, or its `panel` with made-up text found, or with `nothing` but
+//!   the word Hello in the image. With `--tool blur` its panel is there too
 //!
 //! Settings and the capture library live in a temporary folder, so the picture does not
 //! depend on (or change) the user's own data.
@@ -66,6 +68,7 @@ enum Step {
     Drag(Pos2, Pos2, bool),
     Wheel(Pos2, f32),
     Key(egui::Key),
+    Type(String),
     Close,
 }
 
@@ -193,6 +196,7 @@ fn parse_args() -> Result<Args> {
                     key.ok_or_else(|| format!("unknown key `{value}`"))?,
                 ));
             }
+            "--type" => a.steps.push(Step::Type(value)),
             "--right-click" => a.steps.push(Step::RightClick(point(&value)?)),
             "--hover" => a.steps.push(Step::Hover(point(&value)?)),
             "--drag" | "--hold" => {
@@ -317,6 +321,7 @@ fn run_step(harness: &mut Harness<'_, PeektureApp>, step: &Step) -> Result<()> {
         Step::RightClick(p) => click(harness, *p, PointerButton::Secondary),
         Step::ModClick(p, m) => click_with(harness, *p, PointerButton::Primary, *m),
         Step::Key(key) => harness.key_press(*key),
+        Step::Type(text) => harness.event(Event::Text(text.clone())),
         Step::Hover(p) => harness.hover_at(*p),
         Step::Wheel(p, dy) => {
             harness.hover_at(*p);
@@ -432,17 +437,21 @@ fn run(args: &Args) -> Result<()> {
             use peekture_ocr::Step;
             let (done, total) = (12_400_000, 31_190_469);
             match at.as_str() {
-                "download" => editor.show_redact_at(Step::Downloading { done, total }),
-                "find" => editor.show_redact_at(Step::Finding),
-                "read" => editor.show_redact_at(Step::Reading {
-                    line: 12,
-                    lines: 40,
-                }),
+                "download" => editor.show_redact_at(Step::Downloading { done, total }, true),
+                "find" => editor.show_redact_at(Step::Finding, true),
+                "read" => editor.show_redact_at(
+                    Step::Reading {
+                        line: 12,
+                        lines: 40,
+                    },
+                    true,
+                ),
                 "done" => editor.show_redact_result("3 items redacted"),
                 "failed" => editor.show_redact_result(
                     "Could not download the text recognition. Check the internet connection.",
                 ),
                 "panel" => editor.redact_lines(sample_text(), "Hello, a long custom word"),
+                "nothing" => editor.redact_lines(sample_text().split_off(5), ""),
                 _ => return Err(format!("unknown step `{at}`").into()),
             }
         }

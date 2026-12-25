@@ -38,6 +38,10 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tab: RightTab
         RightTab::Properties if crate::redact_panel::is_shown(ed) => {
             crate::redact_panel::show(ui, ed);
         }
+        RightTab::Properties if crate::ocr_ui::is_reading(ed) => {
+            let style = settings.style_for(Tool::Blur);
+            crate::redact_panel::show_reading(ui, ed, style);
+        }
         // No outer scroll for Properties: a scrollbar that comes and goes
         // changes the width every frame and makes the centered rows jitter.
         // The Quick Styles grid and the Tool Properties rows scroll on their own.
@@ -287,8 +291,8 @@ fn actions_height(tool: Tool) -> f32 {
     }
 }
 
-/// The Blur tool's Actions: Smart Redact, which opens its options, over
-/// Select All.
+/// The Blur tool's Actions: Smart Redact, which starts at once, over Select
+/// All.
 fn blur_actions(ui: &mut Ui, ed: &mut Editor) {
     ui.spacing_mut().item_spacing.y = 0.0;
     props::header(ui, "Actions", None);
@@ -297,9 +301,16 @@ fn blur_actions(ui: &mut Ui, ed: &mut Editor) {
         let busy = crate::ocr_ui::busy_label(ed);
         let can = ed.active.is_some() && busy.is_none();
         let icon = crate::icons::Icon::SmartRedact;
-        let button = action_button(ui, busy.unwrap_or("Smart Redact"), icon, can)
-            .on_hover_text("Find text in the image, such as email addresses, and blur it");
-        crate::ocr_ui::smart_redact_popup(&button, ed, can);
+        let button = action_button(ui, busy.unwrap_or("Smart Redact"), icon, can);
+        if button.clicked() {
+            ed.chosen = Some("image.smartRedact");
+        }
+        button.on_hover_ui(|ui| {
+            ui.label("Find email addresses, phone numbers and more in the image, and blur them");
+            if !ed.ocr.models.present() {
+                ui.label(crate::ocr_ui::FIRST_USE);
+            }
+        });
         ui.add_space(ACTIONS_GAP);
         select_all_of_kind(ui, ed, Tool::Blur);
     });

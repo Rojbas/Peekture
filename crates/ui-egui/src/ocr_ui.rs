@@ -5,13 +5,13 @@
 //! worker wakes the UI with `request_repaint` only when it has something
 //! to report, so nothing repaints while idle.
 
-use crate::editor::{Editor, props};
+use crate::editor::Editor;
 use crate::ocr_card::{Canvas, Card, Progress};
 use crate::theme::Palette;
 use egui::{Context, RichText, Ui};
 use image::RgbaImage;
 use peekture_doc::{Document, Object, ObjectKind, Pt, Rect, ShapeKind, Style};
-use peekture_engine::ops;
+use peekture_engine::{Tool, ops};
 use peekture_ocr::{
     Lines, ModelDirs, OcrEngine, OcrError, RedactOptions, Redaction, Step, TextLine, Watch,
 };
@@ -38,6 +38,9 @@ struct Redact {
     seen: Document,
     /// Which reading this is, from 1 up to [`MAX_READINGS`].
     reading: u8,
+    /// Started by `image.smartRedact`, with the panel open from then on: it
+    /// stays when nothing is found.
+    panel: bool,
 }
 
 /// How often Smart Redact reads an image that keeps changing meanwhile
@@ -63,11 +66,18 @@ impl Job {
             JobKind::Redact(r) => Some(r.tab),
         }
     }
+
+    /// See [`Redact::panel`].
+    fn panel(&self) -> bool {
+        matches!(&self.kind, JobKind::Redact(r) if r.panel)
+    }
 }
 
 /// The job the worker has.
 struct Running {
     tab: Option<u64>,
+    /// See [`Redact::panel`].
+    panel: bool,
     stop: Arc<AtomicBool>,
     /// What it last said it is doing.
     step: Option<Step>,
@@ -95,13 +105,11 @@ struct Worker {
 pub struct OcrUi {
     /// Where the models are looked for, and downloaded to if need be.
     pub models: ModelDirs,
+    /// All kinds, and the custom words last typed in the panel.
     pub redact: RedactOptions,
-    /// The panel's Redact button was clicked: the app runs the
-    /// `image.redact` command after the side panel, as a button is a command.
-    pub redact_clicked: bool,
-    /// Open the Smart Redact options when the Blur panel is next drawn.
-    pub show_redact: bool,
     worker: Option<Worker>,
+    /// See [`Editor::hold_text_recognition`].
+    held_back: bool,
     /// Jobs waiting to be sent to the worker, oldest first. They stay here
     /// until it is free: what it holds is lost if it panics
     /// (`a_crashed_worker_is_replaced`).
@@ -146,12 +154,13 @@ impl Default for OcrUi {
                 emails: true,
                 phones: true,
                 cards: true,
+                ips: true,
+                urls: true,
                 addresses: true,
-                ..Default::default()
+                keywords: String::new(),
             },
-            redact_clicked: false,
-            show_redact: false,
             worker: None,
+            held_back: false,
             pending: VecDeque::new(),
             running: None,
             card: Card::default(),
@@ -198,7 +207,7 @@ fn region_image(ed: &Editor, rect: Option<Rect>) -> Option<(RgbaImage, Pt)> {
 /// Grab Text: recognize the text in `rect` (or the whole image).
 pub fn grab_text(ed: &mut Editor, rect: Option<Rect>) {
     if ed.ocr.is_busy() {
-        ed.set_status("Text recognition is already running");
+        ed.set_status(ALREADY);
         return;
     }
     // The whole image is flattened first (two copies while converted).
@@ -242,8 +251,19 @@ pub fn smart_redact(ed: &mut Editor, style: &Style, opts: RedactOptions) -> Resu
     if !opts.any() {
         return Err("Smart Redact: choose what to look for first".into());
     }
+    start(ed, style, opts, false)
+}
+
+/// The same for all kinds and the custom words of this session, with the panel
+/// open while the text is read and when nothing is found.
+pub fn smart_redact_in_panel(ed: &mut Editor, style: &Style) -> Result<(), String> {
+    let opts = ed.ocr.redact.clone();
+    start(ed, style, opts, true)
+}
+
+fn start(ed: &mut Editor, style: &Style, opts: RedactOptions, panel: bool) -> Result<(), String> {
     if ed.ocr.is_busy() {
-        return Err("Text recognition is already running".into());
+        return Err(ALREADY.into());
     }
     // Whole boxes: an ellipse leaves the ends of the text readable
     // (`smart_redact_covers_whole_boxes`).
@@ -252,13 +272,33 @@ pub fn smart_redact(ed: &mut Editor, style: &Style, opts: RedactOptions) -> Resu
         ..style.clone()
     };
     ed.ocr.card.restart();
-    read_to_redact(ed, style, opts, 1)?;
+    read_to_redact(ed, style, opts, 1, panel)?;
     // What the last one redacted stays; a result that still waits for this
     // capture is replaced by the new one.
     ed.ocr.review = None;
     let tab = ed.tab().map(|t| t.id);
     ed.ocr.waiting.retain(|(job, _)| job.tab() != tab);
     Ok(())
+}
+
+/// Said when a run cannot start because of another one.
+pub const ALREADY: &str = "Text recognition is already running";
+
+/// Whether the side panel shows that the text of the capture shown is being
+/// read: not with another tool picked meanwhile, whose properties are there.
+pub(crate) fn is_reading(ed: &Editor) -> bool {
+    let Some(tab) = ed.tab().map(|t| t.id).filter(|_| ed.tool == Tool::Blur) else {
+        return false;
+    };
+    let ocr = &ed.ocr;
+    let running = ocr.running.iter().filter(|r| r.panel && !r.stopped());
+    // One that waited for its capture is applied within this frame.
+    let read = ocr.held.iter().chain(&ocr.waiting).map(|(job, _)| job);
+    let jobs = ocr.pending.iter().chain(read).filter(|job| job.panel());
+    running
+        .map(|r| r.tab)
+        .chain(jobs.map(Job::tab))
+        .any(|t| t == Some(tab))
 }
 
 /// Queues the text of the capture shown to be read for Smart Redact, for the
@@ -268,6 +308,7 @@ fn read_to_redact(
     style: Style,
     opts: RedactOptions,
     reading: u8,
+    panel: bool,
 ) -> Result<(), String> {
     // The whole image is flattened first (two copies while converted).
     if !ed.room_for(3 * ed.image_bytes()) {
@@ -289,6 +330,7 @@ fn read_to_redact(
             opts,
             seen,
             reading,
+            panel,
         })),
         image,
         offset,
@@ -345,7 +387,13 @@ impl Drop for Answers {
     }
 }
 
-fn spawn_worker(ctx: &Context, models: ModelDirs) -> std::io::Result<Worker> {
+fn spawn_worker(ctx: &Context, ocr: &OcrUi) -> std::io::Result<Worker> {
+    // A test never reads, let alone downloads, by accident: its runs go on
+    // until it ends them.
+    if cfg!(test) || ocr.held_back {
+        return spawn(ctx, |jobs, _| jobs.into_iter().for_each(drop));
+    }
+    let models = ocr.models.clone();
     spawn(ctx, move |jobs, answers| recognize(&models, jobs, answers))
 }
 
@@ -626,7 +674,7 @@ fn dispatch(ctx: &Context, ed: &mut Editor) {
     {
         let w = match ed.ocr.worker.take() {
             Some(w) => w,
-            None => match spawn_worker(ctx, ed.ocr.models.clone()) {
+            None => match spawn_worker(ctx, &ed.ocr) {
                 Ok(w) => w,
                 Err(e) => {
                     log::error!("OCR worker: {e}");
@@ -641,6 +689,7 @@ fn dispatch(ctx: &Context, ed: &mut Editor) {
         let w = ed.ocr.worker.insert(w);
         let running = Running {
             tab: job.tab(),
+            panel: job.panel(),
             stop: job.stop.clone(),
             step: None,
         };
@@ -743,10 +792,15 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
             let Redact {
                 tab,
                 style,
-                opts,
+                mut opts,
                 seen,
                 reading,
+                panel,
             } = *redact;
+            if panel {
+                // They may be typed while the text is read.
+                opts.keywords.clone_from(&ed.ocr.redact.keywords);
+            }
             // Never on another capture ([`settle_held`] sees to it).
             let Some(doc) = ed.tab().filter(|t| t.id == tab).map(|t| &t.doc) else {
                 return;
@@ -766,9 +820,10 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
                 // looked for.
                 drop(seen);
                 let said = if reading >= MAX_READINGS {
-                    "Nothing redacted, the image kept changing. Click Redact again.".to_string()
+                    "Nothing redacted, the image kept changing. Click Smart Redact again."
+                        .to_string()
                 } else {
-                    match read_to_redact(ed, style, opts, reading.saturating_add(1)) {
+                    match read_to_redact(ed, style, opts, reading.saturating_add(1), panel) {
                         // The card starts again.
                         Ok(()) => return,
                         Err(e) => {
@@ -781,18 +836,22 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
                 ed.ocr.card.warn(said, Some(tab));
                 return;
             }
-            let mut found: Vec<Redaction> = peekture_ocr::find_matches(&lines, &opts);
-            for r in found.iter_mut().flat_map(|f| &mut f.rects) {
-                *r = r.translate(job.offset).expand(2.0);
-            }
-            let seen = |r: &Rect| !r.intersect(&bounds).is_empty();
-            found.retain(|f| f.rects.iter().any(seen));
+            let read = Read {
+                lines,
+                offset: job.offset,
+            };
+            let found = read.find(&opts, bounds);
             let n = found.len();
             let mut said = match n {
                 0 => "Nothing found".to_string(),
                 n => items_redacted(n),
             };
-            if n > 0 && crate::redact_panel::open(ed, tab, found, &opts, style) {
+            // An empty panel is for own words. Not in the place of another
+            // tool's properties.
+            let empty = n == 0 && panel && ed.tool == Tool::Blur;
+            let open =
+                (n > 0 || empty) && crate::redact_panel::open(ed, tab, read, found, &opts, style);
+            if open && n > 0 {
                 // The panel says it.
                 ed.ocr.card.restart();
                 if unread {
@@ -806,6 +865,35 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
             }
             ed.ocr.card.say(said, Some(tab));
         }
+    }
+}
+
+/// The text read in an image.
+pub(crate) struct Read {
+    lines: Vec<TextLine>,
+    /// Document position of the image's top-left pixel.
+    offset: Pt,
+}
+
+#[cfg(test)]
+impl Read {
+    pub(crate) fn new(lines: Vec<TextLine>) -> Self {
+        let offset = Pt::ZERO;
+        Self { lines, offset }
+    }
+}
+
+impl Read {
+    /// What `opts` finds within `bounds`, as boxes in the document with a
+    /// margin round the text.
+    pub(crate) fn find(&self, opts: &RedactOptions, bounds: Rect) -> Vec<Redaction> {
+        let mut found = peekture_ocr::find_matches(&self.lines, opts);
+        for r in found.iter_mut().flat_map(|f| &mut f.rects) {
+            *r = r.translate(self.offset).expand(2.0);
+        }
+        let seen = |r: &Rect| !r.intersect(&bounds).is_empty();
+        found.retain(|f| f.rects.iter().any(seen));
+        found
     }
 }
 
@@ -918,102 +1006,19 @@ pub fn grab_text_panel(ui: &mut Ui, ed: &mut Editor) {
     models_note(ui, ed);
 }
 
+/// Said where text recognition starts, until its models are there.
+pub(crate) const FIRST_USE: &str =
+    "The first use downloads the text recognition models (about 31 MB).";
+
 fn models_note(ui: &mut Ui, ed: &Editor) {
     if !ed.ocr.models.present() {
         ui.add_space(4.0);
         ui.label(
-            RichText::new("The first use downloads the text recognition models (about 31 MB).")
+            RichText::new(FIRST_USE)
                 .small()
                 .color(Palette::get(ui.ctx()).text_dim),
         );
     }
-}
-
-/// Lines the Smart Redact custom text box grows to before it scrolls.
-const CUSTOM_ROWS: f32 = 8.0;
-
-/// The options of Smart Redact, over its button: find sensitive text and
-/// cover it with blur objects in the Blur tool's style.
-pub fn smart_redact_popup(button: &egui::Response, ed: &mut Editor, can: bool) {
-    let ctx = &button.ctx;
-    // Asked for by the menu: not in the frame of a click, which would close
-    // it again as a click beside it.
-    if ed.ocr.show_redact {
-        if ctx.input(|i| i.pointer.any_click()) {
-            ctx.request_repaint();
-        } else {
-            ed.ocr.show_redact = false;
-            if can {
-                egui::Popup::open_id(ctx, egui::Popup::default_response_id(button));
-            }
-        }
-    }
-    // Not a menu, whose buttons look like plain text.
-    egui::Popup::from_toggle_button_response(button)
-        .align(egui::RectAlign::TOP)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_width(button.rect.width());
-            smart_redact_options(ui, ed);
-        });
-}
-
-fn smart_redact_options(ui: &mut Ui, ed: &mut Editor) {
-    ui.label("Find in the image and blur:");
-    let o = &mut ed.ocr.redact;
-    crate::theme::checkbox(ui, &mut o.emails, "Email addresses");
-    crate::theme::checkbox(ui, &mut o.phones, "Phone numbers");
-    crate::theme::checkbox(ui, &mut o.addresses, "Postal addresses");
-    crate::theme::checkbox(ui, &mut o.cards, "Credit card numbers");
-    crate::theme::checkbox(ui, &mut o.ips, "IP addresses");
-    crate::theme::checkbox(ui, &mut o.urls, "URLs");
-    let label = ui.label("Custom text (whole words, one per line or comma-separated):");
-    // A framed box that grows a line at a time as entries are added, up to
-    // `CUSTOM_ROWS` lines, then scrolls.
-    // Text rows are whole pixels high: round the same way, or eight lines
-    // overflow the box by a fraction of a pixel and show a scroll bar.
-    let ppp = ui.ctx().pixels_per_point();
-    let line = ((ui.text_style_height(&egui::TextStyle::Body)
-        + ui.spacing().extra_text_line_spacing)
-        * ppp)
-        .ceil()
-        / ppp;
-    let most = line * CUSTOM_ROWS;
-    let (fill, border) = props::field_colors(ui);
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(egui::Stroke::new(1.0, border))
-        .corner_radius(2)
-        .inner_margin(egui::Margin::symmetric(4, 2))
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("smart-redact-custom")
-                .max_height(most)
-                // A scroll area takes no more than what is left of the panel
-                // it is in, and this section is at the bottom of the side
-                // panel: without this it stopped growing at three lines. The
-                // side panel scrolls.
-                .min_scrolled_height(most)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut o.keywords)
-                            .hint_text("e.g. password\nProject X")
-                            .desired_rows(2)
-                            .frame(egui::Frame::NONE)
-                            .margin(egui::Margin::ZERO)
-                            .desired_width(ui.available_width()),
-                    )
-                    .labelled_by(label.id);
-                });
-        });
-    ui.add_space(4.0);
-    let can = o.any() && !ed.ocr.is_busy() && ed.active.is_some();
-    if ui.add_enabled(can, egui::Button::new("Redact")).clicked() {
-        ed.ocr.redact_clicked = true;
-        ui.close();
-    }
-    models_note(ui, ed);
 }
 
 #[cfg(test)]
@@ -1035,38 +1040,44 @@ impl Editor {
         self.ocr.result = Some(text.into());
     }
 
+    /// No text is read from here on, and nothing downloaded: a run goes on
+    /// until it is cancelled or [`Self::redact_lines`] ends it (for
+    /// `disable_native_ui`).
+    pub(crate) fn hold_text_recognition(&mut self) {
+        self.ocr.held_back = true;
+        self.ocr.worker = None;
+    }
+
     /// Shows the card as while Smart Redact on this capture is at `step`, with
-    /// nothing running (used by the snapshot example and tests).
-    pub fn show_redact_at(&mut self, step: Step) {
+    /// nothing running, and its `panel` if asked for (used by the snapshot
+    /// example and tests).
+    pub fn show_redact_at(&mut self, step: Step, panel: bool) {
         self.ocr.running = Some(Running {
             tab: self.tab().map(|t| t.id),
+            panel,
             stop: Arc::default(),
             step: Some(step),
         });
         self.ocr.card.show_at_once();
     }
 
-    /// Smart Redact of `lines`, as if they had been read in the capture shown,
-    /// for everything it can look for and the custom words `text`.
+    /// Smart Redact of `lines`, as if they had been read in the capture shown
+    /// after a click on the button, with the custom words `text` (none: those
+    /// of this session).
     pub fn redact_lines(&mut self, lines: Vec<TextLine>, text: &str) {
         let Some((tab, seen)) = self.tab().map(|t| (t.id, t.doc.clone())) else {
             return;
         };
-        let opts = RedactOptions {
-            emails: true,
-            phones: true,
-            cards: true,
-            ips: true,
-            urls: true,
-            addresses: true,
-            keywords: text.to_owned(),
-        };
+        if !text.is_empty() {
+            text.clone_into(&mut self.ocr.redact.keywords);
+        }
         let redact = Redact {
             tab,
-            style: peekture_engine::Tool::Blur.default_style(),
-            opts,
+            style: Tool::Blur.default_style(),
+            opts: self.ocr.redact.clone(),
             seen,
             reading: 1,
+            panel: true,
         };
         let job = Job {
             kind: JobKind::Redact(Box::new(redact)),
@@ -1237,15 +1248,20 @@ mod tests {
     /// What the app does with the worker's answer to `job` once a frame is
     /// drawn: the test is the worker.
     fn answer_in_a_frame(ed: &mut Editor, job: Job) {
+        answer_with(ed, job, Ok(email_line()));
+    }
+
+    fn answer_with(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
         let (tx, _jobs) = channel();
         let (answers, rx) = channel();
         ed.ocr.worker = Some(Worker { tx, rx });
         ed.ocr.running = Some(Running {
             tab: job.tab(),
+            panel: job.panel(),
             stop: job.stop.clone(),
             step: None,
         });
-        answers.send(Msg::Done(job, Ok(email_line()))).unwrap();
+        answers.send(Msg::Done(job, res)).unwrap();
         show(&Context::default(), ed);
     }
 
@@ -1309,8 +1325,6 @@ mod tests {
         for change in [false, true] {
             let mut ed = editor(3);
             ed.ocr.panel_hidden = false;
-            // No folder can be made there, so a new worker downloads nothing.
-            ed.ocr.models.downloaded = std::env::current_exe().unwrap();
             let ctx = Context::default();
             let first = start_redact(&mut ed);
             ed.activate(1);
@@ -1381,6 +1395,73 @@ mod tests {
             assert_eq!(crate::redact_panel::is_shown(&mut ed), panel);
             assert_eq!(ed.ocr.show_review, panel);
         }
+    }
+
+    /// Started by the button, the panel is there from the click on, and stays
+    /// for own words when nothing is found. It takes no other tool's place, and
+    /// is gone when the run fails or is cancelled. A script's run has no panel
+    /// to begin with.
+    #[test]
+    fn the_panel_opens_with_the_run() {
+        let words = |ed: &mut Editor, words: &str| words.clone_into(&mut ed.ocr.redact.keywords);
+        let run = |button: bool, tool: Tool| {
+            let mut ed = editor(2);
+            ed.ocr.panel_hidden = false;
+            ed.tool = tool;
+            let style = Tool::Blur.default_style();
+            if button {
+                smart_redact_in_panel(&mut ed, &style).unwrap();
+            } else {
+                let opts = ed.ocr.redact.clone();
+                smart_redact(&mut ed, &style, opts).unwrap();
+            }
+            ed
+        };
+        let no_text = Vec::<TextLine>::new;
+        let shown = crate::redact_panel::is_shown;
+        for (button, tool, reading) in [
+            (true, Tool::Blur, true),
+            (true, Tool::Arrow, false),
+            (false, Tool::Blur, false),
+        ] {
+            let mut ed = run(button, tool);
+            assert_eq!(is_reading(&ed), reading);
+            let job = ed.ocr.pending.pop_front().unwrap();
+            assert!(!is_reading(&ed));
+            deliver(&mut ed, job, Ok(no_text()));
+            assert_eq!(is_reading(&ed), reading, "until it is applied");
+            settle_held(&mut ed);
+            assert_eq!((said(&ed), is_reading(&ed)), ("Nothing found", false));
+            assert_eq!(shown(&mut ed), reading);
+            assert!(!ed.ocr.show_review, "nothing to see");
+            let t = ed.tab().unwrap();
+            assert!(!t.history.can_undo());
+        }
+
+        // Not on another capture; a failure and Cancel end it.
+        let mut ed = run(true, Tool::Blur);
+        ed.activate(1);
+        assert!(!is_reading(&ed));
+        ed.activate(0);
+        cancel(&mut ed);
+        assert!(!is_reading(&ed) && !shown(&mut ed));
+        let mut ed = run(true, Tool::Blur);
+        let job = ed.ocr.pending.pop_front().unwrap();
+        answer_with(&mut ed, job, Err("no".into()));
+        assert!(!is_reading(&ed) && !shown(&mut ed));
+
+        // Words typed meanwhile count; the image read again keeps the panel.
+        let mut ed = run(true, Tool::Blur);
+        let job = ed.ocr.pending.pop_front().unwrap();
+        words(&mut ed, "jane");
+        ed.run("image.rotate", &json!({})).unwrap();
+        finish(&mut ed, job, Ok(email_line()));
+        assert!(is_reading(&ed));
+        let job = ed.ocr.pending.pop_front().unwrap();
+        finish(&mut ed, job, Ok(email_line()));
+        assert!(shown(&mut ed));
+        assert_eq!(says(&ed).unwrap(), "2 items redacted", "address and word");
+        assert_eq!(ed.ocr.redact.keywords, "jane");
     }
 
     /// An editor in a window of its own, a tenth of a second per frame, and the
@@ -1843,6 +1924,7 @@ mod tests {
         // A Grab Text job sent to the worker meanwhile.
         ed.ocr.running = Some(Running {
             tab: None,
+            panel: false,
             stop: Arc::default(),
             step: Some(Step::Finding),
         });
@@ -2052,7 +2134,7 @@ mod tests {
         assert_eq!(total_blurs(&ed), 0);
         assert_eq!(
             said(&ed),
-            "Nothing redacted, the image kept changing. Click Redact again."
+            "Nothing redacted, the image kept changing. Click Smart Redact again."
         );
     }
 
@@ -2134,8 +2216,6 @@ mod tests {
         // The second is lost.
         let second = jobs.try_recv().expect("sent once the worker is free");
         assert_eq!(second.image.width(), 2);
-        // No folder can be made there, so the new worker downloads nothing.
-        ed.ocr.models.downloaded = std::env::current_exe().unwrap();
         drop((answers, jobs, second));
         show(&mut ed);
         assert_eq!(ed.ocr.result.as_deref(), Some("jane@example.com"));
@@ -2201,7 +2281,7 @@ mod tests {
         let mut ed = editor(1);
         w.tx.send(start_redact(&mut ed)).unwrap();
         ed.ocr.worker = Some(w);
-        ed.show_redact_at(Step::Finding);
+        ed.show_redact_at(Step::Finding, false);
         let wait = std::time::Duration::from_secs(20);
         wakes.recv_timeout(wait).expect("a frame is asked for");
         show(&ctx, &mut ed);

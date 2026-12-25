@@ -3306,12 +3306,11 @@ fn smart_redact_custom_text_grows_a_line_per_entry() {
     }
 }
 
-/// The Smart Redact panel's Redact button runs the `image.redact` command: a
+/// The Blur panel's Smart Redact button runs the `image.smartRedact` command: a
 /// bug in it is reported under the command's name, not the side panel's. The
 /// bug stands in for the run, which would download the recognition models.
 #[test]
 fn the_redact_button_is_the_redact_command() {
-    use egui::accesskit::Role;
     let mut rig = Rig::new("redact-button", false, 1.0);
     let ctx = rig.harness.ctx.clone();
     rig.harness
@@ -3319,13 +3318,9 @@ fn the_redact_button_is_the_redact_command() {
         .run(&ctx, "tool.select", &json!({ "tool": "Blur" }))
         .unwrap();
     rig.frames("blur tool");
-    open_smart_redact(&mut rig);
     // Smart Redact asks how much memory is free first.
     rig.harness.state_mut().editor_mut().memory = || panic!("memory (test)");
-    rig.harness
-        .get_by_role_and_label(Role::Button, "Redact")
-        .click();
-    rig.harness.step();
+    click_smart_redact(&mut rig);
     let status = rig
         .harness
         .state_mut()
@@ -3334,10 +3329,14 @@ fn the_redact_button_is_the_redact_command() {
         .as_ref()
         .map(|(s, _)| s.clone())
         .unwrap_or_default();
-    assert!(status.starts_with("Redact failed"), "{status}");
-    // Run once: a flag left set would run the command every frame.
-    assert!(!rig.harness.state_mut().editor_mut().ocr.redact_clicked);
-    rig.harness.state_mut().editor_mut().memory = || None;
+    assert!(status.starts_with("Smart Redact failed"), "{status}");
+    // Run once, not every frame.
+    let editor = rig.harness.state_mut().editor_mut();
+    editor.status = None;
+    editor.memory = || None;
+    rig.frames("no more clicks");
+    let editor = rig.harness.state_mut().editor_mut();
+    assert!(editor.status.is_none() && !editor.ocr.is_busy());
 }
 
 /// The card of a Smart Redact lies over the canvas: said there only, with the
@@ -3363,10 +3362,11 @@ fn the_text_recognition_card_leaves_the_canvas_usable() {
         );
         run(&mut rig, "tool.select", json!({ "tool": "Blur" }));
         let editor = rig.harness.state_mut().editor_mut();
-        editor.show_redact_at(Step::Reading {
+        let step = Step::Reading {
             line: 12,
             lines: 40,
-        });
+        };
+        editor.show_redact_at(step, false);
         rig.frames("card");
         assert_eq!(rig.harness.query_all_by_label(TEXT).count(), 1);
         let button = "Smart Redact is running";
@@ -3511,11 +3511,7 @@ fn the_smart_redact_panel_switches_kinds_off_and_on() {
         assert!(open(&rig));
 
         // Escape closes the list of types first, then the panel.
-        rig.harness
-            .get_all_by_role(Role::ComboBox)
-            .next()
-            .unwrap()
-            .click();
+        types(&rig).click();
         rig.frames("types");
         rig.escape();
         rig.frames("Escape");
@@ -3542,13 +3538,17 @@ fn the_smart_redact_panel_switches_kinds_off_and_on() {
         assert!(!open(&rig));
         assert_eq!(objects(&mut rig), 3);
 
-        // The options for a new run take its place.
+        // The panel of a new run takes its place.
         find(&mut rig);
         rig.harness.set_size(egui::vec2(1360.0, 860.0));
         run(&mut rig, "image.smartRedact", json!({}));
         assert!(!open(&rig));
-        assert!(rig.harness.query_by_label("Email addresses").is_some());
-        rig.escape();
+        assert!(
+            rig.harness
+                .query_by_label("Looking for text to redact")
+                .is_some()
+        );
+        assert_eq!(objects(&mut rig), 6, "what the last ones found stays");
 
         // No panel to show it in: on the card.
         run(&mut rig, "view.sideBar", json!({}));
@@ -3571,7 +3571,7 @@ fn the_card_leaves_the_crop_buttons_and_handles_free() {
     let app = rig.harness.state_mut();
     app.run(&ctx, "file.newImage", &p).unwrap();
     let step = peekture_ocr::Step::Reading { line: 1, lines: 9 };
-    app.editor_mut().show_redact_at(step);
+    app.editor_mut().show_redact_at(step, false);
     let card = |rig: &Rig| {
         let id = egui::Id::new("text-recognition-card");
         rig.harness.ctx.memory(|m| m.area_rect(id)).unwrap()
@@ -3640,19 +3640,405 @@ fn the_card_leaves_the_crop_buttons_and_handles_free() {
     assert_eq!(card(&rig), home);
 }
 
-/// Clicks the Blur panel's Smart Redact button, which shows its options.
-fn open_smart_redact(rig: &mut Rig) {
+/// The Type of the redactions: the drop-down in the side panel, not those in the
+/// status bar.
+fn types(rig: &Rig) -> egui_kittest::Node<'_> {
+    let mut all = rig
+        .harness
+        .query_all_by_role(egui::accesskit::Role::ComboBox);
+    all.find(|n| n.rect().left() > 1100.0).unwrap()
+}
+
+/// A line of text with one word in it.
+fn one_word(text: &str) -> peekture_ocr::TextLine {
+    let rect = peekture_doc::Rect::from_xywh(20.0, 20.0, 60.0, 12.0);
+    let word = peekture_ocr::Word {
+        text: text.into(),
+        rect,
+    };
+    peekture_ocr::TextLine {
+        text: text.into(),
+        rect,
+        words: vec![word],
+    }
+}
+
+/// Clicks the Blur panel's Smart Redact button; one frame.
+fn click_smart_redact(rig: &mut Rig) {
     use egui::accesskit::Role;
     rig.harness
         .get_by_role_and_label(Role::Button, "Smart Redact")
         .click();
-    rig.frames("Smart Redact options");
+    rig.harness.step();
+}
+
+/// One click on Smart Redact, and its panel is there while the text is read,
+/// disabled but for the own words. Nothing in it moves when the result comes,
+/// and typing goes on. Another tool's properties are shown all the same.
+#[test]
+fn smart_redact_starts_at_the_click() {
+    use egui::accesskit::Role;
+    const WORDS: &str = "Custom text (whole words, one per line or comma-separated):";
+    for scale in [1.0, 1.5] {
+        let mut rig = Rig::new(&format!("redact-reading-{scale}"), false, scale);
+        let ctx = rig.harness.ctx.clone();
+        let select = |rig: &mut Rig, tool: &str| {
+            let p = json!({ "tool": tool });
+            rig.harness
+                .state_mut()
+                .run(&ctx, "tool.select", &p)
+                .unwrap();
+            rig.frames(tool);
+        };
+        select(&mut rig, "Blur");
+        click_smart_redact(&mut rig);
+        rig.frames("reading");
+        assert!(rig.harness.state_mut().editor_mut().ocr.is_busy());
+        let rects = |rig: &Rig, counts: [&str; 2]| {
+            let mut all = vec![types(rig).rect()];
+            for name in counts {
+                all.push(
+                    rig.harness
+                        .get_by_role_and_label(Role::CheckBox, name)
+                        .rect(),
+                );
+            }
+            all.push(rig.harness.get_by_role(Role::MultilineTextInput).rect());
+            for name in ["Remove", "Done"] {
+                all.push(rig.harness.get_by_role_and_label(Role::Button, name).rect());
+            }
+            all
+        };
+        let before = rects(&rig, ["Email addresses", "Custom text"]);
+        let still = |rig: &Rig, names: [&str; 2]| {
+            let now = rects(rig, names);
+            let mut both = now.iter().zip(&before);
+            both.all(|(a, b)| (a.min - b.min).length() < 0.5 && (a.max - b.max).length() < 0.5)
+        };
+        let off = |rig: &Rig, role: Role, label: &str| {
+            let node = rig.harness.get_by_role_and_label(role, label);
+            node.accesskit_node().is_disabled()
+        };
+        assert!(off(&rig, Role::CheckBox, "Email addresses"));
+        assert!(off(&rig, Role::Button, "Remove") && off(&rig, Role::Button, "Done"));
+        let list = types(&rig);
+        assert!(list.accesskit_node().is_disabled());
+
+        select(&mut rig, "Arrow");
+        assert!(rig.harness.query_by_label(WORDS).is_none());
+        // Refused while one runs: nothing changes.
+        let app = rig.harness.state_mut();
+        let err = app.run(&ctx, "image.smartRedact", &json!({})).unwrap_err();
+        assert!(err.to_string().contains("already running"), "{err}");
+        assert_eq!(app.editor_mut().tool, Tool::Arrow);
+        select(&mut rig, "Blur");
+        rig.harness
+            .get_by_role_and_label(Role::MultilineTextInput, WORDS)
+            .focus();
+        rig.frames("focus");
+        rig.harness.event(egui::Event::Text("Hel".into()));
+        rig.frames("typed");
+        let editor = rig.harness.state_mut().editor_mut();
+        editor.redact_lines(vec![one_word("Hello")], "");
+        rig.frames("nothing found");
+        assert!(
+            still(&rig, ["Email addresses (0)", "Custom text (0)"]),
+            "moved"
+        );
+        rig.harness.event(egui::Event::Text("lo".into()));
+        rig.frames("typed on");
+        assert!(
+            still(&rig, ["Email addresses (0)", "Custom text (1)"]),
+            "moved"
+        );
+        let editor = rig.harness.state_mut().editor_mut();
+        assert_eq!(editor.doc().unwrap().objects.len(), 1);
+    }
+}
+
+/// Many lines pasted into the custom text in a low window: the last one, with
+/// the cursor, is in sight, and the first one again after Ctrl+Home.
+#[test]
+fn the_cursor_in_a_long_custom_text_is_in_sight() {
+    use egui::accesskit::Role;
+    for height in [480.0, 860.0] {
+        let mut rig = Rig::new(&format!("redact-low-{height}"), false, 1.0);
+        rig.harness.set_size(egui::vec2(1360.0, height));
+        rig.harness.state_mut().editor_mut().tool = Tool::Blur;
+        let editor = rig.harness.state_mut().editor_mut();
+        editor.redact_lines(Vec::new(), "");
+        rig.frames("panel");
+        let field = |rig: &Rig| rig.harness.get_by_role(Role::MultilineTextInput).rect();
+        rig.harness.get_by_role(Role::MultilineTextInput).focus();
+        rig.frames("focus");
+        rig.harness
+            .event(egui::Event::Paste("entry\n".repeat(29) + "last"));
+        rig.harness.run_steps(40);
+        let done = rig.harness.get_by_role_and_label(Role::Button, "Done");
+        // The room of the rows ends over the buttons.
+        let end = done.rect().top() - 12.0;
+        let (at, line) = (field(&rig), field(&rig).height() / 30.0);
+        assert!(at.bottom() <= end + 1.0, "{height}: {at:?} {end}");
+        assert!(at.bottom() > end - 8.0 * line, "{height}: {at:?} {end}");
+        rig.harness.key_press_modifiers(
+            egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+            egui::Key::Home,
+        );
+        rig.harness.run_steps(40);
+        let at = field(&rig);
+        assert!((120.0..end - line).contains(&at.top()), "{height}: {at:?}");
+    }
+}
+
+/// A long list pasted while a page of 300 lines is shown, and saved or copied
+/// at once: the word in it that is on the page is covered in what is written.
+#[test]
+fn a_typed_word_is_covered_in_what_is_saved() {
+    use egui::accesskit::Role;
+    let mut rig = Rig::new("redact-save", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let editor = rig.harness.state_mut().editor_mut();
+    editor.tool = Tool::Blur;
+    let mut page = vec![one_word("jane")];
+    for i in 0..299u16 {
+        let mut line = one_word("other");
+        line.rect = peekture_doc::Rect::from_xywh(100.0, f32::from(i), 60.0, 12.0);
+        line.words[0].rect = line.rect;
+        page.push(line);
+    }
+    editor.redact_lines(page, "");
+    rig.frames("panel");
+    rig.harness.get_by_role(Role::MultilineTextInput).focus();
+    rig.frames("focus");
+    let list = "nothing\n".repeat(200) + "jane";
+    rig.harness.event(egui::Event::Paste(list));
+    rig.harness.step();
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "file.save", &json!({})).unwrap();
+    let path = app.editor_mut().tab().unwrap().path.clone().unwrap();
+    let saved = peekture_io::load(&path).unwrap();
+    let covered = saved.objects.iter().any(|o| match o.kind {
+        peekture_doc::ObjectKind::Blur { rect } => {
+            rect.contains(peekture_doc::Pt::new(21.0, 21.0))
+                && rect.contains(peekture_doc::Pt::new(79.0, 31.0))
+        }
+        _ => false,
+    });
+    assert!(covered, "{:?}", saved.objects);
+}
+
+/// The run fails while own words are typed: the panel is gone, and the keys that
+/// follow do nothing to what was selected on the canvas.
+#[test]
+fn the_panel_may_end_under_the_typing() {
+    use egui::Key;
+    use egui::accesskit::Role;
+    let mut rig = Rig::new("redact-gone", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Blur;
+    drag_doc(&mut rig, (200.0, 100.0), (300.0, 200.0));
+    let before = rig.harness.state_mut().editor_mut().doc().unwrap().clone();
+    // While the text is read, and with the result there.
+    for found in [false, true] {
+        let editor = rig.harness.state_mut().editor_mut();
+        editor.select_only(before.objects[0].id);
+        if found {
+            editor.redact_lines(Vec::new(), "");
+        } else {
+            editor.show_redact_at(peekture_ocr::Step::Finding, true);
+        }
+        rig.frames("panel");
+        rig.harness.get_by_role(Role::MultilineTextInput).focus();
+        rig.frames("focus");
+        let editor = rig.harness.state_mut().editor_mut();
+        assert!(editor.selected.is_none(), "{found}");
+        if found {
+            editor.set_tool(Tool::Arrow);
+        } else {
+            editor.show_redact_result("Could not download");
+        }
+        rig.frames("no panel");
+        assert!(
+            rig.harness
+                .query_by_role(Role::MultilineTextInput)
+                .is_none()
+        );
+        for key in [Key::Backspace, Key::Delete, Key::ArrowLeft] {
+            rig.harness.key_press(key);
+        }
+        rig.frames("keys");
+        let editor = rig.harness.state_mut().editor_mut();
+        assert_eq!(editor.doc().unwrap().objects, before.objects, "{found}");
+        editor.tool = Tool::Blur;
+    }
+}
+
+/// Smart Redact with the Crop tool and a box drawn: the box goes, uncropped,
+/// and the panel is there. No text is read in a test, nor downloaded.
+#[test]
+fn smart_redact_leaves_the_crop_tool() {
+    let mut rig = Rig::new("redact-crop", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let editor = rig.harness.state_mut().editor_mut();
+    editor.set_tool(Tool::Crop);
+    editor.crop = Some(peekture_doc::Rect::from_xywh(20.0, 20.0, 100.0, 80.0));
+    rig.frames("crop box");
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "image.smartRedact", &json!({})).unwrap();
+    rig.frames("Smart Redact");
+    let title = "Looking for text to redact";
+    assert!(rig.harness.query_by_label(title).is_some());
+    let editor = rig.harness.state_mut().editor_mut();
+    assert_eq!((editor.tool, editor.crop), (Tool::Blur, None));
+    assert_eq!(editor.doc().unwrap().width(), 400);
+    assert!(editor.ocr.is_busy());
+    assert!(!rig.data.join("models").exists());
+}
+
+/// No memory for the run: the Blur panel stays, its button ready for another
+/// click, and the status bar says why.
+#[test]
+fn smart_redact_without_memory_says_so() {
+    use egui::accesskit::Role;
+    let mut rig = Rig::new("redact-memory", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let p = json!({ "width": 4000, "height": 3000 });
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "file.newImage", &p).unwrap();
+    app.editor_mut().tool = Tool::Blur;
+    rig.frames("large image");
+    rig.harness.state_mut().editor_mut().memory = || {
+        Some(peekture_engine::memory::MemoryStatus {
+            available: 0,
+            physical: 0,
+            total: 8 << 30,
+        })
+    };
+    click_smart_redact(&mut rig);
+    rig.frames("refused");
+    let editor = rig.harness.state_mut().editor_mut();
+    let (status, _) = editor.status.clone().unwrap();
+    assert!(status.contains("GB of memory"), "{status}");
+    assert!(!editor.ocr.is_busy());
+    let button = rig
+        .harness
+        .get_by_role_and_label(Role::Button, "Smart Redact");
+    assert!(!button.accesskit_node().is_disabled());
+}
+
+/// With the cursor in the custom text, the keys are the text's: nothing on the
+/// canvas is deleted, undone or selected, no tool is picked. Escape leaves the
+/// text first; the next one is Done. Also while a text box is open on the canvas.
+#[test]
+fn keys_in_the_custom_text_are_its_own() {
+    use egui::accesskit::Role;
+    use egui::{Key, Modifiers};
+    let mut rig = Rig::new("redact-keys", false, 1.0);
+    rig.harness.state_mut().editor_mut().tool = Tool::Blur;
+    drag_doc(&mut rig, (200.0, 100.0), (300.0, 200.0));
+    let state = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        let words = ed.ocr.redact.keywords.clone();
+        let objects = ed.doc().unwrap().objects.len();
+        (words, objects, ed.tool, ed.selected.is_some())
+    };
+    let open = |rig: &Rig| {
+        rig.harness
+            .query_by_role_and_label(Role::CheckBox, "Custom text (0)")
+            .is_some()
+    };
+    let focused = |rig: &Rig| {
+        let node = rig.harness.get_by_role(Role::MultilineTextInput);
+        node.accesskit_node().is_focused()
+    };
+    let editor = rig.harness.state_mut().editor_mut();
+    editor.redact_lines(Vec::new(), "");
+    let id = editor.doc().unwrap().objects[0].id;
+    editor.select_only(id);
+    rig.frames("panel");
+    assert!(open(&rig));
+
+    // Tab: types, (nothing to switch), words, Done.
+    types(&rig).focus();
+    rig.frames("types");
+    rig.harness.key_press(Key::Tab);
+    rig.frames("Tab");
+    assert!(focused(&rig));
+    for (text, key) in [
+        ("a b", None),
+        ("", Some(Key::Enter)),
+        ("t", None),
+        (" ", Some(Key::Space)),
+    ] {
+        if let Some(key) = key {
+            rig.harness.key_press(key);
+        }
+        if !text.is_empty() {
+            rig.harness.event(egui::Event::Text(text.into()));
+        }
+        rig.frames("typing");
+    }
+    // Deselected: Delete has nothing to take, whatever becomes of the panel.
+    assert_eq!(state(&mut rig), ("a b\nt ".into(), 1, Tool::Blur, false));
+    rig.harness.key_press(Key::Backspace);
+    rig.harness.key_press(Key::Home);
+    rig.harness.key_press(Key::Delete);
+    rig.frames("Delete");
+    assert_eq!(state(&mut rig), ("a b\n".into(), 1, Tool::Blur, false));
+    rig.harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    rig.frames("Ctrl+Z");
+    let undone = state(&mut rig);
+    assert_ne!(undone.0, "a b\n");
+    assert_eq!((undone.1, undone.2, undone.3), (1, Tool::Blur, false));
+    rig.harness.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+    rig.frames("Ctrl+Y");
+    assert_eq!(state(&mut rig), ("a b\n".into(), 1, Tool::Blur, false));
+    rig.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    rig.harness.key_press(Key::Delete);
+    rig.frames("Ctrl+A, Delete");
+    assert_eq!(state(&mut rig), (String::new(), 1, Tool::Blur, false));
+    assert!(open(&rig) && focused(&rig));
+    rig.escape();
+    rig.frames("Escape");
+    assert!(open(&rig) && !focused(&rig));
+    rig.escape();
+    rig.frames("Escape");
+    assert!(!open(&rig));
+
+    // With a text box open.
+    let editor = rig.harness.state_mut().editor_mut();
+    let rect = peekture_doc::Rect::from_xywh(20.0, 200.0, 100.0, 30.0);
+    let kind = peekture_doc::ObjectKind::Text {
+        rect,
+        text: "hi".into(),
+    };
+    let id = editor
+        .tab_mut()
+        .unwrap()
+        .doc
+        .add(kind, Tool::Text.default_style());
+    editor.begin_text_edit(id);
+    rig.frames("text box");
+    let editor = rig.harness.state_mut().editor_mut();
+    editor.redact_lines(vec![one_word("jane@example.org")], "");
+    rig.frames("panel");
+    let words = "Custom text (whole words, one per line or comma-separated):";
+    rig.harness
+        .get_by_role_and_label(Role::MultilineTextInput, words)
+        .focus();
+    rig.frames("focus");
+    rig.harness.event(egui::Event::Text("own".into()));
+    rig.frames("typed");
+    assert_eq!(state(&mut rig).0, "own");
+    rig.escape();
+    rig.frames("Escape");
+    assert!(rig.harness.state_mut().editor_mut().text_edit.is_some());
+    assert!(open(&rig));
 }
 
 /// The Blur panel: Type and Shape side by side over the strength, then the
-/// Actions, Smart Redact over Select All, with the options of Smart Redact
-/// shown only once asked for: by its button, or by the menu command, also
-/// with the side panel hidden.
+/// Actions, Smart Redact over Select All. Smart Redact starts by its button, or
+/// by the menu command, also with the side panel hidden; Cancel brings the
+/// properties back.
 #[test]
 fn the_blur_panel_has_two_tiles_and_two_actions() {
     use egui::accesskit::Role;
@@ -3672,7 +4058,20 @@ fn the_blur_panel_has_two_tiles_and_two_actions() {
                 .max_by(|a, b| a.min.y.total_cmp(&b.min.y))
                 .unwrap()
         };
-        let options = |rig: &Rig| rig.harness.query_by_label("Email addresses").is_some();
+        let reading = |rig: &Rig| {
+            let title = "Looking for text to redact";
+            rig.harness.query_by_label(title).is_some()
+        };
+        let cancel = |rig: &mut Rig| {
+            assert!(rig.harness.state_mut().editor_mut().ocr.is_busy());
+            // The card comes a moment later.
+            rig.harness.run_steps(60);
+            rig.harness
+                .get_by_role_and_label(Role::Button, "Cancel")
+                .click();
+            rig.frames("Cancel");
+            assert!(!rig.harness.state_mut().editor_mut().ocr.is_busy());
+        };
         let (kind, shape) = (at(&rig, "Type"), at(&rig, "Shape"));
         assert_eq!(kind.min.y, shape.min.y);
         assert!(kind.max.x < shape.min.x);
@@ -3686,29 +4085,32 @@ fn the_blur_panel_has_two_tiles_and_two_actions() {
         let (over, under) = (redact.min.y - header.max.y, panel_end - all.max.y);
         assert!((over - under).abs() < 1.0, "{over} over, {under} under");
 
-        assert!(!options(&rig), "shown unasked");
-        open_smart_redact(&mut rig);
-        assert!(options(&rig), "the button");
-        rig.harness.key_press(egui::Key::Escape);
-        rig.frames("Escape");
-        assert!(!options(&rig), "Escape");
+        assert!(!reading(&rig), "unasked");
+        click_smart_redact(&mut rig);
+        rig.frames("Smart Redact");
+        assert!(reading(&rig), "the button");
+        cancel(&mut rig);
+        assert!(!reading(&rig), "Cancel");
+        assert_eq!(at(&rig, "Smart Redact"), redact);
 
         run(&mut rig, "view.sideBar", json!({}));
         assert!(rig.harness.query_by_label("Smart Redact").is_none());
         run(&mut rig, "image.smartRedact", json!({}));
-        assert!(options(&rig), "the menu command");
-        rig.harness.key_press(egui::Key::Escape);
-        rig.frames("Escape");
+        assert!(reading(&rig), "the menu command");
+        cancel(&mut rig);
         // With the Actions dragged out of sight, and from the Library.
         rig.harness.state_mut().settings_mut().quick_styles_height = 5000.0;
         rig.frames("header down");
         assert!(rig.harness.query_by_label("Smart Redact").is_none());
         run(&mut rig, "view.library", json!({}));
         run(&mut rig, "image.smartRedact", json!({}));
-        assert!(options(&rig), "the menu command, button out of sight");
-        rig.harness.key_press(egui::Key::Escape);
-        rig.frames("Escape");
-        assert!(!options(&rig), "opened again by itself");
+        assert!(reading(&rig), "the menu command, button out of sight");
+        cancel(&mut rig);
+        assert!(!reading(&rig));
+        let height = &mut rig.harness.state_mut().settings_mut().quick_styles_height;
+        assert_eq!(*height, 5000.0, "left where it was");
+        *height = peekture_ui::Settings::default().quick_styles_height;
+        rig.frames("header up");
 
         // The tiles set the tool's style.
         rig.harness
@@ -3766,10 +4168,12 @@ fn custom_text_grows_at(scale: f32, height: f32) {
         .run(&ctx, "tool.select", &json!({ "tool": "Blur" }))
         .unwrap();
     rig.frames("blur tool");
-    open_smart_redact(&mut rig);
-    // How tall the box looks: from the label above it to the Redact button
-    // under it (the text edit inside moves and keeps growing when the box
-    // scrolls).
+    // Nothing found: the panel is there for the custom text.
+    let editor = rig.harness.state_mut().editor_mut();
+    editor.redact_lines(Vec::new(), "");
+    rig.frames("nothing found");
+    // How tall the box looks: from the label above it to the buttons under it
+    // (the text edit inside moves and keeps growing when the box scrolls).
     let field = |rig: &Rig| {
         let top = rig
             .harness
@@ -3780,7 +4184,7 @@ fn custom_text_grows_at(scale: f32, height: f32) {
             .rect()
             .min
             .y;
-        let button = rig.harness.get_by_role_and_label(Role::Button, "Redact");
+        let button = rig.harness.get_by_role_and_label(Role::Button, "Remove");
         ((), button.rect().min.y - top)
     };
     let label = "Custom text (whole words, one per line or comma-separated):";

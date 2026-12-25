@@ -17,7 +17,7 @@ use crate::editor::{Editor, canvas};
 use crate::library_view::{LibraryAction, LibraryView};
 use crate::recovery::{Recovered, Recovery};
 use crate::roadmap;
-use crate::settings::{CaptureMode, Owner, Paths, QUICK_STYLES_HEIGHT, Settings, ShareTarget};
+use crate::settings::{CaptureMode, Owner, Paths, Settings, ShareTarget};
 use crate::theme::{self, Palette, ThemeChoice};
 pub use commands::{Caller, Entry as CommandEntry, catalogue};
 pub use control::{ControlReply, ControlRequest};
@@ -3043,19 +3043,6 @@ impl eframe::App for PeektureApp {
                             });
                         });
                     panel_shadow(ctx, side.response.rect, pal.border);
-                    // The panel's Redact button is the `image.redact` command.
-                    if std::mem::take(&mut self.editor.ocr.redact_clicked) {
-                        self.invoke(ctx, "image.redact");
-                    }
-                    // Its button was not drawn: the header above it is
-                    // dragged all the way down. Bring it back up.
-                    if self.editor.ocr.show_redact
-                        && self.settings.quick_styles_height != QUICK_STYLES_HEIGHT
-                        && !ctx.input(|i| i.pointer.any_click())
-                    {
-                        self.settings.quick_styles_height = QUICK_STYLES_HEIGHT;
-                        ctx.request_repaint();
-                    }
                 }
                 egui::CentralPanel::no_frame().show(root, |ui| {
                     let settings = &mut self.settings;
@@ -3155,10 +3142,12 @@ impl PeektureApp {
     }
 
     /// Never open native file dialogs or file-manager windows (for tests).
-    /// Copies go to a clipboard in memory, not to the user's.
+    /// Copies go to a clipboard in memory, not to the user's, and no text is
+    /// read: that would download the text recognition.
     pub fn disable_native_ui(&mut self) {
         self.native_ui = false;
         self.clipboard.keep_in_memory();
+        self.editor.hold_text_recognition();
     }
 }
 
@@ -4041,7 +4030,7 @@ mod tests {
     }
 
     /// `image.redact` refuses bad options; the options it is given replace
-    /// the Smart Redact panel's for that run only. No frame runs after it:
+    /// the button's, all kinds and the panel's words, for that run only. No frame runs after it:
     /// the worker would download the text recognition models.
     #[test]
     fn redact_takes_its_options_from_the_params_and_the_panel() {

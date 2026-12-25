@@ -706,25 +706,29 @@ fn select_tool(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     ok()
 }
 
+/// The Blur panel's button: Smart Redact at once, for all kinds and the custom
+/// words of this session, with its panel in the side bar.
 fn smart_redact(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
+    if app.editor.ocr.is_busy() {
+        return Err(bad(crate::ocr_ui::ALREADY));
+    }
     canvas::select_tool(&mut app.editor, Tool::Blur);
     app.right_tab = RightTab::Properties;
-    // Its options are over a button in the Editor's side panel.
     app.view = MainView::Editor;
     app.settings.show_side_panel = true;
-    // They take the place of what the last one found; that stays redacted.
-    app.editor.ocr.review = None;
-    app.editor.ocr.show_redact = true;
+    let style = app.settings.style_for(Tool::Blur);
+    crate::ocr_ui::smart_redact_in_panel(&mut app.editor, &style).map_err(bad)?;
     ok()
 }
 
 /// Longest custom text `image.redact` takes, so a caller cannot hand it
 /// megabytes: the entries are looked for on the UI thread.
-const MAX_REDACT_TEXT: usize = 10_000;
+const MAX_REDACT_TEXT: usize = crate::redact_panel::MAX_WORDS;
 
 /// Smart Redact now: reads the text of the capture shown and blurs what it
-/// finds, in the Blur tool's style. Each option given replaces the Smart
-/// Redact panel's for this run; the others are the panel's.
+/// finds, in the Blur tool's style. All kinds are looked for but those switched
+/// off by a parameter; `text` takes the place of the panel's custom words for
+/// this run.
 fn redact(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     let mut opts = app.editor.ocr.redact.clone();
     for (key, flag) in [

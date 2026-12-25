@@ -1,5 +1,7 @@
 //! What Smart Redact found, in the side panel: a switch for each kind, the type
-//! and the colour of all the redactions, Remove and Done.
+//! and the colour of all the redactions, own words, Remove and Done. It is
+//! there from the click on, its controls disabled while the text is read
+//! ([`show_reading`]).
 //!
 //! Everything found is redacted when the panel opens. All that is done in it is
 //! one undo step: each change takes that step back and makes it anew. This only
@@ -9,9 +11,10 @@
 
 use crate::dropdown::{dropdown, focus_mark};
 use crate::editor::{Drag, Editor, color_picker, props};
+use crate::ocr_ui::Read;
 use crate::theme::{self, Palette};
 use egui::{Key, Modifiers, RichText, Ui, vec2};
-use peekture_doc::{BlurMode, Color, ObjectKind, Style};
+use peekture_doc::{BlurMode, Color, ObjectKind, Rect, Style};
 use peekture_engine::{Mark, Tool};
 use peekture_ocr::{MatchKind, RedactOptions, Redaction, cover};
 
@@ -32,7 +35,10 @@ const TYPES: [(BlurMode, &str); 3] = [
     (BlurMode::Solid, "Solid"),
 ];
 
-const HELP: &str = "Everything found is redacted already. Switch a kind off to leave it readable, and on again to redact it. A word that belongs to two kinds stays redacted while one of them is on. Text recognition can miss something: look the image over before you share it.";
+const HELP: &str = "Everything found is redacted at once. Switch a kind off to leave it readable, and on again to redact it. A word that belongs to two kinds stays redacted while one of them is on. Your own words are redacted as you type them. Text recognition can miss something: look the image over before you share it.";
+
+/// Longest custom text, in bytes: its words are looked for on the UI thread.
+pub(crate) const MAX_WORDS: usize = 10_000;
 
 #[derive(Clone, PartialEq)]
 struct Row {
@@ -55,10 +61,14 @@ pub(crate) struct Review {
     now: Mark,
     /// The redactions in the document, by object id.
     ids: Vec<u64>,
+    /// The text of the capture: own words are looked for in it again.
+    read: Read,
     /// Boxes in the document, with the margin round the text.
     found: Vec<Redaction>,
     rows: Vec<Row>,
     style: Style,
+    /// The custom text.
+    words: String,
 }
 
 impl Review {
@@ -69,14 +79,17 @@ impl Review {
 
     /// Redacts what is switched on, in place of what this panel redacted
     /// before: one undo step, or none where nothing is left. The capture shown
-    /// must be this one's, unchanged since.
-    fn apply(&mut self, ed: &mut Editor) {
+    /// must be this one's, unchanged since. False when the step also made the
+    /// canvas larger, round an object that was over its edge already: the boxes
+    /// are elsewhere now, and the panel must end
+    /// (`no_panel_where_the_canvas_grew`).
+    fn apply(&mut self, ed: &mut Editor) -> bool {
         let ids = std::mem::take(&mut self.ids);
         if ids.iter().any(|id| ed.is_selected(*id)) {
             ed.clear_selection();
         }
         let Some(t) = ed.active.and_then(|i| ed.tabs.get_mut(i)) else {
-            return;
+            return false;
         };
         t.history.roll_back_to(self.before);
         t.doc.objects.retain(|o| !ids.contains(&o.id));
@@ -102,35 +115,59 @@ impl Review {
         if n > 0 {
             ed.add_objects("Smart Redact", blurs);
         }
-        if let Some(t) = ed.tab() {
-            self.ids = t.doc.objects.iter().rev().take(n).map(|o| o.id).collect();
-            self.now = t.history.mark();
+        let Some(t) = ed.tab() else { return false };
+        self.ids = t.doc.objects.iter().rev().take(n).map(|o| o.id).collect();
+        self.now = t.history.mark();
+        t.doc.bounds() == bounds
+    }
+
+    /// Looks for the custom text again. Its row is switched on as soon as
+    /// there is a hit, and stays off once the user switched it off.
+    fn look_again(&mut self, bounds: Rect) {
+        let opts = RedactOptions {
+            keywords: self.words.clone(),
+            ..Default::default()
+        };
+        let hits = self.read.find(&opts, bounds);
+        for row in &mut self.rows {
+            if row.kind == MatchKind::Keyword {
+                row.on = !hits.is_empty() && (row.on || row.count == 0);
+                row.count = hits.len();
+            }
         }
+        self.found.retain(|f| f.kind != MatchKind::Keyword);
+        self.found.extend(hits);
     }
 }
 
+/// The colour is the Blur tool's: black until one is chosen.
+fn start_style(mut style: Style) -> Style {
+    if style.blur != BlurMode::Solid {
+        style.fill = Color::BLACK;
+    }
+    style
+}
+
 /// Redacts all of `found` in the capture `tab`, which must be shown, and opens
-/// the panel. False where there can be none: the redactions are made all the
-/// same.
+/// the panel, on what was `read` there. False where there can be none: the
+/// redactions are made all the same.
 pub(crate) fn open(
     ed: &mut Editor,
     tab: u64,
+    read: Read,
     found: Vec<Redaction>,
     opts: &RedactOptions,
-    mut style: Style,
+    style: Style,
 ) -> bool {
     let Some(t) = ed.tab().filter(|t| t.id == tab) else {
         return false;
     };
-    let (before, size) = (t.history.mark(), (t.doc.width(), t.doc.height()));
-    // As the Blur tool's: black until a colour is chosen.
-    if style.blur != BlurMode::Solid {
-        style.fill = Color::BLACK;
-    }
+    let before = t.history.mark();
     let count = |kind| found.iter().filter(|f| f.kind == kind).count();
     let rows = ROWS
         .into_iter()
-        .filter(|(kind, _)| opts.looks_for(*kind))
+        // Own words can be typed at any time.
+        .filter(|(kind, _)| *kind == MatchKind::Keyword || opts.looks_for(*kind))
         .map(|(kind, name)| Row {
             kind,
             name,
@@ -144,20 +181,21 @@ pub(crate) fn open(
         before,
         now: before,
         ids: Vec::new(),
+        read,
         found,
         rows,
-        style,
+        style: start_style(style),
+        words: opts.keywords.clone(),
     };
-    review.apply(ed);
-    // The step also made the canvas larger, round an object that was over its
-    // edge already: the boxes are elsewhere now
-    // (`no_panel_where_the_canvas_grew`).
-    let grew = ed.doc().map(|d| (d.width(), d.height())) != Some(size);
-    if ed.ocr.panel_hidden || grew {
+    let any = !review.found.is_empty();
+    // Nothing found leaves no trace.
+    let stays = !any || review.apply(ed);
+    if ed.ocr.panel_hidden || !stays {
         return false;
     }
     ed.ocr.review = Some(review);
-    ed.ocr.show_review = true;
+    // Not over the Effects with nothing to see.
+    ed.ocr.show_review = any;
     true
 }
 
@@ -190,7 +228,7 @@ pub(crate) fn is_shown(ed: &mut Editor) -> bool {
     ed.ocr.review.as_ref().is_some_and(|r| Some(r.tab) == shown)
 }
 
-/// Room for the buttons under the rows.
+/// Room for the buttons under the rest.
 const BUTTONS: f32 = 50.0;
 
 enum End {
@@ -204,50 +242,38 @@ pub(crate) fn show(ui: &mut Ui, ed: &mut Editor) {
     let Some(mut r) = ed.ocr.review.take() else {
         return;
     };
-    let was = (r.rows.clone(), r.style.clone());
-    props::header(ui, "Smart Redact", Some(HELP));
-    ui.scope(|ui| {
-        ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
-        let room = (ui.available_height() - BUTTONS).max(0.0);
-        egui::ScrollArea::vertical()
-            .id_salt("smart-redact")
-            .max_height(room)
-            .min_scrolled_height(0.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| found_ui(ui, &mut r));
-    });
-    ui.add_space(12.0);
-    let mut end = None;
-    ui.horizontal(|ui| {
-        let gap = ui.spacing().item_spacing.x;
-        let size = vec2((ui.available_width() - gap) / 2.0, 28.0);
-        let remove = ui
-            .add_sized(size, egui::Button::new("Remove"))
-            .on_hover_text("Take all these redactions back");
-        if remove.clicked() {
-            end = Some(End::Remove);
-        }
-        let done = ui
-            .add_sized(size, egui::Button::new("Done"))
-            .on_hover_text("Keep the image as it is now (Esc)");
-        if done.clicked() {
-            end = Some(End::Done);
-        }
-    });
+    let was = (r.rows.clone(), r.style.clone(), r.words.clone());
+    let mut end = form(ui, &mut r.rows, &mut r.style, &mut r.words, false);
+    deselect_while_typing(ui, ed);
     if escape(ui, ed) {
         end = Some(End::Done);
     }
     if matches!(end, Some(End::Remove)) {
         r.rows.iter_mut().for_each(|row| row.on = false);
     }
-    if (&r.rows, &r.style) != (&was.0, &was.1) {
+    let typed = r.words != was.2;
+    if !matches!(ed.drag, Drag::None | Drag::Pan) {
         // Not into the middle of a drag, which has the document from before it.
-        if matches!(ed.drag, Drag::None | Drag::Pan) {
-            r.apply(ed);
-            ui.ctx().request_repaint();
-        } else {
-            (r.rows, r.style) = was;
+        if typed || (&r.rows, &r.style) != (&was.0, &was.1) {
+            (r.rows, r.style, r.words) = was;
             end = None;
+        }
+    } else {
+        let mut changed = (&r.rows, &r.style) != (&was.0, &was.1);
+        if typed && let Some(bounds) = ed.doc().map(|d| d.bounds()) {
+            // For the next run too.
+            ed.ocr.redact.keywords.clone_from(&r.words);
+            // In this frame, however long the text is: a save or a copy may
+            // come in the next one (`a_typed_word_is_covered_in_what_is_saved`).
+            let found = r.found.clone();
+            r.look_again(bounds);
+            changed |= found != r.found;
+        }
+        if changed {
+            if !r.apply(ed) {
+                end = Some(End::Done);
+            }
+            ui.ctx().request_repaint();
         }
     }
     if end.is_none() {
@@ -256,6 +282,82 @@ pub(crate) fn show(ui: &mut Ui, ed: &mut Editor) {
         // The tool's properties are in its place.
         ui.ctx().request_repaint();
     }
+}
+
+/// The panel while the text is read, in the `style` it will have: own words can
+/// be typed already.
+pub(crate) fn show_reading(ui: &mut Ui, ed: &mut Editor, style: Style) {
+    let mut rows = ROWS.map(|(kind, name)| Row {
+        kind,
+        name,
+        count: 0,
+        on: false,
+    });
+    let words = &mut ed.ocr.redact.keywords;
+    form(ui, &mut rows, &mut start_style(style), words, true);
+    deselect_while_typing(ui, ed);
+}
+
+/// Nothing is selected while the custom text has the cursor: the panel may end
+/// under the typing (a download that fails), and the next Backspace would
+/// delete what is selected on the canvas
+/// (`the_panel_may_end_under_the_typing`). An open text box keeps its object
+/// selected, and the keys from the canvas.
+fn deselect_while_typing(ui: &Ui, ed: &mut Editor) {
+    if ed.text_edit.is_none() && ui.memory(|m| m.has_focus(words_id())) {
+        ed.clear_selection();
+    }
+}
+
+/// All of the panel. While the text is `reading` it takes nothing but words.
+fn form(
+    ui: &mut Ui,
+    rows: &mut [Row],
+    style: &mut Style,
+    words: &mut String,
+    reading: bool,
+) -> Option<End> {
+    props::header(ui, "Smart Redact", Some(HELP));
+    ui.scope(|ui| {
+        ui.spacing_mut().scroll = egui::style::ScrollStyle {
+            // In the panel's margin, beside the switches and not over them.
+            bar_outer_margin: -props::PANEL_MARGIN,
+            ..egui::style::ScrollStyle::floating()
+        };
+        let room = (ui.available_height() - BUTTONS).max(0.0);
+        egui::ScrollArea::vertical()
+            .id_salt("smart-redact")
+            .max_height(room)
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.add_enabled_ui(!reading, |ui| style_ui(ui, style));
+                rows_ui(ui, rows, reading);
+                words_ui(ui, words);
+            });
+    });
+    ui.add_space(12.0);
+    let mut end = None;
+    ui.horizontal(|ui| {
+        let gap = ui.spacing().item_spacing.x;
+        let size = vec2((ui.available_width() - gap) / 2.0, 28.0);
+        let any = rows.iter().any(|r| r.on);
+        for (name, can, what, hint) in [
+            ("Remove", any, End::Remove, "Take all these redactions back"),
+            (
+                "Done",
+                !reading,
+                End::Done,
+                "Keep the image as it is now (Esc)",
+            ),
+        ] {
+            let button = egui::Button::new(name).min_size(size);
+            if ui.add_enabled(can, button).on_hover_text(hint).clicked() {
+                end = Some(what);
+            }
+        }
+    });
+    end
 }
 
 /// Escape that nothing else is waiting for: what lies over the editor, a colour
@@ -269,9 +371,8 @@ fn escape(ui: &Ui, ed: &Editor) -> bool {
         && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
 }
 
-fn found_ui(ui: &mut Ui, r: &mut Review) {
-    let pal = Palette::get(ui.ctx());
-    let kind = TYPES.iter().find(|(k, _)| *k == r.style.blur);
+fn style_ui(ui: &mut Ui, style: &mut Style) {
+    let kind = TYPES.iter().find(|(k, _)| *k == style.blur);
     props::row(ui, "Type", |ui| {
         let width = ui.available_width();
         dropdown(
@@ -281,35 +382,168 @@ fn found_ui(ui: &mut Ui, r: &mut Review) {
             width,
             |ui| {
                 for (k, name) in TYPES {
-                    ui.selectable_value(&mut r.style.blur, k, name);
+                    ui.selectable_value(&mut style.blur, k, name);
                 }
             },
         );
     });
     // The other types have none: there all the same, so that nothing moves.
-    ui.add_enabled_ui(r.style.blur == BlurMode::Solid, |ui| {
+    ui.add_enabled_ui(style.blur == BlurMode::Solid, |ui| {
         props::row(ui, "Color", |ui| {
-            props::color_button(ui, "redact-color", &mut r.style.fill, false);
+            props::color_button(ui, "redact-color", &mut style.fill, false);
         });
     });
     // A see-through colour hides nothing.
-    r.style.fill.a = 255;
+    style.fill.a = 255;
     props::group_separator(ui);
+}
+
+fn rows_ui(ui: &mut Ui, rows: &mut [Row], reading: bool) {
+    let pal = Palette::get(ui.ctx());
     ui.add_space(4.0);
     // Bold as the headers are: drawn twice (`props::bold_text`).
-    let text = "What is switched on is redacted.";
+    let text = if reading {
+        "Looking for text to redact"
+    } else {
+        "What is switched on is redacted."
+    };
     let at = ui.label(text).rect.min + vec2(0.6, 0.0);
     let (font, color) = (egui::TextStyle::Body.resolve(ui.style()), pal.text);
     ui.painter()
         .text(at, egui::Align2::LEFT_TOP, text, font, color);
     ui.add_space(6.0);
-    for row in &mut r.rows {
-        row_ui(ui, row);
+    for row in rows {
+        row_ui(ui, row, reading);
     }
 }
 
-/// "Phone numbers (3)" and its switch, disabled where there are none.
-fn row_ui(ui: &mut Ui, row: &mut Row) {
+fn words_id() -> egui::Id {
+    egui::Id::new("smart-redact-words")
+}
+
+/// Lines the custom text box grows to before it scrolls.
+const CUSTOM_ROWS: f32 = 8.0;
+
+/// The custom text, in a framed box that grows a line at a time as entries are
+/// added, up to [`CUSTOM_ROWS`] lines, then scrolls.
+fn words_ui(ui: &mut Ui, words: &mut String) {
+    ui.add_space(8.0);
+    let label = ui.label("Custom text (whole words, one per line or comma-separated):");
+    // Text rows are whole pixels high: round the same way, or eight lines
+    // overflow the box by a fraction of a pixel and show a scroll bar.
+    let ppp = ui.ctx().pixels_per_point();
+    let line = ((ui.text_style_height(&egui::TextStyle::Body)
+        + ui.spacing().extra_text_line_spacing)
+        * ppp)
+        .ceil()
+        / ppp;
+    let most = line * CUSTOM_ROWS;
+    let (fill, border) = props::field_colors(ui);
+    let field = egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, border))
+        .corner_radius(2)
+        .inner_margin(egui::Margin::symmetric(4, 2))
+        .show(ui, |ui| {
+            ui.spacing_mut().scroll.bar_outer_margin = 0.0;
+            egui::ScrollArea::vertical()
+                .id_salt("smart-redact-custom")
+                .max_height(most)
+                // A scroll area takes no more than what is left of the panel
+                // it is in: without this it stopped growing at three lines.
+                // The panel scrolls.
+                .min_scrolled_height(most)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let out = egui::TextEdit::multiline(&mut Capped(words))
+                        // The same while the text is read and after it:
+                        // typing goes on.
+                        .id(words_id())
+                        .hint_text("e.g. password\nProject X")
+                        .desired_rows(2)
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::ZERO)
+                        .desired_width(ui.available_width())
+                        .show(ui);
+                    let edit = out.response.response.labelled_by(label.id);
+                    let cursor = out.cursor_range.filter(|_| edit.has_focus()).map(|c| {
+                        let at = out.galley.pos_from_cursor(c.primary);
+                        at.translate(out.galley_pos.to_vec2())
+                    });
+                    let cursor = cursor.filter(|_| cursor_moved(ui, cursor));
+                    if let Some(at) = cursor {
+                        ui.scroll_to_rect(at, None);
+                    }
+                    (edit, cursor)
+                })
+                .inner
+        });
+    let (edit, cursor) = &field.inner;
+    // The box's own scroll area keeps the cursor in sight within the box; in a
+    // low window the box is not all in sight
+    // (`the_cursor_in_a_long_custom_text_is_in_sight`).
+    if let Some(at) = cursor {
+        let r = field.response.rect;
+        let y = at.y_range();
+        let y = egui::Rangef::new(
+            y.min.clamp(r.top(), r.bottom()),
+            y.max.clamp(r.top(), r.bottom()),
+        );
+        ui.scroll_to_rect(egui::Rect::from_x_y_ranges(r.x_range(), y), None);
+    }
+    // The Escape that left the box ends nothing else: neither the panel nor a
+    // text box on the canvas, and no selection.
+    if edit.lost_focus() {
+        ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    }
+}
+
+/// Whether the `cursor` of the custom text is elsewhere than in the last frame,
+/// or was: scrolling goes no further than what was there a frame before.
+fn cursor_moved(ui: &Ui, cursor: Option<egui::Rect>) -> bool {
+    let id = words_id().with("cursor");
+    // Not in what is scrolled: scrolling moves it too.
+    let top = ui.min_rect().min.to_vec2();
+    let at = cursor.map(|c| c.min - top);
+    let (last, moved): (Option<egui::Pos2>, bool) = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let moves = at != last;
+    if moves {
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| d.insert_temp(id, (at, moves)));
+    moves || moved
+}
+
+/// A text of [`MAX_WORDS`] bytes at most: of what is pasted, as much as fits.
+struct Capped<'a>(&'a mut String);
+
+impl egui::TextBuffer for Capped<'_> {
+    fn is_mutable(&self) -> bool {
+        true
+    }
+
+    fn as_str(&self) -> &str {
+        self.0
+    }
+
+    fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
+        let room = MAX_WORDS.saturating_sub(self.0.len());
+        let fits = text.get(..text.floor_char_boundary(room));
+        self.0.insert_text(fits.unwrap_or_default(), at)
+    }
+
+    fn delete_char_range(&mut self, range: std::ops::Range<egui::text::CharIndex>) {
+        self.0.delete_char_range(range);
+    }
+
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<Capped<'static>>()
+    }
+}
+
+/// "Phone numbers (3)" and its switch, disabled where there are none. No number
+/// while the text is `reading`.
+fn row_ui(ui: &mut Ui, row: &mut Row, reading: bool) {
     let pal = Palette::get(ui.ctx());
     let some = row.count > 0;
     let color = if some { pal.text } else { pal.text_dim };
@@ -322,7 +556,11 @@ fn row_ui(ui: &mut Ui, row: &mut Row) {
                 focus_mark(ui, switch.rect.expand(2.0), &switch);
                 let layout = egui::Layout::left_to_right(egui::Align::Center);
                 ui.with_layout(layout, |ui| {
-                    let text = format!("{} ({})", row.name, row.count);
+                    let text = if reading {
+                        row.name.to_owned()
+                    } else {
+                        format!("{} ({})", row.name, row.count)
+                    };
                     let label = egui::Label::new(RichText::new(&text).color(color)).truncate();
                     // The mouse may click the name too; Tab stops once.
                     let name = ui.add(label.sense(egui::Sense::CLICK));
@@ -342,7 +580,10 @@ fn row_ui(ui: &mut Ui, row: &mut Row) {
 mod tests {
     use super::*;
     use egui::accesskit::Role;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     use peekture_doc::{Document, Pt, Rect, RgbaImage};
     use peekture_ocr::{TextLine, Word};
     use serde_json::json;
@@ -548,6 +789,122 @@ mod tests {
         assert!(ed.tabs[1].doc.objects.is_empty());
     }
 
+    /// Types `words` in place of what the box says, as one frame of the panel
+    /// does.
+    fn type_words(h: &mut Harness<'static, Editor>, words: &str) {
+        h.get_by_role(Role::MultilineTextInput).focus();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.key_press(Key::Delete);
+        for c in words.chars() {
+            h.event(egui::Event::Text(c.into()));
+            h.run_steps(1);
+        }
+        h.run_steps(2);
+    }
+
+    fn row(ed: &Editor, kind: MatchKind) -> (usize, bool) {
+        let rows = &ed.ocr.review.as_ref().unwrap().rows;
+        let row = rows.iter().find(|r| r.kind == kind).unwrap();
+        (row.count, row.on)
+    }
+
+    /// Own words are looked for as they are typed, in the text read already:
+    /// one undo step with the rest.
+    #[test]
+    fn typed_words_are_redacted_at_once() {
+        use MatchKind::{Email, Keyword, Phone};
+        let mut h = window();
+        switch(h.state_mut(), Phone, false);
+        type_words(&mut h, "");
+        assert_eq!(row(h.state(), Keyword), (0, false));
+        assert_eq!(covered(h.state()), [0], "the address");
+        // Part of a word is none yet.
+        type_words(&mut h, "jan");
+        assert_eq!(row(h.state(), Keyword), (0, false));
+        type_words(&mut h, "jane, 1234567");
+        assert_eq!(row(h.state(), Keyword), (2, true));
+        assert_eq!(row(h.state(), Phone), (2, false), "its switch stays");
+        assert_eq!(covered(h.state()), [0, 1]);
+        // As if they had been there from the start.
+        let r = h.state().ocr.review.as_ref().unwrap();
+        let opts = RedactOptions {
+            keywords: r.words.clone(),
+            ..h.state().ocr.redact.clone()
+        };
+        let all = r.read.find(&opts, Rect::from_xywh(0.0, 0.0, 400.0, 300.0));
+        let mut found = r.found.clone();
+        assert_eq!(found.len(), all.len());
+        found.retain(|f| !all.contains(f));
+        assert_eq!(found, []);
+        // In the address, without the address.
+        switch(h.state_mut(), Email, false);
+        assert_eq!(covered(h.state()), [0, 1]);
+        // Switched off, it stays off.
+        switch(h.state_mut(), Keyword, false);
+        type_words(&mut h, "jane");
+        // (All of it was deleted first: a new hit.)
+        assert_eq!(row(h.state(), Keyword), (1, true));
+        switch(h.state_mut(), Keyword, false);
+        h.event(egui::Event::Text(", 1234567".into()));
+        h.run_steps(2);
+        assert_eq!(row(h.state(), Keyword), (2, false));
+        assert_eq!(covered(h.state()), Vec::<u8>::new());
+        switch(h.state_mut(), Keyword, true);
+        assert_eq!(covered(h.state()), [0, 1]);
+        assert_eq!(h.state().ocr.redact.keywords, "jane, 1234567", "next run");
+        h.state_mut().undo();
+        let t = h.state().tab().unwrap();
+        assert!(t.doc.objects.is_empty() && !t.history.can_undo());
+    }
+
+    /// Nothing found, then a word that is there, and deleted again: no undo step,
+    /// nothing unsaved. (What could be redone before is gone, as after any edit.)
+    #[test]
+    fn a_word_typed_and_deleted_leaves_no_step() {
+        let mut ed = editor(Tool::Blur);
+        ed.open(Document::new(RgbaImage::new(400, 300)), None);
+        ed.tab_mut().unwrap().mark_saved();
+        ed.redact_lines(lines().split_off(3), "");
+        crate::ocr_ui::show(&egui::Context::default(), &mut ed);
+        assert!(is_shown(&mut ed), "stays for own words");
+        // What was read has the text all the same.
+        let mut r = ed.ocr.review.take().unwrap();
+        r.read = Read::new(lines());
+        ed.ocr.review = Some(r);
+        let mut h = window_of(ed);
+        let clean = |h: &Harness<'static, Editor>| {
+            let t = h.state().tab().unwrap();
+            !t.history.can_undo() && !t.unsaved() && t.doc.objects.is_empty()
+        };
+        let remove = |h: &Harness<'static, Editor>| {
+            let node = h.get_by_role_and_label(Role::Button, "Remove");
+            !node.accesskit_node().is_disabled()
+        };
+        assert!(clean(&h) && !remove(&h));
+        type_words(&mut h, "jane");
+        assert!(!clean(&h) && remove(&h));
+        assert_eq!(covered(h.state()), [0]);
+        type_words(&mut h, "");
+        assert!(clean(&h) && !remove(&h));
+        assert!(is_shown(h.state_mut()));
+    }
+
+    /// Of what is pasted, as much as fits, in whole letters.
+    #[test]
+    fn the_custom_text_is_bounded() {
+        let mut h = window();
+        type_words(&mut h, "ab");
+        h.event(egui::Event::Paste("\u{e4}".repeat(MAX_WORDS)));
+        h.run_steps(2);
+        let words = |h: &Harness<'static, Editor>| h.state().ocr.redact.keywords.clone();
+        assert_eq!(words(&h).len(), MAX_WORDS);
+        assert!(words(&h).starts_with("ab\u{e4}"));
+        h.event(egui::Event::Text("c".into()));
+        h.run_steps(2);
+        assert_eq!(words(&h).len(), MAX_WORDS);
+    }
+
     /// A script's run may find another tool; a click on a redaction picks Blur.
     #[test]
     fn the_blur_tool_does_not_end_the_panel() {
@@ -562,8 +919,12 @@ mod tests {
         assert!(!is_shown(&mut ed));
     }
 
-    /// The panel alone in a window.
     fn window() -> Harness<'static, Editor> {
+        window_of(redacted())
+    }
+
+    /// The panel alone in a window.
+    fn window_of(ed: Editor) -> Harness<'static, Editor> {
         let ui = |ui: &mut Ui, ed: &mut Editor| {
             if is_shown(ed) {
                 show(ui, ed);
@@ -571,7 +932,8 @@ mod tests {
         };
         let mut h = Harness::builder()
             .with_size(vec2(280.0, 600.0))
-            .build_ui_state(ui, redacted());
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(ui, ed);
         h.run_steps(3);
         h
     }
@@ -699,5 +1061,23 @@ mod tests {
         assert_eq!(ed.doc().unwrap().objects.len(), 4);
         assert!(!is_shown(&mut ed));
         assert_eq!(crate::ocr_ui::says(&ed).unwrap(), "3 items redacted");
+
+        // With nothing found it grows at the first word.
+        let mut ed = editor(Tool::Blur);
+        let mut doc = Document::new(RgbaImage::new(400, 300));
+        doc.add(ObjectKind::Shape { rect }, Style::default());
+        ed.open(doc, None);
+        ed.redact_lines(Vec::new(), "");
+        crate::ocr_ui::show(&egui::Context::default(), &mut ed);
+        assert!(is_shown(&mut ed));
+        ed.ocr.review.as_mut().unwrap().read = Read::new(lines());
+        let mut h = window_of(ed);
+        h.get_by_role(Role::MultilineTextInput).focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("jane".into()));
+        h.run_steps(2);
+        assert!(h.state().doc().unwrap().width() > 400);
+        assert!(!is_shown(h.state_mut()));
+        assert_eq!(h.state().doc().unwrap().objects.len(), 2);
     }
 }

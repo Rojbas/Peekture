@@ -401,7 +401,8 @@ pub struct Editor {
     /// A whole capture copied (its pixels shared), in place of
     /// `clipboard_objects`. In memory only: it holds what a blur covers.
     pub clipboard_whole: Option<Document>,
-    /// A command chosen in the canvas's context menu, for the app to run.
+    /// A command chosen in the canvas's context menu or in the side panel, for
+    /// the app to run.
     pub chosen: Option<&'static str>,
     pub cache: CanvasCache,
     /// Snapshot taken when a continuous style edit (slider drag) began.
