@@ -379,26 +379,31 @@ fn close(a: Rgba<u8>, b: Rgba<u8>, tol: i32) -> bool {
         .all(|(x, y)| (*x as i32 - y as i32).abs() <= tol)
 }
 
-/// Bounding box of pixels that differ from the top-left corner color.
-pub fn content_bounds(img: &RgbaImage, tol: i32) -> Option<Rect> {
-    let bg = *img.get_pixel(0, 0);
-    let (w, h) = img.dimensions();
-    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
-    for (x, y, p) in img.enumerate_pixels() {
-        if !close(*p, bg, tol) {
-            x0 = x0.min(x);
-            y0 = y0.min(y);
-            x1 = x1.max(x + 1);
-            y1 = y1.max(y + 1);
+/// Bounding box, in `img`, of the pixels in its part `(x, y, w, h)` that
+/// differ from the top-left one of that part.
+fn content_bounds(img: &RgbaImage, (x, y, w, h): (u32, u32, u32, u32), tol: i32) -> Option<Rect> {
+    let bg = *img.get_pixel_checked(x, y)?;
+    let mut found: Option<Rect> = None;
+    for y in y..y.saturating_add(h) {
+        let differs = |x: &u32| {
+            img.get_pixel_checked(*x, y)
+                .is_some_and(|p| !close(*p, bg, tol))
+        };
+        let mut row = x..x.saturating_add(w);
+        if let Some(first) = row.find(differs) {
+            let last = row.rfind(differs).unwrap_or(first);
+            let r = Rect::from_xywh(first as f32, y as f32, (last + 1 - first) as f32, 1.0);
+            found = Some(found.map_or(r, |f| f.union(&r)));
         }
     }
-    (x1 > x0 && y1 > y0)
-        .then(|| Rect::from_xywh(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32))
+    found
 }
 
 /// Remove uniform borders around the content (Image ▸ Trim). It looks at the
-/// image alone, so unlike a crop, which the user draws, it deletes and cuts
-/// no object on the border; the canvas grows back around it
+/// image alone, without what the canvas grew by around objects
+/// (`trimming_a_grown_canvas_takes_the_border_of_the_image`), so unlike a
+/// crop, which the user draws, it deletes and cuts no object on the border;
+/// the canvas grows back around it
 /// (`trimming_keeps_the_objects_on_the_border`). Around one a crop cut off it
 /// does not: what shows of that counts as content, or it was nowhere to be
 /// seen (`trimming_leaves_what_shows_of_a_cut_object`).
@@ -408,7 +413,10 @@ pub fn trim(doc: &mut Document) -> bool {
     // Trimmed already, with the canvas grown around objects: every further
     // Trim was a step that changed nothing
     // (`an_edit_that_changes_nothing_is_no_step`).
-    let part = content_bounds(&doc.base, 8)
+    let Some(whole) = pixels(image) else {
+        return false;
+    };
+    let part = content_bounds(&doc.base, whole, 8)
         .map(|content| {
             let cut = doc.objects.iter().filter(|o| o.cut);
             cut.map(|o| visible_bounds(o).intersect(&image))
@@ -416,7 +424,7 @@ pub fn trim(doc: &mut Document) -> bool {
                 .fold(content, |a, b| a.union(&b))
         })
         .and_then(pixels)
-        .filter(|p| Some(*p) != pixels(doc.bounds()) && Some(*p) != pixels(image));
+        .filter(|p| *p != whole);
     match part {
         Some(part) => {
             cut_canvas(doc, part);
@@ -1872,6 +1880,62 @@ mod tests {
                 before.get_pixel(x, y),
                 "{x}, {y}"
             );
+        }
+    }
+
+    /// The canvas grown around an object is see-through beside the image. To
+    /// the left or above, that was taken for the border and the white one of
+    /// the image stayed; elsewhere it was taken for content.
+    #[test]
+    fn trimming_a_grown_canvas_takes_the_border_of_the_image() {
+        let boxed = |x, y, w, h| ObjectKind::Shape {
+            rect: Rect::from_xywh(x, y, w, h),
+        };
+        for (side, object) in [
+            ("left", boxed(-30.0, 35.0, 50.0, 10.0)),
+            ("top", boxed(40.0, -30.0, 10.0, 50.0)),
+            ("right", boxed(80.0, 35.0, 50.0, 10.0)),
+            ("bottom", boxed(40.0, 60.0, 10.0, 50.0)),
+            ("every", boxed(-30.0, -30.0, 160.0, 140.0)),
+            ("no", boxed(30.0, 35.0, 10.0, 10.0)),
+        ] {
+            let mut d = doc(100, 80);
+            for (x, y) in [(20, 30), (59, 49)] {
+                d.base_mut().put_pixel(x, y, Rgba([0, 0, 0, 255]));
+            }
+            let id = d.add(object, Style::default());
+            assert_eq!(fit_canvas_to_objects(&mut d).is_some(), side != "no");
+            let before = d.clone();
+            let mut h = History::default();
+            let mut s = Session::new(&mut d, &mut h, Vec::new());
+            execute_id(&mut s, "image.trim", &serde_json::json!({})).unwrap();
+            assert!(s.changed, "{side}");
+            fit_canvas_to_objects(s.doc);
+            // The content alone is the image now, the object where it was on it.
+            let image = |d: &Document| d.original.unwrap_or_else(|| d.bounds());
+            let r = image(s.doc);
+            assert_eq!((r.width(), r.height()), (40.0, 20.0), "{side}");
+            let corner = |x: f32, y: f32| s.doc.base.get_pixel(x as u32, y as u32).0;
+            assert_eq!(corner(r.min.x, r.min.y), [0, 0, 0, 255], "{side}");
+            assert_eq!(corner(r.max.x - 1.0, r.max.y - 1.0), [0, 0, 0, 255]);
+            let from = |d: &Document, p: Pt| d.get(id).unwrap().bounds().min - p;
+            let was = image(&before).min + Pt::new(20.0, 30.0);
+            assert_eq!(from(s.doc, r.min), from(&before, was), "{side}");
+            // Again: nothing is left to do.
+            let mut s = Session::new(&mut d, &mut h, Vec::new());
+            execute_id(&mut s, "image.trim", &serde_json::json!({})).unwrap();
+            assert!(!s.changed, "{side}");
+            h.undo(&mut d).unwrap();
+            assert!(d.same_as(&before), "{side}");
+
+            // An image of one colour has no content to trim to.
+            let mut d = Document::new(RgbaImage::from_pixel(100, 80, Rgba([255; 4])));
+            d.objects.clone_from(&before.objects);
+            d.translate_objects(Pt::new(0.0, 0.0) - image(&before).min);
+            fit_canvas_to_objects(&mut d);
+            let before = d.clone();
+            assert!(!trim(&mut d), "{side}");
+            assert!(d.same_as(&before), "{side}");
         }
     }
 
