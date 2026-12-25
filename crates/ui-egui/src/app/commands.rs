@@ -138,8 +138,10 @@ const WHILE_TYPING: &[&str] = &[
 fn doc_dialog(id: &str) -> Option<fn(&mut PeektureApp, &Context)> {
     Some(match id {
         "image.resize" => |app, _| {
-            if let Some(d) = app.editor.doc() {
+            if let Some(t) = app.editor.tab() {
+                let d = &t.doc;
                 app.dialog = Some(Dialog::Resize {
+                    tab: t.id,
                     w: d.width(),
                     h: d.height(),
                     keep: app.settings.keep_aspect_ratio,
@@ -148,7 +150,8 @@ fn doc_dialog(id: &str) -> Option<fn(&mut PeektureApp, &Context)> {
             }
         },
         "image.canvasSize" => |app, _| {
-            app.dialog = Some(Dialog::Canvas {
+            app.dialog = app.editor.tab().map(|tab| Dialog::Canvas {
+                tab: tab.id,
                 l: 20,
                 t: 20,
                 r: 20,

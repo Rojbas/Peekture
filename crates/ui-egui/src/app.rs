@@ -50,14 +50,19 @@ pub enum AppEvent {
 /// itself (tests, snapshots).
 pub type CaptureLink = Box<dyn Fn(Option<CaptureMode>) -> Result<(), String>>;
 
+/// One about a capture names it (`tab`, its id): another may be shown when the
+/// user answers, as a capture just taken opens beneath the dialog
+/// ([`PeektureApp::on_capture`]).
 enum Dialog {
     Resize {
+        tab: u64,
         w: u32,
         h: u32,
         keep: bool,
         ratio: f32,
     },
     Canvas {
+        tab: u64,
         l: i32,
         t: i32,
         r: i32,
@@ -69,6 +74,7 @@ enum Dialog {
     Preferences(preferences::Prefs),
     Message(String),
     Rename {
+        tab: u64,
         name: String,
         /// Focus the name field on the first frame.
         focus: bool,
@@ -130,6 +136,8 @@ pub struct PeektureApp {
     library_view: LibraryView,
     capture: CaptureController,
     events: Option<Receiver<AppEvent>>,
+    /// Said once the open dialog is closed ([`Self::say`]).
+    said_later: Option<String>,
     clipboard: clipboard::Clipboard,
     /// The clipboard as our last copy left it: something newer on it is
     /// pasted instead (`what_another_program_copied_since_is_pasted`).
@@ -291,6 +299,7 @@ impl PeektureApp {
             events,
             clipboard: Default::default(),
             copied: None,
+            said_later: None,
             dialog: None,
             applied_dark: None,
             exit_confirmed: false,
@@ -433,10 +442,7 @@ impl PeektureApp {
 
     fn open_path(&mut self, p: &Path) {
         if let Err(e) = self.open_file(p) {
-            self.dialog = Some(Dialog::Message(format!(
-                "Could not open {}:\n{e}",
-                p.display()
-            )));
+            self.say(&format!("Could not open {}:\n{e}", p.display()));
         }
     }
 
@@ -650,6 +656,7 @@ impl PeektureApp {
     fn rename_dialog(&mut self) {
         if let Some(t) = self.editor.tab() {
             self.dialog = Some(Dialog::Rename {
+                tab: t.id,
                 name: t.title(),
                 focus: true,
             });
@@ -1160,6 +1167,21 @@ impl PeektureApp {
         self.editor.tabs.iter().position(|t| t.id == id)
     }
 
+    /// Do `f` on the capture with id `tab`, shown again if another one is; when
+    /// it was closed meanwhile, say so and do nothing
+    /// (`a_dialog_stays_with_its_capture`).
+    fn on_capture(&mut self, tab: u64, f: impl FnOnce(&mut Self)) {
+        match self.index_of(tab) {
+            Some(i) => {
+                self.editor.activate(i);
+                f(self);
+            }
+            None => self
+                .editor
+                .set_status("The capture was closed: nothing was changed"),
+        }
+    }
+
     /// Close several captures. When any is not saved, one question is asked
     /// for all of them, and nothing closes before the answer
     /// (`closing_several_unsaved_captures_asks_once`).
@@ -1618,18 +1640,27 @@ impl PeektureApp {
         }
     }
 
-    /// Come forward with a message, after one already shown. Another dialog
-    /// stays: the message would drop what was entered there. The status bar
-    /// says it too.
-    fn tell(&mut self, ctx: &Context, message: &str) {
-        match &mut self.dialog {
-            Some(Dialog::Message(m)) => {
-                m.push_str("\n\n");
-                m.push_str(message);
+    /// Show a message, after one already shown. Another dialog stays, as the
+    /// message would drop what was entered there: it is shown after that
+    /// (`a_message_waits_for_the_open_dialog`).
+    fn say(&mut self, message: &str) {
+        let text = match &mut self.dialog {
+            Some(Dialog::Message(m)) => m,
+            Some(_) => self.said_later.get_or_insert_default(),
+            None => {
+                self.dialog = Some(Dialog::Message(message.to_owned()));
+                return;
             }
-            Some(_) => {}
-            None => self.dialog = Some(Dialog::Message(message.to_owned())),
+        };
+        if !text.is_empty() {
+            text.push_str("\n\n");
         }
+        text.push_str(message);
+    }
+
+    /// [`Self::say`] and come forward. The status bar says it too.
+    fn tell(&mut self, ctx: &Context, message: &str) {
+        self.say(message);
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
     }
@@ -2014,6 +2045,9 @@ impl PeektureApp {
     }
 
     fn dialogs(&mut self, ctx: &Context) {
+        if self.dialog.is_none() {
+            self.dialog = self.said_later.take().map(Dialog::Message);
+        }
         self.ask_next(ctx);
         // Read before the dialog borrows `self`: what Save Changes? lists.
         let asks = |id: u64| match &self.dialog {
@@ -2103,7 +2137,7 @@ impl PeektureApp {
         let modal = (!own_window).then(|| modal.show(ctx, |ui| {
             ui.set_min_width(340.0);
             match dialog {
-                Dialog::Resize { w, h, keep, ratio } => {
+                Dialog::Resize { tab, w, h, keep, ratio } => {
                     ui.heading("Resize Image");
                     ui.add_space(6.0);
                     egui::Grid::new("resize").num_columns(2).show(ui, |ui| {
@@ -2131,9 +2165,10 @@ impl PeektureApp {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button("Resize").clicked() {
-                            let (w, h) = (*w, *h);
+                            let (tab, ctx) = (*tab, ctx.clone());
+                            let p = serde_json::json!({ "width": *w, "height": *h });
                             apply = Some(Box::new(move |app| {
-                                app.editor.invoke_with("image.resize", serde_json::json!({ "width": w, "height": h }));
+                                app.on_capture(tab, |app| app.run_reporting(&ctx, "image.resize", &p));
                             }));
                             close = true;
                         }
@@ -2142,7 +2177,7 @@ impl PeektureApp {
                         }
                     });
                 }
-                Dialog::Canvas { l, t, r, b } => {
+                Dialog::Canvas { tab, l, t, r, b } => {
                     ui.heading("Canvas Size");
                     ui.label("Add (or remove, with negative values) space around the image.");
                     ui.label("Objects outside a smaller image are removed; those reaching out of it are cut off at its edge.");
@@ -2160,12 +2195,10 @@ impl PeektureApp {
                     });
                     ui.horizontal(|ui| {
                         if ui.button("Apply").clicked() {
-                            let (l, t, r, b) = (*l, *t, *r, *b);
+                            let (tab, ctx) = (*tab, ctx.clone());
+                            let p = serde_json::json!({ "left": *l, "top": *t, "right": *r, "bottom": *b });
                             apply = Some(Box::new(move |app| {
-                                app.editor.invoke_with(
-                                    "image.canvasSize",
-                                    serde_json::json!({ "left": l, "top": t, "right": r, "bottom": b }),
-                                );
+                                app.on_capture(tab, |app| app.run_reporting(&ctx, "image.canvasSize", &p));
                             }));
                             close = true;
                         }
@@ -2266,7 +2299,7 @@ impl PeektureApp {
                     });
                 }
                 Dialog::NewImage { .. } | Dialog::Preferences(_) => {}
-                Dialog::Rename { name, focus } => {
+                Dialog::Rename { tab, name, focus } => {
                     ui.heading("Rename");
                     ui.add_space(6.0);
                     let edit =
@@ -2283,11 +2316,13 @@ impl PeektureApp {
                     ui.horizontal(|ui| {
                         let ok = ui.add_enabled(problem.is_none(), egui::Button::new("Rename"));
                         if (ok.clicked() || enter) && problem.is_none() {
-                            let name = name.trim().to_owned();
+                            let (tab, name) = (*tab, name.trim().to_owned());
                             apply = Some(Box::new(move |app| {
-                                if let Err(e) = app.rename_to(&name) {
-                                    app.dialog = Some(Dialog::Message(format!("Could not rename: {e}")));
-                                }
+                                app.on_capture(tab, |app| {
+                                    if let Err(e) = app.rename_to(&name) {
+                                        app.dialog = Some(Dialog::Message(format!("Could not rename: {e}")));
+                                    }
+                                });
                             }));
                             close = true;
                         }
@@ -2406,7 +2441,9 @@ impl PeektureApp {
                     ui.horizontal(|ui| {
                         if ui.button("Continue").clicked() {
                             let work = work.clone();
-                            apply = Some(Box::new(move |app| app.run_slow_work(&work)));
+                            apply = Some(Box::new(move |app| {
+                                app.on_capture(work.tab, |app| app.run_slow_work(&work));
+                            }));
                             close = true;
                         }
                         if ui.button("Cancel").clicked() {
@@ -2468,10 +2505,7 @@ impl PeektureApp {
     /// Run work the user confirmed though it may slow the computer down; work
     /// up to its size is not asked about again for this capture.
     fn run_slow_work(&mut self, work: &crate::editor::SlowWork) {
-        if let Some(t) = self.editor.tab_mut() {
-            t.slow_approved = t.slow_approved.max(work.need);
-        }
-        match self.editor.run(&work.command, &work.params) {
+        match self.editor.run_confirmed(work) {
             // The crop the user confirmed on the canvas (`canvas::apply_crop`).
             Ok(_) if work.command == "image.crop" && self.editor.tool == Tool::Crop => {
                 crate::editor::canvas::select_tool(&mut self.editor, Tool::Move);
@@ -2611,24 +2645,30 @@ impl PeektureApp {
                     }
                 }
                 let (w, h) = (t.doc.width(), t.doc.height());
+                // Another capture opened under it: its numbers are not for
+                // that one (`the_size_popover_closes_with_its_capture`).
+                if status_popups::is_open(&ctx, Which::Size)
+                    && status_popups::size_of(&ctx) != Some(t.id)
+                {
+                    status_popups::close(&ctx);
+                }
                 let size_open = status_popups::is_open(&ctx, Which::Size);
                 let sb = status_popups::segment(ui, None, &format!("{w} x {h}px"), 17.0, size_open);
                 if sb.clicked() {
-                    status_popups::reset_size(&ctx, w, h, *keep_ratio);
+                    status_popups::reset_size(&ctx, t.id, w, h, *keep_ratio);
                     status_popups::toggle(&ctx, Which::Size);
                 }
                 if status_popups::is_open(&ctx, Which::Size) {
-                    resize = status_popups::size(ui, sb.rect, w, h, keep_ratio);
+                    resize = status_popups::size(ui, sb.rect, t.id, w, h, keep_ratio);
                 }
                 let w = ui.min_rect().width();
                 ui.data_mut(|d| d.insert_temp(width_id, w));
             });
         });
         if let Some((nw, nh)) = resize {
-            self.editor.invoke_with(
-                "image.resize",
-                serde_json::json!({ "width": nw, "height": nh }),
-            );
+            let p = serde_json::json!({ "width": nw, "height": nh });
+            let ctx = ui.ctx().clone();
+            self.run_reporting(&ctx, "image.resize", &p);
         }
 
         // Right, under the side panel: what the panel shows.
@@ -2720,7 +2760,7 @@ impl eframe::App for PeektureApp {
             self.on_captured(ctx, c);
         }
         if let Some(e) = self.capture.error.take() {
-            self.dialog = Some(Dialog::Message(format!("Capture failed: {e}")));
+            self.say(&format!("Capture failed: {e}"));
         }
         self.keep_recovery();
         self.close_requested(ctx);
@@ -4836,6 +4876,86 @@ mod tests {
         assert_eq!((d.width(), d.height()), (100, 100));
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A message, also about a file another program asked to open, leaves the
+    /// open dialog alone and is shown after it.
+    #[test]
+    fn a_message_waits_for_the_open_dialog() {
+        let (data, mut harness) = copy_rig("message-waits");
+        let ctx = harness.ctx.clone();
+        harness.state_mut().invoke(&ctx, "image.resize");
+        for why in ["No room.", "Still no room."] {
+            harness.state_mut().tell(&ctx, why);
+        }
+        harness.state_mut().open_path(&data.join("missing.png"));
+        harness.run();
+        let app = harness.state_mut();
+        assert!(matches!(app.dialog, Some(Dialog::Resize { .. })));
+        app.dialog = None;
+        harness.run();
+        match &harness.state().dialog {
+            Some(Dialog::Message(m)) => {
+                assert!(m.starts_with("No room.\n\nStill no room.\n\nCould not open"));
+            }
+            _ => panic!("not shown"),
+        }
+        harness.state_mut().dialog = None;
+        harness.run();
+        assert!(harness.state().dialog.is_none(), "shown again");
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// The question before slow work is about the capture it was asked for
+    /// and what was selected on it, though another capture opened meanwhile.
+    /// That one closed, the work is dropped and the status bar says so.
+    #[test]
+    fn confirmed_work_is_done_on_its_capture() {
+        use egui_kittest::kittest::Queryable;
+        fn slow() -> Option<peekture_engine::memory::MemoryStatus> {
+            Some(peekture_engine::memory::MemoryStatus {
+                available: 32 << 30,
+                physical: 512 << 20,
+                total: 8 << 30,
+            })
+        }
+        for closed in [false, true] {
+            let (data, mut harness) = copy_rig(&format!("slow-elsewhere-{closed}"));
+            let ctx = harness.ctx.clone();
+            let app = harness.state_mut();
+            let mut doc = Document::new(RgbaImage::new(5000, 4000));
+            let ids = [10.0, 100.0].map(|x| doc.add(boxed(x), Default::default()));
+            app.editor.open(doc, None);
+            app.editor.select_only(ids[1]);
+            app.editor.memory = slow;
+            app.invoke(&ctx, "image.flatten");
+            assert!(matches!(app.dialog, Some(Dialog::SlowWork(_))));
+            app.editor.memory = || None;
+            app.new_from_image(RgbaImage::new(30, 20), None);
+            if closed {
+                app.editor.close(1);
+            }
+            harness.run();
+            harness.get_by_label("Continue").click();
+            harness.run();
+            let app = harness.state();
+            let objects: Vec<Vec<u64>> = (app.editor.tabs.iter())
+                .map(|t| t.doc.objects.iter().map(|o| o.id).collect())
+                .collect();
+            if closed {
+                assert_eq!((objects[0].len(), objects[1].len()), (2, 0));
+                assert_eq!(app.editor.active, Some(1));
+                let (said, _) = app.editor.status.as_ref().unwrap();
+                assert!(said.contains("closed"), "{said}");
+            } else {
+                assert_eq!(objects[1], [ids[0]], "the selected one is flattened");
+                assert_eq!((objects[0].len(), objects[2].len()), (2, 0));
+                assert_eq!(app.editor.active, Some(1), "shown again");
+            }
+            drop(harness);
+            std::fs::remove_dir_all(&data).ok();
+        }
     }
 
     /// A command the user starts on a large image that fits but not in the

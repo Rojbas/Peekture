@@ -996,12 +996,8 @@ pub fn apply_crop(ed: &mut Editor) {
         "width": r.width(),
         "height": r.height(),
     });
-    let ask = std::mem::replace(&mut ed.ask_if_slow, true);
-    let out = ed.run("image.crop", &params);
-    ed.ask_if_slow = ask;
-    match out {
-        Ok(_) => select_tool(ed, Tool::Move),
-        Err(e) => ed.set_status(e.to_string()),
+    if ed.run_asking("image.crop", &params) {
+        select_tool(ed, Tool::Move);
     }
 }
 
@@ -2280,13 +2276,13 @@ fn on_release(ed: &mut Editor) {
             } else {
                 (a, b)
             };
-            if !ed.room_for(2 * ed.image_bytes()) {
-                return;
-            }
-            ed.clear_selection();
-            ed.edit("Cut Out", |d| {
-                ops::cut_out(d, vertical, a, b, seam, ops::random_seed());
+            let params = serde_json::json!({
+                "vertical": vertical,
+                "from": a,
+                "to": b,
+                "seam": seam.name(),
             });
+            ed.run_asking("image.cutOut", &params);
         }
         Drag::Marquee { start, cur } if ed.tool == Tool::GrabText => {
             // Click = whole image, drag = that area.
@@ -2995,13 +2991,13 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
             crate::roadmap::SMART_TOOLS.menu_item(ui, "Ungroup", "Ctrl+Shift+U");
             ui.separator();
             if item(ui, "Flatten\tCtrl+T", true) {
-                ed.flatten_selected();
+                ed.chosen = Some("image.flatten");
             }
         } else {
             ui.separator();
         }
         if item(ui, "Flatten All\tCtrl+Shift+T", has_objects) {
-            ed.flatten_all();
+            ed.chosen = Some("image.flattenAll");
         }
         ui.separator();
         crate::roadmap::SMART_TOOLS.menu_item(ui, "Canvas Snapping", "Ctrl+;");

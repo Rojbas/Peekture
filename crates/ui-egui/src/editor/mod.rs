@@ -292,6 +292,11 @@ impl CanvasPixels {
 /// to ask first; run again once confirmed.
 #[derive(Clone, Debug)]
 pub struct SlowWork {
+    /// The capture (tab id) it is for, and what was selected on it: another
+    /// one may be shown by the time of the answer.
+    pub tab: u64,
+    pub selection: Vec<u64>,
+    pub whole: bool,
     pub command: String,
     pub params: Value,
     pub message: String,
@@ -656,10 +661,11 @@ impl Editor {
             .ok_or_else(|| CommandError::new(format!("unknown command “{id}”")))?;
         self.finish_interactions();
         let before = self.selection();
-        let whole = self.everything_selected();
+        let was_everything = self.everything_selected();
         let Some(t) = self.tab_mut() else {
             return Err(CommandError::new("No image is open."));
         };
+        let tab = t.id;
         let bounds = t.doc.bounds();
         let was_whole = t
             .view
@@ -667,7 +673,7 @@ impl Editor {
             .is_some_and(|v| v.contains(bounds.min) && v.contains(bounds.max));
         let approved = t.slow_approved;
         let mut s = Session::new(&mut t.doc, &mut t.history, before.clone());
-        s.whole = whole;
+        s.whole = was_everything;
         s.memory = memory;
         s.ask_if_slow = ask_if_slow;
         s.slow_approved = approved;
@@ -681,9 +687,12 @@ impl Editor {
         if resized {
             // Undo and redo step through edits made at the zoom the user
             // chose (a Cut Out keeps it): they keep it too, only making
-            // room for an image that was all in view. A command that
+            // room for an image that was all in view. Any other command that
             // changes the size (crop, resize, …) shows the result whole.
-            if matches!(id, "edit.undo" | "edit.redo" | "edit.revert") {
+            if matches!(
+                id,
+                "edit.undo" | "edit.redo" | "edit.revert" | "image.cutOut"
+            ) {
                 t.view.keep_whole |= was_whole;
             } else {
                 t.view.fit_pending = true;
@@ -715,6 +724,9 @@ impl Editor {
         }
         if let Some((message, need)) = slow {
             self.pending_slow = Some(SlowWork {
+                tab,
+                selection: before,
+                whole: was_everything,
                 command: id.to_owned(),
                 params: params.clone(),
                 message,
@@ -725,6 +737,30 @@ impl Editor {
             self.set_status(m);
         }
         out
+    }
+
+    /// [`Self::run`] for what the user does on the canvas: work that may slow
+    /// the computer down stops to ask first, and the app shows the question.
+    /// Whether it was done; when not, the status bar says why.
+    pub fn run_asking(&mut self, id: &str, params: &Value) -> bool {
+        let ask = std::mem::replace(&mut self.ask_if_slow, true);
+        let out = self.run(id, params);
+        self.ask_if_slow = ask;
+        if let Err(e) = &out {
+            self.set_status(e.to_string());
+        }
+        out.is_ok()
+    }
+
+    /// Run work the user confirmed, on the capture shown and what was
+    /// selected on it then.
+    pub fn run_confirmed(&mut self, work: &SlowWork) -> Result<Value, CommandError> {
+        if let Some(t) = self.tab_mut() {
+            t.slow_approved = t.slow_approved.max(work.need);
+        }
+        self.select_many(&work.selection);
+        self.whole = work.whole;
+        self.run(&work.command, &work.params)
     }
 
     /// [`Self::run`], reporting failures in the status bar.
@@ -1338,15 +1374,6 @@ impl Editor {
         self.run("edit.selectAll", &Value::Null).ok();
     }
 
-    /// Merge the selected objects into the image.
-    pub fn flatten_selected(&mut self) {
-        self.run("image.flatten", &Value::Null).ok();
-    }
-
-    pub fn flatten_all(&mut self) {
-        self.run("image.flattenAll", &Value::Null).ok();
-    }
-
     pub fn selected_object(&self) -> Option<&Object> {
         let id = self.selected?;
         self.doc()?.get(id)
@@ -1591,6 +1618,9 @@ mod tests {
         let out = ed.guarded_ui("Canvas", |ed| {
             ed.ask_if_slow = true;
             ed.pending_slow = Some(SlowWork {
+                tab: 0,
+                selection: Vec::new(),
+                whole: false,
                 command: "image.crop".into(),
                 params: Value::Null,
                 message: "slow".into(),

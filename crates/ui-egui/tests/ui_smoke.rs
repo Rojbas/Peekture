@@ -632,6 +632,223 @@ fn cropping_on_the_canvas_asks_before_slow_work() {
     }
 }
 
+/// Types `text` over what the field at `at` holds.
+fn type_over(rig: &mut Rig, at: egui::Pos2, text: &str) {
+    click_at(rig, at);
+    rig.harness
+        .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    rig.harness.event(egui::Event::Text(text.to_owned()));
+    rig.frames("typed");
+}
+
+/// Types a width into the Resize Image dialog, the upper of its two fields.
+fn type_width(rig: &mut Rig, text: &str) {
+    let keep = span(rig, "Keep aspect ratio").unwrap();
+    let field = rig
+        .harness
+        .query_all_by_role(egui::accesskit::Role::SpinButton)
+        .filter_map(|n| n.accesskit_node().bounding_box())
+        .filter(|b| b.y1 < keep.2 && (keep.0..keep.0 + 250.0).contains(&b.x0))
+        .min_by(|a, b| a.y0.total_cmp(&b.y0))
+        .unwrap();
+    let at = egui::pos2(field.x0 as f32 + 8.0, ((field.y0 + field.y1) / 2.0) as f32);
+    type_over(rig, at, text);
+}
+
+/// Resize, Canvas Size and Rename are about the capture they were opened for,
+/// though another one opened beneath them; that one closed, nothing happens.
+#[test]
+fn a_dialog_stays_with_its_capture() {
+    let dialogs = [
+        ("image.resize", "Resize"),
+        ("image.canvasSize", "Apply"),
+        ("file.rename", "Rename"),
+    ];
+    for (id, button) in dialogs {
+        for closed in [false, true] {
+            let mut rig = Rig::new(&format!("dialog-{id}-{closed}"), false, 1.0);
+            let ctx = rig.harness.ctx.clone();
+            rig.harness.state_mut().invoke(&ctx, id);
+            rig.frames("dialog");
+            let state = |rig: &mut Rig, i: usize| {
+                let t = &rig.harness.state_mut().editor_mut().tabs[i];
+                (t.doc.width(), t.doc.height(), t.title(), t.version)
+            };
+            let first = rig.harness.state_mut().editor_mut().active.unwrap();
+            let was = state(&mut rig, first);
+            let new = json!({ "width": 90, "height": 80 });
+            rig.harness
+                .state_mut()
+                .run(&ctx, "file.newImage", &new)
+                .unwrap();
+            let ed = rig.harness.state_mut().editor_mut();
+            let mut second = ed.active.unwrap();
+            assert_ne!(first, second);
+            if closed {
+                ed.close(first);
+                second -= 1;
+            }
+            let other = state(&mut rig, second);
+            rig.frames("another capture");
+            if id == "file.rename" {
+                rig.harness.event(egui::Event::Text(" new name".to_owned()));
+                rig.frames("typed");
+            } else if id == "image.resize" {
+                type_width(&mut rig, "200");
+            }
+            click_lowest(&mut rig, button);
+            rig.frames("confirmed");
+            assert_eq!(state(&mut rig, second), other, "{id}: the other one");
+            let ed = rig.harness.state_mut().editor_mut();
+            if closed {
+                let (said, _) = ed.status.as_ref().unwrap();
+                assert!(said.contains("closed"), "{id}: {said}");
+                continue;
+            }
+            assert_eq!(ed.active, Some(first), "{id}");
+            let now = state(&mut rig, first);
+            match id {
+                "image.canvasSize" => assert_eq!(now.0, was.0 + 40),
+                "file.rename" => assert_ne!(now.2, was.2),
+                _ => assert_eq!((now.0, now.1), (200, 150)),
+            }
+        }
+    }
+}
+
+/// A capture that opens while the Image Size popover is open closes it: Apply
+/// would have resized that one.
+#[test]
+fn the_size_popover_closes_with_its_capture() {
+    let mut rig = Rig::new("size-popover-capture", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.frames("open");
+    rig.harness.get_by_label("400 x 300px").click();
+    rig.frames("popover");
+    assert!(span(&rig, "Apply").is_some());
+    let size = json!({ "width": 90, "height": 80 });
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "file.newImage", &size).unwrap();
+    rig.frames("another capture");
+    assert!(span(&rig, "Apply").is_none(), "still open");
+    rig.harness.get_by_label("90 x 80px").click();
+    rig.frames("popover");
+    assert!(span(&rig, "Apply").is_some(), "opens for the new one");
+}
+
+/// Resize, Canvas Size, the size popover, Flatten and Flatten All in the canvas's menu and
+/// a drag with the Cut Out tool ask before work that may slow the computer
+/// down, as their commands do, and do it once confirmed.
+#[test]
+fn every_way_to_start_slow_work_asks_first() {
+    fn slow() -> Option<peekture_engine::memory::MemoryStatus> {
+        Some(peekture_engine::memory::MemoryStatus {
+            available: 32 << 30,
+            physical: 512 << 20,
+            total: 8 << 30,
+        })
+    }
+    let ways = [
+        "Resize",
+        "Canvas Size",
+        "popover",
+        "Flatten",
+        "Flatten All",
+        "Cut Out",
+    ];
+    for how in ways {
+        let mut rig = Rig::new(&format!("asks-{how}"), false, 1.0);
+        let ctx = rig.harness.ctx.clone();
+        let app = rig.harness.state_mut();
+        let size = json!({ "width": 5000, "height": 4000 });
+        app.run(&ctx, "file.newImage", &size).unwrap();
+        let line = json!({
+            "kind": { "Line": { "a": { "x": 40, "y": 60 }, "b": { "x": 900, "y": 60 } } },
+        });
+        app.run(&ctx, "object.add", &line).unwrap();
+        app.editor_mut().memory = slow;
+        rig.frames("open");
+        let version = |rig: &mut Rig| {
+            let t = rig.harness.state_mut().editor_mut().tab().unwrap();
+            (
+                t.version,
+                t.doc.width(),
+                t.doc.height(),
+                t.doc.objects.len(),
+            )
+        };
+        let was = version(&mut rig);
+        match how {
+            "Resize" => {
+                rig.harness.state_mut().invoke(&ctx, "image.resize");
+                rig.frames(how);
+                type_width(&mut rig, "4000");
+                click_lowest(&mut rig, "Resize");
+            }
+            "Canvas Size" => {
+                rig.harness.state_mut().invoke(&ctx, "image.canvasSize");
+                rig.frames(how);
+                click_lowest(&mut rig, "Apply");
+            }
+            "popover" => {
+                rig.harness.get_by_label("5000 x 4000px").click();
+                rig.frames(how);
+                let units = span(&rig, "Pixels").unwrap();
+                let width = egui::pos2(units.1 as f32 - 40.0, units.2 as f32 + 38.0);
+                type_over(&mut rig, width, "4000");
+                rig.harness.get_by_label("Apply").click();
+            }
+            "Flatten" | "Flatten All" => {
+                // Flatten is about the line, selected by the right click.
+                let y = if how == "Flatten" { 60.0 } else { 2000.0 };
+                let at = screen_at(&mut rig, 470.0, y);
+                rig.harness.hover_at(at);
+                for pressed in [true, false] {
+                    rig.harness.event(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                rig.frames(how);
+                let keys = if how == "Flatten" {
+                    "Ctrl+T"
+                } else {
+                    "Ctrl+Shift+T"
+                };
+                rig.harness.get_by_label(&format!("{how} {keys}")).click();
+            }
+            _ => {
+                rig.harness.state_mut().editor_mut().set_tool(Tool::CutOut);
+                rig.frames(how);
+                drag_doc(&mut rig, (2000.0, 1000.0), (2000.0, 2000.0));
+            }
+        }
+        rig.frames("started");
+        let zoom = |rig: &mut Rig| {
+            let t = rig.harness.state_mut().editor_mut().tab().unwrap();
+            t.view.zoom
+        };
+        let zoomed = zoom(&mut rig);
+        assert!(span(&rig, "may slow down").is_some(), "{how}: not asked");
+        assert_eq!(version(&mut rig), was, "{how}: done before asking");
+        click_lowest(&mut rig, "Continue");
+        rig.frames("Continue");
+        assert!(span(&rig, "Continue").is_none(), "{how}: asked again");
+        let now = version(&mut rig);
+        match how {
+            "Canvas Size" => assert_eq!((now.1, now.2), (5040, 4040)),
+            "Flatten" | "Flatten All" => assert_eq!(now.3, 0),
+            "Cut Out" => {
+                assert!(now.2 < 3500, "{now:?}");
+                assert_eq!(zoom(&mut rig), zoomed, "the cut changed the zoom");
+            }
+            _ => assert_eq!((now.1, now.2), (4000, 3200), "{how}"),
+        }
+    }
+}
+
 /// The middle of the button `label` in one row with the widget `beside`.
 fn button_beside(rig: &Rig, label: &str, beside: &str) -> egui::Pos2 {
     let ppp = rig.harness.ctx.pixels_per_point();

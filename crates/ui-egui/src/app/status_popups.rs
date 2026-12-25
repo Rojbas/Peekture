@@ -263,6 +263,8 @@ pub fn zoom(ui: &Ui, anchor: Rect, zoom: f32, shrink_to_fit: &mut bool) -> ZoomC
 /// the aspect-ratio lock and whether Advanced is open.
 #[derive(Clone, Copy)]
 pub struct SizeEdit {
+    /// The capture (tab id) it was opened for.
+    tab: u64,
     percent: bool,
     w: u32,
     h: u32,
@@ -271,8 +273,9 @@ pub struct SizeEdit {
 }
 
 impl SizeEdit {
-    pub fn new(w: u32, h: u32, lock: bool) -> Self {
+    pub fn new(tab: u64, w: u32, h: u32, lock: bool) -> Self {
         Self {
+            tab,
             percent: false,
             w,
             h,
@@ -286,21 +289,34 @@ fn size_state_id() -> Id {
     Id::new("image-size-popup")
 }
 
-/// Start editing a `w` × `h` image, the aspect ratio locked or not as the
+/// The capture (tab id) whose size is being edited.
+pub fn size_of(ctx: &egui::Context) -> Option<u64> {
+    ctx.data(|d| d.get_temp::<SizeEdit>(size_state_id()))
+        .map(|s| s.tab)
+}
+
+/// Start editing the `w` × `h` image of capture `tab`, the aspect ratio locked or not as the
 /// user last left it (`the_aspect_ratio_lock_is_remembered`).
-pub fn reset_size(ctx: &egui::Context, w: u32, h: u32, lock: bool) {
-    ctx.data_mut(|d| d.insert_temp(size_state_id(), SizeEdit::new(w, h, lock)));
+pub fn reset_size(ctx: &egui::Context, tab: u64, w: u32, h: u32, lock: bool) {
+    ctx.data_mut(|d| d.insert_temp(size_state_id(), SizeEdit::new(tab, w, h, lock)));
 }
 
 /// Image Size: Units, Width and Height with the aspect-ratio lock between
 /// them, Advanced (Resolution and Resampling, Milestone 2), Apply and
 /// Cancel. 190 px wide; 150 px tall, 206 with Advanced open. Returns the
 /// new size in pixels when Apply is pressed.
-pub fn size(ui: &Ui, anchor: Rect, w0: u32, h0: u32, lock: &mut bool) -> Option<(u32, u32)> {
+pub fn size(
+    ui: &Ui,
+    anchor: Rect,
+    tab: u64,
+    w0: u32,
+    h0: u32,
+    lock: &mut bool,
+) -> Option<(u32, u32)> {
     let ctx = ui.ctx().clone();
     let mut s = ctx
         .data(|d| d.get_temp::<SizeEdit>(size_state_id()))
-        .unwrap_or_else(|| SizeEdit::new(w0, h0, *lock));
+        .unwrap_or_else(|| SizeEdit::new(tab, w0, h0, *lock));
     let mut out = None;
     let height = if s.advanced { 206.0 } else { 150.0 };
     card(ui, "size", anchor, vec2(190.0, height), |ui, c| {
