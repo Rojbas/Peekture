@@ -59,6 +59,11 @@ pub struct Tab {
     pub history: History,
     /// File backing this tab (library `.peekture` or a user file).
     pub path: Option<PathBuf>,
+    /// That file as it was when the document was read from it or saved there:
+    /// tells crash recovery whether someone else wrote it since. `None` when
+    /// not known. Taken before reading, so never of something newer than the
+    /// document.
+    pub stamp: Option<crate::recovery::Stamp>,
     /// The state ([`History::state`]) its file holds; `None` when no file
     /// holds any (a capture not in the Library, or recovered after a crash).
     saved: Option<u64>,
@@ -87,6 +92,7 @@ impl Tab {
             doc,
             history: History::default(),
             path,
+            stamp: None,
             saved,
             version: 1,
             thumb: None,

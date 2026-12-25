@@ -15,7 +15,7 @@ use crate::editor::toolbar::{self, MainView, ToolbarAction};
 use crate::editor::tray::{self, TrayAction};
 use crate::editor::{Editor, canvas};
 use crate::library_view::{LibraryAction, LibraryView};
-use crate::recovery::{Recovered, Recovery};
+use crate::recovery::{Recovered, Recovery, Stamp};
 use crate::roadmap;
 use crate::settings::{CaptureMode, Owner, Paths, Settings, ShareTarget};
 use crate::theme::{self, Palette, ThemeChoice};
@@ -259,12 +259,15 @@ fn save_buttons(ui: &mut egui::Ui, unsaved: &[(u64, String, String)]) -> Option<
 type DialogAction = Box<dyn FnOnce(&mut PeektureApp)>;
 
 impl PeektureApp {
+    /// `locked`: this process has the Editor's lock on the data folder
+    /// (`instance.rs`) and keeps it while it runs.
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         events: Option<Receiver<AppEvent>>,
         open: Vec<PathBuf>,
+        locked: bool,
     ) -> Self {
-        Self::with_paths(cc, events, open, Paths::detect())
+        Self::build(cc, events, open, Paths::detect(), locked)
     }
 
     /// Like [`Self::new`], with settings and the capture library under `paths`
@@ -274,6 +277,16 @@ impl PeektureApp {
         events: Option<Receiver<AppEvent>>,
         open: Vec<PathBuf>,
         paths: Paths,
+    ) -> Self {
+        Self::build(cc, events, open, paths, false)
+    }
+
+    fn build(
+        cc: &eframe::CreationContext<'_>,
+        events: Option<Receiver<AppEvent>>,
+        open: Vec<PathBuf>,
+        paths: Paths,
+        locked: bool,
     ) -> Self {
         let settings = Settings::load(&paths);
         let inbox_dir = paths.inbox_dir();
@@ -326,7 +339,7 @@ impl PeektureApp {
             start_cloak: None,
             capture_link: None,
         };
-        let recovery = Recovery::start(app.paths.root.join("recovery"));
+        let recovery = Recovery::start(app.paths.root.join("recovery"), locked);
         app.recovered = recovery.find();
         app.recovery = Some(recovery);
         // Those that could not be reopened stay in the menu only.
@@ -353,8 +366,9 @@ impl PeektureApp {
                 {
                     continue;
                 }
+                let stamp = Stamp::of(&p);
                 if let Ok(doc) = peekture_io::load(&p) {
-                    app.editor.open(doc, Some(p));
+                    app.open_tab(doc, Some(p), stamp);
                 }
             }
         }
@@ -453,11 +467,23 @@ impl PeektureApp {
 
     fn open_file(&mut self, p: &Path) -> Result<(), String> {
         self.guard_path(p)?;
+        let stamp = Stamp::of(p);
         let doc = self.open_checked(p)?;
-        self.editor.open(doc, Some(p.to_path_buf()));
+        self.open_tab(doc, Some(p.to_path_buf()), stamp);
         self.settings.push_recent(p.to_path_buf());
         self.view = MainView::Editor;
         Ok(())
+    }
+
+    /// Open `doc`, in the file `path` that was `stamp` ([`Tab::stamp`]).
+    ///
+    /// [`Tab::stamp`]: crate::editor::Tab::stamp
+    fn open_tab(&mut self, doc: Document, path: Option<PathBuf>, stamp: Option<Stamp>) -> usize {
+        let i = self.editor.open(doc, path);
+        if let Some(t) = self.editor.tabs.get_mut(i) {
+            t.stamp = stamp;
+        }
+        i
     }
 
     /// Read an image or capture file, if the memory it takes is free.
@@ -546,6 +572,7 @@ impl PeektureApp {
         lib.update(&path, &doc).map_err(|e| e.to_string())?;
         if let Some(t) = self.editor.tabs.get_mut(i) {
             t.mark_saved();
+            t.stamp = Stamp::of(&path);
         }
         self.library_view.invalidate(&path);
         Ok(())
@@ -586,6 +613,7 @@ impl PeektureApp {
         peekture_io::save(&tab.doc, path).map_err(|e| e.to_string())?;
         tab.path = Some(path.to_path_buf());
         tab.mark_saved();
+        tab.stamp = Stamp::of(path);
         if !self.is_library_path(path) {
             self.settings.push_recent(path.to_path_buf());
         }
@@ -748,8 +776,10 @@ impl PeektureApp {
         // before last: one that panics, or ends the program, does not keep the
         // others from being reopened, at the next start either
         // (`a_copy_that_panics_does_not_block_the_others`).
+        let older = older_copies(&self.recovered);
         self.recovered.sort_by_key(|r| r.failed);
         let (mut done, mut failed) = (0, 0);
+        let (mut apart, mut beside) = (Vec::new(), Vec::new());
         while let Some(r) = self.recovered.get_mut(failed) {
             if let Some(rec) = &self.recovery {
                 rec.trying(r);
@@ -760,11 +790,23 @@ impl PeektureApp {
             match doc {
                 Ok(doc) => {
                     let r = self.recovered.remove(failed);
-                    let i = self.editor.open(doc, r.path.clone());
+                    let older = older.contains(&r.file);
+                    let path = match older {
+                        true => None,
+                        false => self.place_for_copy(&r),
+                    };
+                    let i = self.open_tab(doc, path.clone(), r.stamp);
                     if let Some(t) = self.editor.tabs.get_mut(i) {
                         t.mark_unsaved();
-                        if r.path.is_none() {
-                            t.name = Some(r.title.clone());
+                        if path.is_none() {
+                            t.name = Some(match r.path {
+                                Some(_) => format!("{} (recovered)", r.title),
+                                None => r.title.clone(),
+                            });
+                        }
+                        if path != r.path {
+                            let list = if older { &mut beside } else { &mut apart };
+                            list.push(format!("“{}”", t.title()));
                         }
                         if let Some(rec) = &self.recovery {
                             rec.reopened(&r, t.id);
@@ -784,24 +826,69 @@ impl PeektureApp {
             // Once written anew, their old copies go.
             rec.tick(&self.editor.tabs, self.editor.half_done(), true);
         }
-        if failed > 0 {
+        let named = |mut names: Vec<String>| {
             const NAMED: usize = 5;
-            let mut names: Vec<_> = self
-                .recovered
-                .iter()
-                .take(NAMED)
-                .map(|r| format!("“{}”", r.title))
-                .collect();
-            if failed > NAMED {
-                names.push(format!("and {} more", failed - NAMED));
+            let more = names.len().saturating_sub(NAMED);
+            names.truncate(NAMED);
+            if more > 0 {
+                names.push(format!("and {more} more"));
             }
+            names.join(", ")
+        };
+        if !apart.is_empty() {
             self.say(&format!(
-                "Could not be reopened: {}. Kept for another try, or to be discarded: \
-                 File > Recover…",
-                names.join(", ")
+                "Opened as new captures: {}. Their files, or the captures open from them, may \
+                 hold newer changes, so they were left as they are. Save the new ones to keep \
+                 them.",
+                named(apart)
+            ));
+        }
+        if !beside.is_empty() {
+            self.say(&format!(
+                "Older copies, opened as new captures: {}. There is a newer copy of each. Save \
+                 the older ones only if you need them.",
+                named(beside)
+            ));
+        }
+        if failed > 0 {
+            let names = self.recovered.iter().take(failed);
+            let names = named(names.map(|r| format!("“{}”", r.title)).collect());
+            self.say(&format!(
+                "Could not be reopened: {names}. Kept for another try, or to be discarded: \
+                 File > Recover…"
             ));
         }
         Ok((done, failed))
+    }
+
+    /// The file the copy `r` goes on with, or none for a new capture: its file
+    /// is never overwritten with something older
+    /// (`a_file_saved_after_the_copy_is_not_overwritten`). A tab showing the
+    /// file as it is on disk makes way: two tabs on one file save over each
+    /// other (`a_recovered_capture_takes_the_tab_of_its_file`). With its file
+    /// gone, that tab has the only copy of what was in it, and stays
+    /// (`a_tab_whose_file_is_gone_is_not_closed_by_recover`).
+    fn place_for_copy(&mut self, r: &Recovered) -> Option<PathBuf> {
+        let path = r.path.as_ref()?;
+        if r.file_changed() {
+            return None;
+        }
+        // Text being typed there is a change too.
+        self.editor.finish_interactions();
+        let real = path.canonicalize().ok();
+        let same = |p: &PathBuf| p == path || (real.is_some() && p.canonicalize().ok() == real);
+        let tabs = self.editor.tabs.iter().enumerate();
+        let open: Vec<(usize, bool)> = tabs
+            .filter(|(_, t)| t.path.as_ref().is_some_and(same))
+            .map(|(i, t)| (i, t.unsaved()))
+            .collect();
+        if open.iter().any(|(_, unsaved)| *unsaved) || (!open.is_empty() && !path.is_file()) {
+            return None;
+        }
+        for (i, _) in open.into_iter().rev() {
+            self.editor.close(i);
+        }
+        Some(path.clone())
     }
 
     /// A copy of the active document as a new capture.
@@ -811,7 +898,8 @@ impl PeektureApp {
         let title = t.title();
         doc.meta.source = Some(format!("Copy of {title}"));
         let (path, problem) = self.keep_in_library(&doc);
-        self.editor.open(doc, path);
+        let stamp = path.as_deref().and_then(Stamp::of);
+        self.open_tab(doc, path, stamp);
         self.editor
             .set_status(problem.unwrap_or_else(|| format!("Duplicated {title}")));
     }
@@ -1182,7 +1270,9 @@ impl PeektureApp {
         }
         self.settings.save_as(&self.paths, Owner::Editor);
         // A clean exit: nothing to recover next time.
-        self.recovery = None;
+        if let Some(r) = self.recovery.take() {
+            r.finish();
+        }
     }
 
     /// Close the window now, without asking about unsaved files again.
@@ -1563,7 +1653,8 @@ impl PeektureApp {
             ..Default::default()
         };
         let (path, problem) = self.keep_in_library(&doc);
-        self.editor.open(doc, path);
+        let stamp = path.as_deref().and_then(Stamp::of);
+        self.open_tab(doc, path, stamp);
         self.view = MainView::Editor;
         if let Some(why) = &problem {
             self.editor.set_status(why.clone());
@@ -2788,6 +2879,28 @@ pub fn hold_back_maximize(builder: egui::ViewportBuilder) -> (egui::ViewportBuil
     }
 }
 
+/// The recovery copies of which `all` has a newer one of the same file, by the
+/// time they were written. Only the newest goes on with the file
+/// (`the_newest_of_two_copies_takes_the_file`).
+fn older_copies(all: &[Recovered]) -> Vec<PathBuf> {
+    let mut newest: std::collections::HashMap<PathBuf, &Recovered> = Default::default();
+    let mut older = Vec::new();
+    for r in all {
+        let Some(path) = &r.path else { continue };
+        let file = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let last = newest.entry(file).or_insert(r);
+        if last.time <= r.time {
+            if last.file != r.file {
+                older.push(last.file.clone());
+            }
+            *last = r;
+        } else {
+            older.push(r.file.clone());
+        }
+    }
+    older
+}
+
 /// Whether the window cloaked at start is shown: once drawn three more
 /// times (the frame asked for the maximised size, then one at it, then one
 /// more on its way to the screen, as for the Capture Window), after half a
@@ -2832,6 +2945,11 @@ impl eframe::App for PeektureApp {
             self.say(&format!("Capture failed: {e}"));
         }
         self.keep_recovery();
+        if let Some(r) = &self.recovery
+            && let Some(wait) = r.next_tick(&self.editor.tabs, self.editor.half_done())
+        {
+            ctx.request_repaint_after(wait);
+        }
         self.close_requested(ctx);
         // Files its index did not list, a few at a time
         // (`captures_the_index_lacks_are_listed_after_the_start`).
@@ -4421,6 +4539,348 @@ mod tests {
         assert!(app.editor.tabs.iter().all(|t| rec.has_copy(t)));
         assert!(!old.exists());
         drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// An Editor on `paths` that has the lock, as the real one does.
+    fn started(paths: &Paths) -> egui_kittest::Harness<'static, PeektureApp> {
+        let paths = paths.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(move |cc| PeektureApp::build(cc, None, Vec::new(), paths, true));
+        harness.state_mut().disable_native_ui();
+        harness.state_mut().editor.memory = || None;
+        harness.run();
+        harness
+    }
+
+    /// End it without its exit, with a copy of every unsaved capture on disk.
+    fn crash(mut harness: egui_kittest::Harness<'static, PeektureApp>) {
+        let app = harness.state_mut();
+        let mut rec = app.recovery.take().unwrap();
+        rec.tick(&app.editor.tabs, app.editor.half_done(), true);
+        let mut tabs = app.editor.tabs.iter();
+        assert!(tabs.all(|t| !t.unsaved() || rec.has_copy(t)));
+        std::mem::forget(rec);
+    }
+
+    fn offered(app: &PeektureApp) -> bool {
+        matches!(app.dialog, Some(Dialog::Recover))
+    }
+
+    /// A Library capture among the recent ones, open since the start, was open
+    /// twice on one file after Recover: each saved over the other.
+    #[test]
+    fn a_recovered_capture_takes_the_tab_of_its_file() {
+        let (data, paths) = inbox_rig("recover-tab");
+        let mut harness = started(&paths);
+        let app = harness.state_mut();
+        app.new_from_image(RgbaImage::new(40, 30), None);
+        app.new_from_image(RgbaImage::new(50, 30), None);
+        let file = app.editor.tabs[0].path.clone().unwrap();
+        app.editor.activate(0);
+        app.editor.edit("Round", |d| d.corner_radius = 5.0);
+        crash(harness);
+
+        // Recovered, and a crash again: offered again, on the same file.
+        for _ in 0..2 {
+            let mut harness = started(&paths);
+            let app = harness.state_mut();
+            assert!(offered(app));
+            app.dialog = None;
+            assert_eq!(app.editor.tabs.len(), 2);
+            assert_eq!(app.recover(false).unwrap(), (1, 0));
+            assert!(app.dialog.is_none(), "nothing to say");
+            assert_eq!(app.editor.tabs.len(), 2, "one tab a file");
+            let t = app.editor.tab().unwrap();
+            assert_eq!((&t.path, t.doc.corner_radius), (&Some(file.clone()), 5.0));
+            assert!(t.unsaved());
+            crash(harness);
+        }
+
+        let mut harness = started(&paths);
+        let app = harness.state_mut();
+        app.recover(false).unwrap();
+        app.save_to_library(app.editor.active.unwrap()).unwrap();
+        assert_eq!(peekture_io::load(&file).unwrap().corner_radius, 5.0);
+        // A clean exit: nothing next time.
+        app.recovery.take().unwrap().finish();
+        drop(harness);
+        let harness = started(&paths);
+        assert!(!offered(harness.state()) && harness.state().recovered.is_empty());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// "Later", then more work on the same capture, then Recover: the next
+    /// autosave put the old copy in place of that work. Saved, not saved or
+    /// still being typed, the newer work keeps the file.
+    #[test]
+    fn a_file_saved_after_the_copy_is_not_overwritten() {
+        use peekture_doc::{ObjectKind, Rect, Style};
+        let (data, paths) = inbox_rig("recover-newer");
+        for later in ["saved", "edited", "typing"] {
+            let mut harness = started(&paths);
+            let app = harness.state_mut();
+            app.editor.tabs.clear();
+            app.editor.active = None;
+            app.new_from_image(RgbaImage::new(40, 30), None);
+            let file = app.editor.tab().unwrap().path.clone().unwrap();
+            let mut id = 0;
+            app.editor.edit("Text", |d| {
+                let rect = Rect::from_xywh(5.0, 5.0, 20.0, 10.0);
+                let text = "old".into();
+                id = d.add(ObjectKind::Text { rect, text }, Style::default());
+            });
+            app.save_to_library(app.editor.active.unwrap()).unwrap();
+            app.editor.edit("Round", |d| d.corner_radius = 5.0);
+            crash(harness);
+
+            let mut harness = started(&paths);
+            let app = harness.state_mut();
+            assert!(offered(app));
+            // Later.
+            app.dialog = None;
+            let mut tabs = app.editor.tabs.iter();
+            let i = tabs.position(|t| t.path.as_ref() == Some(&file)).unwrap();
+            app.editor.activate(i);
+            if later == "typing" {
+                // As the canvas does for a key typed.
+                app.editor.begin_text_edit(id);
+                app.editor.text_edit.as_mut().unwrap().buffer = "new".into();
+                let o = app.editor.tab_mut().unwrap().doc.get_mut(id).unwrap();
+                *o.text_mut().unwrap() = "new".into();
+                app.editor.touch();
+            } else {
+                app.editor.edit("Text", |d| {
+                    *d.get_mut(id).unwrap().text_mut().unwrap() = "new".into();
+                });
+            }
+            if later == "saved" {
+                app.save_to_library(i).unwrap();
+            }
+            let tabs = app.editor.tabs.len();
+            assert_eq!(app.recover(false).unwrap(), (1, 0));
+            assert_eq!(app.editor.tabs.len(), tabs + 1);
+            let t = app.editor.tab().unwrap();
+            assert_eq!((&t.path, t.doc.corner_radius), (&None, 5.0));
+            assert!(t.unsaved() && t.title().ends_with(" (recovered)"));
+            let said = match app.dialog.take() {
+                Some(Dialog::Message(m)) => m,
+                _ => String::new(),
+            };
+            assert!(said.contains(&t.title()), "{said}");
+            for i in 0..app.editor.tabs.len() {
+                app.autosave(i);
+            }
+            let kept = peekture_io::load(&file).unwrap();
+            assert_eq!(kept.get(id).unwrap().text(), Some("new"), "{later}");
+            assert_eq!(kept.corner_radius, 0.0, "{later}");
+            app.recovery.take().unwrap().finish();
+            drop(harness);
+        }
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Two sessions crashed with changes to one capture: the one in the list
+    /// first got the file, the newer changes a new capture. The newest goes on
+    /// with it, also when the minutes shown say otherwise (a clock set back).
+    #[test]
+    fn the_newest_of_two_copies_takes_the_file() {
+        let (data, paths) = inbox_rig("recover-two");
+        for swapped in [false, true] {
+            let mut harness = started(&paths);
+            let app = harness.state_mut();
+            app.editor.tabs.clear();
+            app.editor.active = None;
+            app.new_from_image(RgbaImage::new(40, 30), None);
+            let file = app.editor.tab().unwrap().path.clone().unwrap();
+            crash(harness);
+            for radius in [5.0, 6.0] {
+                let mut harness = started(&paths);
+                let app = harness.state_mut();
+                app.dialog = None;
+                let mut tabs = app.editor.tabs.iter();
+                let i = tabs.position(|t| t.path.as_ref() == Some(&file)).unwrap();
+                app.editor.activate(i);
+                app.editor.edit("Round", |d| d.corner_radius = radius);
+                crash(harness);
+            }
+            let mut harness = started(&paths);
+            let app = harness.state_mut();
+            assert!(offered(app) && app.recovered.len() == 2);
+            app.dialog = None;
+            if swapped {
+                app.recovered.reverse();
+                app.recovered[0].saved = "2026-01-01 00:00".into();
+                app.recovered[1].saved = "2026-12-31 00:00".into();
+            }
+            assert_eq!(app.recover(false).unwrap(), (2, 0));
+            let radius = |on_file: bool| -> Vec<f32> {
+                let tabs = app.editor.tabs.iter().filter(|t| t.unsaved());
+                tabs.filter(|t| (t.path.as_ref() == Some(&file)) == on_file)
+                    .map(|t| t.doc.corner_radius)
+                    .collect()
+            };
+            assert_eq!((radius(true), radius(false)), (vec![6.0], vec![5.0]));
+            let said = match app.dialog.take() {
+                Some(Dialog::Message(m)) => m,
+                _ => String::new(),
+            };
+            assert!(said.starts_with("Older copies, opened"), "{said}");
+            assert!(said.contains(" (recovered)”. There is a newer"), "{said}");
+            app.recovery.take().unwrap().finish();
+            drop(harness);
+        }
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// The tab open since the start is not closed for the copy when its file
+    /// was deleted meanwhile: nothing else had what was in it.
+    #[test]
+    fn a_tab_whose_file_is_gone_is_not_closed_by_recover() {
+        let (data, paths) = inbox_rig("recover-gone");
+        let mut harness = started(&paths);
+        let app = harness.state_mut();
+        app.new_from_image(RgbaImage::new(40, 30), None);
+        let file = app.editor.tab().unwrap().path.clone().unwrap();
+        app.editor.edit("Round", |d| d.corner_radius = 5.0);
+        crash(harness);
+        let mut harness = started(&paths);
+        let app = harness.state_mut();
+        assert!(offered(app) && app.editor.tabs.len() == 1);
+        app.dialog = None;
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(app.recover(false).unwrap(), (1, 0));
+        assert_eq!(app.editor.tabs.len(), 2);
+        assert_eq!(app.editor.tabs[0].path.as_ref(), Some(&file));
+        assert_eq!(app.editor.tabs[1].path, None);
+        assert!(matches!(app.dialog, Some(Dialog::Message(_))));
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// The stamp of a capture is of the file it was read from or saved to, not
+    /// of what someone else wrote there since: then the copy opens apart.
+    #[test]
+    fn a_file_written_by_another_program_is_not_overwritten() {
+        let (data, paths) = inbox_rig("recover-other");
+        std::fs::create_dir_all(&data).unwrap();
+        let shot = data.join("shot.png");
+        let other = |file: &Path| {
+            let f = std::fs::File::options().write(true).open(file).unwrap();
+            let time = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+            f.set_modified(time).unwrap();
+        };
+        for how in ["new", "opened", "saved", "saved as", "copied"] {
+            for written in [false, true] {
+                RgbaImage::new(40, 30).save(&shot).unwrap();
+                let mut harness = started(&paths);
+                let app = harness.state_mut();
+                match how {
+                    "opened" => app.open_file(&shot).unwrap(),
+                    _ => drop(app.new_from_image(RgbaImage::new(40, 30), None)),
+                }
+                let i = app.editor.active.unwrap();
+                match how {
+                    "saved" => {
+                        app.editor.edit("Round", |d| d.corner_radius = 4.0);
+                        app.save_to_library(i).unwrap();
+                    }
+                    "saved as" => app.save_to(i, &data.join("as.peekture")).unwrap(),
+                    "copied" => app.duplicate_document(),
+                    _ => {}
+                }
+                let file = app.editor.tab().unwrap().path.clone().unwrap();
+                app.editor.edit("Round", |d| d.corner_radius = 5.0);
+                if written {
+                    other(&file);
+                }
+                crash(harness);
+                let mut harness = started(&paths);
+                let app = harness.state_mut();
+                app.dialog = None;
+                assert_eq!(app.recover(false).unwrap(), (1, 0));
+                let path = app.editor.tab().unwrap().path.clone();
+                assert_eq!(path, (!written).then_some(file), "{how} {written}");
+                app.recovery.take().unwrap().finish();
+                drop(harness);
+            }
+        }
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Closing the window leaves nothing to recover, after "Don't Save" too;
+    /// ended by the system, or dropped by a panic, the app leaves its copies.
+    #[test]
+    fn closing_the_window_leaves_nothing_to_recover() {
+        let (data, paths) = inbox_rig("recover-closing");
+        for end in ["saved", "Don't Save", "on_exit", "dropped"] {
+            let mut harness = started(&paths);
+            let ctx = harness.ctx.clone();
+            let app = harness.state_mut();
+            app.dialog = None;
+            app.settings.auto_save_to_library = false;
+            app.new_from_image(RgbaImage::new(40, 30), None);
+            assert!(app.newest_is_on_disk(), "{end}");
+            let session = std::fs::read_dir(data.join("recovery")).unwrap();
+            assert_eq!(session.count(), 1, "{end}");
+            match end {
+                "saved" => app.save_to(0, &data.join("as.peekture")).unwrap(),
+                "Don't Save" => app.exit_now(&ctx),
+                _ => {}
+            }
+            if matches!(end, "saved" | "Don't Save") {
+                let root = egui::ViewportId::ROOT;
+                let info = egui::ViewportInfo {
+                    events: vec![egui::ViewportEvent::Close],
+                    ..Default::default()
+                };
+                let input = egui::RawInput {
+                    viewports: std::iter::once((root, info)).collect(),
+                    ..Default::default()
+                };
+                let mut frame = eframe::Frame::_new_kittest();
+                let _ = ctx.run_logic(&input, |ctx| eframe::App::logic(app, ctx, &mut frame));
+                assert!(app.recovery.is_none(), "{end}");
+            }
+            if end != "dropped" {
+                eframe::App::on_exit(app);
+            }
+            drop(harness);
+            let mut harness = started(&paths);
+            let app = harness.state_mut();
+            let left = usize::from(matches!(end, "on_exit" | "dropped"));
+            assert_eq!(app.recovered.len(), left, "{end}");
+            app.dialog = None;
+            app.recover(true).unwrap();
+            app.recovery.take().unwrap().finish();
+            drop(harness);
+        }
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A new capture in no file: offered after "Later" and another crash too,
+    /// under its own name.
+    #[test]
+    fn a_new_capture_survives_two_crashes() {
+        let (data, paths) = inbox_rig("recover-twice");
+        let mut harness = started(&paths);
+        let app = harness.state_mut();
+        app.settings.auto_save_to_library = false;
+        app.new_from_image(RgbaImage::new(40, 30), Some("Notepad".into()));
+        crash(harness);
+        for recover in [false, true, true] {
+            let mut harness = started(&paths);
+            let app = harness.state_mut();
+            assert!(offered(app));
+            app.dialog = None;
+            if recover {
+                assert_eq!(app.recover(false).unwrap(), (1, 0));
+                assert!(app.dialog.is_none() && app.editor.tabs.len() == 1);
+                assert_eq!(app.editor.tab().unwrap().title(), "Notepad");
+            }
+            crash(harness);
+        }
         std::fs::remove_dir_all(&data).ok();
     }
 

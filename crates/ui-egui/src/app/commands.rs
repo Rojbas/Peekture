@@ -484,7 +484,7 @@ fn has_doc(app: &PeektureApp) -> std::result::Result<(), &'static str> {
 
 fn has_recovered(app: &PeektureApp) -> std::result::Result<(), &'static str> {
     match app.recovered.is_empty() {
-        true => Err("There is nothing to recover: Peekture closed properly last time."),
+        true => Err("There is nothing to recover."),
         false => Ok(()),
     }
 }

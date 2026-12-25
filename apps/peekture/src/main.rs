@@ -45,7 +45,7 @@ fn main() -> eframe::Result<()> {
     };
     let (tx, rx) = channel::<AppEvent>();
     let link_tx = Mutex::new(tx);
-    let _instance = lock.and_then(|lock| {
+    let link = lock.and_then(|lock| {
         lock.serve(move |req| {
             let ev = match req {
                 Request::Open(paths) => AppEvent::Open(paths),
@@ -63,6 +63,9 @@ fn main() -> eframe::Result<()> {
         .map_err(|e| log::warn!("later launches cannot reach this Editor: {e}"))
         .ok()
     });
+
+    // Without the link the lock is let go too.
+    let locked = link.is_some();
 
     // The control channel (`--control PORT`), for agents and test scripts.
     let (control_tx, control_rx) = channel();
@@ -122,7 +125,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             let _ = EGUI_CTX.set(cc.egui_ctx.clone());
-            let mut app = PeektureApp::new(cc, Some(rx), open);
+            let mut app = PeektureApp::new(cc, Some(rx), open, locked);
             // New Capture asks the Capture program, starting it if needed.
             app.set_capture_link(Box::new(move |mode| {
                 let name = mode.and_then(|m| match serde_json::to_value(m) {
