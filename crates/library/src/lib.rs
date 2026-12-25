@@ -274,7 +274,12 @@ impl Library {
     /// Rename the library document at `path` to `name` (without extension);
     /// returns the new path. Fails if another file has that name.
     pub fn rename(&mut self, path: &Path, name: &str) -> Result<PathBuf> {
-        let file = format!("{name}.{}", peekture_io::EXTENSION);
+        // Typed with its extension, it does not get a second one.
+        let file = if peekture_io::is_peekture(Path::new(name)) {
+            name.to_owned()
+        } else {
+            format!("{name}.{}", peekture_io::EXTENSION)
+        };
         let to = self.dir.join(&file);
         if peekture_io::name_taken(path, &to) {
             return Err(std::io::Error::new(
@@ -547,6 +552,8 @@ mod tests {
         let on_disk = || std::fs::read_dir(&dir).unwrap().flatten();
         assert!(on_disk().any(|f| f.file_name() == "login Screen.peekture"));
         assert!(lib.contains(&renamed));
+        let renamed = lib.rename(&renamed, "v1.2.peekture").unwrap();
+        assert!(renamed.ends_with("v1.2.peekture") && lib.contains(&renamed));
         // The renamed entry survives reopening.
         assert!(Library::open(&dir).unwrap().contains(&renamed));
         lib.forget(&q);

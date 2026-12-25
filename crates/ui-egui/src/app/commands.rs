@@ -577,17 +577,14 @@ fn save_as(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
     let i = app.editor.active.ok_or_else(|| bad("No image is open."))?;
     let mut path = path_param(p)?;
     if !peekture_io::is_peekture(&path) {
-        path.set_extension(peekture_io::EXTENSION);
+        path = peekture_io::with_extension(&path, peekture_io::EXTENSION);
     }
     app.save_to(i, &path).map_err(bad)?;
     Ok(json!({ "path": path }))
 }
 
 fn export(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
-    let mut path = path_param(p)?;
-    if path.extension().is_none() {
-        path.set_extension("png");
-    }
+    let path = peekture_io::export_path(&path_param(p)?);
     app.export_to(&path).map_err(bad)?;
     Ok(json!({ "path": path }))
 }

@@ -482,6 +482,35 @@ pub const OPEN_EXTENSIONS: &[&str] = &[
     "peekture", "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "ico",
 ];
 
+fn has_known_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| OPEN_EXTENSIONS.iter().any(|k| e.eq_ignore_ascii_case(k)))
+}
+
+/// `path` with the extension `ext`, in place of one of a format Peekture
+/// knows. Whatever else follows a dot belongs to the name: "v1.2" becomes
+/// "v1.2.peekture", not "v1.peekture".
+pub fn with_extension(path: &Path, ext: &str) -> std::path::PathBuf {
+    let stem = if has_known_extension(path) {
+        path.with_extension("")
+    } else {
+        path.to_path_buf()
+    };
+    let mut name = stem.into_os_string();
+    name.push(".");
+    name.push(ext);
+    name.into()
+}
+
+/// Where an export named `path` goes: the image format it names, or PNG.
+pub fn export_path(path: &Path) -> std::path::PathBuf {
+    if has_known_extension(path) && !is_peekture(path) {
+        path.to_path_buf()
+    } else {
+        with_extension(path, "png")
+    }
+}
+
 /// Flatten with effects and write a raster image; format from the extension.
 pub fn export(doc: &Document, path: &Path) -> Result<()> {
     let img = peekture_render::render(doc, &Default::default()).image;
@@ -518,6 +547,22 @@ fn flatten_on(img: &RgbaImage, bg: [u8; 3]) -> image::RgbImage {
 mod tests {
     use super::*;
     use peekture_doc::{Effect, Pt, Rect, Style};
+
+    #[test]
+    fn a_dot_in_a_name_is_not_an_extension() {
+        let own = |p: &str| with_extension(Path::new(p), EXTENSION);
+        let export = |p: &str| export_path(Path::new(p));
+        for (typed, saved, exported) in [
+            ("a/v1.2", "a/v1.2.peekture", "a/v1.2.png"),
+            ("shot", "shot.peekture", "shot.png"),
+            ("shot.PEEKTURE", "shot.peekture", "shot.png"),
+            ("v1.2.png", "v1.2.peekture", "v1.2.png"),
+            ("v1.2.Jpg", "v1.2.peekture", "v1.2.Jpg"),
+        ] {
+            assert_eq!(own(typed), Path::new(saved));
+            assert_eq!(export(typed), Path::new(exported));
+        }
+    }
 
     fn crc32(bytes: &[u8]) -> u32 {
         let mut c = !0u32;

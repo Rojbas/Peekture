@@ -604,7 +604,7 @@ impl PeektureApp {
             return;
         };
         if !peekture_io::is_peekture(&path) {
-            path.set_extension(peekture_io::EXTENSION);
+            path = peekture_io::with_extension(&path, peekture_io::EXTENSION);
         }
         self.settings.last_export_dir = path.parent().map(Path::to_path_buf);
         if let Err(e) = self.save_to(i, &path) {
@@ -629,12 +629,10 @@ impl PeektureApp {
         if let Some(dir) = &self.settings.last_export_dir {
             dlg = dlg.set_directory(dir);
         }
-        let Some(mut path) = dlg.save_file() else {
+        let Some(path) = dlg.save_file() else {
             return;
         };
-        if path.extension().is_none() {
-            path.set_extension("png");
-        }
+        let path = peekture_io::export_path(&path);
         self.settings.last_export_dir = path.parent().map(Path::to_path_buf);
         if let Err(e) = self.export_to(&path) {
             self.dialog = Some(Dialog::Message(format!("Export failed: {e}")));
@@ -683,7 +681,7 @@ impl PeektureApp {
             let ext = old.extension().map(|e| e.to_string_lossy().into_owned());
             let mut new = old.with_file_name(name);
             if let Some(ext) = ext {
-                new.set_extension(ext);
+                new = peekture_io::with_extension(&new, &ext);
             }
             if peekture_io::name_taken(&old, &new) {
                 Err(format!("“{}” already exists", new.display()))
@@ -3746,6 +3744,33 @@ mod tests {
             let mut there = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten();
             assert!(there.any(|f| f.file_name() == "Shot.peekture"));
             assert_eq!(app.library.as_ref().unwrap().contains(&path), library);
+        }
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Save As, Export and Rename keep what follows a dot in a name: "v1.2" is
+    /// no file of format "2".
+    #[test]
+    fn a_name_may_have_a_dot() {
+        let (data, mut harness) = copy_rig("dot-names");
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let at = |name: &str| serde_json::json!({ "path": data.join(name) });
+        app.run(&ctx, "file.export", &at("w1.2")).unwrap();
+        assert!(data.join("w1.2.png").exists());
+        app.run(&ctx, "file.saveAs", &at("w1.2")).unwrap();
+        for (typed, file) in [
+            ("w1.2", "w1.2.peekture"),
+            ("v1.3", "v1.3.peekture"),
+            ("v1.4.peekture", "v1.4.peekture"),
+        ] {
+            if typed != "w1.2" {
+                app.rename_to(typed).unwrap();
+            }
+            let path = app.editor.tab().unwrap().path.clone().unwrap();
+            assert_eq!(path, data.join(file));
+            assert!(path.exists());
         }
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
