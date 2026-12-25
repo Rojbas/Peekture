@@ -4,6 +4,7 @@
 mod clipboard;
 mod commands;
 mod control;
+mod file_line;
 mod new_image;
 mod preferences;
 mod status_popups;
@@ -1952,197 +1953,180 @@ impl PeektureApp {
     // --------------------------------------------------------------- menus
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, ctx: &Context) {
+        use crate::dropdown::menu_button;
         egui::MenuBar::new().ui(ui, |ui| {
             let mut bar: Vec<egui::Response> = Vec::new();
-            bar.push(
-                ui.menu_button("File", |ui| {
-                    ui.menu_button("New", |ui| {
-                        self.menu_command(ui, "file.newImage", None);
-                        self.menu_command(ui, "file.newCapture", None);
-                        self.menu_command(ui, "file.newFromClipboard", None);
-                    });
-                    roadmap::TEMPLATES.menu_item(ui, "Create Image from Template…", "Ctrl+Alt+T");
-                    self.menu_command(ui, "file.open", None);
-                    self.menu_command(ui, "file.recover", None);
-                    ui.menu_button("Open Recent", |ui| {
-                        let recent = self.settings.recent_files.clone();
-                        if recent.is_empty() {
-                            ui.label("(none)");
+            bar.push(menu_button(ui, "File", |ui| {
+                ui.menu_button("New", |ui| {
+                    self.menu_command(ui, "file.newImage", None);
+                    self.menu_command(ui, "file.newCapture", None);
+                    self.menu_command(ui, "file.newFromClipboard", None);
+                });
+                roadmap::TEMPLATES.menu_item(ui, "Create Image from Template…", "Ctrl+Alt+T");
+                self.menu_command(ui, "file.open", None);
+                self.menu_command(ui, "file.recover", None);
+                ui.menu_button("Open Recent", |ui| {
+                    let recent = self.settings.recent_files.clone();
+                    if recent.is_empty() {
+                        ui.label("(none)");
+                    }
+                    for p in recent {
+                        if ui.button(p.display().to_string()).clicked() {
+                            self.open_path(&p);
                         }
-                        for p in recent {
-                            if ui.button(p.display().to_string()).clicked() {
-                                self.open_path(&p);
+                    }
+                });
+                ui.separator();
+                for id in ["file.save", "file.saveAs", "file.rename", "file.duplicate"] {
+                    self.menu_command(ui, id, None);
+                }
+                ui.separator();
+                self.menu_command(ui, "file.moveToRecycleBin", None);
+                ui.separator();
+                ui.menu_button("Import", |ui| {
+                    roadmap::TEMPLATES.menu_item(ui, "Import Stamps…", "");
+                    roadmap::TEMPLATES.menu_item(ui, "Import Templates…", "");
+                    ui.separator();
+                    roadmap::CLOUD.menu_item(ui, "Import from OneDrive", "");
+                    ui.separator();
+                    self.menu_command(ui, "file.importToLibrary", None);
+                });
+                self.menu_command(ui, "file.export", None);
+                ui.menu_button("Print", |ui| {
+                    roadmap::PRINTING.menu_item(ui, "Print…", "Ctrl+P");
+                    roadmap::PRINTING.menu_item(ui, "Quick Print", "");
+                    roadmap::PRINTING.menu_item(ui, "Print Preview", "");
+                    roadmap::PRINTING.menu_item(ui, "Page Setup…", "");
+                });
+                ui.separator();
+                self.menu_command(ui, "file.exit", None);
+            }));
+            bar.push(menu_button(ui, "Edit", |ui| {
+                let (u, r) = self.editor.tab().map_or((None, None), |t| {
+                    (
+                        t.history.undo_label().map(str::to_owned),
+                        t.history.redo_label().map(str::to_owned),
+                    )
+                });
+                let undo = u.map(|l| format!("Undo {l}"));
+                let redo = r.map(|l| format!("Redo {l}"));
+                self.menu_command(ui, "edit.undo", undo.as_deref());
+                self.menu_command(ui, "edit.redo", redo.as_deref());
+                self.menu_command(ui, "edit.revert", None);
+                ui.separator();
+                for id in [
+                    "edit.cut",
+                    "edit.copy",
+                    "edit.copyAll",
+                    "edit.paste",
+                    "edit.duplicate",
+                    "edit.delete",
+                ] {
+                    self.menu_command(ui, id, None);
+                }
+                ui.separator();
+                self.menu_command(ui, "edit.grabText", Some("Grab Text…"));
+                ui.separator();
+                self.menu_command(ui, "edit.selectAll", None);
+                self.menu_command(ui, "edit.deselectAll", None);
+                roadmap::SMART_TOOLS.menu_item(ui, "Invert Selection", "Ctrl+Shift+I");
+                ui.separator();
+                self.menu_command(ui, "edit.preferences", Some("Editor Settings…"));
+            }));
+            bar.push(menu_button(ui, "Image", |ui| {
+                ui.add_enabled_ui(self.editor.active.is_some(), |ui| {
+                    ui.menu_button("Tools", |ui| {
+                        for t in Tool::ALL.iter().filter(|t| t.implemented()) {
+                            if ui.button(t.name()).clicked() {
+                                self.run_reporting(
+                                    ctx,
+                                    "tool.select",
+                                    &serde_json::json!({ "tool": t }),
+                                );
                             }
                         }
                     });
+                    self.menu_command(ui, "view.effects", Some("Effects…"));
                     ui.separator();
-                    for id in ["file.save", "file.saveAs", "file.rename", "file.duplicate"] {
-                        self.menu_command(ui, id, None);
-                    }
+                    roadmap::SMART_TOOLS.menu_item(ui, "Group", "Ctrl+Shift+G");
+                    roadmap::SMART_TOOLS.menu_item(ui, "Ungroup", "Ctrl+Shift+U");
                     ui.separator();
-                    self.menu_command(ui, "file.moveToRecycleBin", None);
+                    self.menu_command(ui, "image.flatten", None);
+                    self.menu_command(ui, "image.flattenAll", None);
                     ui.separator();
-                    ui.menu_button("Import", |ui| {
-                        roadmap::TEMPLATES.menu_item(ui, "Import Stamps…", "");
-                        roadmap::TEMPLATES.menu_item(ui, "Import Templates…", "");
-                        ui.separator();
-                        roadmap::CLOUD.menu_item(ui, "Import from OneDrive", "");
-                        ui.separator();
-                        self.menu_command(ui, "file.importToLibrary", None);
-                    });
-                    self.menu_command(ui, "file.export", None);
-                    ui.menu_button("Print", |ui| {
-                        roadmap::PRINTING.menu_item(ui, "Print…", "Ctrl+P");
-                        roadmap::PRINTING.menu_item(ui, "Quick Print", "");
-                        roadmap::PRINTING.menu_item(ui, "Print Preview", "");
-                        roadmap::PRINTING.menu_item(ui, "Page Setup…", "");
-                    });
+                    self.menu_command(ui, "image.smartRedact", None);
                     ui.separator();
-                    self.menu_command(ui, "file.exit", None);
-                })
-                .response,
-            );
-            bar.push(
-                ui.menu_button("Edit", |ui| {
-                    let (u, r) = self.editor.tab().map_or((None, None), |t| {
-                        (
-                            t.history.undo_label().map(str::to_owned),
-                            t.history.redo_label().map(str::to_owned),
-                        )
-                    });
-                    let undo = u.map(|l| format!("Undo {l}"));
-                    let redo = r.map(|l| format!("Redo {l}"));
-                    self.menu_command(ui, "edit.undo", undo.as_deref());
-                    self.menu_command(ui, "edit.redo", redo.as_deref());
-                    self.menu_command(ui, "edit.revert", None);
-                    ui.separator();
-                    for id in [
-                        "edit.cut",
-                        "edit.copy",
-                        "edit.copyAll",
-                        "edit.paste",
-                        "edit.duplicate",
-                        "edit.delete",
-                    ] {
-                        self.menu_command(ui, id, None);
-                    }
-                    ui.separator();
-                    self.menu_command(ui, "edit.grabText", Some("Grab Text…"));
-                    ui.separator();
-                    self.menu_command(ui, "edit.selectAll", None);
-                    self.menu_command(ui, "edit.deselectAll", None);
-                    roadmap::SMART_TOOLS.menu_item(ui, "Invert Selection", "Ctrl+Shift+I");
-                    ui.separator();
-                    self.menu_command(ui, "edit.preferences", Some("Editor Settings…"));
-                })
-                .response,
-            );
-            bar.push(
-                ui.menu_button("Image", |ui| {
-                    ui.add_enabled_ui(self.editor.active.is_some(), |ui| {
-                        ui.menu_button("Tools", |ui| {
-                            for t in Tool::ALL.iter().filter(|t| t.implemented()) {
-                                if ui.button(t.name()).clicked() {
-                                    self.run_reporting(
-                                        ctx,
-                                        "tool.select",
-                                        &serde_json::json!({ "tool": t }),
-                                    );
-                                }
+                    self.menu_command(ui, "image.crop", Some("Crop…"));
+                    self.menu_command(ui, "image.trim", None);
+                    self.menu_command(ui, "image.resize", Some("Resize Image…"));
+                    self.menu_command(ui, "image.canvasSize", Some("Canvas Size…"));
+                    roadmap::TEMPLATES.menu_item(ui, "Apply Template…", "Ctrl+Alt+C");
+                    ui.menu_button("Rotate", |ui| {
+                        for (label, dir) in [
+                            ("Rotate Right", "right"),
+                            ("Rotate Left", "left"),
+                            ("Rotate 180°", "180"),
+                        ] {
+                            let on = self.command_enabled("image.rotate").is_ok();
+                            if ui.add_enabled(on, egui::Button::new(label)).clicked() {
+                                self.run_reporting(
+                                    ctx,
+                                    "image.rotate",
+                                    &serde_json::json!({ "direction": dir }),
+                                );
                             }
-                        });
-                        self.menu_command(ui, "view.effects", Some("Effects…"));
-                        ui.separator();
-                        roadmap::SMART_TOOLS.menu_item(ui, "Group", "Ctrl+Shift+G");
-                        roadmap::SMART_TOOLS.menu_item(ui, "Ungroup", "Ctrl+Shift+U");
-                        ui.separator();
-                        self.menu_command(ui, "image.flatten", None);
-                        self.menu_command(ui, "image.flattenAll", None);
-                        ui.separator();
-                        self.menu_command(ui, "image.smartRedact", None);
-                        ui.separator();
-                        self.menu_command(ui, "image.crop", Some("Crop…"));
-                        self.menu_command(ui, "image.trim", None);
-                        self.menu_command(ui, "image.resize", Some("Resize Image…"));
-                        self.menu_command(ui, "image.canvasSize", Some("Canvas Size…"));
-                        roadmap::TEMPLATES.menu_item(ui, "Apply Template…", "Ctrl+Alt+C");
-                        ui.menu_button("Rotate", |ui| {
-                            for (label, dir) in [
-                                ("Rotate Right", "right"),
-                                ("Rotate Left", "left"),
-                                ("Rotate 180°", "180"),
-                            ] {
-                                let on = self.command_enabled("image.rotate").is_ok();
-                                if ui.add_enabled(on, egui::Button::new(label)).clicked() {
-                                    self.run_reporting(
-                                        ctx,
-                                        "image.rotate",
-                                        &serde_json::json!({ "direction": dir }),
-                                    );
-                                }
-                            }
-                            self.menu_command(ui, "image.flipHorizontal", None);
-                            self.menu_command(ui, "image.flipVertical", None);
-                        });
-                        roadmap::SMART_TOOLS.menu_item(ui, "Canvas Snapping", "Ctrl+;");
-                        self.menu_command(ui, "view.effects", Some("Canvas Color…"));
-                        ui.separator();
-                        roadmap::LIBRARY.menu_item(ui, "Tag Image", "");
+                        }
+                        self.menu_command(ui, "image.flipHorizontal", None);
+                        self.menu_command(ui, "image.flipVertical", None);
                     });
-                })
-                .response,
-            );
-            bar.push(
-                ui.menu_button("Share", |ui| {
-                    self.menu_command(ui, "file.export", Some("File"));
-                    roadmap::CLOUD.menu_item(ui, "Program", "");
-                    self.menu_command(ui, "edit.copyAll", Some("Clipboard"));
-                    roadmap::PRINTING.menu_item(ui, "Printer", "");
+                    roadmap::SMART_TOOLS.menu_item(ui, "Canvas Snapping", "Ctrl+;");
+                    self.menu_command(ui, "view.effects", Some("Canvas Color…"));
                     ui.separator();
-                    roadmap::CLOUD.menu_item(ui, "Share History", "");
-                    roadmap::CLOUD.menu_item(ui, "Share Preferences…", "");
-                })
-                .response,
-            );
-            bar.push(
-                ui.menu_button("View", |ui| {
-                    for id in [
-                        "view.zoomIn",
-                        "view.zoomOut",
-                        "view.zoomToFit",
-                        "view.actualSize",
-                    ] {
-                        self.menu_command(ui, id, None);
-                    }
-                    roadmap::SMART_TOOLS.menu_item(ui, "Pixel Grid", "Ctrl+G");
-                    ui.separator();
-                    self.menu_command(ui, "view.effects", None);
-                    self.menu_command(ui, "view.properties", None);
-                    self.menu_toggle(ui, "view.sideBar", self.settings.show_side_panel);
-                    ui.separator();
-                    self.menu_command(ui, "view.library", None);
-                    self.menu_toggle(ui, "view.recentCaptures", self.settings.show_tray);
-                    self.menu_toggle(ui, "view.toolbarLabels", self.settings.show_tool_labels);
-                    ui.separator();
-                    for (choice, name, label) in [
-                        (ThemeChoice::Light, "light", "Light Theme"),
-                        (ThemeChoice::Dark, "dark", "Dark Theme"),
-                        (ThemeChoice::System, "system", "System Theme"),
-                    ] {
-                        let on = self.settings.theme == choice;
-                        let p = serde_json::json!({ "theme": name });
-                        self.menu_choice(ui, "view.theme", p, on, label);
-                    }
-                })
-                .response,
-            );
-            bar.push(
-                ui.menu_button("Help", |ui| {
-                    self.menu_command(ui, "help.shortcuts", None);
-                    self.menu_command(ui, "help.about", None);
-                })
-                .response,
-            );
+                    roadmap::LIBRARY.menu_item(ui, "Tag Image", "");
+                });
+            }));
+            bar.push(menu_button(ui, "Share", |ui| {
+                self.menu_command(ui, "file.export", Some("File"));
+                roadmap::CLOUD.menu_item(ui, "Program", "");
+                self.menu_command(ui, "edit.copyAll", Some("Clipboard"));
+                roadmap::PRINTING.menu_item(ui, "Printer", "");
+                ui.separator();
+                roadmap::CLOUD.menu_item(ui, "Share History", "");
+                roadmap::CLOUD.menu_item(ui, "Share Preferences…", "");
+            }));
+            bar.push(menu_button(ui, "View", |ui| {
+                for id in [
+                    "view.zoomIn",
+                    "view.zoomOut",
+                    "view.zoomToFit",
+                    "view.actualSize",
+                ] {
+                    self.menu_command(ui, id, None);
+                }
+                roadmap::SMART_TOOLS.menu_item(ui, "Pixel Grid", "Ctrl+G");
+                ui.separator();
+                self.menu_command(ui, "view.effects", None);
+                self.menu_command(ui, "view.properties", None);
+                self.menu_toggle(ui, "view.sideBar", self.settings.show_side_panel);
+                ui.separator();
+                self.menu_command(ui, "view.library", None);
+                self.menu_toggle(ui, "view.recentCaptures", self.settings.show_tray);
+                self.menu_toggle(ui, "view.toolbarLabels", self.settings.show_tool_labels);
+                ui.separator();
+                for (choice, name, label) in [
+                    (ThemeChoice::Light, "light", "Light Theme"),
+                    (ThemeChoice::Dark, "dark", "Dark Theme"),
+                    (ThemeChoice::System, "system", "System Theme"),
+                ] {
+                    let on = self.settings.theme == choice;
+                    let p = serde_json::json!({ "theme": name });
+                    self.menu_choice(ui, "view.theme", p, on, label);
+                }
+            }));
+            bar.push(menu_button(ui, "Help", |ui| {
+                self.menu_command(ui, "help.shortcuts", None);
+                self.menu_command(ui, "help.about", None);
+            }));
             // Native menu-bar behaviour: while one menu is open, hovering
             // another title switches to it without clicking.
             let ids: Vec<egui::Id> = bar.iter().map(egui::Popup::default_response_id).collect();
@@ -2494,17 +2478,15 @@ impl PeektureApp {
                         "Peekture did not close properly. These captures had unsaved changes:"
                     });
                     ui.add_space(4.0);
-                    let dim = ui.visuals().weak_text_color();
                     egui::ScrollArea::vertical()
                         .max_height(220.0)
                         .show(ui, |ui| {
                             for r in &self.recovered {
-                                ui.label(RichText::new(&r.title).strong());
                                 let from = r.path.as_ref().map_or_else(
                                     || "Not saved to a file".to_owned(),
                                     |p| p.display().to_string(),
                                 );
-                                ui.label(RichText::new(format!("{from} · {}", r.saved)).color(dim));
+                                file_line::show(ui, &r.title, &from, &format!(" · {}", r.saved));
                                 if r.failed && !all_failed {
                                     ui.label("Could not be reopened last time");
                                 }
@@ -2542,13 +2524,11 @@ impl PeektureApp {
                         "This capture, or changes to it, are not saved:"
                     });
                     ui.add_space(4.0);
-                    let dim = ui.visuals().weak_text_color();
                     egui::ScrollArea::vertical()
                         .max_height(220.0)
                         .show(ui, |ui| {
                             for (_, title, from) in &unsaved {
-                                ui.label(RichText::new(title).strong());
-                                ui.label(RichText::new(from).color(dim));
+                                file_line::show(ui, title, from, "");
                                 ui.add_space(4.0);
                             }
                         });

@@ -591,7 +591,7 @@ fn tool_strip(
     // More ▾: the other tools, each with its icon.
     let more_selected = editing && !shown.contains(&ed.tool);
     let more = more_button(ui, more_selected, editing).on_hover_text("More tools");
-    crate::dropdown::menu(&more).show(|ui| {
+    crate::dropdown::menu(&more).scrolling().show(|ui| {
         ui.set_min_width(190.0);
         // Toolbar tools that did not fit, then the others in a fixed
         // order (the last one used included, highlighted).

@@ -384,13 +384,12 @@ fn color_button_sized(
     dropper: bool,
 ) {
     let pal = Palette::get(ui.ctx());
-    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    // Only the control below is clicked: Tab stopped at the room for it too.
+    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
     if raised {
         tile_shadow(ui, r);
     }
-    let resp = ui
-        .interact(r, ui.id().with(("color-button", id)), Sense::click())
-        .union(resp);
+    let resp = ui.interact(r, ui.id().with(("color-button", id)), Sense::click());
     if let Some(picked) = color_picker::take_picked(ui.ctx(), resp.id) {
         color_picker::apply_keeping_alpha(c, picked);
     }

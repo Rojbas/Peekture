@@ -63,7 +63,7 @@ pub fn dropdown(
                 // A row longer than the field widens the list.
                 ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
                 rows(ui);
-                if let Some(row) = arrow_keys(ui, &resp) {
+                if let Some(row) = move_keys(ui, &resp, true) {
                     ui.scroll_to_rect(row, None);
                 }
             });
@@ -82,15 +82,19 @@ pub fn dropdown(
 /// (`the_lists_open_clear_of_their_fields_in_the_real_window`).
 fn list_height(window: Rect, field: Rect) -> f32 {
     // The gap, and the list's margins and border.
-    const AROUND: f32 = 9.0;
-    let under = window.bottom() - field.bottom() - AROUND;
-    let over = field.top() - window.top() - AROUND;
-    let room = if under >= 3.0 * ROW {
+    room_beside(window, field, 9.0).clamp(ROW, MAX_HEIGHT)
+}
+
+/// The height free under `field` or, where that is no room for three rows,
+/// over it, less `around`.
+fn room_beside(window: Rect, field: Rect, around: f32) -> f32 {
+    let under = window.bottom() - field.bottom() - around;
+    let over = field.top() - window.top() - around;
+    if under >= 3.0 * ROW {
         under
     } else {
         under.max(over)
-    };
-    room.clamp(ROW, MAX_HEIGHT)
+    }
 }
 
 /// The box of a closed drop-down and its ▾, over all of `resp`: like an
@@ -137,14 +141,18 @@ fn caret(p: &egui::Painter, c: Pos2, color: Color32) {
     ));
 }
 
-/// The open list of a field or a button, from [`list`], [`picture_list`] or
-/// [`menu`].
+/// The open list of a field or a button, from [`list`], [`picture_list`],
+/// [`menu`] or [`context_menu`].
 #[must_use = "call `show`"]
 pub struct List {
     popup: Popup<'static>,
     field: Response,
     /// The field gets the focus back after a pick with the keyboard.
     focus_back: bool,
+    /// Arrow up from the first row goes back to the field.
+    up_to_field: bool,
+    /// A list higher than the window has room for scrolls.
+    scrolls: bool,
 }
 
 impl List {
@@ -158,11 +166,36 @@ impl List {
             popup,
             field,
             focus_back,
+            up_to_field,
+            scrolls,
         } = self;
+        // Less the menu's margins, its border and a little of its shadow.
+        let window = field.ctx.content_rect();
+        let height = scrolls.then(|| room_beside(window, field.rect, 20.0).max(ROW));
         popup.show(|ui| {
             let submenu = open_submenu(ui);
-            let inner = rows(ui);
-            arrow_keys(ui, &field);
+            let inner = match height {
+                None => {
+                    let inner = rows(ui);
+                    move_keys(ui, &field, up_to_field);
+                    inner
+                }
+                Some(height) => {
+                    // An area is 400 points high at first.
+                    ui.set_max_height(height);
+                    // Without the pointer on it nothing told that there is more.
+                    ui.spacing_mut().scroll.dormant_handle_opacity = 0.6;
+                    let area = ScrollArea::vertical().max_height(height);
+                    area.show(ui, |ui| {
+                        let inner = rows(ui);
+                        if let Some(row) = move_keys(ui, &field, up_to_field) {
+                            ui.scroll_to_rect(row, None);
+                        }
+                        inner
+                    })
+                    .inner
+                }
+            };
             if picked_by_key(ui, submenu) {
                 ui.close();
                 // Else it goes with the row, on the next frame: a dialog that the
@@ -180,26 +213,79 @@ impl List {
         self.popup = self.popup.align(egui::RectAlign::BOTTOM);
         self
     }
+
+    /// For a menu that may be higher than the window: it ran past the bottom
+    /// edge (`the_more_menu_scrolls_in_a_low_window`).
+    pub fn scrolling(mut self) -> Self {
+        self.scrolls = true;
+        self
+    }
 }
 
-/// An arrow key goes from row to row of the open list `ui`, its submenu
-/// included, and from the first row back to `field`; returns the new row. From
-/// `field`, down is the first row and up the last, wherever the list opened
-/// (`arrow_down_goes_to_the_first_row_of_a_menu_over_its_button`). egui
-/// goes to whatever is nearest, also to a field hidden under the list
-/// (`arrow_keys_stay_in_the_open_list`).
-fn arrow_keys(ui: &Ui, field: &Response) -> Option<Rect> {
-    let focused = ui.memory(|m| m.focused())?;
+/// The keys that move the focus, for the open popup `ui` of `field`: call it
+/// after the rows. Returns the row the focus came to.
+pub fn move_keys(ui: &Ui, field: &Response, up_to_field: bool) -> Option<Rect> {
+    let rows = rows(ui);
+    let came =
+        |(id, _): &&(Id, Rect)| ui.memory(|m| m.has_focus(*id) && !m.had_focus_last_frame(*id));
+    tab_into(ui, field, &rows)
+        .or_else(|| arrow_keys(ui, field, up_to_field, &rows))
+        .or_else(|| rows.iter().find(came).map(|(_, rect)| *rect))
+}
+
+/// The controls of the open popup `ui`, its submenu included.
+fn rows(ui: &Ui) -> Vec<(Id, Rect)> {
     let menu = ui.layer_id();
     let submenu = open_submenu(ui).map(|id| LayerId::new(menu.order, id));
-    let rows: Vec<(Id, Rect)> = ui.ctx().viewport(|v| {
+    ui.ctx().viewport(|v| {
         let layers = std::iter::once(menu).chain(submenu);
         layers
             .flat_map(|l| v.this_pass.widgets.get_layer(l))
             .filter(|w| w.enabled && w.sense.senses_click() && w.sense.is_focusable())
             .map(|w| (w.id, w.rect))
             .collect()
+    })
+}
+
+/// Tab goes to the first row, Shift+Tab to the last, when the focus is on
+/// nothing in the popup: opened with the mouse, Tab went to the menu bar
+/// (`tab_goes_into_a_popup_opened_with_the_mouse`). From `field` or a row
+/// egui goes the right way itself.
+fn tab_into(ui: &Ui, field: &Response, rows: &[(Id, Rect)]) -> Option<Rect> {
+    let had = |id: Id| ui.memory(|m| m.had_focus_last_frame(id));
+    if had(field.id) || rows.iter().any(|(id, _)| had(*id)) {
+        return None;
+    }
+    let (next, back) = ui.input_mut(|i| {
+        let back = i.consume_key(Modifiers::SHIFT, Key::Tab);
+        (i.consume_key(Modifiers::NONE, Key::Tab), back)
     });
+    let (id, row) = *match (next, back) {
+        (true, _) => rows.first(),
+        (_, true) => rows.last(),
+        _ => None,
+    }?;
+    // Not where egui would go, or went.
+    ui.memory_mut(|m| {
+        m.move_focus(FocusDirection::None);
+        m.request_focus(id);
+    });
+    ui.ctx().request_repaint();
+    Some(row)
+}
+
+/// An arrow key goes from row to row of the open list `ui`, its submenu
+/// included, and from the first row back to `field`; returns the new row. From
+/// `field`, or from nothing (opened with the mouse), down is the first row and
+/// up the last, wherever the list opened
+/// (`arrow_down_goes_to_the_first_row_of_a_menu_over_its_button`). egui
+/// goes to whatever is nearest, also to a field hidden under the list
+/// (`arrow_keys_stay_in_the_open_list`). In a text box they move the cursor.
+fn arrow_keys(ui: &Ui, field: &Response, up_to_field: bool, rows: &[(Id, Rect)]) -> Option<Rect> {
+    if ui.ctx().text_edit_focused() {
+        return None;
+    }
+    let focused = ui.memory(|m| m.focused()).unwrap_or(field.id);
     let from = if focused == field.id {
         field.rect
     } else {
@@ -237,8 +323,8 @@ fn arrow_keys(ui: &Ui, field: &Response) -> Option<Rect> {
     .copied();
     // Not where egui would go.
     ui.memory_mut(|m| m.move_focus(FocusDirection::None));
-    let (id, row) =
-        next.or_else(|| (steps(field.rect).0 > 0.0).then_some((field.id, field.rect)))?;
+    let (id, row) = next
+        .or_else(|| (up_to_field && steps(field.rect).0 > 0.0).then_some((field.id, field.rect)))?;
     ui.memory_mut(|m| m.request_focus(id));
     // A consumed key asks for no frame.
     ui.ctx().request_repaint();
@@ -254,19 +340,31 @@ fn open_submenu(ui: &Ui) -> Option<Id> {
 /// nothing: the key just opened the submenu, or closed it, and the list
 /// stays (`enter_on_a_submenu_keeps_the_list_open`).
 fn picked_by_key(ui: &Ui, submenu_before: Option<Id>) -> bool {
-    clicked_by_key(ui).is_some_and(|row| {
-        let submenu = Some(SubMenu::id_from_widget_id(row));
-        submenu != submenu_before && submenu != open_submenu(ui)
-    })
+    let Some((row, layer)) = key_click(ui) else {
+        return false;
+    };
+    let menu = ui.layer_id();
+    if layer != menu {
+        // A row of the submenu picks as one of the menu does.
+        return submenu_before.is_some_and(|id| layer == LayerId::new(menu.order, id));
+    }
+    let submenu = Some(SubMenu::id_from_widget_id(row));
+    submenu != submenu_before && submenu != open_submenu(ui)
 }
 
 /// The control of the popup `ui` that Enter or Space just clicked. The field
 /// has the focus when the key opened the popup: not a control of it.
 pub fn clicked_by_key(ui: &Ui) -> Option<Id> {
+    let (id, layer) = key_click(ui)?;
+    (layer == ui.layer_id()).then_some(id)
+}
+
+/// The control that Enter or Space just clicked, and its layer.
+fn key_click(ui: &Ui) -> Option<(Id, LayerId)> {
     let focused = ui.memory(|m| m.focused())?;
     let r = ui.ctx().read_response(focused)?;
     let clicked = r.clicked() && !r.clicked_by(PointerButton::Primary);
-    (clicked && r.layer_id == ui.layer_id()).then_some(focused)
+    clicked.then_some((focused, r.layer_id))
 }
 
 /// The list under `field`, opened and closed by clicking it.
@@ -288,6 +386,8 @@ pub fn list(field: &Response) -> List {
         popup,
         field: field.clone(),
         focus_back: true,
+        up_to_field: true,
+        scrolls: false,
     }
 }
 
@@ -306,6 +406,8 @@ pub fn picture_list(field: &Response) -> List {
         popup,
         field: field.clone(),
         focus_back: true,
+        up_to_field: true,
+        scrolls: false,
     }
 }
 
@@ -316,7 +418,33 @@ pub fn menu(button: &Response) -> List {
         popup: Popup::menu(button).sense(Sense::CLICK),
         field: button.clone(),
         focus_back: false,
+        up_to_field: true,
+        scrolls: false,
     }
+}
+
+/// A button of the menu bar with its menu; returns the button. egui's own
+/// (`Ui::menu_button`) stays open after Enter on a row: only submenus use it.
+pub fn menu_button(ui: &mut Ui, label: &str, rows: impl FnOnce(&mut Ui)) -> Response {
+    let button = ui.button(label);
+    menu(&button).show(rows);
+    button
+}
+
+/// The menu a right-click on `on` opens, in place of egui's
+/// (`Response::context_menu`), which stays open after Enter on a row
+/// (`enter_on_a_row_of_a_context_menu_closes_it`).
+pub fn context_menu(on: &Response, rows: impl FnOnce(&mut Ui)) {
+    let menu = List {
+        popup: Popup::context_menu(on).sense(Sense::CLICK),
+        field: on.clone(),
+        focus_back: false,
+        // The canvas or a card: with the focus there, keys would not be the
+        // canvas's once the menu is closed.
+        up_to_field: false,
+        scrolls: false,
+    };
+    menu.show(rows);
 }
 
 fn list_look(s: &mut Style, pal: Palette) {

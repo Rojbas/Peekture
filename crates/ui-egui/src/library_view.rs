@@ -267,7 +267,7 @@ impl LibraryView {
                             self.selected.context(&path);
                         }
                         let picked = self.selected.items().to_vec();
-                        resp.context_menu(|ui| {
+                        crate::dropdown::context_menu(&resp, |ui| {
                             let n = picked.len();
                             let (open, delete) = if n > 1 {
                                 (

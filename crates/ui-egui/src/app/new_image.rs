@@ -217,6 +217,11 @@ pub fn dialog_button(ui: &mut Ui, r: Rect, text: &str, primary: bool) -> egui::R
         (fill, pal.text, Stroke::new(1.0, pal.border))
     };
     p.rect(r, 4, fill, border, egui::StrokeKind::Inside);
+    // Apart from the button: the default one has the accent colour itself.
+    if resp.has_focus() {
+        let edge = Stroke::new(1.5, pal.accent);
+        p.rect_stroke(r.expand(3.0), 6, edge, egui::StrokeKind::Inside);
+    }
     p.text(
         r.center(),
         Align2::CENTER_CENTER,

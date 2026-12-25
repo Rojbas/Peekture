@@ -365,7 +365,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                     let any_file = many
                         .iter()
                         .any(|k| ed.tabs.get(*k).is_some_and(|t| t.path.is_some()));
-                    resp.context_menu(|ui| {
+                    crate::dropdown::context_menu(&resp, |ui| {
                         ui.set_min_width(240.0);
                         let item = |ui: &mut Ui, text: &str, enabled: bool| {
                             ui.add_enabled(enabled, crate::theme::menu_item(text))

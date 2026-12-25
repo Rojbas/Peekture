@@ -5316,24 +5316,436 @@ fn arrow_keys_stay_in_the_open_list() {
 fn arrow_down_goes_to_the_first_row_of_a_menu_over_its_button() {
     use egui::Key::{ArrowDown, ArrowUp, Enter, Escape};
     let mut rig = Rig::new("menu-over", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let callout = json!({ "tool": "Callout" });
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "tool.select", &callout).unwrap();
     rig.harness.set_size(egui::vec2(1360.0, 420.0));
     rig.frames("low");
-    for (key, row) in [(ArrowDown, "Selection"), (ArrowUp, "Customize Toolbar…")] {
-        rig.harness.get_by_label("More").focus();
-        rig.frames("More");
-        press(&mut rig, Enter);
-        let button = rig.harness.get_by_label("More").rect();
-        let under = rig.harness.get_by_label("Crop").rect();
-        assert!(under.top() > button.bottom() && under.top() < 250.0);
-        let over = {
-            let mut all = rig.harness.query_all_by_label("Selection");
-            all.any(|n| n.rect().top() < button.top())
+    let names = peekture_doc::CalloutShape::ALL.map(|k| k.name());
+    let last = names[names.len() - 1];
+    for (key, picture) in [(ArrowDown, names[0]), (ArrowUp, last)] {
+        // Not the toolbar's Shape.
+        let button = {
+            let all = rig.harness.query_all_by_label("Shape");
+            let lowest = all.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+            let lowest = lowest.unwrap();
+            lowest.focus();
+            lowest.rect()
         };
-        assert!(over);
+        rig.frames("the shape tile");
+        press(&mut rig, Enter);
+        let first = rig.harness.get_by_label(names[0]).rect();
+        assert!(first.top() < button.top(), "{first:?} {button:?}");
         press(&mut rig, key);
-        assert_eq!(focused(&rig), row);
+        assert_eq!(focused(&rig), picture);
         press(&mut rig, Escape);
     }
+}
+
+/// Puts the keyboard on the open menu's row whose label contains `name`.
+fn on_row(rig: &mut Rig, name: &str) {
+    let order = |n: &egui_kittest::Node<'_>| n.rect().top();
+    let rows = rig.harness.query_all_by_label_contains(name);
+    let row = rows.max_by(|a, b| order(a).total_cmp(&order(b)));
+    row.unwrap_or_else(|| panic!("no {name}")).focus();
+    rig.frames(name);
+}
+
+/// Enter on a row of the menu bar's menus and of the right-click menus runs
+/// it and closes the menu, a submenu's row too, as a click does. They stayed
+/// open, and the canvas had no keys.
+#[test]
+fn enter_on_a_row_of_a_context_menu_closes_it() {
+    use egui::{Key, Modifiers, PointerButton};
+    let mut rig = Rig::new("context-enter", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let closed = |rig: &Rig, what: &str| {
+        assert!(!egui::Popup::is_any_open(&ctx), "{what} stayed open");
+        assert!(
+            ctx.memory(|m| m.focused()).is_none(),
+            "{what}: {}",
+            focused(rig)
+        );
+    };
+    let tabs = |rig: &mut Rig| rig.harness.state_mut().editor_mut().tabs.len();
+    let right = PointerButton::Secondary;
+
+    rig.harness.get_by_label("View").click();
+    rig.frames("View");
+    on_row(&mut rig, "Dark Theme");
+    press(&mut rig, Key::Enter);
+    closed(&rig, "View");
+    let theme = rig.harness.state_mut().settings_mut().theme;
+    assert_eq!(theme, ThemeChoice::Dark);
+
+    // File ▸ New ▸ New from Clipboard's neighbour, all with the keyboard.
+    rig.harness.get_by_label("File").click();
+    rig.frames("File");
+    for key in [Key::ArrowDown, Key::Enter, Key::ArrowRight] {
+        press(&mut rig, key);
+    }
+    assert!(focused(&rig).starts_with("New Image"), "{}", focused(&rig));
+    press(&mut rig, Key::Enter);
+    assert!(!egui::Popup::is_any_open(&ctx), "File stayed open");
+    assert!(span(&rig, "Cancel").is_some(), "no New Image");
+    rig.escape();
+    rig.frames("cancelled");
+    assert_eq!(tabs(&mut rig), 1);
+
+    // Recent Captures, and its submenu.
+    click_with(&mut rig, "(400 × 300)", Modifiers::NONE, right);
+    on_row(&mut rig, "Duplicate");
+    press(&mut rig, Key::Enter);
+    closed(&rig, "the tray's menu");
+    assert_eq!(tabs(&mut rig), 2);
+    rig.harness.state_mut().editor_mut().close(1);
+    rig.frames("one again");
+    click_with(&mut rig, "(400 × 300)", Modifiers::NONE, right);
+    on_row(&mut rig, "Thumbnail Size");
+    for key in [Key::Enter, Key::ArrowRight, Key::ArrowUp, Key::ArrowUp] {
+        press(&mut rig, key);
+    }
+    let size = focused(&rig);
+    press(&mut rig, Key::Enter);
+    closed(&rig, "Thumbnail Size");
+    let now = rig.harness.state_mut().settings_mut().tray_size.name();
+    assert_eq!(now, size);
+
+    // The canvas: the Enter is not typed into the text it opens.
+    let ed = rig.harness.state_mut().editor_mut();
+    let id = ed.tab_mut().unwrap().doc.add(
+        peekture_doc::ObjectKind::Text {
+            rect: peekture_doc::Rect::from_xywh(100.0, 100.0, 200.0, 60.0),
+            text: "text".into(),
+        },
+        peekture_doc::Style::default(),
+    );
+    ed.tool = Tool::Move;
+    rig.frames("a text");
+    let at = screen_at(&mut rig, 200.0, 130.0);
+    rig.harness.hover_at(at);
+    for pressed in [true, false] {
+        rig.harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: right,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    rig.frames("the canvas's menu");
+    on_row(&mut rig, "Edit Text");
+    press(&mut rig, Key::Enter);
+    assert!(
+        !egui::Popup::is_any_open(&ctx),
+        "the canvas's menu stayed open"
+    );
+    let ed = rig.harness.state_mut().editor_mut();
+    let typing = ed.text_edit.as_ref().map(|t| (t.id, t.buffer.as_str()));
+    assert_eq!(typing, Some((id, "text")));
+    ed.commit_text_edit();
+
+    // A Quick Style, and a Library card.
+    ed.tool = Tool::Arrow;
+    ed.clear_selection();
+    rig.frames("arrow");
+    let at = first_style(&rig).center();
+    rig.harness.hover_at(at);
+    for pressed in [true, false] {
+        rig.harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: right,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    rig.frames("a style's menu");
+    on_row(&mut rig, "Apply");
+    press(&mut rig, Key::Enter);
+    closed(&rig, "a style's menu");
+
+    let file = rig.data.join("import.png");
+    image::RgbaImage::new(20, 20).save(&file).unwrap();
+    let app = rig.harness.state_mut();
+    let import = json!({ "paths": [file] });
+    app.run(&ctx, "file.importToLibrary", &import).unwrap();
+    app.run(&ctx, "view.library", &json!({})).unwrap();
+    rig.frames("library");
+    let before = tabs(&mut rig);
+    let card = {
+        let mut cards = rig.harness.query_all_by_label_contains("Capture ");
+        cards.next().unwrap().accesskit_node().label().unwrap()
+    };
+    click_with(&mut rig, &card, Modifiers::NONE, right);
+    on_row(&mut rig, "Open in Editor");
+    press(&mut rig, Key::Enter);
+    closed(&rig, "the card's menu");
+    assert_eq!(tabs(&mut rig), before + 1);
+}
+
+/// The place of the first Quick Style.
+fn first_style(rig: &Rig) -> egui::Rect {
+    let header = rig.harness.get_by_label("Quick Styles").rect();
+    let mut all = rig.harness.root().children_recursive();
+    let tile = |r: &egui::Rect| r.top() > header.top() && r.size() == egui::vec2(56.0, 56.0);
+    all.find_map(|n| place(&n).filter(tile))
+        .expect("a Quick Style")
+}
+
+/// Where `n` is, if anywhere (kittest's `rect` panics for one without a place).
+fn place(n: &egui_kittest::Node<'_>) -> Option<egui::Rect> {
+    n.accesskit_node().bounding_box()?;
+    Some(n.rect())
+}
+
+/// How many edges are drawn just at `at`.
+fn edges(rig: &Rig, at: egui::Rect) -> usize {
+    use egui::epaint::Shape;
+    let shapes = &rig.harness.output().shapes;
+    let near = |r: egui::Rect| r.expand(0.1).contains_rect(at) && at.expand(0.1).contains_rect(r);
+    let on = |s: &Shape| matches!(s, Shape::Rect(r) if near(r.rect) && r.stroke.width > 0.0);
+    shapes.iter().filter(|s| on(&s.shape)).count()
+}
+
+/// The Quick Style, OK, Create and Cancel the keyboard is on have an edge:
+/// nothing showed where it was.
+#[test]
+fn tiles_and_dialog_buttons_the_keyboard_is_on_are_marked() {
+    let mut rig = Rig::new("focus-marks", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    for tool in ["Arrow", "CutOut"] {
+        let p = json!({ "tool": tool });
+        let app = rig.harness.state_mut();
+        app.run(&ctx, "tool.select", &p).unwrap();
+        rig.frames(tool);
+        let at = first_style(&rig);
+        assert_eq!(edges(&rig, at.shrink(3.0)), 0, "{tool}");
+        let mut all = rig.harness.root().children_recursive();
+        all.find(|n| place(n) == Some(at)).unwrap().focus();
+        drop(all);
+        rig.frames("a tile");
+        assert_eq!(edges(&rig, at.shrink(3.0)), 1, "{tool}");
+    }
+    for (dialog, buttons) in [
+        ("file.newImage", ["Create", "Cancel"]),
+        ("edit.preferences", ["OK", "Cancel"]),
+    ] {
+        rig.harness.state_mut().invoke(&ctx, dialog);
+        rig.frames(dialog);
+        for name in buttons {
+            // Not the toolbar's Create.
+            let button = |rig: &Rig| {
+                let all = rig.harness.query_all_by_label(name);
+                let lowest = all.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+                let lowest = lowest.unwrap();
+                lowest.focus();
+                lowest.rect()
+            };
+            let at = button(&rig).expand(3.0);
+            assert_eq!(edges(&rig, at), 0, "{dialog} {name}");
+            rig.frames(name);
+            assert_eq!(edges(&rig, at), 1, "{dialog} {name}");
+        }
+        rig.escape();
+        rig.frames("closed");
+    }
+}
+
+/// Tab stopped twice on a colour button: New Image's is the one between
+/// Height and Create.
+#[test]
+fn tab_stops_once_on_a_colour_button() {
+    use egui::accesskit::Role;
+    let mut rig = Rig::new("colour-tab", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.harness.state_mut().invoke(&ctx, "file.newImage");
+    rig.frames("New Image");
+    let fields = rig.harness.query_all_by_role(Role::TextInput);
+    let height = fields.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    height.unwrap().focus();
+    rig.frames("on Height");
+    press(&mut rig, egui::Key::Tab);
+    assert_ne!(focused(&rig), "Create", "past the colour button");
+    press(&mut rig, egui::Key::Tab);
+    assert_eq!(focused(&rig), "Create");
+}
+
+/// Opened with the mouse, nothing has the focus: Tab went to the menu bar, as
+/// if no popup were there, and the arrows did nothing.
+#[test]
+fn tab_goes_into_a_popup_opened_with_the_mouse() {
+    use egui::{Key, Modifiers};
+    let mut rig = Rig::new("popup-tab", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let app = rig.harness.state_mut();
+    let arrow = json!({ "tool": "Arrow" });
+    app.run(&ctx, "tool.select", &arrow).unwrap();
+    rig.frames("arrow");
+    let white = peekture_doc::Color::WHITE.to_hex();
+    for (button, first) in [
+        ("More", "Selection"),
+        ("Help", "Keyboard Shortcuts"),
+        ("Color", white.as_str()),
+    ] {
+        for key in [Key::Tab, Key::ArrowDown] {
+            rig.harness.get_by_label(button).click();
+            rig.frames(button);
+            press(&mut rig, key);
+            assert!(
+                focused(&rig).starts_with(first),
+                "{button} {key:?}: {}",
+                focused(&rig)
+            );
+            rig.escape();
+            rig.frames("closed");
+        }
+    }
+    rig.harness.get_by_label("More").click();
+    rig.frames("More");
+    rig.harness.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    rig.frames("Shift+Tab");
+    assert_eq!(focused(&rig), "Customize Toolbar…");
+    // On from there, egui's way.
+    rig.harness.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    rig.frames("Shift+Tab");
+    let up = focused(&rig);
+    press(&mut rig, Key::Tab);
+    assert_eq!(focused(&rig), "Customize Toolbar…");
+    assert_ne!(up, "Customize Toolbar…");
+}
+
+/// The arrow keys go from colour to colour and stay in the popup: they went
+/// to the controls behind it. In a value field they move the cursor.
+#[test]
+fn arrow_keys_stay_in_the_colours() {
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Enter};
+    use egui::accesskit::Role;
+    let mut rig = Rig::new("colour-arrows", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let app = rig.harness.state_mut();
+    let arrow = json!({ "tool": "Arrow" });
+    app.run(&ctx, "tool.select", &arrow).unwrap();
+    rig.frames("arrow");
+    rig.harness
+        .get_by_role_and_label(Role::Button, "Color")
+        .focus();
+    rig.frames("the tile");
+    press(&mut rig, Enter);
+    let grey = |v: u8| peekture_doc::Color::rgb(v, v, v).to_hex();
+    for (key, colour) in [
+        (ArrowDown, grey(255)),
+        (ArrowRight, grey(164)),
+        (ArrowDown, grey(68)),
+        (ArrowLeft, grey(0)),
+        (ArrowLeft, grey(0)),
+    ] {
+        press(&mut rig, key);
+        assert_eq!(focused(&rig), colour, "{key:?}");
+    }
+    let inside = || {
+        let on = ctx
+            .memory(|m| m.focused())
+            .and_then(|id| ctx.read_response(id));
+        on.is_some_and(|r| r.layer_id.order == egui::Order::Foreground)
+    };
+    for key in [
+        ArrowDown, ArrowDown, ArrowDown, ArrowLeft, ArrowDown, ArrowDown, ArrowDown,
+    ] {
+        press(&mut rig, key);
+        assert!(inside(), "{key:?} left the colours");
+    }
+    {
+        let mut all = rig.harness.query_all_by_role(Role::TextInput);
+        let hex = all.find(|n| n.value().is_some_and(|v| v.starts_with('#')));
+        hex.expect("the hex field").focus();
+    }
+    rig.frames("the hex field");
+    let field = ctx.memory(|m| m.focused());
+    assert!(ctx.text_edit_focused());
+    for key in [ArrowLeft, ArrowUp, ArrowDown] {
+        press(&mut rig, key);
+        assert_eq!(ctx.memory(|m| m.focused()), field, "{key:?} left it");
+    }
+}
+
+/// In a low window, the lowest it can be made too, More ran past the bottom
+/// edge: it scrolls, and follows the keyboard.
+#[test]
+fn the_more_menu_scrolls_in_a_low_window() {
+    use egui::Key;
+    let mut rig = Rig::new("more-low", false, 1.0);
+    for height in [560.0, 380.0] {
+        rig.harness.set_size(egui::vec2(1360.0, height));
+        rig.frames("low");
+        rig.harness.get_by_label("More").click();
+        rig.frames("More");
+        let place = |rig: &Rig, name: &str| {
+            let all = rig.harness.query_all_by_label(name);
+            let lowest = all.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+            lowest.unwrap().rect()
+        };
+        let button = place(&rig, "More");
+        let last = "Customize Toolbar…";
+        assert!(
+            place(&rig, last).bottom() > height,
+            "{height}: nothing to scroll"
+        );
+        press(&mut rig, Key::ArrowUp);
+        rig.frames("scrolled");
+        for _ in 0..30 {
+            rig.harness.step();
+        }
+        assert_eq!(focused(&rig), last);
+        assert!(
+            place(&rig, last).bottom() < height,
+            "{height}: {:?}",
+            place(&rig, last)
+        );
+        let layer = ctx_layer(&rig);
+        assert!(
+            layer.top() >= button.bottom() - 1.0 && layer.bottom() <= height,
+            "{layer:?}"
+        );
+        rig.escape();
+        rig.frames("closed");
+    }
+}
+
+/// The place of the open menu.
+fn ctx_layer(rig: &Rig) -> egui::Rect {
+    let ctx = &rig.harness.ctx;
+    let on = ctx
+        .memory(|m| m.focused())
+        .and_then(|id| ctx.read_response(id));
+    let layer = on.expect("the keyboard in the menu").layer_id;
+    ctx.memory(|m| m.area_rect(layer.id)).expect("the menu")
+}
+
+/// A file far down in folders made Save Changes? as wide as its path.
+#[test]
+fn a_long_path_does_not_widen_save_changes() {
+    let mut rig = Rig::new("long-path", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let long = format!("C:/{}shot.peekture", "a folder/".repeat(40));
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.tab_mut().unwrap().path = Some(PathBuf::from(&long));
+    ed.edit("Round", |d| d.corner_radius = 5.0);
+    rig.harness.state_mut().invoke(&ctx, "file.close");
+    rig.frames("asked");
+    assert!(span(&rig, "Save Changes?").is_some());
+    let short = span(&rig, "…").filter(|_| span(&rig, &long).is_none());
+    let (x0, x1, y0, y1) = {
+        let mut all = rig.harness.query_all_by_label_contains("shot.peekture");
+        let r = all.next().expect("the file's name").rect();
+        assert!(short.is_some());
+        (r.left(), r.right(), r.top(), r.bottom())
+    };
+    assert!(x1 - x0 <= 421.0 && x1 - x0 > 350.0, "{x0} {x1}");
+    rig.harness
+        .hover_at(egui::pos2((x0 + x1) / 2.0, (y0 + y1) / 2.0));
+    rig.frames("hover");
+    rig.frames("still");
+    assert!(span(&rig, &long).is_some(), "no hover text");
 }
 
 /// The picture the keyboard is on has an accent edge: nothing showed it.

@@ -3039,7 +3039,7 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
             None => ed.clear_selection(),
         }
     }
-    resp.context_menu(|ui| {
+    crate::dropdown::context_menu(resp, |ui| {
         ui.set_min_width(230.0);
         let sel = ed.selection();
         let n = sel.len();

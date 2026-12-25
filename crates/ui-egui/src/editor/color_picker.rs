@@ -187,6 +187,8 @@ pub fn show_popup(
         .shadow(resp.ctx.global_style().visuals.popup_shadow);
     let mut changed = false;
     let shown = egui::Popup::menu(resp)
+        // Not a stop of Tab itself.
+        .sense(Sense::CLICK)
         .align(align)
         .gap(8.0)
         .width(WIDTH)
@@ -194,6 +196,9 @@ pub fn show_popup(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             changed = popup(ui, c, allow_none, dropper.then_some(resp.id));
+            // The arrows moved the focus to controls behind it
+            // (`arrow_keys_stay_in_the_colours`).
+            crate::dropdown::move_keys(ui, resp, true);
             // A colour picked with the keyboard closes it, as in the
             // drop-downs: under it no shortcut works
             // (`ctrl_shortcuts_work_right_after_a_pick_with_the_keyboard`).

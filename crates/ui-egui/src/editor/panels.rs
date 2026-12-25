@@ -862,6 +862,7 @@ fn quick_styles(
                                 if pr.on_hover_text("Add this style to Quick Styles").clicked() {
                                     action = Some(Action::Keep);
                                 }
+                                crate::dropdown::focus_mark(ui, rect.shrink(3.0), &resp);
                                 resp.on_hover_text(
                                     "Current style (not saved) — click + to keep it",
                                 );
@@ -876,6 +877,8 @@ fn quick_styles(
                                     egui::StrokeKind::Inside,
                                 );
                             }
+                            // Inside the outline of the selected one.
+                            crate::dropdown::focus_mark(ui, rect.shrink(3.0), &resp);
                             let resp = resp.on_hover_text(if is_custom {
                                 "Your style — right-click for options"
                             } else {
@@ -884,7 +887,7 @@ fn quick_styles(
                             if resp.clicked() {
                                 *style = s.clone();
                             }
-                            resp.context_menu(|ui| {
+                            crate::dropdown::context_menu(&resp, |ui| {
                                 if ui.button("Apply").clicked() {
                                     *style = s.clone();
                                 }
@@ -955,6 +958,7 @@ fn cut_out_styles(ui: &mut Ui, ed: &mut Editor) {
                         egui::StrokeKind::Inside,
                     );
                 }
+                crate::dropdown::focus_mark(ui, rect.shrink(3.0), &resp);
                 if resp.on_hover_text(&name).clicked() {
                     ed.cut_vertical = vertical;
                     ed.cut_seam = seam;
