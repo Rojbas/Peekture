@@ -473,7 +473,8 @@ mod tests {
         std::fs::write(dir.join("notes.txt"), "mine").unwrap();
         for index in ["[]", "{ damaged"] {
             std::fs::write(dir.join(INDEX), index).unwrap();
-            let lib = Library::open(&dir).unwrap();
+            // Time enough on a busy machine.
+            let lib = Library::open_within(dir.clone(), Duration::from_secs(60)).unwrap();
             let found = lib.entries();
             assert_eq!(found.len(), 2, "{found:?}");
             assert_eq!(lib.path_of(&found[0]), good, "the newest first");

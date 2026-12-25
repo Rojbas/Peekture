@@ -417,6 +417,10 @@ pub fn name_taken(from: &Path, to: &Path) -> bool {
 /// On Windows it may wait up to [`HELD_FOR_AT_MOST`] for a file another
 /// program holds ([`rename_when_free`]).
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_waiting(path, bytes, &mut pauses())
+}
+
+fn write_waiting(path: &Path, bytes: &[u8], wait: Wait) -> Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| IoError::Io(std::io::ErrorKind::InvalidInput.into()))?;
@@ -428,7 +432,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        rename_when_free(&tmp, path)
+        rename_when_free(&tmp, path, wait)
     })();
     if let Err(e) = written {
         std::fs::remove_file(&tmp).ok();
@@ -446,7 +450,24 @@ pub fn read_when_free(path: &Path) -> std::io::Result<Vec<u8>> {
     wait_while(
         || std::fs::read(path),
         |e| e.kind() != std::io::ErrorKind::NotFound && !path.is_dir(),
+        &mut pauses(),
     )
+}
+
+/// Waits for the time given and returns how long the waiting has taken since its
+/// start. A test has its own: how busy the machine is then decides nothing.
+type Wait<'a> = &'a mut dyn FnMut(std::time::Duration) -> std::time::Duration;
+
+/// The real [`Wait`]. Its time starts with the first wait: writing the file
+/// first can take longer than all the waiting may
+/// (`the_time_to_wait_starts_with_the_waiting`).
+fn pauses() -> impl FnMut(std::time::Duration) -> std::time::Duration {
+    let mut start = None;
+    move |pause| {
+        let start = *start.get_or_insert_with(std::time::Instant::now);
+        std::thread::sleep(pause);
+        start.elapsed()
+    }
 }
 
 /// How long [`wait_while`] waits for a file another program holds.
@@ -458,13 +479,14 @@ const HELD_FOR_AT_MOST: std::time::Duration = std::time::Duration::from_millis(1
 /// it be replaced, for a moment; renaming over it then fails with access
 /// denied or a sharing violation, and saving failed
 /// (`a_file_held_for_a_moment_is_still_saved`).
-fn rename_when_free(from: &Path, to: &Path) -> std::io::Result<()> {
+fn rename_when_free(from: &Path, to: &Path, wait: Wait) -> std::io::Result<()> {
     // `std::fs::rename` already replaces with POSIX semantics where Windows
     // has them; that does not help against a holder that did not share
     // delete, so waiting is the way.
     wait_while(
         || std::fs::rename(from, to),
         |e| held_by_another(e) && !never_free(to),
+        wait,
     )
 }
 
@@ -473,13 +495,14 @@ fn rename_when_free(from: &Path, to: &Path) -> std::io::Result<()> {
 fn wait_while<T>(
     act: impl Fn() -> std::io::Result<T>,
     held: impl Fn(&std::io::Error) -> bool,
+    wait: Wait,
 ) -> std::io::Result<T> {
-    let start = std::time::Instant::now();
+    let mut waited = std::time::Duration::ZERO;
     let mut pause = std::time::Duration::from_millis(10);
     loop {
         match act() {
-            Err(e) if held(&e) && start.elapsed() < HELD_FOR_AT_MOST => {
-                std::thread::sleep(pause);
+            Err(e) if held(&e) && waited < HELD_FOR_AT_MOST => {
+                waited = wait(pause);
                 pause = (pause * 2).min(std::time::Duration::from_millis(200));
             }
             done => return done,
@@ -1043,6 +1066,17 @@ mod tests {
         assert_eq!((back.width(), back.height()), (3, 70_000));
     }
 
+    /// A slow disk does not use up the time to wait for a file that is held.
+    #[test]
+    fn the_time_to_wait_starts_with_the_waiting() {
+        use std::time::{Duration, Instant};
+        let mut wait = pauses();
+        std::thread::sleep(Duration::from_millis(50));
+        let start = Instant::now();
+        let waited = wait(Duration::from_millis(1));
+        assert!(waited <= start.elapsed(), "{waited:?}");
+    }
+
     /// A sync client or virus scanner holds the file for a moment, open
     /// without letting it be replaced: the save waits for it instead of
     /// failing ("Failed to save" in a OneDrive or Dropbox folder). One held
@@ -1064,20 +1098,36 @@ mod tests {
                 .open(&path)
                 .unwrap()
         };
-        let held = hold();
-        let holder = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            drop(held);
-        });
-        let start = Instant::now();
-        write_atomic(&path, b"new").unwrap();
-        assert!(start.elapsed() >= Duration::from_millis(250), "never held?");
-        holder.join().unwrap();
+        // The time is counted, not measured: the holder lets go after 300 ms
+        // of waiting, however long a busy machine takes over them.
+        let mut held = Some(hold());
+        let (mut tries, mut waited) = (0, Duration::ZERO);
+        write_waiting(&path, b"new", &mut |pause| {
+            tries += 1;
+            waited += pause;
+            if waited >= Duration::from_millis(300) {
+                held = None;
+            }
+            waited
+        })
+        .unwrap();
+        assert!(tries > 1 && held.is_none(), "never held?");
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert!(!dir.join("a.png.tmp").exists());
 
+        // Held for good: it gives up after the time set, and not much later.
         let held = hold();
+        let mut waited = Duration::ZERO;
+        let done = write_waiting(&path, b"newer", &mut |pause| {
+            assert!(waited < HELD_FOR_AT_MOST, "it goes on");
+            waited += pause;
+            waited
+        });
+        assert!(done.is_err() && waited >= HELD_FOR_AT_MOST);
+        // The real waiting waits too.
+        let start = Instant::now();
         assert!(write_atomic(&path, b"newer").is_err());
+        assert!(start.elapsed() >= HELD_FOR_AT_MOST);
         drop(held);
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert!(!dir.join("a.png.tmp").exists());
@@ -1088,12 +1138,8 @@ mod tests {
         std::fs::set_permissions(&path, perms.clone()).unwrap();
         std::fs::create_dir_all(dir.join("folder.png")).unwrap();
         for target in [path.clone(), dir.join("folder.png")] {
-            let start = Instant::now();
-            assert!(write_atomic(&target, b"x").is_err());
-            assert!(
-                start.elapsed() < Duration::from_millis(500),
-                "{target:?} waited"
-            );
+            let done = write_waiting(&target, b"x", &mut |_| panic!("{target:?} waited"));
+            assert!(done.is_err());
         }
         #[allow(clippy::permissions_set_readonly_false)]
         perms.set_readonly(false);
