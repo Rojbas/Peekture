@@ -49,7 +49,7 @@ const TABLE: &[(&str, Class)] = &[
 const FORBIDDEN: &[(&str, &str, &str)] = &[(
     "peekture-capture-ui",
     "peekture-library",
-    "only the Editor writes the Library (docs/capture-split.md)",
+    "only the Editor writes the Library (CLAUDE.md)",
 )];
 
 /// External crates that make up a UI toolkit or windowing dependency.

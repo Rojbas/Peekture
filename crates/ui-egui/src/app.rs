@@ -815,10 +815,8 @@ impl PeektureApp {
         recycle_file(&path)
             .map_err(|e| format!("Could not move “{title}” to the Recycle Bin:\n{e}"))?;
         if self.is_library_path(&path) {
-            if let Some(lib) = &mut self.library
-                && let Err(e) = lib.forget(&path)
-            {
-                log::warn!("library index: {e}");
+            if let Some(lib) = &mut self.library {
+                lib.forget(&path);
             }
             self.library_view.invalidate(&path);
         }
@@ -2622,7 +2620,12 @@ impl eframe::App for PeektureApp {
     /// The program ends without the Editor's own exit, the one that asks
     /// about unsaved files (macOS ends it so at log-out and shutdown):
     /// unsaved captures are kept for File ▸ Recover.
+    /// On every exit, what the Library's index still lacks is written
+    /// (`a_capture_is_saved_though_the_library_index_is_held`).
     fn on_exit(&mut self) {
+        if let Some(lib) = &mut self.library {
+            lib.flush();
+        }
         if let Some(r) = self.recovery.take() {
             r.end_unconfirmed(&self.editor.tabs, self.editor.half_done());
         }
@@ -2649,6 +2652,13 @@ impl eframe::App for PeektureApp {
         }
         self.keep_recovery();
         self.close_requested(ctx);
+        // Files its index did not list, a few at a time
+        // (`captures_the_index_lacks_are_listed_after_the_start`).
+        if let Some(lib) = &mut self.library
+            && lib.catch_up(std::time::Duration::from_millis(5))
+        {
+            ctx.request_repaint();
+        }
     }
 
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -3561,6 +3571,56 @@ mod tests {
         let status = app.editor.status.as_ref().map(|s| s.0.clone());
         assert_eq!(status.as_deref(), Some("Saved to Library"));
         assert!(!app.editor.tabs[i].unsaved());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// More captures than the start had time to read arrive while it runs.
+    #[test]
+    fn captures_the_index_lacks_are_listed_after_the_start() {
+        let (data, paths) = inbox_rig("index-lost");
+        let mut lib = Library::open(paths.library_dir()).unwrap();
+        for _ in 0..4 {
+            lib.add(&Document::default()).unwrap();
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        std::fs::remove_file(paths.library_dir().join("index.json")).unwrap();
+        let lib = Library::open_within(paths.library_dir(), std::time::Duration::ZERO).unwrap();
+        assert_eq!(lib.entries().len(), 1);
+        harness.state_mut().library = Some(lib);
+        harness.run();
+        let listed = harness.state().library.as_ref().unwrap().entries().len();
+        assert_eq!(listed, 4);
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// The Library's index held by another program: the captures are saved
+    /// and nothing says otherwise; the index is written on exit.
+    #[test]
+    fn a_capture_is_saved_though_the_library_index_is_held() {
+        let (data, paths) = inbox_rig("index-held");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let app = harness.state_mut();
+        let index = paths.library_dir().join("index.json");
+        std::fs::create_dir(&index).unwrap();
+        let told = app.new_from_image(RgbaImage::new(40, 30), Some("Notepad".into()));
+        assert_eq!(told, None);
+        app.editor.edit("Round", |d| d.corner_radius = 5.0);
+        app.save();
+        let status = app.editor.status.as_ref().map(|s| s.0.clone());
+        assert_eq!(status.as_deref(), Some("Saved to Library"));
+        assert!(!app.editor.tab().unwrap().unsaved());
+        std::fs::remove_dir(&index).unwrap();
+        eframe::App::on_exit(app);
+        assert!(index.is_file());
+        let kept = Library::open(paths.library_dir()).unwrap();
+        assert_eq!(kept.entries().len(), 1, "one capture, once");
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

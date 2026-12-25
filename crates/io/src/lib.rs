@@ -9,8 +9,8 @@
 //! ```
 
 use image::{ImageFormat, RgbaImage};
-use peekture_doc::{Document, ObjectKind};
-use std::io::{Cursor, Read, Write};
+use peekture_doc::{CaptureMeta, Document, ObjectKind};
+use std::io::{Cursor, Read, Seek, Write};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -112,6 +112,73 @@ pub fn file_dimensions(path: &Path) -> Option<(u32, u32)> {
         .ok()
 }
 
+/// What a `.peekture` file says about its capture.
+pub struct Summary {
+    pub meta: CaptureMeta,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Most bytes of `doc.json` that [`summary`] reads: long freehand lines
+/// take a few megabytes.
+const MAX_SUMMARY: u64 = 64 * 1024 * 1024;
+
+/// The [`Summary`] of a `.peekture` file from its first entries, without
+/// reading its images: quick for a folder of thousands, and safe for a file
+/// that only has the name.
+pub fn summary(path: &Path) -> Result<Summary> {
+    summary_from(std::fs::File::open(path)?)
+}
+
+fn summary_from(r: impl Read + Seek) -> Result<Summary> {
+    // The objects are skipped, not built.
+    #[derive(serde::Deserialize)]
+    struct Head {
+        meta: CaptureMeta,
+    }
+    let mut r = std::io::BufReader::new(r);
+    let mut number = [0u8; 4];
+    let count = read_header(&mut r)?;
+    let (mut meta, mut size) = (None, None);
+    // Both come first in the files Peekture writes.
+    for _ in 0..count.min(16) {
+        r.read_exact(&mut number)?;
+        let mut name = Vec::new();
+        let name_len = u64::from(u32::from_le_bytes(number));
+        r.by_ref().take(name_len.min(1024)).read_to_end(&mut name)?;
+        let mut len = [0u8; 8];
+        r.read_exact(&mut len)?;
+        let len = u64::from_le_bytes(len);
+        let most = match name.as_slice() {
+            b"doc.json" if len > MAX_SUMMARY => {
+                return Err(IoError::TooLarge("its doc.json".into()));
+            }
+            b"doc.json" => len,
+            // The header of the image is enough.
+            b"base.png" => len.min(64 * 1024),
+            _ => 0,
+        };
+        let mut data = Vec::new();
+        r.by_ref().take(most).read_to_end(&mut data)?;
+        match name.as_slice() {
+            b"doc.json" => meta = Some(serde_json::from_slice::<Head>(&data)?.meta),
+            b"base.png" => size = Some(dimensions(&data)?),
+            _ => {}
+        }
+        if let (Some(meta), Some((width, height))) = (&mut meta, size) {
+            return Ok(Summary {
+                meta: std::mem::take(meta),
+                width,
+                height,
+            });
+        }
+        let rest = i64::try_from(len.saturating_sub(most))
+            .map_err(|_| IoError::Io(std::io::ErrorKind::UnexpectedEof.into()))?;
+        r.seek_relative(rest)?;
+    }
+    Err(IoError::Missing("doc.json or base.png".into()))
+}
+
 /// An image's width and height from its header, without decoding it.
 fn dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
     Ok(image::ImageReader::new(Cursor::new(bytes))
@@ -150,24 +217,30 @@ pub fn to_bytes(doc: &Document) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Parse `.peekture` bytes.
-/// The entries of `.peekture` bytes by name, as views of the bytes.
-fn entries(bytes: &[u8]) -> Result<std::collections::HashMap<String, &[u8]>> {
-    let mut r = Cursor::new(bytes);
+/// Read the start of a `.peekture` file: how many entries follow.
+fn read_header(r: &mut impl Read) -> Result<u32> {
     let mut magic = [0u8; 8];
     r.read_exact(&mut magic)?;
     if &magic != MAGIC {
         return Err(IoError::BadMagic);
     }
-    let mut u32b = [0u8; 4];
-    let mut u64b = [0u8; 8];
-    r.read_exact(&mut u32b)?;
-    let version = u32::from_le_bytes(u32b);
+    let mut number = [0u8; 4];
+    r.read_exact(&mut number)?;
+    let version = u32::from_le_bytes(number);
     if version > VERSION {
         return Err(IoError::Version(version));
     }
-    r.read_exact(&mut u32b)?;
-    let count = u32::from_le_bytes(u32b);
+    r.read_exact(&mut number)?;
+    Ok(u32::from_le_bytes(number))
+}
+
+/// Parse `.peekture` bytes.
+/// The entries of `.peekture` bytes by name, as views of the bytes.
+fn entries(bytes: &[u8]) -> Result<std::collections::HashMap<String, &[u8]>> {
+    let mut r = Cursor::new(bytes);
+    let mut u32b = [0u8; 4];
+    let mut u64b = [0u8; 8];
+    let count = read_header(&mut r)?;
     let mut entries = std::collections::HashMap::new();
     for _ in 0..count {
         r.read_exact(&mut u32b)?;
@@ -283,7 +356,16 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// How long [`rename_when_free`] waits for a file another program holds.
+/// Read a file, waiting up to [`HELD_FOR_AT_MOST`] while it is there but cannot
+/// be read: another program holds it.
+pub fn read_when_free(path: &Path) -> std::io::Result<Vec<u8>> {
+    wait_while(
+        || std::fs::read(path),
+        |e| e.kind() != std::io::ErrorKind::NotFound && !path.is_dir(),
+    )
+}
+
+/// How long [`wait_while`] waits for a file another program holds.
 const HELD_FOR_AT_MOST: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Rename `from` over `to`, waiting a little while another program holds
@@ -296,13 +378,23 @@ fn rename_when_free(from: &Path, to: &Path) -> std::io::Result<()> {
     // `std::fs::rename` already replaces with POSIX semantics where Windows
     // has them; that does not help against a holder that did not share
     // delete, so waiting is the way.
+    wait_while(
+        || std::fs::rename(from, to),
+        |e| held_by_another(e) && !never_free(to),
+    )
+}
+
+/// Try `act` again, for up to [`HELD_FOR_AT_MOST`], while `held` says that
+/// its error may pass.
+fn wait_while<T>(
+    act: impl Fn() -> std::io::Result<T>,
+    held: impl Fn(&std::io::Error) -> bool,
+) -> std::io::Result<T> {
     let start = std::time::Instant::now();
     let mut pause = std::time::Duration::from_millis(10);
     loop {
-        match std::fs::rename(from, to) {
-            Err(e)
-                if held_by_another(&e) && !never_free(to) && start.elapsed() < HELD_FOR_AT_MOST =>
-            {
+        match act() {
+            Err(e) if held(&e) && start.elapsed() < HELD_FOR_AT_MOST => {
                 std::thread::sleep(pause);
                 pause = (pause * 2).min(std::time::Duration::from_millis(200));
             }
@@ -432,6 +524,68 @@ mod tests {
             }
         }
         !c
+    }
+
+    /// A summary reads little of a file, whatever lengths it claims.
+    #[test]
+    fn a_summary_reads_only_the_start_of_each_entry() {
+        struct Counted(Cursor<Vec<u8>>, std::rc::Rc<std::cell::Cell<usize>>);
+        impl Read for Counted {
+            fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.read(to)?;
+                self.1.set(self.1.get() + n);
+                Ok(n)
+            }
+        }
+        impl Seek for Counted {
+            fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+                self.0.seek(to)
+            }
+        }
+        let file = |entries: &[(&[u8], &[u8])]| {
+            let mut out = MAGIC.to_vec();
+            out.extend(VERSION.to_le_bytes());
+            out.extend((entries.len() as u32).to_le_bytes());
+            for (name, data) in entries {
+                out.extend((name.len() as u32).to_le_bytes());
+                out.extend(*name);
+                out.extend((data.len() as u64).to_le_bytes());
+                out.extend(*data);
+            }
+            out
+        };
+        let read = |bytes: Vec<u8>| {
+            let count = std::rc::Rc::new(std::cell::Cell::new(0));
+            let summary = summary_from(Counted(Cursor::new(bytes), count.clone()));
+            (summary, count.get())
+        };
+        const BIG: usize = 4 * 1024 * 1024;
+        // Objects this version does not know do not matter.
+        let json = br#"{"objects": [{"kind": "Later"}], "meta": {"tags": ["a"]}}"#;
+        let mut png = png_bytes(&RgbaImage::new(7, 5)).unwrap();
+        png.resize(BIG, 0);
+        let (summary, bytes) = read(file(&[(b"doc.json", json), (b"base.png", &png)]));
+        let summary = summary.unwrap();
+        assert_eq!((summary.width, summary.height), (7, 5));
+        assert_eq!(summary.meta.tags, ["a"]);
+        assert!(bytes < 200_000, "{bytes} of a picture");
+
+        let (summary, bytes) = read(file(&[(&vec![b'n'; BIG], b"")]));
+        assert!(summary.is_err());
+        assert!(bytes < 200_000, "{bytes} of a name");
+
+        // A file as long as it claims, over the limit.
+        let path = std::env::temp_dir().join(format!("peekture-long-{}", std::process::id()));
+        let mut start = file(&[(b"doc.json", b"")]);
+        let len = start.len() - 8;
+        start[len..].copy_from_slice(&(MAX_SUMMARY + 1).to_le_bytes());
+        std::fs::write(&path, &start).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_len(start.len() as u64 + MAX_SUMMARY + 1).unwrap();
+        drop(f);
+        let summary = super::summary(&path);
+        std::fs::remove_file(&path).ok();
+        assert!(matches!(summary, Err(IoError::TooLarge(_))));
     }
 
     #[test]

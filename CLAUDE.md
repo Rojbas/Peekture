@@ -75,8 +75,10 @@ engine first, thin egui UI.
   after the change ("Delete under a dialog leaves the canvas alone").
 
 ## Build on this machine
-Windows, MSVC toolchain, no admin. Put the portable mingw-w64 first on PATH:
-`export PATH="$HOME/tools/mingw64/bin:$HOME/.cargo/bin:$PATH"` (Git Bash).
+Windows, MSVC toolchain, no admin. Run `cargo` as it is (Git Bash; it is on PATH): the
+MSVC build finds its compiler and linker itself and needs no mingw. Do not put
+`export PATH=…:$PATH` or `$HOME/…` in a command: Claude Code cannot work out such a
+command before it runs and asks the user about it every time.
 
 Builds are slow only when cargo builds the ~300 dependencies again; avoid that:
 - Build the whole workspace, never `-p <crate>`: `cargo build-all` (every test, program and
@@ -90,6 +92,21 @@ Builds are slow only when cargo builds the ~300 dependencies again; avoid that:
 - A git worktree shares the main checkout's dependency builds with
   `CARGO_BUILD_BUILD_DIR=<main checkout>/<target dir>`; its programs still land in its own
   `target/`. Builds then wait for each other (one lock), instead of a cold build of everything.
+  Never for two checkouts that change our crates at the same time (parallel worktrees): our
+  crates get the same build hash in both, and cargo judges freshness by file times only, so a
+  test run can silently execute a binary built from the other checkout's sources. Give each
+  parallel worktree its own `target/` (one cold build each).
+  To avoid that cold build of ~300 dependencies, seed the new worktree's `target/` by copying
+  the main `target/alt` with timestamps kept (`cp -rp`, literal paths). Our crates then rebuild
+  (the fresh checkout's sources are newer) and the dependencies are reused.
+- Run builds and tests in the foreground (Bash `timeout` up to 600000 ms), not in the background
+  plus waiting: every wake-up costs tokens and shows the user nothing. Agents report to the
+  parent one line per finished step.
+- Keep shell commands fast: never `find` over large trees (AppData, the home folder, `target/`);
+  look in known paths and use Glob or Grep. If a command may take over a minute, say so first
+  or run it in the background.
+- CI runs once, in the commit hook. Do not run `cargo xtask ci` by hand right before
+  `git commit`; run it by hand only when no commit follows.
 - Don't change `RUSTFLAGS`, the linker or profiles casually: each change rebuilds everything
   (rust-lld links a test binary in about 4.6 s, against 5.9 s for link.exe; not worth it).
 
