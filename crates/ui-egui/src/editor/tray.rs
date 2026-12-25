@@ -302,7 +302,12 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                             action = Some(TrayAction::Close(i));
                         }
                     }
-                    let resp = resp.on_hover_text(details(t));
+                    // Only while it is pointed at: `details` asks the disk
+                    // about the file.
+                    let resp = resp.on_hover_ui(|ui| {
+                        ui.set_max_width(ui.spacing().tooltip_width);
+                        ui.label(details(t));
+                    });
                     if resp.clicked() && action.is_none() {
                         let m = crate::multi_select::click_modifiers(ui.ctx());
                         if m.command || m.shift {

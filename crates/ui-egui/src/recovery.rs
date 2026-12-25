@@ -55,19 +55,22 @@ pub struct Recovered {
 }
 
 enum Job {
-    Write {
-        id: u64,
-        version: u64,
-        doc: Box<Document>,
-        meta: Meta,
-    },
-    Remove {
-        id: u64,
-    },
+    /// Bring capture `id`'s files to what is wanted now ([`Shared::wanted`]).
+    Capture(u64),
     /// Delete an old session's folder (after its captures were reopened).
     RemoveDir(PathBuf),
     /// Answer once everything queued before is done.
     Sync(Sender<()>),
+}
+
+/// What a capture's recovery files are to become.
+enum Wanted {
+    Written {
+        version: u64,
+        doc: Box<Document>,
+        meta: Meta,
+    },
+    Removed,
 }
 
 /// A capture with unsaved changes as it is now: version, document, title
@@ -77,6 +80,11 @@ type Unsaved = (u64, Box<Document>, String, Option<PathBuf>);
 /// What the end of the session needs, shared with the worker.
 #[derive(Default)]
 struct Shared {
+    /// Tab id → the newest wish for its files that the worker has not taken
+    /// yet, with a [`Job::Capture`] queued for each. One a capture: while the
+    /// disk is slow, each state queued would keep its pixels in memory
+    /// (`only_the_newest_state_of_a_capture_waits_to_be_written`).
+    wanted: Mutex<HashMap<u64, Wanted>>,
     /// Tab id → the newest state of each capture with unsaved changes.
     unsaved: Mutex<HashMap<u64, Unsaved>>,
     /// Tab id → the version whose recovery file is on disk.
@@ -236,15 +244,12 @@ impl Recovery {
                 path: t.path.clone(),
                 saved: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
             };
-            if jobs
-                .send(Job::Write {
-                    id: t.id,
-                    version: t.version,
-                    doc: Box::new(t.doc.clone()),
-                    meta,
-                })
-                .is_ok()
-            {
+            let wanted = Wanted::Written {
+                version: t.version,
+                doc: Box::new(t.doc.clone()),
+                meta,
+            };
+            if want(jobs, &self.shared, t.id, wanted) {
                 self.written.insert(t.id, t.version);
             }
         }
@@ -256,7 +261,7 @@ impl Recovery {
             .collect();
         for id in gone {
             self.written.remove(&id);
-            jobs.send(Job::Remove { id }).ok();
+            want(jobs, &self.shared, id, Wanted::Removed);
         }
     }
 
@@ -367,6 +372,13 @@ impl Drop for Recovery {
     }
 }
 
+/// Have capture `id`'s files brought to `wanted`, in place of what still waits
+/// for it; false when the worker is gone.
+fn want(jobs: &Sender<Job>, shared: &Shared, id: u64, wanted: Wanted) -> bool {
+    let waiting = lock(&shared.wanted).insert(id, wanted).is_some();
+    waiting || jobs.send(Job::Capture(id)).is_ok()
+}
+
 fn work(session: &Path, jobs: &Receiver<Job>, shared: &Shared) {
     let alive = || {
         if std::fs::create_dir_all(session).is_ok() {
@@ -394,17 +406,22 @@ fn run(session: &Path, job: Job, shared: &Shared) {
         return;
     }
     match job {
-        Job::Write {
-            id,
-            version,
-            doc,
-            meta,
-        } => {
-            if write(session, id, &doc, &meta) {
-                lock(&shared.on_disk).insert(id, version);
+        Job::Capture(id) => {
+            let wanted = lock(&shared.wanted).remove(&id);
+            match wanted {
+                Some(Wanted::Written { version, doc, meta }) => {
+                    if write(session, id, &doc, &meta) {
+                        lock(&shared.on_disk).insert(id, version);
+                    }
+                }
+                Some(Wanted::Removed) => {
+                    // Forgotten too: needed again as it was, it is written again.
+                    lock(&shared.on_disk).remove(&id);
+                    remove(session, id);
+                }
+                None => {}
             }
         }
-        Job::Remove { id } => remove(session, id),
         Job::RemoveDir(dir) => {
             std::fs::remove_dir_all(dir).ok();
         }
@@ -501,6 +518,58 @@ mod tests {
         let session = next.session.clone();
         drop(next);
         assert!(!session.exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// While the disk is slow, a capture's newest state waits in place of its
+    /// older ones, whose pixels are let go; what is on disk afterwards is that
+    /// newest state, also when the capture was saved in between, and nothing
+    /// for one that ended saved.
+    #[test]
+    fn only_the_newest_state_of_a_capture_waits_to_be_written() {
+        let root = std::env::temp_dir().join(format!("peekture-waiting-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let mut rec = Recovery::start(root.clone());
+        let shared = rec.shared.clone();
+        let mut tabs = vec![tab(5), tab(6), tab(7)];
+        let mut old = Vec::new();
+        // The worker waits for this lock before it takes anything.
+        let slow = lock(&shared.io);
+        for step in 1..=5 {
+            for t in &mut tabs {
+                old.push(Arc::downgrade(&t.doc.base));
+                t.doc = Document::new(image::RgbaImage::new(10 * step + t.doc.width() % 10, 4));
+                t.version += 1;
+            }
+            rec.tick(&tabs, None, true);
+            if step == 3 {
+                // The second is closed and opened again, the third closed.
+                rec.tick(tabs.get(..1).unwrap(), None, true);
+                tabs.pop();
+            }
+        }
+        let held = old.iter().filter(|w| w.strong_count() > 0).count();
+        assert_eq!(held, 0, "states that are not the newest");
+        drop(slow);
+        assert!(tabs.iter().all(|t| rec.has_copy(t)));
+        let mut widths: Vec<u32> = std::fs::read_dir(&rec.session)
+            .unwrap()
+            .flatten()
+            .filter(|e| peekture_io::is_peekture(&e.path()))
+            .map(|e| peekture_io::load(&e.path()).unwrap().width())
+            .collect();
+        widths.sort();
+        assert_eq!(widths, [55, 56]);
+
+        // Saved and then unsaved again in the same version.
+        rec.tick(&[], None, true);
+        rec.tick(&tabs, None, true);
+        assert!(tabs.iter().all(|t| rec.has_copy(t)));
+        let file = |t: &Tab| rec.session.join(format!("{}.peekture", t.id));
+        assert!(tabs.iter().all(|t| file(t).exists()));
+        rec.tick(&[], None, true);
+        assert!(!tabs.iter().any(|t| rec.has_copy(t)), "removed");
+        drop(rec);
         std::fs::remove_dir_all(&root).ok();
     }
 

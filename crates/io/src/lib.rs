@@ -273,6 +273,14 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Document> {
 /// such as a Library thumbnail, which must not take the memory the open
 /// captures need.
 pub fn load_checked(path: &Path, allow: impl Fn(u64) -> bool) -> Result<Document> {
+    // Before the file itself is read (`a_file_there_is_no_room_for_is_not_read`).
+    let len = std::fs::metadata(path)?.len();
+    if !allow(len) {
+        return Err(IoError::TooLarge(format!(
+            "the file ({} MB) needs more memory than is free",
+            len >> 20
+        )));
+    }
     from_bytes_checked(&std::fs::read(path)?, allow)
 }
 
@@ -698,6 +706,23 @@ mod tests {
         entries.extend(ids.iter().map(|id| (format!("img/{id}.png"), big.clone())));
         let err = from_bytes(&container(&entries)).unwrap_err().to_string();
         assert!(err.contains("add up"), "{err}");
+    }
+
+    /// The file was read whole before its size was checked.
+    #[test]
+    fn a_file_there_is_no_room_for_is_not_read() {
+        let path = std::env::temp_dir().join(format!("peekture-room-{}", std::process::id()));
+        std::fs::write(&path, b"NOTPEEKTURE").unwrap();
+        let asked = std::cell::Cell::new(0);
+        let refused = load_checked(&path, |need| {
+            asked.set(need);
+            false
+        });
+        let read = load_checked(&path, |_| true);
+        std::fs::remove_file(&path).ok();
+        assert!(matches!(refused, Err(IoError::TooLarge(_))));
+        assert_eq!(asked.get(), 11);
+        assert!(matches!(read, Err(IoError::BadMagic)));
     }
 
     /// `.peekture` bytes holding `entries`, written as [`to_bytes`] does.
