@@ -137,22 +137,41 @@ impl CaptureApp {
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
     }
 
-    /// Copy if asked, put the capture in the inbox, then hand it to the
-    /// Editor: tell a running one, start one when the capture should show,
-    /// otherwise leave it for the Editor's next start.
+    /// Keep the capture, then hand it to the Editor: tell a running one, start
+    /// one when the capture should show, otherwise leave it for the Editor's
+    /// next start.
     fn on_captured(&mut self, c: Captured) {
-        let meta = inbox::Meta::of(&c.options, c.source);
-        if meta.copies_image(&c.options) {
-            copy_image(&c.image);
-        }
-        if let Err(e) = self.inbox.put(&c.image, &meta) {
-            message(&format!("The capture could not be saved: {e}"));
-            return;
-        }
-        let wants_editor = meta.wants_editor();
+        let wants_editor = match self.keep(c, copy_image) {
+            Ok(meta) => meta.wants_editor(),
+            Err(e) => {
+                message(&format!("The capture could not be saved: {e}"));
+                return;
+            }
+        };
         let root = self.paths.root.clone();
         // Off the UI thread: reaching the Editor may take a moment.
         std::thread::spawn(move || hand_to_editor(&root, wants_editor));
+    }
+
+    /// Put the capture in the inbox, then `copy` it if asked: a copy there is
+    /// no memory for ends the program, and the capture was lost with it. It is
+    /// copied before the Editor is told, so it is on the clipboard when the
+    /// Editor comes forward; also when it could not be saved.
+    fn keep(
+        &mut self,
+        c: Captured,
+        copy: impl FnOnce(&image::RgbaImage),
+    ) -> std::io::Result<inbox::Meta> {
+        let meta = inbox::Meta::of(&c.options, c.source);
+        let kept = self.inbox.put(&c.image, &meta);
+        if kept.is_err() {
+            // It says that the capture is kept.
+            self.capture.notice = None;
+        }
+        if meta.copies_image(&c.options) {
+            copy(&c.image);
+        }
+        kept.map(|_| meta)
     }
 
     fn poll_events(&mut self, ctx: &Context) {
@@ -434,6 +453,51 @@ mod tests {
         drop(h);
         let _ = std::fs::remove_dir_all(&root);
         frames
+    }
+
+    #[test]
+    fn a_capture_is_saved_before_it_is_copied() {
+        let root =
+            std::env::temp_dir().join(format!("peekture-capture-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = Paths {
+            root: root.clone(),
+            portable: true,
+        };
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(730.0, 350.0))
+            .build_eframe(move |cc| Recorder {
+                app: CaptureApp::new(cc, paths, Settings::default(), rx, false),
+                frames: Vec::new(),
+            });
+        let app = &mut h.state_mut().app;
+        let inbox = Inbox::new(app.inbox.dir());
+        let captured = || Captured {
+            image: image::RgbaImage::new(3, 2),
+            source: None,
+            options: peekture_ui_common::settings::CaptureOptions {
+                copy_to_clipboard: true,
+                ..Default::default()
+            },
+        };
+        let mut waiting = None;
+        app.capture.notice = Some("It ends early.".into());
+        let kept = app.keep(captured(), |_| waiting = Some(inbox.pending().len()));
+        assert!(kept.is_ok());
+        assert_eq!(waiting, Some(1));
+        assert!(app.capture.notice.is_some());
+
+        // Not saved (a file where the inbox was): copied, and not said to be kept.
+        std::fs::remove_dir_all(inbox.dir()).unwrap();
+        std::fs::write(inbox.dir(), b"").unwrap();
+        let mut copied = false;
+        assert!(app.keep(captured(), |_| copied = true).is_err());
+        assert!(copied);
+        assert!(app.capture.notice.is_none());
+        drop(h);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

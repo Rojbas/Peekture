@@ -1597,17 +1597,42 @@ pub fn auto_scroll_both<E>(
             return Ok(None);
         }
     };
+    Ok(Some(join(columns, end, make_room)))
+}
+
+/// The columns side by side, each at its offset. Without memory for that the
+/// first one alone, as after a vertical capture: asking for the image all the
+/// same ended the program, and everything captured was lost
+/// (`columns_there_is_no_memory_to_join_leave_the_first`).
+fn join(
+    columns: Vec<(u32, RgbaImage)>,
+    end: AutoEnd,
+    make_room: fn(&mut Vec<u8>, usize) -> bool,
+) -> (RgbaImage, AutoEnd) {
     let width = columns
         .iter()
         .map(|(x, c)| x.saturating_add(c.width()))
         .max()
         .unwrap_or(0);
     let height = columns.iter().map(|(_, c)| c.height()).max().unwrap_or(0);
-    let mut out = RgbaImage::new(width, height);
-    for (x, c) in &columns {
-        imageops::replace(&mut out, c, i64::from(*x), 0);
+    let bytes = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    let mut pixels = Vec::new();
+    if make_room(&mut pixels, bytes) {
+        pixels.resize(bytes, 0);
+        if let Some(mut out) = RgbaImage::from_raw(width, height, pixels) {
+            for (x, c) in &columns {
+                imageops::replace(&mut out, c, i64::from(*x), 0);
+            }
+            return (out, end);
+        }
     }
-    Ok(Some((out, end)))
+    let first = columns.into_iter().next();
+    (
+        first.map(|(_, c)| c).unwrap_or_default(),
+        AutoEnd::OutOfMemory,
+    )
 }
 
 /// Scroll up until the view stops moving; the view at the top.
@@ -2173,6 +2198,23 @@ mod tests {
         let (out, end) = run_both(&sim);
         assert_eq!(end, AutoEnd::NoMovement);
         assert_eq!(out, small);
+    }
+
+    #[test]
+    fn columns_there_is_no_memory_to_join_leave_the_first() {
+        let doc = page(300, 200, 5);
+        let columns = || {
+            vec![
+                (0, crop(&doc, 0, 0, 200, 200)),
+                (100, crop(&doc, 100, 0, 200, 180)),
+            ]
+        };
+        let (out, end) = join(columns(), AutoEnd::Reached, make_room);
+        assert_eq!((out.dimensions(), end), ((300, 200), AutoEnd::Reached));
+        assert!(crop(&out, 0, 0, 300, 180) == crop(&doc, 0, 0, 300, 180));
+        let (out, end) = join(columns(), AutoEnd::Reached, |_, _| false);
+        assert_eq!(end, AutoEnd::OutOfMemory);
+        assert!(out == crop(&doc, 0, 0, 200, 200));
     }
 
     #[test]
