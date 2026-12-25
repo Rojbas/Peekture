@@ -413,7 +413,9 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
     s.width = s.width.min(h * 0.08).max(1.0);
     s.start_size = s.start_size.clamp(1.0, 2.6);
     s.end_size = s.end_size.clamp(1.0, 2.6);
-    s.font_size = s.font_size.clamp(10.0, h * 0.34);
+    // Not `clamp`: on a low tile its bounds cross and it panics
+    // (`a_sample_fits_any_tile`).
+    s.font_size = s.font_size.max(10.0).min(h * 0.34);
     if tool == Tool::Callout {
         // Small enough to fit the small sample box with its padding.
         s.font_size = h * 0.3;
@@ -1840,6 +1842,22 @@ fn demo_backdrop(w: u32, h: u32) -> image::RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At 72 % display scale and below, a tile is so low that the bounds of
+    /// the text size crossed, and the side panel panicked every frame.
+    #[test]
+    fn a_sample_fits_any_tile() {
+        for tool in Tool::ALL {
+            for side in [0.0, 1.0, 20.0, 29.0, 40.0, 120.0] {
+                let Some(o) = sample_object(tool, &Style::default(), side, side) else {
+                    continue;
+                };
+                let size = o.style.font_size;
+                let fits = size <= side * 0.34 + 0.01 || tool == Tool::Step;
+                assert!(fits, "{tool:?} {side}: {size}");
+            }
+        }
+    }
 
     #[test]
     fn the_splitter_goes_all_the_way_up_and_down() {

@@ -115,10 +115,12 @@ fn card(ui: &Ui, name: &str, anchor: Rect, size: Vec2, add: impl FnOnce(&mut Ui,
     let pal = Palette::get(&ctx);
     let screen = ctx.content_rect();
     let bottom = anchor.top() - TAIL_GAP - TAIL.y;
-    let left = (anchor.center().x - size.x / 2.0).round().clamp(
-        screen.left() + 4.0,
-        (screen.right() - 4.0 - size.x).max(screen.left()),
-    );
+    // Not `clamp`: in a window narrower than the card its bounds cross and it
+    // panics (`the_status_popovers_open_in_a_tiny_window`).
+    let left = (anchor.center().x - size.x / 2.0)
+        .round()
+        .min(screen.right() - 4.0 - size.x)
+        .max(screen.left() + 4.0);
     let rect = Rect::from_min_size(pos2(left, bottom - size.y), size);
     // A menu of the card (Units) counts as part of it. Read before the card is
     // drawn: the same click or Escape closes the menu there.

@@ -210,7 +210,8 @@ pub fn show_popup(
                 .rect
                 .center()
                 .x
-                .clamp(r.left() + 12.0, r.right() - 12.0);
+                .min(r.right() - 12.0)
+                .max(r.left() + 12.0);
             let p = resp.ctx.layer_painter(shown.response.layer_id);
             let (l, t, rt) = (
                 pos2(x - 7.0, r.top() + 1.0),

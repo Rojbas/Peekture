@@ -2622,7 +2622,9 @@ fn crop_buttons(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect, pal: &Palet
         return;
     };
     let label = |t: &str, c: Color32| egui::RichText::new(t).strong().color(c);
-    let crop_btn = egui::Button::new(label("Crop", pal.on_accent)).fill(pal.accent);
+    let crop_btn = egui::Button::new(label("Crop", pal.on_accent))
+        .fill(pal.accent)
+        .truncate();
     if ui
         .put(crop, crop_btn)
         .on_hover_text("Keep the area inside the box (Enter)")
@@ -2630,7 +2632,9 @@ fn crop_buttons(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect, pal: &Palet
     {
         apply_crop(ed);
     }
-    let cancel_btn = egui::Button::new(label("Cancel", pal.text)).fill(pal.panel);
+    let cancel_btn = egui::Button::new(label("Cancel", pal.text))
+        .fill(pal.panel)
+        .truncate();
     if ui
         .put(cancel, cancel_btn)
         .on_hover_text("Put the box back around the whole image (Esc)")
@@ -2651,18 +2655,22 @@ fn crop_button_rects(ed: &Editor, xf: Xf, canvas: ERect) -> Vec<ERect> {
     // Under the crop box, as in the reference app (`the_crop_buttons_follow_the_crop_box`);
     // if there is no room, inside it above the bottom handle.
     let dr = xf.rect_to_screen(ed.crop.unwrap_or_else(|| doc.bounds()).normalized());
-    let size = vec2(84.0, 30.0);
+    // On a tiny canvas smaller, so both stay on it: past its edge they could
+    // not be pressed (`the_crop_buttons_fit_a_tiny_canvas`).
     let gap = 8.0;
+    let size = vec2(
+        (canvas.width() / 2.0 - gap).clamp(0.0, 84.0),
+        canvas.height().clamp(0.0, 30.0),
+    );
     let below = dr.bottom() + 14.0;
     let y = if below + size.y + 10.0 <= canvas.bottom() {
         below
     } else {
         (dr.bottom() - size.y - 18.0).min(canvas.bottom() - size.y - 10.0)
     }
-    .max(canvas.top() + 10.0);
-    // Not `clamp`: on a canvas narrower than the two buttons its bounds cross
-    // and it panics. `min` then `max` pins them to the left edge instead
-    // (`the_crop_buttons_fit_a_narrow_canvas`).
+    .max(canvas.top() + 10.0)
+    .min(canvas.bottom() - size.y);
+    // Not `clamp`: rounding may cross its bounds, and it panics then.
     let x = dr
         .center()
         .x
@@ -3117,7 +3125,7 @@ mod tests {
     }
 
     #[test]
-    fn the_crop_buttons_fit_a_narrow_canvas() {
+    fn the_crop_buttons_fit_a_tiny_canvas() {
         let mut ed = Editor::default();
         ed.open(
             peekture_doc::Document::new(image::RgbaImage::new(40, 30)),
@@ -3129,15 +3137,20 @@ mod tests {
             scale: 1.0,
             origin: Pt::new(0.0, 0.0),
         };
-        for width in [0.0, 60.0, 120.0, 183.0, 184.0] {
-            let canvas = ERect::from_min_size(pos2(5.0, 0.0), vec2(width, 200.0));
+        let sizes = [(184.0, 200.0), (183.0, 49.0), (120.0, 35.0), (60.0, 20.0)];
+        for (width, height) in sizes {
+            let canvas = ERect::from_min_size(pos2(5.0, 0.0), vec2(width, height));
             let rects = crop_button_rects(&ed, xf, canvas);
             let [crop, cancel] = rects[..] else {
                 panic!("two buttons at {width}: {rects:?}");
             };
-            assert!(crop.left() >= canvas.left(), "{width}: {crop:?}");
+            assert!(canvas.contains_rect(crop), "{width}: {crop:?}");
+            assert!(canvas.contains_rect(cancel), "{width}: {cancel:?}");
             assert!(cancel.left() > crop.right(), "{width}: {crop:?} {cancel:?}");
         }
+        // No canvas at all: nothing to show, and no panic.
+        let none = ERect::from_min_size(pos2(5.0, 0.0), Vec2::ZERO);
+        crop_button_rects(&ed, xf, none);
     }
 
     #[test]

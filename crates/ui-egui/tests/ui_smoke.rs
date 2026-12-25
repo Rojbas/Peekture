@@ -1430,6 +1430,29 @@ fn opening_advanced_keeps_the_panel_width() {
     assert_eq!(span(&rig, "Tool Properties").unwrap(), before);
 }
 
+/// In a window narrower than a popover's card, placing it panicked.
+#[test]
+fn the_status_popovers_open_in_a_tiny_window() {
+    for button in ["100%", "400 x 300px"] {
+        let mut rig = Rig::new("tiny-popovers", false, 1.0);
+        rig.frames("open");
+        rig.harness.get_by_label(button).click();
+        rig.frames("popover");
+        for width in [250.0, 120.0, 30.0] {
+            rig.harness.set_size(egui::vec2(width, 300.0));
+            rig.frames("tiny window");
+        }
+        rig.harness.set_size(egui::vec2(1360.0, 860.0));
+        rig.frames("large again");
+        let row = if button == "100%" {
+            "Zoom to Fit"
+        } else {
+            "Apply"
+        };
+        assert!(span(&rig, row).is_some(), "{button}: closed");
+    }
+}
+
 #[test]
 fn the_zoom_and_size_popovers_open_above_their_buttons() {
     let mut rig = Rig::new("popovers", false, 1.0);
