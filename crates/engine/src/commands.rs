@@ -803,7 +803,14 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
     // Resizing first scales the height into a buffer of 16 bytes a pixel
     // (the old width × the new height), then the new image and its render.
     let between = (w0 as u64).saturating_mul(u64::from(h)).saturating_mul(16);
-    s.room_for(between.saturating_add(2 * crate::memory::image_bytes(u64::from(w), u64::from(h))))?;
+    let new = crate::memory::image_bytes(u64::from(w), u64::from(h));
+    let mut need = 2 * new;
+    // A copy without what filled rectangles hide, and that resized.
+    let hides = |o: &peekture_doc::Object| ops::hidden_by(o, s.doc.width(), s.doc.height());
+    if s.doc.objects.iter().any(|o| hides(o).is_some()) {
+        need = need.saturating_add(s.image_bytes()).saturating_add(new);
+    }
+    s.room_for(between.saturating_add(need))?;
     s.edit("Resize Image", |d| {
         ops::resize(d, w, h);
         Ok(())
@@ -1766,22 +1773,50 @@ mod tests {
         assert!(!h.can_undo());
     }
 
-    /// Cut Out holds three images at once.
+    /// Cut Out holds three images at once, and a resize one more of the old
+    /// and of the new size to keep what a filled rectangle hides from showing.
     #[test]
     fn all_images_held_at_once_are_counted() {
-        let need = 3 * 80_000_000u64;
-        for (free, fits) in [(need - 1, false), (need, true)] {
-            let mut d = Document::new(peekture_doc::RgbaImage::new(5000, 4000));
-            let mut h = History::default();
-            let mut s = Session::new(&mut d, &mut h, Vec::new());
-            // 1 GB in all, of which 256 MB are kept back.
-            s.memory = Some(crate::memory::MemoryStatus {
-                available: (256 << 20) + free,
-                physical: 1 << 30,
-                total: 1 << 30,
-            });
-            let done = execute_id(&mut s, "image.cutOut", &json!({ "from": 10, "to": 20 }));
-            assert_eq!(done.is_ok(), fits, "{free}: {done:?}");
+        let image = 80_000_000u64;
+        // The buffer between, the new image and its render.
+        let resized = 5000 * 2000 * 16 + 2 * image / 4;
+        let cases = [
+            (
+                "image.cutOut",
+                json!({ "from": 10, "to": 20 }),
+                false,
+                3 * image,
+            ),
+            ("image.resize", json!({ "width": 2500 }), false, resized),
+            (
+                "image.resize",
+                json!({ "width": 2500 }),
+                true,
+                resized + image + image / 4,
+            ),
+        ];
+        for (id, p, covered, need) in cases {
+            for (free, fits) in [(need - 1, false), (need, true)] {
+                let mut d = Document::new(peekture_doc::RgbaImage::new(5000, 4000));
+                if covered {
+                    let rect = Rect::from_xywh(100.0, 100.0, 300.0, 50.0);
+                    let style = Style {
+                        fill: peekture_doc::Color::BLUE,
+                        ..Style::default()
+                    };
+                    d.add(ObjectKind::Shape { rect }, style);
+                }
+                let mut h = History::default();
+                let mut s = Session::new(&mut d, &mut h, Vec::new());
+                // 1 GB in all, of which 256 MB are kept back.
+                s.memory = Some(crate::memory::MemoryStatus {
+                    available: (256 << 20) + free,
+                    physical: 1 << 30,
+                    total: 1 << 30,
+                });
+                let done = execute_id(&mut s, id, &p);
+                assert_eq!(done.is_ok(), fits, "{id} {covered} {free}: {done:?}");
+            }
         }
     }
 

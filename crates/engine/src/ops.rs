@@ -2,7 +2,7 @@
 //! place; callers record history before calling.
 
 use image::{Rgba, RgbaImage, imageops};
-use peekture_doc::{Color, Document, Object, ObjectKind, Pt, Rect, Style};
+use peekture_doc::{Color, Document, Object, ObjectKind, Pt, Rect, ShapeKind, Style};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -131,14 +131,106 @@ fn small_copy(doc: &Document, max_w: u32, max_h: u32) -> Document {
     d
 }
 
+/// What of the image, in whole pixels, `o` hides as a filled rectangle that
+/// lets nothing through: people cover text with those too, not only with a
+/// blur. Beneath an outline with gaps it hides nothing.
+pub(crate) fn hidden_by(o: &Object, w: u32, h: u32) -> Option<PixelBox> {
+    let (ObjectKind::Shape { rect }, s) = (&o.kind, &o.style) else {
+        return None;
+    };
+    if s.shape != ShapeKind::Rectangle || s.fill.a < 255 || s.opacity < 1.0 {
+        return None;
+    }
+    let mut o = Object {
+        kind: ObjectKind::Shape {
+            rect: rect.normalized(),
+        },
+        ..o.clone()
+    };
+    o.align_to_pixels();
+    let outline = s.stroke.a > 0 && s.width > 0.0;
+    // Thinner than a pixel, it lets some of the image through.
+    let thickness = s
+        .width
+        .min(o.bounds().width().min(o.bounds().height()) / 2.0);
+    let gaps = outline && (s.stroke.a < 255 || s.dashed || s.dotted || thickness < 1.0);
+    let r = if gaps {
+        o.bounds().expand(-(thickness / 2.0).ceil())
+    } else {
+        o.bounds()
+    };
+    (r.min.x < r.max.x && r.min.y < r.max.y)
+        .then(|| r.to_pixel_bounds(w, h))
+        .flatten()
+}
+
+/// A part (x, y, width, height) of an image.
+type PixelBox = (u32, u32, u32, u32);
+
+/// `img` with each pixel in `hidden` replaced by the nearest one straight
+/// beside, above or below that is in none of them.
+fn without_hidden(img: &RgbaImage, hidden: &[(PixelBox, Color)]) -> RgbaImage {
+    let over = |x: i64, y: i64| {
+        hidden.iter().map(|(b, _)| b).find(|(bx, by, w, h)| {
+            (0..i64::from(*w)).contains(&(x - i64::from(*bx)))
+                && (0..i64::from(*h)).contains(&(y - i64::from(*by)))
+        })
+    };
+    // From x, y on in one direction, past every box in the way.
+    let free = |mut x: i64, mut y: i64, dx: i64, dy: i64| loop {
+        let at = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
+        let pixel = img.get_pixel_checked(at.0, at.1)?;
+        let Some(&(bx, by, w, h)) = over(x, y) else {
+            return Some((at, *pixel));
+        };
+        let past = |from: u32, len: u32, step: i64| match step {
+            1 => i64::from(from) + i64::from(len),
+            _ => i64::from(from) - 1,
+        };
+        if dx != 0 {
+            x = past(bx, w, dx);
+        } else {
+            y = past(by, h, dy);
+        }
+    };
+    let mut out = img.clone();
+    for ((x0, y0, w, h), color) in hidden {
+        let (xs, ys) = (*x0..x0.saturating_add(*w), *y0..y0.saturating_add(*h));
+        let ends = |from: u32, len: u32| (i64::from(from) - 1, i64::from(from) + i64::from(len));
+        let ((left, right), (top, bottom)) = (ends(*x0, *w), ends(*y0, *h));
+        let columns: Vec<_> = xs
+            .clone()
+            .map(i64::from)
+            .map(|x| [free(x, top, 0, -1), free(x, bottom, 0, 1)])
+            .collect();
+        for y in ys {
+            let at = i64::from(y);
+            let row = [free(left, at, -1, 0), free(right, at, 1, 0)];
+            for (x, column) in xs.clone().zip(&columns) {
+                let near = row.iter().chain(column).flatten();
+                let nearest = near.min_by_key(|((a, b), _)| a.abs_diff(x) + b.abs_diff(y));
+                out.put_pixel(x, y, nearest.map_or(rgba(*color), |(_, p)| *p));
+            }
+        }
+    }
+    out
+}
+
 /// [`resize`] with the base resampled by `resample`, whose kernel reaches
 /// `reach` pixels (see [`LANCZOS_REACH`]).
+///
+/// The image around a filled rectangle is resampled without what that hides
+/// ([`hidden_by`]): none of it gets past the edge, where a sliver of the text
+/// showed. The rectangle, which may as well be decoration,
+/// need not grow for that as a blur does
+/// (`a_filled_rectangle_still_covers_its_text_after_resizing`). A thumbnail
+/// goes without: its pixels take from no others.
 fn resize_with(
     doc: &mut Document,
     w: u32,
     h: u32,
     reach: f32,
-    resample: impl FnOnce(&RgbaImage, u32, u32) -> RgbaImage,
+    resample: impl Fn(&RgbaImage, u32, u32) -> RgbaImage,
 ) {
     if w == 0 || h == 0 || (w, h) == (doc.width(), doc.height()) {
         return;
@@ -146,9 +238,23 @@ fn resize_with(
     doc.original = None;
     let sx = w as f32 / doc.width() as f32;
     let sy = h as f32 / doc.height() as f32;
-    let img = resample(&doc.base, w, h);
-    doc.base = Arc::new(img);
+    let hiding = |doc: &Document, w: u32, h: u32| -> Vec<(PixelBox, Color)> {
+        let hides = |o: &Object| Some((hidden_by(o, w, h)?, o.style.fill));
+        let objects = doc.objects.iter().filter(|_| reach > 0.0);
+        objects.filter_map(hides).collect()
+    };
+    let mut img = resample(&doc.base, w, h);
+    let hidden = hiding(doc, doc.width(), doc.height());
+    let around = (!hidden.is_empty()).then(|| resample(&without_hidden(&doc.base, &hidden), w, h));
     doc.scale_sizes(sx, sy);
+    if let Some(mut around) = around {
+        for ((x, y, w, h), _) in hiding(doc, w, h) {
+            let part = imageops::crop_imm(&img, x, y, w, h);
+            imageops::replace(&mut around, &*part, i64::from(x), i64::from(y));
+        }
+        img = around;
+    }
+    doc.base = Arc::new(img);
     let spread = Pt::new(reach * sx.max(1.0), reach * sy.max(1.0));
     let canvas = doc.bounds();
     for o in &mut doc.objects {
@@ -1446,6 +1552,172 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Text up to the very edges of a filled rectangle, on white: at no size,
+    /// also after several, anything of it shows beside the rectangle, which
+    /// lies where it did within half a pixel, and the picture is that without
+    /// the text. Taken away, the text is there still.
+    #[test]
+    fn a_filled_rectangle_still_covers_its_text_after_resizing() {
+        let sizes: [&[(u32, u32)]; 8] = [
+            &[(100, 80)],
+            &[(67, 53), (200, 160)],
+            &[(150, 120)],
+            &[(260, 208)],
+            &[(500, 400)],
+            &[(1000, 100)],
+            &[(20, 16)],
+            &[(137, 111), (200, 160), (90, 72), (301, 240), (200, 160)],
+        ];
+        let r = Rect::from_xywh;
+        let texts: [&[Rect]; 4] = [
+            &[r(81.0, 61.0, 38.0, 13.0)],
+            // At the corner of the image, and across it.
+            &[r(0.0, 0.0, 41.0, 15.0)],
+            &[r(0.0, 70.0, 200.0, 13.0)],
+            // Side by side and overlapping.
+            &[
+                r(40.0, 50.0, 45.0, 13.0),
+                r(85.0, 50.0, 30.0, 13.0),
+                r(70.0, 58.0, 30.0, 30.0),
+            ],
+        ];
+        let rectangle = |outline| Style {
+            fill: Color::rgb(20, 40, 200),
+            stroke: if outline {
+                Color::BLACK
+            } else {
+                Color::TRANSPARENT
+            },
+            width: 3.0,
+            shadow: false,
+            ..Style::default()
+        };
+        for boxes in texts {
+            for (steps, outline) in sizes.iter().flat_map(|s| [(s, false), (s, true)]) {
+                let hidden = |x: u32, y: u32| {
+                    let p = Pt::new(x as f32 + 0.5, y as f32 + 0.5);
+                    boxes.iter().any(|b| b.contains(p))
+                };
+                let white = RgbaImage::from_pixel(200, 160, Rgba([255; 4]));
+                let mut text = white.clone();
+                for (x, y, p) in text.enumerate_pixels_mut() {
+                    if hidden(x, y) && !(x % 5 == 2 && y % 7 == 3) {
+                        *p = Rgba([0, 0, 0, 255]);
+                    }
+                }
+                let [mut with, mut without] = [text, white].map(|base| {
+                    let mut d = Document::new(base);
+                    for rect in boxes {
+                        d.add(ObjectKind::Shape { rect: *rect }, rectangle(outline));
+                    }
+                    d
+                });
+                for (w, h) in *steps {
+                    resize(&mut with, *w, *h);
+                    resize(&mut without, *w, *h);
+                    for d in [&mut with, &mut without] {
+                        d.align_to_pixels();
+                    }
+                    assert_eq!(with.objects, without.objects);
+                    let (a, b) = (picture(&with), picture(&without));
+                    let off = a
+                        .enumerate_pixels()
+                        .find(|(x, y, p)| *p != b.get_pixel(*x, *y));
+                    assert!(off.is_none(), "{boxes:?} {steps:?} {w}×{h}: {off:?}");
+                    if steps.len() == 1 {
+                        let (sx, sy) = (*w as f32 / 200.0, *h as f32 / 160.0);
+                        for (o, was) in with.objects.iter().zip(boxes) {
+                            let (r, was) = (o.bounds(), was.scale(sx, sy));
+                            for (a, b) in [(r.min, was.min), (r.max, was.max)] {
+                                assert!((a.x - b.x).abs() <= 0.5 && (a.y - b.y).abs() <= 0.5);
+                            }
+                        }
+                    }
+                }
+                with.objects.clear();
+                let dark = with.base.pixels().filter(|p| p[0] < 100).count();
+                // With an outline, too thin once small, nothing is kept of it.
+                assert!(dark > 0 || outline, "the text is gone: {boxes:?} {steps:?}");
+            }
+        }
+    }
+
+    /// One that lets the image through hides nothing: that is resampled as
+    /// any other part of it.
+    #[test]
+    fn a_shape_that_hides_nothing_changes_nothing_of_the_resized_image() {
+        let base = RgbaImage::from_fn(60, 40, |x, y| {
+            Rgba([
+                (x * 4) as u8,
+                (y * 6) as u8,
+                ((x / 3 + y / 2) % 2 * 255) as u8,
+                255,
+            ])
+        });
+        let mut plain = Document::new(base);
+        let filled = Style {
+            fill: Color::BLUE,
+            width: 4.0,
+            ..Style::default()
+        };
+        let see_through = [
+            Style {
+                fill: Color::TRANSPARENT,
+                ..filled.clone()
+            },
+            Style {
+                opacity: 0.5,
+                ..filled.clone()
+            },
+            Style {
+                shape: ShapeKind::Ellipse,
+                ..filled.clone()
+            },
+        ];
+        let docs = see_through.map(|style| {
+            let mut d = plain.clone();
+            d.add(
+                ObjectKind::Shape {
+                    rect: Rect::from_xywh(10.0, 10.0, 30.0, 20.0),
+                },
+                style,
+            );
+            d
+        });
+        // A thumbnail, which is made often, does without the work.
+        let mut d = plain.clone();
+        let rect = Rect::from_xywh(11.0, 11.0, 30.0, 20.0);
+        d.add(ObjectKind::Shape { rect }, filled.clone());
+        assert!(small_copy(&d, 30, 20).base == small_copy(&plain, 30, 20).base);
+        resize(&mut plain, 90, 70);
+        for mut d in docs {
+            resize(&mut d, 90, 70);
+            assert!(d.base == plain.base, "{:?}", d.objects);
+        }
+        // Between the dashes of an outline it shows: only what is inside is hidden.
+        let mut o = Object {
+            id: 1,
+            cut: false,
+            kind: ObjectKind::Shape {
+                rect: Rect::from_xywh(10.0, 10.0, 30.0, 20.0),
+            },
+            style: Style {
+                dashed: true,
+                stroke: Color::RED,
+                ..filled
+            },
+        };
+        assert_eq!(hidden_by(&o, 60, 40), Some((12, 12, 26, 16)));
+        o.style.dashed = false;
+        o.style.stroke.a = 128;
+        assert_eq!(hidden_by(&o, 60, 40), Some((12, 12, 26, 16)));
+        o.style.stroke.a = 255;
+        assert_eq!(hidden_by(&o, 60, 40), Some((10, 10, 30, 20)));
+        // Out of the image, and cut off by its edge.
+        assert_eq!(hidden_by(&o, 10, 40), None);
+        assert_eq!(hidden_by(&o, 20, 15), Some((10, 10, 10, 5)));
     }
 
     /// Only resizing the image makes a blur larger: moved or restyled it
