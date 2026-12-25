@@ -112,7 +112,11 @@ fn is_card(s: &str) -> bool {
     // OCR can misread a digit and break the checksum; numbers printed in
     // groups of four are still treated as cards.
     let groups: Vec<&str> = s.split([' ', '-']).filter(|g| !g.is_empty()).collect();
+    // Not columns of round amounts, nor of years, which begin no card.
+    let year = |g: &&str| g.len() == 4 && (g.starts_with("19") || g.starts_with("20"));
+    let table = groups.iter().all(|g| g.ends_with("00")) || groups.iter().all(year);
     let grouped = groups.len() >= 3
+        && !table
         && groups
             .split_last()
             .is_some_and(|(_, init)| init.iter().all(|g| g.len() == 4));
@@ -126,8 +130,11 @@ static NUMBERS: LazyLock<Regex> = LazyLock::new(|| re(r"\b\d+(?:[ \-]\d+)*\b"));
 /// them, or for none: "12 4111 1111 1111 1111". There are many ways to cut a
 /// row of numbers, and one in ten has the checksum by chance, so only those
 /// printed as cards are count, with the first digit of one, and no other
-/// columns of four digits beside them.
+/// columns of four digits beside them. Four groups with dashes between them
+/// are no row of a table: they count with a misread digit too.
 fn cards_among_numbers(text: &str) -> Vec<Range<usize>> {
+    // A date is no column of digits beside a card, 2024 of it no fifth group.
+    let text = &without_words(text, |_, word, _| FULL_DATE.is_match(word));
     let first_digit = |card: &str| card.starts_with(['2', '3', '4', '5', '6']);
     let mut out: Vec<Range<usize>> = Vec::new();
     for numbers in NUMBERS.find_iter(text) {
@@ -154,6 +161,7 @@ fn cards_among_numbers(text: &str) -> Vec<Range<usize>> {
                 let range = part.first()?.start..part.last()?.end;
                 let lengths: Vec<usize> = part.iter().map(ExactSizeIterator::len).collect();
                 let card = text.get(range.clone())?;
+                let dashed = lengths == [4; 4] && card.matches('-').count() == 3;
                 let begins = match lengths.as_slice() {
                     [4, 4, 4, 4] | [4, 4, 4, 4, 3] => {
                         // Whole cards only, side by side.
@@ -164,7 +172,7 @@ fn cards_among_numbers(text: &str) -> Vec<Range<usize>> {
                     [4, 6, 4 | 5] => card.starts_with('3'),
                     _ => false,
                 };
-                (begins && luhn_valid(card)).then_some(range)
+                (begins && (dashed || luhn_valid(card))).then_some(range)
             });
             if let Some(card) = card
                 && out.last().is_none_or(|last| last.end <= card.start)
@@ -188,6 +196,81 @@ fn is_phone(s: &str) -> bool {
     (MIN_PHONE..=MAX_PHONE).contains(&digits(s).len())
         && !DATE_LIKE.is_match(s.trim())
         && !IPV4.find(s).is_some_and(|m| m.len() == s.len())
+        && !is_no_phone(s)
+}
+
+/// A date with its whole year.
+static FULL_DATE: LazyLock<Regex> = LazyLock::new(|| {
+    let day = r"(?:0?[1-9]|[12]\d|3[01])";
+    let year = r"(?:19|20)\d\d";
+    re(&format!(
+        r"^(?:{year}[-/.]{day}[-/.]{day}|{day}[-/.]{day}[-/.]{year})$"
+    ))
+});
+
+/// A version (10.0.22621.1234, 17.9.34728.123) or an IP address, with its
+/// mask or without.
+static VERSION_OR_IP: LazyLock<Regex> = LazyLock::new(|| {
+    let byte = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)";
+    let ip = format!(r"(?:{byte}\.){{3}}{byte}");
+    re(&format!(
+        r"^(?:[1-9]\d{{0,2}}\.(?:0\.\d{{4,5}}|\d\.\d{{5}})\.\d{{1,5}}|{ip}(?:/(?:{ip}|[12]?\d|3[0-2]))?)$"
+    ))
+});
+
+/// Four pairs of digits: 12.34.56.78 is as well a phone number, of which
+/// "06" may be before it.
+static PAIRS: LazyLock<Regex> = LazyLock::new(|| re(r"^\d\d(?:\.\d\d){3}(?:/.*)?$"));
+
+/// Whether `s` is dates, versions and IP addresses alone. With any other
+/// digits beside them it may be a phone number: 555 10-12-1999.
+fn is_no_phone(s: &str) -> bool {
+    s.split_whitespace().all(|w| {
+        let w = w.trim_matches(['(', ')', '.', '-', '/']);
+        FULL_DATE.is_match(w) || (VERSION_OR_IP.is_match(w) && !PAIRS.is_match(w))
+    })
+}
+
+/// A time with its colons: 12:30, 12:30:45.123, 12:30-14:00.
+static TIME: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^\d{1,2}(?::\d\d){1,2}(?:[.,]\d+)?(?:[-–]\d{1,2}(?::\d\d){1,2})?,?$"));
+static HOUR: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:[01]?\d|2[0-3])$"));
+
+/// `text` with each word `hide` tells, given the one before and the one after
+/// it, replaced by as many bytes of no meaning.
+fn without_words(text: &str, hide: impl Fn(&str, &str, &str) -> bool) -> String {
+    let words: Vec<Range<usize>> = WORD.find_iter(text).map(|w| w.range()).collect();
+    let word = |i: Option<usize>| {
+        let range = i.and_then(|i| words.get(i));
+        range.and_then(|r| text.get(r.clone())).unwrap_or_default()
+    };
+    let mut out = text.to_owned();
+    for (i, range) in words.iter().enumerate() {
+        if hide(
+            word(i.checked_sub(1)),
+            word(Some(i)),
+            word(i.checked_add(1)),
+        ) {
+            out.replace_range(range.clone(), &"x".repeat(range.len()));
+        }
+    }
+    out
+}
+
+/// `text` without the times beside a date: of "2024-01-31 12:30" the 12, read
+/// with the date, had the digits of a phone number. An hour alone is one after
+/// 2024-01-31 with no other digits after it.
+fn without_times(text: &str) -> String {
+    let date = |w: &str| DATE_LIKE.is_match(w.trim_end_matches(','));
+    without_words(text, |before, word, after| {
+        (TIME.is_match(word) && (date(before) || date(after)))
+            || (HOUR.is_match(word)
+                && FULL_DATE.is_match(before)
+                && before
+                    .get(..4)
+                    .is_some_and(|year| !year.contains(['-', '/', '.']))
+                && !after.contains(|c: char| c.is_ascii_digit()))
+    })
 }
 
 static WORD: LazyLock<Regex> = LazyLock::new(|| re(r"\S+"));
@@ -345,7 +428,110 @@ fn split_at_spaces(run: &str, words: &[Range<usize>]) -> Vec<Range<usize>> {
         let s = part(p);
         one_number(s) || is_us_number(s) || is_spaced_number(s)
     });
+    // What has the form of a number, whatever is beside it, may reach into
+    // one found above ("+1 247 240", then 0059): it is covered as well.
+    for form in numbers_within(run, words, has_form) {
+        if !within(&parts, &form) {
+            parts.retain(|p| !within(std::slice::from_ref(&form), p));
+            parts.push(form);
+        }
+    }
+    // What only begins as one, in the words of none: "0171 1234567 10115".
+    let more: Vec<Range<usize>> = words
+        .chunk_by(|a, b| within(&parts, a) == within(&parts, b))
+        .filter(|chunk| chunk.first().is_some_and(|w| !within(&parts, w)))
+        .flat_map(|chunk| numbers_within(run, chunk, |s, _| is_spaced_number(s)))
+        .collect();
+    parts.extend(more);
+    parts.sort_by_key(|p| p.start);
     parts
+}
+
+/// Whether one of `parts` has all of `r` in it.
+fn within(parts: &[Range<usize>], r: &Range<usize>) -> bool {
+    parts.iter().any(|p| p.start <= r.start && r.end <= p.end)
+}
+
+/// The numbers among `words` of `run`, each as long as `is_number`, given the
+/// words of one, allows.
+fn numbers_within(
+    run: &str,
+    words: &[Range<usize>],
+    is_number: fn(&str, &[&str]) -> bool,
+) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut rest = words;
+    while let Some(first) = rest.first() {
+        let number = (1..=rest.len().min(MAX_PHONE)).rev().find_map(|n| {
+            let part = rest.get(..n)?;
+            let range = first.start..part.last()?.end;
+            let texts: Vec<&str> = part.iter().filter_map(|w| run.get(w.clone())).collect();
+            is_number(run.get(range.clone())?, &texts).then_some((n, range))
+        });
+        let taken = number.as_ref().map_or(1, |(n, _)| *n);
+        found.extend(number.map(|(_, range)| range));
+        rest = rest.get(taken..).unwrap_or_default();
+    }
+    found
+}
+
+/// Digits of a number with its country code, of the countries whose numbers
+/// are of one length, or nearly.
+static COUNTRY_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(?:7[3-9]\d{9}|31[1-9]\d{8}|32[1-9]\d{7,8}|33[1-9]\d{8}",
+        r"|34[6-9]\d{8}|39[03]\d{8,9}|41[2-9]\d{8}|43[1-7]\d{8,10}|44[127]\d{9}",
+        r"|48[1-9]\d{8}|49(?:1[5-7]|[2-9]\d)\d{7,9}|55[1-9]\d9\d{8}|61[2-478]\d{8}",
+        r"|861[3-9]\d{9}|90[2-5]\d{9}|91[6-9]\d{9})$"
+    ))
+});
+
+/// Whether `s` is a number with its country code first, the + left out or
+/// not: 49 171 123 4567.
+fn has_country_code(s: &str) -> bool {
+    const CODES: [&str; 16] = [
+        "7", "31", "32", "33", "34", "39", "41", "43", "44", "48", "49", "55", "61", "86", "90",
+        "91",
+    ];
+    let first = s.split_whitespace().next().unwrap_or_default();
+    let all: String = s.chars().filter(char::is_ascii_digit).collect();
+    CODES.contains(&first.trim_start_matches('+')) && COUNTRY_NUMBER.is_match(&all)
+}
+
+/// Whether `s`, the `words` with spaces between them, has the form of a phone
+/// number, whatever is beside it.
+fn has_form(s: &str, words: &[&str]) -> bool {
+    let [first, others @ ..] = words else {
+        return false;
+    };
+    if others.is_empty() {
+        return one_number(s);
+    }
+    // Amounts, such as 200 300 4000.
+    if words.iter().filter(|w| w.ends_with("00")).count() >= 2 {
+        return false;
+    }
+    let plain = |w: &str| w.chars().all(|c| c.is_ascii_digit());
+    let lengths: Vec<usize> = words.iter().map(|w| w.len()).collect();
+    match lengths.as_slice() {
+        // 01 23 45 67 89, but not the rows 01 02 03 04 05.
+        [2, 2, 2, 2, 2] if words.iter().all(|w| plain(w)) => {
+            let values: Vec<i32> = words.iter().filter_map(|w| w.parse().ok()).collect();
+            let steps = values.iter().zip(values.iter().skip(1)).map(|(a, b)| b - a);
+            let mut steps = steps.collect::<Vec<_>>();
+            steps.dedup();
+            // Counting in steps; 22 is the number everybody makes up.
+            let row = matches!(steps.as_slice(), [-10..=10]);
+            first.starts_with('0') && !row
+        }
+        // 98765 43210
+        [5, 5] if words.iter().all(|w| plain(w)) => first.starts_with(['6', '7', '8', '9']),
+        _ => {
+            is_us_number(s)
+                || has_country_code(s)
+                || (first.starts_with('+') && is_spaced_number(s))
+        }
+    }
 }
 
 /// The digits of `s`, a group between any two separators each.
@@ -372,7 +558,8 @@ fn is_us_number(s: &str) -> bool {
 }
 
 /// 0212 555 12 34, but not 0012 0034 0056: groups all of one length are
-/// columns of a table. Nor with an amount in it: (12999.00) 14999.00.
+/// columns of a table, unless there is a +. Nor with an amount in it:
+/// (12999.00) 14999.00.
 fn is_spaced_number(s: &str) -> bool {
     let mut lengths = groups(s);
     let first = lengths.next();
@@ -380,7 +567,7 @@ fn is_spaced_number(s: &str) -> bool {
         && begins_number(s)
         && s.matches('(').count() <= 1
         && !s.split_whitespace().any(is_other_number)
-        && lengths.any(|n| Some(n) != first)
+        && (s.starts_with('+') || lengths.any(|n| Some(n) != first))
 }
 
 fn is_ipv6(s: &str) -> bool {
@@ -615,12 +802,14 @@ fn find_in_text(
             .map(|(r, _)| r.clone())
             .collect();
         let mut phones: Vec<Range<usize>> = Vec::new();
-        // The whole text, then what is between the cards: "0171 1234567 4111
-        // 1111 1111 1111" has too many digits for a phone.
+        let text = &without_times(text);
+        // What is between the cards, as in "0171 1234567 4111 1111 1111 1111"
+        // some of the card may be taken for the end of the phone, then the
+        // whole text.
         let ends = among.iter().map(|c| c.start).chain([text.len()]);
         let starts = std::iter::once(0).chain(among.iter().map(|c| c.end));
         let between = starts.zip(ends).filter(|_| !among.is_empty());
-        for (from, to) in std::iter::once((0, text.len())).chain(between) {
+        for (from, to) in between.chain([(0, text.len())]) {
             for m in PHONE.find_iter(text.get(from..to).unwrap_or_default()) {
                 for r in phones_in(m.as_str()) {
                     let at = from + m.start();
@@ -897,6 +1086,52 @@ mod tests {
                 &["+49 30 1234567", "+49 30 7654321"],
             ),
             ("22 33 44 55 / 99 88 77 66", &["22 33 44 55", "99 88 77 66"]),
+            // With no sign between them of where the one ends.
+            (
+                "01 23 45 67 89 01 98 76 54 32",
+                &["01 23 45 67 89", "01 98 76 54 32"],
+            ),
+            ("98765 43210 98765 43211", &["98765 43210", "98765 43211"]),
+            ("0171 1234567 10115", &["0171 1234567"]),
+            ("0171 1234567 10115 4711", &["0171 1234567"]),
+            (
+                "0171 1234567 10115 0172 7654321",
+                &["0171 1234567", "0172 7654321"],
+            ),
+            ("+49 (0) 171 1234567 10115", &["+49 (0) 171 1234567"]),
+            ("49 171 123 4567 10115", &["49 171 123 4567"]),
+            ("4711 49 171 123 4567", &["49 171 123 4567"]),
+            ("007 49 171 123 4567 12", &["49 171 123 4567"]),
+            ("+1 555 234 0059 12.12.2012", &["+1 555 234 0059"]),
+            ("+91 98765 43210 10115", &["+91 98765 43210"]),
+            ("+86 138 1234 5678 10115", &["+86 138 1234 5678"]),
+            ("+45 12 34 56 78 2024-01-31", &["+45 12 34 56 78"]),
+            (
+                "+41 44.123.45.67 / 044 123 45 68",
+                &["+41 44.123.45.67", "044 123 45 68"],
+            ),
+            ("192.168.100.10/24 1 (555) 234-5678", &["1 (555) 234-5678"]),
+            ("12 5552345678 4711 12", &["5552345678"]),
+            ("10115 555 123 4567 12", &["555 123 4567"]),
+            // One of each country.
+            ("7 912 345 67 89 10115", &["7 912 345 67 89"]),
+            ("31 6 12345678 10115", &["31 6 12345678"]),
+            ("32 470 12 34 56 10115", &["32 470 12 34 56"]),
+            ("33 6 12 34 56 78 10115", &["33 6 12 34 56 78"]),
+            ("34 612 345 678 10115", &["34 612 345 678"]),
+            ("39 312 3456789 10115", &["39 312 3456789"]),
+            ("41 79 123 45 67 10115", &["41 79 123 45 67"]),
+            ("43 664 1234567 10115", &["43 664 1234567"]),
+            ("44 7123 456789 10115", &["44 7123 456789"]),
+            ("48 512 345 678 10115", &["48 512 345 678"]),
+            ("49 30 12345678 10115", &["49 30 12345678"]),
+            ("55 11 91234 5678 10115", &["55 11 91234 5678"]),
+            ("61 412 345 678 10115", &["61 412 345 678"]),
+            ("86 138 1234 5678 10115", &["86 138 1234 5678"]),
+            ("90 532 123 45 67 10115", &["90 532 123 45 67"]),
+            ("91 98765 43210 10115", &["91 98765 43210"]),
+            // With the + of any other, not the last ten digits alone.
+            ("+62 81234 56789 10115", &["+62 81234 56789"]),
             // A date or an ID beside one.
             ("2024-01-31 555-123-4567", &["555-123-4567"]),
             ("2024-01-31/555-123-4567", &["555-123-4567"]),
@@ -923,9 +1158,41 @@ mod tests {
             let k: Vec<String> = kinds(text, &o).into_iter().map(|(s, _)| s).collect();
             assert_eq!(k, found, "{text}");
         }
+        // Few enough digits for one number: with what is beside it.
+        for all in [
+            "2024-01-31 5551234",
+            "0171 2024-01-31",
+            "+49 30 31.01.2024",
+            "41 44.123.45.67",
+            "2024-01-31 123456",
+            "2024-01-31 12 34 56",
+            "31.01.2024 45 67 89",
+            "49 171 12.12.2012",
+            "555 10-12-1999",
+            "10-12-1999 12",
+            "20.12.34 12",
+            "49.171.0.12345",
+            "90.0.212.555",
+            "(12.34.56.78",
+        ] {
+            assert_eq!(kinds(all, &o), [(all.to_string(), MatchKind::Phone)]);
+        }
         // One number with slashes stays one.
         for one in ["030/1234567", "030 / 1234567", "+49 (0)30 / 123 45 67"] {
             assert_eq!(kinds(one, &o), [(one.to_string(), MatchKind::Phone)]);
+        }
+    }
+
+    /// 12.34.56.78 is an IP address to look at, and the most of a phone number.
+    #[test]
+    fn a_dotted_phone_number_is_no_ip_address() {
+        for text in ["06 12.34.56.78", "45 20.30.40.50", "12 20.12.34.12"] {
+            let lines = [line(text, 0.0), line(&format!("Tel. {text}"), 40.0)];
+            for o in [only(|o| o.phones = true), all()] {
+                let found = find_redactions(&lines, &o);
+                let whole = lines[1].words[1].rect.union(&lines[1].words[2].rect);
+                assert_eq!(found, [lines[0].rect, whole], "{text}");
+            }
         }
     }
 
@@ -961,6 +1228,28 @@ mod tests {
             "01 / 02 / 03 / 04 / 05 / 06 / 07 / 08",
             "4111 1111 1111 1111",
             "192.168.100.10 192.168.100.20",
+            "65000 72000 81000 93000",
+            "01 05 09 13 17 21 25 29",
+            // Dates with their time, versions and addresses.
+            "2024-01-31 12",
+            "1/1/2024 2/1/2024",
+            "2024-01-31, 12:30:45.123",
+            "31.01.2024 12:30-14:00",
+            "2024-01-31 12:30:45",
+            "12:30:45 2024-01-31 12:31",
+            "31.01.2024 12:30",
+            "01/31/2024 09:15",
+            "31.01.24 12:30",
+            "2024-01-31 2024-02-28",
+            "10.0.22621.1234",
+            "(10.0.22621.1234)",
+            "120.0.6099.130",
+            "17.9.34728.123",
+            "192.168.100.10/24",
+            "(192.168.100.10)",
+            "192.168.100.10/24 192.168.100.11/24",
+            "10.0.0.1/255.255.255.0",
+            "10.0.0.1 10.0.0.2",
         ] {
             assert!(kinds(text, &o).is_empty(), "{text}: {:?}", kinds(text, &o));
         }
@@ -997,6 +1286,7 @@ mod tests {
             "1 4111 1111 1111 1111",
             "12 4111 1111 1111 1111",
             "2024-01-31 4111 1111 1111 1111",
+            "7 4111 1111 1111 1111 2024-01-31",
             "0171 1234567 4111 1111 1111 1111",
             "4111 1111 1111 1111 12",
             "12 4111 1111 1111 1111 12345",
@@ -1011,6 +1301,8 @@ mod tests {
         }
         for (text, card) in [
             ("7 4111-1111-1111-1111 9", "4111-1111-1111-1111"),
+            // With a misread digit.
+            ("7 4111-1111-1111-1112 9", "4111-1111-1111-1112"),
             ("4111111111111111 123", "4111111111111111"),
             ("12 3782 822463 10005 12", "3782 822463 10005"),
             ("4111 1111 1111 1111 3782 822463 10005", "3782 822463 10005"),
@@ -1027,6 +1319,8 @@ mod tests {
         );
         // Rows with the checksum in them, but not as a card has it.
         for text in [
+            "1200 3400 5600 7800",
+            "2019 2020 2021 2022",
             "7 1200 3400 5600 7809 12",
             "12 41111 11111 111111 5",
             "9 8 4111 1111 1111 1112 7",

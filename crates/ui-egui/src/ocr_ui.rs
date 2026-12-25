@@ -11,7 +11,7 @@ use egui::{Context, RichText, Ui};
 use image::RgbaImage;
 use peekture_doc::{Document, Object, ObjectKind, Pt, Rect, ShapeKind, Style};
 use peekture_engine::ops;
-use peekture_ocr::{OcrEngine, RedactOptions, TextLine};
+use peekture_ocr::{Lines, OcrEngine, RedactOptions, TextLine};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -310,12 +310,9 @@ fn recognize(models_dir: &std::path::Path, jobs: Receiver<Job>, answers: &Answer
             },
         };
         answers.send(Msg::Progress("Recognizing text…".into()));
-        let res = read_for(
-            &job.kind,
-            || eng.recognize(&job.image),
-            || eng.recognize_all(&job.image),
-        )
-        .map_err(|e| e.to_string());
+        let res = eng
+            .recognize_lines(&job.image, lines_for(&job.kind))
+            .map_err(|e| e.to_string());
         engine = Some(eng);
         answers.send(Msg::Done(job, res));
     }
@@ -323,10 +320,10 @@ fn recognize(models_dir: &std::path::Path, jobs: Receiver<Job>, answers: &Answer
 
 /// What `kind` gets to see: Smart Redact also the lines that are too uncertain
 /// to show, as sensitive text missed stays readable.
-fn read_for<T>(kind: &JobKind, certain: impl FnOnce() -> T, all: impl FnOnce() -> T) -> T {
+fn lines_for(kind: &JobKind) -> Lines {
     match kind {
-        JobKind::GrabText => certain(),
-        JobKind::Redact(_) => all(),
+        JobKind::GrabText => Lines::Certain,
+        JobKind::Redact(_) => Lines::All,
     }
 }
 
@@ -1501,9 +1498,8 @@ mod tests {
     fn only_smart_redact_reads_uncertain_lines() {
         let mut ed = editor(1);
         let redact = start_redact(&mut ed).kind;
-        assert_eq!(read_for(&redact, || "certain", || "all"), "all");
-        let grab = JobKind::GrabText;
-        assert_eq!(read_for(&grab, || "certain", || "all"), "certain");
+        assert_eq!(lines_for(&redact), Lines::All);
+        assert_eq!(lines_for(&JobKind::GrabText), Lines::Certain);
     }
 
     /// Nobody may move the mouse after a panic: the worker asks for the frame

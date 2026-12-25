@@ -8,7 +8,7 @@
 //!
 //! Pipeline: [`det`] finds text regions at native resolution, [`rec`] reads
 //! each one, lines with low confidence (icons mistaken for text) are dropped
-//! (Smart Redact looks through them too, [`OcrEngine::recognize_all`]),
+//! (Smart Redact looks through them too, [`Lines::All`]),
 //! and [`layout`] puts the rest into reading order. The models are not
 //! shipped with Peekture; [`OcrEngine::load`] downloads and verifies them on
 //! first use (see [`models`]).
@@ -63,6 +63,17 @@ pub struct TextLine {
     pub words: Vec<Word>,
 }
 
+/// Which lines to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lines {
+    /// Those that are surely text, to show.
+    Certain,
+    /// After them those too uncertain for that, for Smart Redact: faint or
+    /// blurred text may still be read by a person. An icon read as text
+    /// hardly looks like a phone number, and a box too many can be undone.
+    All,
+}
+
 /// Lines joined with newlines (what Grab Text shows).
 pub fn lines_to_text(lines: &[TextLine]) -> String {
     lines
@@ -112,17 +123,14 @@ impl OcrEngine {
         })
     }
 
-    /// Recognize the text in `img`, in reading order.
+    /// Recognize the text in `img` that is surely text, in reading order.
     pub fn recognize(&self, img: &RgbaImage) -> Result<Vec<TextLine>> {
-        Ok(by_confidence(self.read(img)?).0)
+        self.recognize_lines(img, Lines::Certain)
     }
 
-    /// As [`Self::recognize`], and after it the lines too uncertain for that,
-    /// for Smart Redact: faint or blurred text may still be read by a person.
-    /// An icon read as text hardly looks like a phone number, and a box too
-    /// many can be undone.
-    pub fn recognize_all(&self, img: &RgbaImage) -> Result<Vec<TextLine>> {
-        Ok(certain_first(self.read(img)?))
+    /// Recognize the text in `img`, in reading order.
+    pub fn recognize_lines(&self, img: &RgbaImage, which: Lines) -> Result<Vec<TextLine>> {
+        Ok(pick(self.read(img)?, which))
     }
 
     /// The lines in `img` as they are detected, each with its confidence.
@@ -156,10 +164,12 @@ fn by_confidence(read: Vec<(TextLine, f32)>) -> (Vec<TextLine>, Vec<TextLine>) {
     (ordered(sure), ordered(uncertain))
 }
 
-/// All lines: the certain ones as they would be alone, then the others.
-fn certain_first(read: Vec<(TextLine, f32)>) -> Vec<TextLine> {
+/// The certain lines, as they would be alone, and then the others if asked for.
+fn pick(read: Vec<(TextLine, f32)>, which: Lines) -> Vec<TextLine> {
     let (mut lines, uncertain) = by_confidence(read);
-    lines.extend(uncertain);
+    if which == Lines::All {
+        lines.extend(uncertain);
+    }
     lines
 }
 
@@ -204,10 +214,9 @@ mod tests {
             l("0", 0.0, 0.7),
             l("4111", 10.0, 0.8),
         ];
-        assert_eq!(lines_to_text(&certain_first(read.clone())), "4111 1111\n0");
-        let (sure, uncertain) = by_confidence(read);
-        assert_eq!(lines_to_text(&sure), "4111 1111");
-        assert_eq!(lines_to_text(&uncertain), "0");
+        let text = |which| lines_to_text(&pick(read.clone(), which));
+        assert_eq!(text(Lines::All), "4111 1111\n0");
+        assert_eq!(text(Lines::Certain), "4111 1111");
     }
 
     #[test]

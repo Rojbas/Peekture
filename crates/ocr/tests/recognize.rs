@@ -7,7 +7,8 @@
 use image::{Rgba, RgbaImage};
 use peekture_doc::{BlurMode, Color, Document, ObjectKind, Rect, Style};
 use peekture_ocr::{
-    HIDING_STRENGTH, OcrEngine, RedactOptions, find_redactions, lines_to_text, models_present,
+    HIDING_STRENGTH, Lines, OcrEngine, RedactOptions, find_redactions, lines_to_text,
+    models_present,
 };
 
 fn models_dir() -> std::path::PathBuf {
@@ -429,6 +430,6 @@ fn uncertain_text_is_redacted() {
     let img = image::imageops::blur(&clear, 2.3);
     let shown = engine.recognize(&img).expect("recognize");
     assert!(shown.is_empty(), "{shown:?}");
-    let all = engine.recognize_all(&img).expect("recognize");
+    let all = engine.recognize_lines(&img, Lines::All).expect("recognize");
     assert_eq!(find_redactions(&all, &opts).len(), 1, "{all:?}");
 }
