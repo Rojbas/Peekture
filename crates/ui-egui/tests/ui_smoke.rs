@@ -3317,6 +3317,177 @@ fn the_redact_button_is_the_redact_command() {
     rig.harness.state_mut().editor_mut().memory = || None;
 }
 
+/// The card of a Smart Redact lies over the canvas: said there only, with the
+/// button in the side panel disabled and saying why. Drawing goes on beside it,
+/// not under it, and Escape does not cancel.
+#[test]
+fn the_text_recognition_card_leaves_the_canvas_usable() {
+    use egui::accesskit::Role;
+    use peekture_ocr::Step;
+    const TEXT: &str = "Reading text: 12 of 40 lines";
+    for (n, scale) in [1.0, 1.5].into_iter().enumerate() {
+        let mut rig = Rig::new(&format!("redact-card-{n}"), n == 1, scale);
+        let ctx = rig.harness.ctx.clone();
+        let run = |rig: &mut Rig, id: &str, p: serde_json::Value| {
+            rig.harness.state_mut().run(&ctx, id, &p).unwrap();
+            rig.frames(id);
+        };
+        // Large enough to lie under the card.
+        run(
+            &mut rig,
+            "file.newImage",
+            json!({ "width": 2000, "height": 1500 }),
+        );
+        run(&mut rig, "tool.select", json!({ "tool": "Blur" }));
+        let editor = rig.harness.state_mut().editor_mut();
+        editor.show_redact_at(Step::Reading {
+            line: 12,
+            lines: 40,
+        });
+        rig.frames("card");
+        assert_eq!(rig.harness.query_all_by_label(TEXT).count(), 1);
+        let button = "Smart Redact is running";
+        let button = rig.harness.get_by_role_and_label(Role::Button, button);
+        assert!(button.accesskit_node().is_disabled());
+        let objects = |rig: &mut Rig| {
+            let editor = rig.harness.state_mut().editor_mut();
+            editor.doc().unwrap().objects.len()
+        };
+        let drag = |rig: &mut Rig, from: egui::Pos2| {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            rig.harness.hover_at(from);
+            rig.harness.step();
+            rig.harness.event(button(from, true));
+            rig.harness.step();
+            let to = from + egui::vec2(40.0, -30.0);
+            rig.harness.hover_at(to);
+            rig.harness.step();
+            rig.harness.event(button(to, false));
+            rig.frames("drag");
+        };
+        let card = rig.harness.get_by_label(TEXT).rect();
+        drag(&mut rig, card.left_center() + egui::vec2(5.0, 0.0));
+        assert_eq!(objects(&mut rig), 0, "under the card");
+        drag(&mut rig, card.center_top() - egui::vec2(0.0, 30.0));
+        assert_eq!(objects(&mut rig), 1, "beside it");
+        rig.escape();
+        rig.frames("Escape");
+        assert!(rig.harness.query_by_label(TEXT).is_some(), "Escape");
+
+        // Not over the Library, and back afterwards.
+        run(&mut rig, "view.library", json!({}));
+        assert!(rig.harness.query_by_label(TEXT).is_none(), "Library");
+        run(&mut rig, "view.editor", json!({}));
+        // A small window: whole, on the canvas.
+        rig.harness.set_size(egui::vec2(560.0, 420.0));
+        rig.frames("small window");
+        let canvas = rig.harness.get_by_label("Canvas").rect();
+        for label in [TEXT, "Cancel"] {
+            let r = rig.harness.get_by_role_and_label(
+                if label == TEXT {
+                    Role::Label
+                } else {
+                    Role::Button
+                },
+                label,
+            );
+            assert!(canvas.contains_rect(r.rect()), "{label} {canvas:?}");
+        }
+        rig.harness
+            .get_by_role_and_label(Role::Button, "Cancel")
+            .click();
+        rig.frames("Cancel");
+        assert!(rig.harness.query_by_label(TEXT).is_none());
+        assert!(!rig.harness.state_mut().editor_mut().ocr.is_busy());
+    }
+}
+
+/// With the Crop tool the card moves out of the way of Crop and Cancel (its own
+/// Cancel was the only one in sight) and of the handles, wherever the crop box
+/// is, and in small windows of the buttons at least and the top handle. It
+/// stays put while the box is dragged, and goes back with another tool.
+#[test]
+fn the_card_leaves_the_crop_buttons_and_handles_free() {
+    let mut rig = Rig::new("card-crop", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let p = json!({ "width": 900, "height": 560 });
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "file.newImage", &p).unwrap();
+    let step = peekture_ocr::Step::Reading { line: 1, lines: 9 };
+    app.editor_mut().show_redact_at(step);
+    let card = |rig: &Rig| {
+        let id = egui::Id::new("text-recognition-card");
+        rig.harness.ctx.memory(|m| m.area_rect(id)).unwrap()
+    };
+    rig.frames("card");
+    let home = card(&rig);
+    let canvas = rig.harness.get_by_label("Canvas").rect();
+    assert!(home.top() > canvas.center().y, "{home:?}");
+    for size in [(1360.0, 860.0), (700.0, 480.0), (560.0, 420.0)] {
+        rig.harness.set_size(size.into());
+        for (x, y, w, h) in [
+            (0.0, 0.0, 900.0, 560.0),
+            (0.0, 0.0, 900.0, 120.0),
+            (300.0, 20.0, 300.0, 60.0),
+            (300.0, 200.0, 300.0, 200.0),
+            (0.0, 400.0, 900.0, 160.0),
+        ] {
+            let at = format!("{size:?} {x} {y} {w} {h}");
+            let ed = rig.harness.state_mut().editor_mut();
+            ed.tool = Tool::Crop;
+            ed.crop = Some(peekture_doc::Rect::from_xywh(x, y, w, h));
+            rig.frames("crop box");
+            rig.frames("crop box");
+            let card = card(&rig);
+            let buttons: Vec<egui::Rect> = ["Crop", "Cancel"]
+                .into_iter()
+                .flat_map(|l| rig.harness.query_all_by_label(l))
+                .map(|n| n.rect())
+                .filter(|r| (r.width() - 84.0).abs() < 0.5)
+                .collect();
+            assert_eq!(buttons.len(), 2, "{at}");
+            for b in buttons {
+                assert!(!card.intersects(b), "{at}: {card:?} over {b:?}");
+            }
+            let top = screen_at(&mut rig, x + w / 2.0, y);
+            assert!(!card.expand(6.0).contains(top), "{at}: {card:?} {top:?}");
+        }
+    }
+    rig.harness.set_size(egui::vec2(1360.0, 860.0));
+    rig.harness.state_mut().editor_mut().crop = None;
+    rig.frames("the whole image");
+    rig.frames("the whole image");
+    let aside = card(&rig);
+    assert_ne!(aside, home);
+    let from = screen_at(&mut rig, 900.0, 280.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    rig.harness.hover_at(from);
+    rig.harness.step();
+    rig.harness.event(button(from, true));
+    rig.harness.step();
+    let to = from - egui::vec2(100.0, 0.0);
+    rig.harness.hover_at(to);
+    rig.frames("dragging");
+    assert_eq!(card(&rig), aside, "while dragged");
+    rig.harness.event(button(to, false));
+    rig.frames("released");
+    rig.harness.state_mut().editor_mut().tool = Tool::Blur;
+    rig.harness.state_mut().editor_mut().crop = None;
+    rig.frames("another tool");
+    rig.frames("another tool");
+    assert_eq!(card(&rig), home);
+}
+
 /// Clicks the Blur panel's Smart Redact button, which shows its options.
 fn open_smart_redact(rig: &mut Rig) {
     use egui::accesskit::Role;

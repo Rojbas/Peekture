@@ -47,6 +47,8 @@ impl Xf {
 }
 
 const HANDLE_RADIUS: f32 = 5.0;
+/// The square round a crop handle in which nothing else may lie.
+const CROP_HANDLE: f32 = 28.0;
 
 fn canvas_texture_options(level: u32) -> TextureOptions {
     TextureOptions {
@@ -616,6 +618,9 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0, pal.canvas_bg);
 
+    if ed.tool != Tool::Crop || ed.active.is_none() {
+        ed.ocr.keep_clear.clear();
+    }
     if ed.active.is_none() {
         // Nothing to pick a colour from.
         super::color_picker::cancel_eyedropper(ui.ctx());
@@ -797,6 +802,20 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
 
     // ---- overlays
     draw_overlays(&painter, ed, xf, &pal, ui);
+    // None while the crop box is dragged: the card stays where it is.
+    let buttons = crop_button_rects(ed, xf, rect);
+    if !buttons.is_empty() {
+        let mut handles: Vec<_> = crop_rect(ed)
+            .into_iter()
+            .flat_map(|r| r.handles())
+            .collect();
+        // Under a small canvas's card, better a corner than the top side.
+        handles.sort_by_key(|(h, _)| *h != Handle::Top);
+        let handles = handles
+            .into_iter()
+            .map(|(_, at)| ERect::from_center_size(xf.to_screen(at), Vec2::splat(CROP_HANDLE)));
+        ed.ocr.keep_clear = buttons.into_iter().chain(handles).collect();
+    }
     crop_buttons(ui, ed, xf, rect, &pal);
     text_edit_area(ui, ed, xf);
 }

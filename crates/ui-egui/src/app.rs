@@ -2621,7 +2621,6 @@ impl PeektureApp {
                     {
                         ui.add(egui::Label::new(RichText::new(msg).color(pal.accent)).truncate());
                     }
-                    crate::ocr_ui::status_ui(ui, &self.editor);
                 });
             });
         }
@@ -3005,6 +3004,7 @@ impl eframe::App for PeektureApp {
                 }
                 egui::CentralPanel::no_frame().show(root, |ui| {
                     let settings = &mut self.settings;
+                    self.editor.ocr.canvas = Some(ui.max_rect());
                     self.editor
                         .guarded_ui("Canvas", |ed| canvas::show(ui, ed, settings));
                 });

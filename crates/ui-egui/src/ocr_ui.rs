@@ -6,16 +6,18 @@
 //! to report, so nothing repaints while idle.
 
 use crate::editor::{Editor, props};
+use crate::ocr_card::{Canvas, Card, Progress};
 use crate::theme::Palette;
 use egui::{Context, RichText, Ui};
 use image::RgbaImage;
 use peekture_doc::{Document, Object, ObjectKind, Pt, Rect, ShapeKind, Style};
 use peekture_engine::ops;
-use peekture_ocr::{Lines, ModelDirs, OcrEngine, RedactOptions, Step, TextLine};
+use peekture_ocr::{Lines, ModelDirs, OcrEngine, OcrError, RedactOptions, Step, TextLine, Watch};
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 enum JobKind {
@@ -45,10 +47,40 @@ struct Job {
     image: RgbaImage,
     /// Document position of the image's top-left pixel.
     offset: Pt,
+    /// Set by Cancel: the worker looks at it at each [`Step`].
+    stop: Arc<AtomicBool>,
+}
+
+impl Job {
+    /// The capture it belongs to, by tab id: the one Smart Redact is for. Grab
+    /// Text has none, as its window opens whatever capture is shown (one that
+    /// the Capture program sent may be closed at once).
+    fn tab(&self) -> Option<u64> {
+        match &self.kind {
+            JobKind::GrabText => None,
+            JobKind::Redact(r) => Some(r.tab),
+        }
+    }
+}
+
+/// The job the worker has.
+struct Running {
+    tab: Option<u64>,
+    stop: Arc<AtomicBool>,
+    /// What it last said it is doing.
+    step: Option<Step>,
+}
+
+impl Running {
+    /// Cancelled, though the worker may still be at it: it stops at its next
+    /// step, and what it brings is dropped.
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
 }
 
 enum Msg {
-    Progress(String),
+    Step(Step),
     Done(Job, Result<Vec<TextLine>, String>),
 }
 
@@ -72,10 +104,14 @@ pub struct OcrUi {
     /// until it is free: what it holds is lost if it panics
     /// (`a_crashed_worker_is_replaced`).
     pending: VecDeque<Job>,
-    /// Jobs sent to the worker and not done yet: one at most.
-    in_flight: usize,
-    /// Progress text while a job is running.
-    busy: Option<String>,
+    /// The job sent to the worker and not done yet: one at most.
+    running: Option<Running>,
+    /// Progress and results, over the canvas.
+    card: Card,
+    /// Where the canvas is, set each frame it is shown.
+    pub canvas: Option<egui::Rect>,
+    /// What the card must not cover there, the most important first.
+    pub keep_clear: Vec<egui::Rect>,
     /// A Smart Redact result waiting for the edit in progress to end (see
     /// [`settle_held`]). One at most: Smart Redact does not start while busy.
     held: Option<(Job, Result<Vec<TextLine>, String>)>,
@@ -102,8 +138,10 @@ impl Default for OcrUi {
             show_redact: false,
             worker: None,
             pending: VecDeque::new(),
-            in_flight: 0,
-            busy: None,
+            running: None,
+            card: Card::default(),
+            canvas: None,
+            keep_clear: Vec::new(),
             held: None,
             result: None,
             focus_result: false,
@@ -113,7 +151,14 @@ impl Default for OcrUi {
 
 impl OcrUi {
     pub fn is_busy(&self) -> bool {
-        self.in_flight > 0 || !self.pending.is_empty() || self.held.is_some()
+        self.tabs().next().is_some()
+    }
+
+    /// The capture ([`Job::tab`]) of each job that is not cancelled.
+    fn tabs(&self) -> impl Iterator<Item = Option<u64>> {
+        let running = self.running.iter().filter(|r| !r.stopped()).map(|r| r.tab);
+        let held = self.held.iter().map(|(job, _)| job.tab());
+        running.chain(held).chain(self.pending.iter().map(Job::tab))
     }
 
     /// Whether the Grab Text result window is showing.
@@ -150,10 +195,12 @@ pub fn grab_text(ed: &mut Editor, rect: Option<Rect>) {
         }
         return;
     };
+    ed.ocr.card.restart();
     ed.ocr.pending.push_back(Job {
         kind: JobKind::GrabText,
         image,
         offset,
+        stop: Arc::default(),
     });
 }
 
@@ -165,6 +212,7 @@ pub fn grab_text_image(ed: &mut Editor, image: RgbaImage) {
         kind: JobKind::GrabText,
         image,
         offset: Pt::new(0.0, 0.0),
+        stop: Arc::default(),
     });
 }
 
@@ -184,6 +232,7 @@ pub fn smart_redact(ed: &mut Editor, style: &Style, opts: RedactOptions) -> Resu
         shape: ShapeKind::Rectangle,
         ..style.clone()
     };
+    ed.ocr.card.restart();
     read_to_redact(ed, style, opts, 1)
 }
 
@@ -218,6 +267,7 @@ fn read_to_redact(
         })),
         image,
         offset,
+        stop: Arc::default(),
     });
     Ok(())
 }
@@ -298,41 +348,47 @@ fn spawn(
 fn recognize(models: &ModelDirs, jobs: Receiver<Job>, answers: &Answers) {
     let mut engine: Option<OcrEngine> = None;
     for job in jobs {
-        let eng = match engine.take() {
-            Some(e) => e,
-            None => match OcrEngine::load_watched(models, &mut |step| {
-                answers.send(Msg::Progress(step_text(step)));
-                ControlFlow::Continue(())
-            }) {
-                Ok(e) => e,
-                Err(e) => {
-                    log::error!("OCR unavailable: {e}");
-                    answers.send(Msg::Done(job, Err(e.to_string())));
-                    continue;
-                }
-            },
-        };
-        answers.send(Msg::Progress("Recognizing text…".into()));
-        let res = eng
-            .recognize_watched(&job.image, lines_for(&job.kind), &mut |_| {
-                ControlFlow::Continue(())
-            })
-            .map_err(|e| e.to_string());
-        engine = Some(eng);
-        answers.send(Msg::Done(job, res));
+        let mut last = None;
+        let read = read(&mut engine, models, &job, &mut |step| {
+            if job.stop.load(Ordering::Relaxed) {
+                return ControlFlow::Break(());
+            }
+            if last.replace(step) != Some(step) {
+                answers.send(Msg::Step(step));
+            }
+            ControlFlow::Continue(())
+        });
+        if let Err(e) = &read
+            && !matches!(e, OcrError::Cancelled)
+        {
+            log::error!("text recognition: {e}");
+        }
+        answers.send(Msg::Done(job, read.map_err(|e| failure(&e))));
     }
 }
 
-/// What the status bar says while the engine is made ready.
-fn step_text(step: Step) -> String {
-    match step {
-        Step::Downloading { done, total } => format!(
-            "Downloading text recognition ({} of {} MB)…",
-            done / 1_000_000,
-            total / 1_000_000
-        ),
-        _ => "Preparing text recognition…".into(),
+/// What the user is told of `e`; the log has the rest.
+fn failure(e: &OcrError) -> String {
+    match e {
+        OcrError::Download { .. } => {
+            "Could not download the text recognition. Check the internet connection.".into()
+        }
+        e => format!("Text recognition failed: {e}"),
     }
+}
+
+/// The text of `job`, loading the engine if there is none yet.
+fn read(
+    engine: &mut Option<OcrEngine>,
+    models: &ModelDirs,
+    job: &Job,
+    watch: &mut Watch,
+) -> peekture_ocr::Result<Vec<TextLine>> {
+    let engine = match engine {
+        Some(e) => e,
+        None => engine.insert(OcrEngine::load_watched(models, watch)?),
+    };
+    engine.recognize_watched(&job.image, lines_for(&job.kind), watch)
 }
 
 /// What `kind` gets to see: Smart Redact also the lines that are too uncertain
@@ -348,17 +404,24 @@ fn lines_for(kind: &JobKind) -> Lines {
 const CRASHED: &str =
     "Text recognition stopped unexpectedly: nothing was read or redacted. Please try again.";
 
-/// Per-frame: collect results, dispatch queued jobs, show the Grab Text window.
+/// Per-frame: collect results, dispatch queued jobs, show the card and the Grab
+/// Text window.
 pub fn show(ctx: &Context, ed: &mut Editor) {
+    drop_closed(ed);
     while let Some(w) = &ed.ocr.worker {
         match w.rx.try_recv() {
-            Ok(Msg::Progress(p)) => ed.ocr.busy = Some(p),
-            Ok(Msg::Done(job, res)) => {
-                ed.ocr.in_flight = ed.ocr.in_flight.saturating_sub(1);
-                if ed.ocr.in_flight == 0 {
-                    ed.ocr.busy = None;
+            Ok(Msg::Step(step)) => {
+                if let Some(r) = &mut ed.ocr.running {
+                    r.step = Some(step);
                 }
-                deliver(ed, job, res);
+            }
+            Ok(Msg::Done(job, res)) => {
+                let cancelled = ed.ocr.running.take().is_some_and(|r| r.stopped());
+                if !cancelled {
+                    deliver(ed, job, res);
+                    // The side panel, drawn before, still says that it runs.
+                    ctx.request_repaint();
+                }
             }
             Err(TryRecvError::Empty) => break,
             // After all it sent. It panicked, and the job it had is gone:
@@ -368,9 +431,8 @@ pub fn show(ctx: &Context, ed: &mut Editor) {
             Err(TryRecvError::Disconnected) => {
                 log::error!("OCR worker stopped");
                 ed.ocr.worker = None;
-                ed.ocr.busy = None;
-                if std::mem::take(&mut ed.ocr.in_flight) > 0 {
-                    ed.set_status(CRASHED);
+                if ed.ocr.running.take().is_some_and(|r| !r.stopped()) {
+                    ed.ocr.card.warn(CRASHED, None);
                 }
             }
         }
@@ -380,12 +442,147 @@ pub fn show(ctx: &Context, ed: &mut Editor) {
     // and nothing asks for another frame to send it in
     // (`a_changed_image_is_sent_to_be_read_again_at_once`).
     dispatch(ctx, ed);
+    let canvas = ed.ocr.canvas.take();
+    let (tab, busy, progress) = (ed.tab().map(|t| t.id), ed.ocr.is_busy(), progress(ed));
+    let OcrUi {
+        card, keep_clear, ..
+    } = &mut ed.ocr;
+    let canvas = canvas.map(|rect| Canvas { rect, keep_clear });
+    if card.show(ctx, canvas, tab, busy, progress.as_ref()) {
+        cancel(ed);
+        ctx.request_repaint();
+    }
     result_window(ctx, ed);
+}
+
+/// Smart Redact of a capture that was closed is not worth finishing: the next
+/// one can start (`closing_the_capture_ends_its_run`).
+fn drop_closed(ed: &mut Editor) {
+    let open = |tab: Option<u64>| tab.is_none_or(|id| ed.tabs.iter().any(|t| t.id == id));
+    let ocr = &mut ed.ocr;
+    if ocr.tabs().all(open) {
+        return;
+    }
+    if let Some(r) = ocr.running.as_ref().filter(|r| !open(r.tab)) {
+        r.stop.store(true, Ordering::Relaxed);
+    }
+    ocr.held.take_if(|(job, _)| !open(job.tab()));
+    ocr.pending.retain(|job| open(job.tab()));
+    ocr.card.say(
+        "Smart Redact: the capture was closed, nothing redacted",
+        None,
+    );
+}
+
+/// The job the card is about, and its Cancel ends.
+enum Shown {
+    Running,
+    /// Its result waits for [`settle_held`].
+    Held,
+    Pending(usize),
+}
+
+/// The first job, unless it belongs to a capture that is not shown.
+fn shown(ed: &Editor) -> Option<Shown> {
+    let active = ed.tab().map(|t| t.id);
+    let here = |tab: Option<u64>| tab.is_none() || tab == active;
+    let ocr = &ed.ocr;
+    if let Some(r) = &ocr.running
+        && !r.stopped()
+        && here(r.tab)
+    {
+        return Some(Shown::Running);
+    }
+    if let Some((job, _)) = &ocr.held
+        && here(job.tab())
+    {
+        return Some(Shown::Held);
+    }
+    let next = ocr.pending.iter().position(|job| here(job.tab()));
+    next.map(Shown::Pending)
+}
+
+/// What the card says of it.
+fn progress(ed: &Editor) -> Option<Progress> {
+    Some(match shown(ed)? {
+        Shown::Running => step_progress(ed.ocr.running.as_ref().and_then(|r| r.step)),
+        Shown::Held => Progress {
+            text: WAITING.into(),
+            part: None,
+        },
+        Shown::Pending(_) => step_progress(None),
+    })
+}
+
+/// `None`: the worker has not said anything yet.
+fn step_progress(step: Option<Step>) -> Progress {
+    let of = |done: f32, all: f32| Some(done / all.max(1.0));
+    let (text, part) = match step {
+        None | Some(Step::Loading) => ("Preparing text recognition".into(), None),
+        Some(Step::Downloading { done, total }) => (
+            format!(
+                "Downloading text recognition ({} of {} MB)",
+                done / 1_000_000,
+                total / 1_000_000
+            ),
+            of(done as f32, total as f32),
+        ),
+        Some(Step::Finding) => ("Looking for text".into(), None),
+        Some(Step::Reading { line, lines }) => {
+            let s = if lines == 1 { "" } else { "s" };
+            (
+                format!("Reading text: {line} of {lines} line{s}"),
+                of(line as f32, lines as f32),
+            )
+        }
+    };
+    Progress { text, part }
+}
+
+/// The card's Cancel. The next run can start at once: the worker gets it when
+/// it has stopped.
+fn cancel(ed: &mut Editor) {
+    let what = shown(ed);
+    let ocr = &mut ed.ocr;
+    match what {
+        Some(Shown::Running) => {
+            if let Some(r) = &ocr.running {
+                r.stop.store(true, Ordering::Relaxed);
+            }
+        }
+        Some(Shown::Held) => ocr.held = None,
+        Some(Shown::Pending(i)) => {
+            ocr.pending.remove(i);
+        }
+        None => {}
+    }
+    ocr.card.restart();
+}
+
+/// What the card says, for scripts.
+pub fn says(ed: &Editor) -> Option<String> {
+    let said = || ed.ocr.card.said().map(str::to_owned);
+    progress(ed).map(|p| p.text).or_else(said)
+}
+
+/// Why a button that starts text recognition is disabled, as its label; `None`
+/// while nothing runs.
+pub fn busy_label(ed: &Editor) -> Option<&'static str> {
+    let active = ed.tab().map(|t| t.id);
+    let here = ed.ocr.tabs().any(|t| t.is_some() && t == active);
+    if here {
+        Some("Smart Redact is running")
+    } else if ed.ocr.is_busy() {
+        // Grab Text, or Smart Redact on another capture.
+        Some("Text recognition is running")
+    } else {
+        None
+    }
 }
 
 /// Send the next job to the worker if it is free, starting it if there is none.
 fn dispatch(ctx: &Context, ed: &mut Editor) {
-    while ed.ocr.in_flight == 0
+    while ed.ocr.running.is_none()
         && let Some(job) = ed.ocr.pending.pop_front()
     {
         let w = match ed.ocr.worker.take() {
@@ -395,31 +592,29 @@ fn dispatch(ctx: &Context, ed: &mut Editor) {
                 Err(e) => {
                     log::error!("OCR worker: {e}");
                     ed.ocr.pending.clear();
-                    ed.set_status("Text recognition could not be started");
+                    ed.ocr
+                        .card
+                        .warn("Text recognition could not be started", None);
                     return;
                 }
             },
         };
         let w = ed.ocr.worker.insert(w);
-        if ed.ocr.busy.is_none() {
-            let first = !ed.ocr.models.present();
-            ed.ocr.busy = Some(if first {
-                "Preparing text recognition…".into()
-            } else {
-                "Recognizing text…".into()
-            });
-        }
+        let running = Running {
+            tab: job.tab(),
+            stop: job.stop.clone(),
+            step: None,
+        };
         if w.tx.send(job).is_err() {
             ed.ocr.worker = None;
-            ed.ocr.busy = None;
-            ed.set_status(CRASHED);
+            ed.ocr.card.warn(CRASHED, None);
             continue;
         }
-        ed.ocr.in_flight = 1;
+        ed.ocr.running = Some(running);
     }
 }
 
-/// What the spinner says while a Smart Redact result waits.
+/// What the card says while a Smart Redact result waits.
 const WAITING: &str = "Smart Redact waits for the edit in progress to end";
 
 /// A finished job: a Smart Redact result waits for [`settle_held`]; Grab
@@ -457,21 +652,11 @@ fn settle_held(ed: &mut Editor) {
     }
 }
 
-/// What the status-bar spinner says: the progress of the job running (a
-/// Grab Text from the Capture program may run while a result is held), else
-/// that a Smart Redact result waits. Kept apart from the worker's progress,
-/// which it hid, and outlived the wait (`the_spinner_says_what_runs`).
-fn spinner_text(ocr: &OcrUi) -> Option<&str> {
-    ocr.busy
-        .as_deref()
-        .or(ocr.held.is_some().then_some(WAITING))
-}
-
 fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
     let lines = match res {
         Ok(l) => l,
         Err(e) => {
-            ed.set_status(format!("Text recognition failed: {e}"));
+            ed.ocr.card.warn(e, None);
             return;
         }
     };
@@ -499,11 +684,8 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
                 reading,
             } = *redact;
             if ed.tab().map(|t| t.id) != Some(tab) {
-                ed.set_status(if ed.tabs.iter().any(|t| t.id == tab) {
-                    "Smart Redact: another capture is shown, nothing redacted"
-                } else {
-                    "Smart Redact: the capture was closed, nothing redacted"
-                });
+                let said = "Smart Redact: another capture is shown, nothing redacted";
+                ed.ocr.card.warn(said, None);
                 return;
             }
             let Some(doc) = ed.doc() else {
@@ -523,19 +705,20 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
                 // Maybe the last copy of the old image: gone before memory is
                 // looked for.
                 drop(seen);
-                let status = if reading >= MAX_READINGS {
-                    "Smart Redact: nothing redacted, the image kept changing. \
-                     Click Redact again."
-                        .to_string()
+                let said = if reading >= MAX_READINGS {
+                    "Nothing redacted, the image kept changing. Click Redact again.".to_string()
                 } else {
                     match read_to_redact(ed, style, opts, reading.saturating_add(1)) {
-                        Ok(()) => "Smart Redact: the image changed, reading it again".to_string(),
+                        // The card starts again.
+                        Ok(()) => return,
                         Err(e) => {
-                            format!("Smart Redact: nothing redacted, the image changed. {e}")
+                            // The status bar has the reason too: said once.
+                            ed.status = None;
+                            format!("Nothing redacted, the image changed. {e}")
                         }
                     }
                 };
-                ed.set_status(status);
+                ed.ocr.card.warn(said, Some(tab));
                 return;
             }
             let found: Vec<Rect> = peekture_ocr::find_redactions(&lines, &opts)
@@ -555,14 +738,14 @@ fn finish(ed: &mut Editor, job: Job, res: Result<Vec<TextLine>, String>) {
                 ed.add_objects("Smart Redact", blurs);
             }
             let mut said = match n {
-                0 => "Smart Redact: nothing found to redact".to_string(),
-                1 => "Smart Redact: redacted 1 item".to_string(),
-                n => format!("Smart Redact: redacted {n} items"),
+                0 => "Nothing found".to_string(),
+                1 => "1 item redacted".to_string(),
+                n => format!("{n} items redacted"),
             };
             if unread {
                 said.push_str(" (the text being typed was not checked)");
             }
-            ed.set_status(said);
+            ed.ocr.card.say(said, Some(tab));
         }
     }
 }
@@ -657,25 +840,17 @@ fn result_window(ctx: &Context, ed: &mut Editor) {
     }
 }
 
-/// Spinner + progress text for the status bar while OCR runs.
-pub fn status_ui(ui: &mut Ui, ed: &Editor) {
-    if let Some(p) = spinner_text(&ed.ocr) {
-        ui.add(egui::Spinner::new());
-        ui.label(RichText::new(p).color(Palette::get(ui.ctx()).text_dim));
-    }
-}
-
 /// Tool Properties of the Grab Text tool.
 pub fn grab_text_panel(ui: &mut Ui, ed: &mut Editor) {
     ui.label(
         "Drag over the image to recognize the text in that area, or click to read the whole image.",
     );
     ui.add_space(6.0);
-    let busy = ed.ocr.is_busy();
+    let busy = busy_label(ed);
     if ui
         .add_enabled(
-            !busy && ed.active.is_some(),
-            egui::Button::new("Grab text from whole image"),
+            busy.is_none() && ed.active.is_some(),
+            egui::Button::new(busy.unwrap_or("Grab text from whole image")),
         )
         .clicked()
     {
@@ -800,6 +975,23 @@ impl Editor {
     pub fn show_grab_text_result(&mut self, text: impl Into<String>) {
         self.ocr.result = Some(text.into());
     }
+
+    /// Shows the card as while Smart Redact on this capture is at `step`, with
+    /// nothing running (used by the snapshot example and tests).
+    pub fn show_redact_at(&mut self, step: Step) {
+        self.ocr.running = Some(Running {
+            tab: self.tab().map(|t| t.id),
+            stop: Arc::default(),
+            step: Some(step),
+        });
+        self.ocr.card.show_at_once();
+    }
+
+    /// Shows the card with a result, as after Smart Redact.
+    pub fn show_redact_result(&mut self, text: impl Into<String>) {
+        self.ocr.running = None;
+        self.ocr.card.say(text, None);
+    }
 }
 
 #[cfg(test)]
@@ -852,6 +1044,16 @@ mod tests {
 
     fn status(ed: &Editor) -> &str {
         ed.status.as_ref().map_or("", |(s, _)| s.as_str())
+    }
+
+    /// The result the card shows.
+    fn said(ed: &Editor) -> &str {
+        ed.ocr.card.said().unwrap_or_default()
+    }
+
+    /// The progress the card shows.
+    fn progress_text(ed: &Editor) -> Option<String> {
+        progress(ed).map(|p| p.text)
     }
 
     /// The Blur tool may draw ellipses; Smart Redact covers its boxes to the
@@ -932,8 +1134,25 @@ mod tests {
         let t = ed.tab().unwrap();
         assert_eq!(blurs(&t.doc), 1);
         assert_eq!(t.history.undo_label(), Some("Smart Redact"));
-        assert_eq!(status(&ed), "Smart Redact: redacted 1 item");
+        assert_eq!(said(&ed), "1 item redacted");
     }
+
+    /// What the app does with the worker's answer to `job` once a frame is
+    /// drawn: the test is the worker.
+    fn answer_in_a_frame(ed: &mut Editor, job: Job) {
+        let (tx, _jobs) = channel();
+        let (answers, rx) = channel();
+        ed.ocr.worker = Some(Worker { tx, rx });
+        ed.ocr.running = Some(Running {
+            tab: job.tab(),
+            stop: job.stop.clone(),
+            step: None,
+        });
+        answers.send(Msg::Done(job, Ok(email_line()))).unwrap();
+        show(&Context::default(), ed);
+    }
+
+    const CLOSED: &str = "Smart Redact: the capture was closed, nothing redacted";
 
     /// Closing a capture while its text is read moves the tabs after it: the
     /// result was applied to whichever capture took its place.
@@ -944,14 +1163,11 @@ mod tests {
         let job = start_redact(&mut ed);
         ed.close(0);
         assert_eq!(ed.active, Some(0));
-        finish(&mut ed, job, Ok(email_line()));
+        answer_in_a_frame(&mut ed, job);
         let t = ed.tab().unwrap();
         assert_eq!(blurs(&t.doc), 0);
         assert!(!t.history.can_undo());
-        assert_eq!(
-            status(&ed),
-            "Smart Redact: the capture was closed, nothing redacted"
-        );
+        assert_eq!(said(&ed), CLOSED);
 
         // [A, B, C], B redacted, B closed: C takes its place.
         let mut ed = editor(3);
@@ -959,7 +1175,7 @@ mod tests {
         let job = start_redact(&mut ed);
         ed.close(1);
         assert_eq!(ed.active, Some(1));
-        finish(&mut ed, job, Ok(email_line()));
+        answer_in_a_frame(&mut ed, job);
         assert!(ed.tabs.iter().all(|t| blurs(&t.doc) == 0));
 
         // A capture that is only hidden is not redacted either (the result
@@ -970,7 +1186,7 @@ mod tests {
         finish(&mut ed, job, Ok(email_line()));
         assert!(ed.tabs.iter().all(|t| blurs(&t.doc) == 0));
         assert_eq!(
-            status(&ed),
+            said(&ed),
             "Smart Redact: another capture is shown, nothing redacted"
         );
 
@@ -978,11 +1194,8 @@ mod tests {
         let mut ed = editor(1);
         let job = start_redact(&mut ed);
         ed.close(0);
-        finish(&mut ed, job, Ok(email_line()));
-        assert_eq!(
-            status(&ed),
-            "Smart Redact: the capture was closed, nothing redacted"
-        );
+        answer_in_a_frame(&mut ed, job);
+        assert_eq!(said(&ed), CLOSED);
 
         // Switched away and back: the result is for the capture shown.
         let mut ed = editor(2);
@@ -991,6 +1204,271 @@ mod tests {
         ed.activate(0);
         finish(&mut ed, job, Ok(email_line()));
         assert_eq!(blurs(&ed.tab().unwrap().doc), 1);
+    }
+
+    /// An editor in a window of its own, a tenth of a second per frame, and the
+    /// worker's ends of its channels.
+    struct Bench {
+        harness: egui_kittest::Harness<'static, Editor>,
+        jobs: Receiver<Job>,
+        answers: Sender<Msg>,
+    }
+
+    impl Bench {
+        fn new(captures: usize) -> Self {
+            let mut ed = editor(captures);
+            let (tx, jobs) = channel();
+            let (answers, rx) = channel();
+            ed.ocr.worker = Some(Worker { tx, rx });
+            let harness = egui_kittest::Harness::builder()
+                .with_step_dt(0.1)
+                .build_ui_state(
+                    |ui, ed: &mut Editor| {
+                        ed.ocr.canvas = Some(ui.max_rect());
+                        show(ui.ctx(), ed);
+                    },
+                    ed,
+                );
+            Self {
+                harness,
+                jobs,
+                answers,
+            }
+        }
+
+        fn ed(&mut self) -> &mut Editor {
+            self.harness.state_mut()
+        }
+
+        /// Smart Redact on the capture shown.
+        fn redact(&mut self) {
+            let opts = self.ed().ocr.redact.clone();
+            smart_redact(self.ed(), &Style::default(), opts).unwrap();
+        }
+
+        fn tenths(&mut self, n: usize) {
+            self.harness.run_steps(n);
+        }
+
+        fn sees(&self, text: &str) -> bool {
+            use egui_kittest::kittest::Queryable;
+            self.harness.query_by_label(text).is_some()
+        }
+
+        fn cancel(&mut self) {
+            use egui_kittest::kittest::Queryable;
+            self.harness.get_by_label("Cancel").click();
+            self.tenths(2);
+        }
+    }
+
+    const PREPARING: &str = "Preparing text recognition";
+
+    /// A short run shows no progress, only its result; a longer one what it is
+    /// doing. The result goes by itself.
+    #[test]
+    fn the_card_waits_a_moment_and_leaves_by_itself() {
+        let mut b = Bench::new(1);
+        b.redact();
+        b.tenths(2);
+        assert!(!b.sees(PREPARING) && !b.sees("Cancel"), "too early");
+        let job = b.jobs.try_recv().unwrap();
+        b.answers.send(Msg::Done(job, Ok(email_line()))).unwrap();
+        b.tenths(2);
+        assert!(b.sees("1 item redacted") && !b.sees("Cancel"));
+        assert_eq!(status(b.ed()), "", "not said twice");
+        b.tenths(40);
+        assert!(b.sees("1 item redacted"));
+        b.tenths(15);
+        assert!(!b.sees("1 item redacted"));
+
+        b.redact();
+        b.tenths(6);
+        assert!(b.sees(PREPARING) && b.sees("Cancel"));
+        for (step, text) in [
+            (
+                Step::Downloading {
+                    done: 12_400_000,
+                    total: 31_190_469,
+                },
+                "Downloading text recognition (12 of 31 MB)",
+            ),
+            (Step::Loading, PREPARING),
+            (Step::Finding, "Looking for text"),
+            (
+                Step::Reading {
+                    line: 12,
+                    lines: 40,
+                },
+                "Reading text: 12 of 40 lines",
+            ),
+            (
+                Step::Reading { line: 1, lines: 1 },
+                "Reading text: 1 of 1 line",
+            ),
+        ] {
+            b.answers.send(Msg::Step(step)).unwrap();
+            b.tenths(1);
+            assert!(b.sees(text), "{text}");
+        }
+        let job = b.jobs.try_recv().unwrap();
+        b.answers.send(Msg::Done(job, Ok(Vec::new()))).unwrap();
+        b.tenths(2);
+        assert!(b.sees("Nothing found") && !b.sees("Cancel"));
+        // Asked again before it has gone: it goes at once.
+        b.redact();
+        b.tenths(1);
+        assert!(!b.sees("Nothing found"));
+    }
+
+    /// Cancel at any step: the card goes, nothing is redacted whatever the
+    /// worker still brings, and Smart Redact can start again at once.
+    #[test]
+    fn cancel_ends_the_run_and_the_next_can_start_at_once() {
+        let mut b = Bench::new(1);
+        let steps = [
+            None,
+            Some(Step::Downloading { done: 0, total: 9 }),
+            Some(Step::Loading),
+            Some(Step::Finding),
+            Some(Step::Reading { line: 1, lines: 3 }),
+        ];
+        b.redact();
+        b.tenths(6);
+        let mut job = b.jobs.try_recv().unwrap();
+        for step in steps {
+            if let Some(step) = step {
+                b.answers.send(Msg::Step(step)).unwrap();
+                b.tenths(1);
+            }
+            b.cancel();
+            assert!(job.stop.load(Ordering::Relaxed), "{step:?}: told");
+            assert!(!b.ed().ocr.is_busy(), "{step:?}");
+            assert_eq!(busy_label(b.ed()), None);
+            assert!(!b.sees("Cancel"), "{step:?}");
+            // Again, with the worker still at the old one.
+            b.redact();
+            b.tenths(6);
+            assert!(b.sees(PREPARING), "{step:?}: waits for the worker");
+            assert!(b.jobs.try_recv().is_err(), "{step:?}");
+            // The old one was through already.
+            b.answers.send(Msg::Done(job, Ok(email_line()))).unwrap();
+            b.tenths(2);
+            assert_eq!(total_blurs(b.ed()), 0, "{step:?}");
+            job = b.jobs.try_recv().unwrap();
+            assert!(!job.stop.load(Ordering::Relaxed), "{step:?}");
+        }
+        // One that has not gone to the worker yet.
+        b.cancel();
+        b.redact();
+        b.tenths(6);
+        b.cancel();
+        assert!(!b.ed().ocr.is_busy());
+        // The last one, not cancelled, redacts.
+        b.redact();
+        b.answers
+            .send(Msg::Done(job, Err("cancelled".into())))
+            .unwrap();
+        b.tenths(1);
+        assert_eq!(b.ed().ocr.card.said(), None, "a cancelled run says nothing");
+        let job = b.jobs.try_recv().unwrap();
+        b.answers.send(Msg::Done(job, Ok(email_line()))).unwrap();
+        b.tenths(2);
+        assert_eq!(total_blurs(b.ed()), 1);
+    }
+
+    /// The worker breaks down while it stops: nothing to report.
+    #[test]
+    fn a_crash_after_cancel_is_not_reported() {
+        let mut b = Bench::new(1);
+        b.redact();
+        b.tenths(6);
+        b.cancel();
+        let (answers, _) = channel();
+        drop(std::mem::replace(&mut b.answers, answers));
+        b.tenths(2);
+        assert_eq!(said(b.ed()), "");
+        assert!(b.ed().ocr.running.is_none() && b.ed().ocr.worker.is_none());
+    }
+
+    /// Smart Redact's card is on its own capture only. Grab Text's is on any,
+    /// as its window opens on any.
+    #[test]
+    fn the_card_belongs_to_its_capture() {
+        let mut b = Bench::new(2);
+        b.redact();
+        b.tenths(6);
+        assert!(b.sees("Cancel"));
+        assert_eq!(busy_label(b.ed()), Some("Smart Redact is running"));
+        b.ed().activate(1);
+        b.tenths(2);
+        assert!(!b.sees("Cancel"));
+        assert_eq!(busy_label(b.ed()), Some("Text recognition is running"));
+        b.ed().activate(0);
+        b.tenths(2);
+        assert!(b.sees("Cancel"));
+        let job = b.jobs.try_recv().unwrap();
+        b.answers.send(Msg::Done(job, Ok(email_line()))).unwrap();
+        b.tenths(2);
+        assert!(b.sees("1 item redacted"));
+        b.ed().activate(1);
+        b.tenths(2);
+        assert!(!b.sees("1 item redacted"));
+
+        grab_text(b.ed(), None);
+        b.tenths(6);
+        assert_eq!(busy_label(b.ed()), Some("Text recognition is running"));
+        b.ed().activate(0);
+        b.tenths(2);
+        assert!(b.sees("Cancel"));
+    }
+
+    /// Without internet the card says so in plain words, and long enough to be
+    /// read.
+    #[test]
+    fn a_failed_run_says_why_for_longer() {
+        let e = OcrError::Download {
+            file: "m.tar".into(),
+            msg: "io: No such host is known".into(),
+        };
+        let plain = "Could not download the text recognition. Check the internet connection.";
+        assert_eq!(failure(&e), plain);
+        let full = OcrError::Io(std::io::Error::other("the disk is full"));
+        assert!(failure(&full).contains("the disk is full"));
+
+        let mut b = Bench::new(1);
+        b.redact();
+        b.tenths(1);
+        let job = b.jobs.try_recv().unwrap();
+        b.answers.send(Msg::Done(job, Err(failure(&e)))).unwrap();
+        b.tenths(2);
+        assert!(b.sees(plain));
+        b.tenths(120);
+        assert!(b.sees(plain));
+        b.tenths(40);
+        assert!(!b.sees(plain));
+    }
+
+    /// Closed, a capture needs no redaction: the worker is told to stop, and
+    /// the capture that takes its place can be redacted at once.
+    #[test]
+    fn closing_the_capture_ends_its_run() {
+        let mut b = Bench::new(2);
+        b.redact();
+        b.tenths(6);
+        let job = b.jobs.try_recv().unwrap();
+        b.ed().close(0);
+        b.tenths(2);
+        assert!(job.stop.load(Ordering::Relaxed));
+        assert!(b.sees(CLOSED) && !b.sees("Cancel"));
+        b.redact();
+        b.answers.send(Msg::Done(job, Ok(email_line()))).unwrap();
+        b.tenths(1);
+        assert_eq!(total_blurs(b.ed()), 0);
+        let job = b.jobs.try_recv().unwrap();
+        b.answers.send(Msg::Done(job, Ok(email_line()))).unwrap();
+        b.tenths(1);
+        assert_eq!(total_blurs(b.ed()), 1);
     }
 
     /// What `show` does with the worker's answer to `job`.
@@ -1029,7 +1507,7 @@ mod tests {
         answer(&mut ed, job);
         assert_eq!(blurs(ed.doc().unwrap()), 1, "nothing added mid-drag");
         assert!(ed.ocr.is_busy());
-        assert_eq!(spinner_text(&ed.ocr), Some(WAITING));
+        assert_eq!(progress_text(&ed).as_deref(), Some(WAITING));
         settle_held(&mut ed);
         assert_eq!(blurs(ed.doc().unwrap()), 1, "still waiting");
         // Released.
@@ -1037,7 +1515,7 @@ mod tests {
         ed.commit("Add Blur", d0);
         settle_held(&mut ed);
         assert!(!ed.ocr.is_busy());
-        assert_eq!(spinner_text(&ed.ocr), None);
+        assert_eq!(progress_text(&ed), None);
         assert_eq!(blurs(ed.doc().unwrap()), 2);
         assert_eq!(undo_label(&ed), Some("Smart Redact"));
         ed.undo();
@@ -1069,7 +1547,7 @@ mod tests {
 
     /// A text box may stay open for good: a result that arrives meanwhile is
     /// applied at once, beneath the text edit, which stays open. It waited
-    /// for the box to close, the spinner repainting every frame.
+    /// for the box to close, repainting every frame.
     #[test]
     fn a_redact_result_goes_beneath_an_open_text_box() {
         let mut ed = editor(1);
@@ -1088,7 +1566,7 @@ mod tests {
         answer(&mut ed, job);
         assert_eq!(blurs(ed.doc().unwrap()), 1, "applied while typing");
         assert!(!ed.ocr.is_busy(), "nothing left waiting");
-        assert_eq!(spinner_text(&ed.ocr), None);
+        assert_eq!(progress_text(&ed), None);
         let te = ed.text_edit.as_ref().expect("the text box stays open");
         assert_eq!((te.id, te.buffer.as_str()), (text, "hel"));
         assert_eq!(undo_label(&ed), Some("Smart Redact"));
@@ -1177,24 +1655,27 @@ mod tests {
     }
 
     /// While a result waits, a Grab Text sent by the Capture program may
-    /// run: the spinner shows its progress, and goes on showing it (not the
+    /// run: the card shows its progress, and goes on showing it (not the
     /// wait) once the result is applied.
     #[test]
-    fn the_spinner_says_what_runs() {
+    fn the_card_says_what_runs() {
         let mut ed = editor(1);
         let job = start_redact(&mut ed);
         let d0 = start_drawing(&mut ed);
         deliver(&mut ed, job, Ok(email_line()));
         // A Grab Text job sent to the worker meanwhile.
-        ed.ocr.in_flight = 1;
-        ed.ocr.busy = Some("Recognizing text…".into());
+        ed.ocr.running = Some(Running {
+            tab: None,
+            stop: Arc::default(),
+            step: Some(Step::Finding),
+        });
         settle_held(&mut ed);
-        assert_eq!(spinner_text(&ed.ocr), Some("Recognizing text…"));
+        assert_eq!(progress_text(&ed).as_deref(), Some("Looking for text"));
         ed.drag = Drag::None;
         ed.commit("Add Blur", d0);
         settle_held(&mut ed);
         assert_eq!(blurs(ed.doc().unwrap()), 2);
-        assert_eq!(spinner_text(&ed.ocr), Some("Recognizing text…"));
+        assert_eq!(progress_text(&ed).as_deref(), Some("Looking for text"));
     }
 
     /// Grab Text does not change the document: its result shows at once,
@@ -1207,6 +1688,7 @@ mod tests {
             kind: JobKind::GrabText,
             image: RgbaImage::new(1, 1),
             offset: Pt::new(0.0, 0.0),
+            stop: Arc::default(),
         };
         deliver(&mut ed, job, Ok(email_line()));
         assert_eq!(ed.ocr.result.as_deref(), Some("jane@example.com"));
@@ -1259,11 +1741,8 @@ mod tests {
             deliver(&mut ed, job, Ok(Vec::new()));
             settle_held(&mut ed);
             assert_eq!(total_blurs(&ed), 0, "{change}");
-            assert_eq!(
-                status(&ed),
-                "Smart Redact: the image changed, reading it again",
-                "{change}"
-            );
+            assert_eq!(said(&ed), "", "{change}: the card starts again");
+            assert!(progress_text(&ed).is_some(), "{change}");
             assert!(ed.ocr.queued_redact().unwrap().1.emails);
             let again = ed.ocr.pending.pop_front().unwrap();
             assert!(again.image == *ed.doc().unwrap().base, "{change}");
@@ -1326,7 +1805,7 @@ mod tests {
         let before = ed.doc().unwrap().base.clone();
         ed.tab_mut().unwrap().doc.base = Arc::new((*before).clone());
         answer(&mut ed, job);
-        assert_eq!(status(&ed), "Smart Redact: redacted 1 item");
+        assert_eq!(said(&ed), "1 item redacted");
         assert!(!ed.ocr.is_busy());
 
         let pixels = Arc::new(RgbaImage::new(4, 4));
@@ -1364,8 +1843,8 @@ mod tests {
         }
         answer(&mut ed, job);
         assert_eq!(
-            status(&ed),
-            "Smart Redact: redacted 1 item (the text being typed was not checked)"
+            said(&ed),
+            "1 item redacted (the text being typed was not checked)"
         );
         assert!(!ed.ocr.is_busy());
     }
@@ -1386,8 +1865,8 @@ mod tests {
         assert!(!ed.ocr.is_busy());
         assert_eq!(total_blurs(&ed), 0);
         assert_eq!(
-            status(&ed),
-            "Smart Redact: nothing redacted, the image kept changing. Click Redact again."
+            said(&ed),
+            "Nothing redacted, the image kept changing. Click Redact again."
         );
     }
 
@@ -1410,12 +1889,13 @@ mod tests {
         answer(&mut ed, job);
         assert_eq!(total_blurs(&ed), 0);
         assert!(!ed.ocr.is_busy());
-        let said = "Smart Redact: nothing redacted, the image changed. This needs";
-        assert!(status(&ed).starts_with(said), "{}", status(&ed));
+        let why = "Nothing redacted, the image changed. This needs";
+        assert!(said(&ed).starts_with(why), "{}", said(&ed));
+        assert_eq!(status(&ed), "", "not said twice");
     }
 
     /// The new reading goes to the worker in the frame that asks for it: with
-    /// no spinner drawn (in the Library) no other frame may follow.
+    /// no card drawn (in the Library) no other frame may follow.
     #[test]
     fn a_changed_image_is_sent_to_be_read_again_at_once() {
         let ctx = Context::default();
@@ -1434,7 +1914,7 @@ mod tests {
         let again = jobs.try_recv().expect("sent again in the same frame");
         assert_eq!((again.image.width(), again.image.height()), (100, 200));
         assert!(ed.ocr.is_busy());
-        assert!(spinner_text(&ed.ocr).is_some());
+        assert!(progress_text(&ed).is_some());
         answers.send(Msg::Done(again, Ok(email_line()))).unwrap();
         show(&ctx, &mut ed);
         assert_eq!(total_blurs(&ed), 1);
@@ -1473,11 +1953,11 @@ mod tests {
         drop((answers, jobs, second));
         show(&mut ed);
         assert_eq!(ed.ocr.result.as_deref(), Some("jane@example.com"));
-        assert_eq!(status(&ed), CRASHED);
+        assert_eq!(said(&ed), CRASHED);
         // The third went to a new worker.
         assert!(ed.ocr.pending.is_empty());
         assert!(ed.ocr.worker.is_some());
-        assert_eq!(ed.ocr.in_flight, 1);
+        assert!(ed.ocr.running.is_some());
 
         // The only job lost: free for the next at once.
         let mut ed = editor(1);
@@ -1491,8 +1971,8 @@ mod tests {
         drop((answers, jobs));
         show(&mut ed);
         assert!(!ed.ocr.is_busy());
-        assert_eq!(spinner_text(&ed.ocr), None);
-        assert_eq!(status(&ed), CRASHED);
+        assert_eq!(progress_text(&ed), None);
+        assert_eq!(said(&ed), CRASHED);
 
         // Its result sent before it stopped: that counts.
         let (tx, jobs) = channel();
@@ -1504,7 +1984,7 @@ mod tests {
         answers.send(Msg::Done(job, Ok(email_line()))).unwrap();
         drop((answers, jobs));
         show(&mut ed);
-        assert_eq!(status(&ed), "Smart Redact: redacted 1 item");
+        assert_eq!(said(&ed), "1 item redacted");
         assert!(ed.ocr.worker.is_none() && !ed.ocr.is_busy());
     }
 
@@ -1535,11 +2015,11 @@ mod tests {
         let mut ed = editor(1);
         w.tx.send(start_redact(&mut ed)).unwrap();
         ed.ocr.worker = Some(w);
-        ed.ocr.in_flight = 1;
+        ed.show_redact_at(Step::Finding);
         let wait = std::time::Duration::from_secs(20);
         wakes.recv_timeout(wait).expect("a frame is asked for");
         show(&ctx, &mut ed);
         assert!(!ed.ocr.is_busy());
-        assert_eq!(status(&ed), CRASHED);
+        assert_eq!(said(&ed), CRASHED);
     }
 }

@@ -291,9 +291,10 @@ fn blur_actions(ui: &mut Ui, ed: &mut Editor) {
     props::header(ui, "Actions", None);
     ui.add_space(ACTIONS_PADDING - props::HEADER_GAP);
     ui.vertical_centered(|ui| {
-        let can = ed.active.is_some() && !ed.ocr.is_busy();
+        let busy = crate::ocr_ui::busy_label(ed);
+        let can = ed.active.is_some() && busy.is_none();
         let icon = crate::icons::Icon::SmartRedact;
-        let button = action_button(ui, "Smart Redact", icon, can)
+        let button = action_button(ui, busy.unwrap_or("Smart Redact"), icon, can)
             .on_hover_text("Find text in the image, such as email addresses, and blur it");
         crate::ocr_ui::smart_redact_popup(&button, ed, can);
         ui.add_space(ACTIONS_GAP);

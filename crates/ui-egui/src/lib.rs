@@ -8,6 +8,7 @@ mod app;
 pub mod editor;
 mod library_view;
 pub mod multi_select;
+mod ocr_card;
 pub mod ocr_ui;
 mod recovery;
 pub mod thumbs;

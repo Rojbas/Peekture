@@ -34,6 +34,8 @@
 //! * `--objects`           after the last frame, print the document size and its objects
 //! * `--edit-text`         open the first text or callout for typing (after the steps)
 //! * `--grab-text`         show the Grab Text result window with sample text
+//! * `--redacting STEP`    show the card of a Smart Redact: `download`, `find`, `read`,
+//!   `done` or `failed`
 //!
 //! Settings and the capture library live in a temporary folder, so the picture does not
 //! depend on (or change) the user's own data.
@@ -82,6 +84,7 @@ struct Args {
     objects: bool,
     edit_text: bool,
     grab_text: bool,
+    redacting: Option<String>,
 }
 
 fn parse_pair(s: &str, sep: char) -> Result<(f32, f32)> {
@@ -118,6 +121,7 @@ fn parse_args() -> Result<Args> {
         objects: false,
         edit_text: false,
         grab_text: false,
+        redacting: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -199,6 +203,7 @@ fn parse_args() -> Result<Args> {
                 a.steps.push(Step::Drag(point(from)?, point(to)?, release));
             }
             "--rects" => a.rects = Some(value),
+            "--redacting" => a.redacting = Some(value),
             _ => {
                 return Err(format!("unknown option `{flag}` (see the top of snapshot.rs)").into());
             }
@@ -399,6 +404,23 @@ fn run(args: &Args) -> Result<()> {
         }
         if let Some(tool) = args.tool {
             editor.tool = tool;
+        }
+        if let Some(at) = &args.redacting {
+            use peekture_ocr::Step;
+            let (done, total) = (12_400_000, 31_190_469);
+            match at.as_str() {
+                "download" => editor.show_redact_at(Step::Downloading { done, total }),
+                "find" => editor.show_redact_at(Step::Finding),
+                "read" => editor.show_redact_at(Step::Reading {
+                    line: 12,
+                    lines: 40,
+                }),
+                "done" => editor.show_redact_result("3 items redacted"),
+                "failed" => editor.show_redact_result(
+                    "Could not download the text recognition. Check the internet connection.",
+                ),
+                _ => return Err(format!("unknown step `{at}`").into()),
+            }
         }
         if args.grab_text {
             editor.show_grab_text_result(

@@ -10,7 +10,8 @@
 //! Methods:
 //! - `app.commands`: every command, with whether it is available now
 //! - `app.execute {command, params?}`: run a command (never opens a dialog)
-//! - `ui.inspect`: view, tool, open captures, selection, zoom, dialog, status
+//! - `ui.inspect`: view, tool, open captures, selection, zoom, dialog, status,
+//!   what the text recognition card says
 //! - `ui.screenshot {path?}`: the window as a PNG (default
 //!   `<data>/automation/screenshot.png`); replies with the path
 //! - `ui.move {x, y}`, `ui.click {x, y, button?, count?}`,
@@ -303,6 +304,7 @@ impl PeektureApp {
             "dialog": dialog,
             "message": message,
             "status": status,
+            "textRecognition": crate::ocr_ui::says(ed),
             "undo": ed.tab().and_then(|t| t.history.undo_label()),
             "redo": ed.tab().and_then(|t| t.history.redo_label()),
         })
