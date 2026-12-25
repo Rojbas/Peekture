@@ -891,8 +891,9 @@ fn cut_out(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v as u32,
         None => ops::random_seed(),
     };
-    // Both parts and the joined image.
-    s.room_for(2 * s.image_bytes())?;
+    // The image with the cut objects drawn into it, a part of that, and the
+    // joined image.
+    s.room_for(3 * s.image_bytes())?;
     s.selection.clear();
     s.edit("Cut Out", |d| {
         if ops::cut_out(d, vertical, from, to, seam, seed) {
@@ -1167,7 +1168,7 @@ const SPECS: &[CommandSpec] = &[
         label: "Crop",
         menu: "Image",
         keys: &[],
-        params: r#"{"x":px,"y":px,"width":px,"height":px}"#,
+        params: r#"{"x":px,"y":px,"width":px,"height":px} (removes the objects outside; those reaching out are cut off at the edge)"#,
         enabled: always,
         run: crop,
     },
@@ -1763,6 +1764,25 @@ mod tests {
         assert_eq!(h.undo_label(), Some("Flip Horizontal"));
         run(&mut d, &mut h, "edit.undo", json!({})).unwrap();
         assert!(!h.can_undo());
+    }
+
+    /// Cut Out holds three images at once.
+    #[test]
+    fn all_images_held_at_once_are_counted() {
+        let need = 3 * 80_000_000u64;
+        for (free, fits) in [(need - 1, false), (need, true)] {
+            let mut d = Document::new(peekture_doc::RgbaImage::new(5000, 4000));
+            let mut h = History::default();
+            let mut s = Session::new(&mut d, &mut h, Vec::new());
+            // 1 GB in all, of which 256 MB are kept back.
+            s.memory = Some(crate::memory::MemoryStatus {
+                available: (256 << 20) + free,
+                physical: 1 << 30,
+                total: 1 << 30,
+            });
+            let done = execute_id(&mut s, "image.cutOut", &json!({ "from": 10, "to": 20 }));
+            assert_eq!(done.is_ok(), fits, "{free}: {done:?}");
+        }
     }
 
     #[test]

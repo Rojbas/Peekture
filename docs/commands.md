@@ -41,7 +41,7 @@ Run them with `peekture-cli run` (document commands) or over the control channel
 | Image | Flatten | `image.flatten` | Ctrl+T | `{"ids":[id]=selection}` |
 | Image | Flatten All | `image.flattenAll` | Ctrl+Shift+T | `{}` |
 | Image | Trim | `image.trim` |  | `{}` |
-| Image | Crop (dialog) | `image.crop` |  | `{"x":px,"y":px,"width":px,"height":px}` |
+| Image | Crop (dialog) | `image.crop` |  | `{"x":px,"y":px,"width":px,"height":px} (removes the objects outside; those reaching out are cut off at the edge)` |
 | Image | Resize Image (dialog) | `image.resize` |  | `{"width":px?,"height":px?} (one side keeps the aspect ratio)` |
 | Image | Canvas Size (dialog) | `image.canvasSize` |  | `{"left":px=0,"top":px=0,"right":px=0,"bottom":px=0} (negative removes, with the objects outside; those reaching out are cut off at the edge)` |
 | Image/Rotate | Rotate | `image.rotate` |  | `{"direction":"right\|left\|180"="right"}` |

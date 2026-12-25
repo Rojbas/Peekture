@@ -334,7 +334,15 @@ fn overlap(a: &Rect, b: &Rect) -> bool {
     a.min.x < b.max.x && a.max.x > b.min.x && a.min.y < b.max.y && a.max.y > b.min.y
 }
 
-/// Ids of objects whose bounds overlap `r`.
+/// Ids of the objects that lie over `area` with their `part`.
+fn drawn_in(doc: &Document, area: &Rect, part: impl Fn(&Object) -> Rect) -> Vec<u64> {
+    let over = doc.objects.iter().filter(|o| overlap(&part(o), area));
+    over.map(|o| o.id).collect()
+}
+
+/// Ids of objects whose bounds overlap `r`: those a box drawn around them
+/// selects. What shows of an object may reach further
+/// ([`peekture_render::drawn_bounds`]).
 pub fn objects_overlapping(doc: &Document, r: Rect) -> Vec<u64> {
     let r = r.normalized();
     doc.objects
@@ -641,7 +649,12 @@ pub fn cut_out(
     } else {
         Rect::from_xywh(0.0, lo, w as f32, hi - lo)
     };
-    let hit = objects_overlapping(doc, band_rect);
+    // With their shadows and outlines, which would lie elsewhere after the
+    // cut. The dimming of a spotlight is everywhere before and after.
+    let hit = drawn_in(doc, &band_rect, |o| match o.kind {
+        ObjectKind::Spotlight { .. } => o.outer_bounds(),
+        _ => peekture_render::drawn_bounds(o, (w, h)).all,
+    });
     flatten_objects(doc, &hit);
     let src = &*doc.base;
     let mut img = if vertical {
@@ -973,13 +986,16 @@ fn nearest(p: Pt, a: Pt, b: Pt) -> Pt {
 /// The hole is filled with the canvas color.
 pub fn lift_selection(doc: &mut Document, rect: Rect) -> Option<u64> {
     let (x, y, w, h) = rect.to_pixel_bounds(doc.width(), doc.height())?;
-    // The selection takes everything visible inside it, objects included.
-    let hit = objects_overlapping(doc, rect);
+    let r = Rect::from_xywh(x as f32, y as f32, w as f32, h as f32);
+    // The selection takes everything visible inside it, objects included,
+    // also a shadow or an outline of one beside it, and the dimming of a
+    // spotlight anywhere: the piece was at full brightness once lifted.
+    let size = (doc.width(), doc.height());
+    let hit = drawn_in(doc, &r, |o| peekture_render::drawn_bounds(o, size).all);
     flatten_objects(doc, &hit);
     let pixels = imageops::crop_imm(&*doc.base, x, y, w, h).to_image();
     let hole = RgbaImage::from_pixel(w, h, rgba(doc.canvas_color));
     imageops::replace(doc.base_mut(), &hole, x as i64, y as i64);
-    let r = Rect::from_xywh(x as f32, y as f32, w as f32, h as f32);
     let style = Style {
         shadow: false,
         ..Style::default()
@@ -1857,6 +1873,44 @@ mod tests {
         }
     }
 
+    /// Cropped or made smaller with the canvas grown around a see-through
+    /// object: what is left looks the same, also beside the image.
+    #[test]
+    fn a_grown_canvas_is_cut_through_a_see_through_object() {
+        let boxed = |x, w| ObjectKind::Shape {
+            rect: Rect::from_xywh(x, 40.0, w, 30.0),
+        };
+        let mut d = doc(200, 120);
+        let clear = Style {
+            fill: Color::BLUE,
+            opacity: 0.5,
+            shadow: false,
+            ..Style::default()
+        };
+        d.add(boxed(150.0, 110.0), clear.clone());
+        d.add(boxed(-40.0, 60.0), clear);
+        assert_eq!(fit_canvas_to_objects(&mut d), Some((40, 0, 60, 0)));
+        let shown = imageops::crop_imm(&picture(&d), 20, 10, 250, 100).to_image();
+        for (cmd, params) in [
+            (
+                "image.crop",
+                serde_json::json!({ "x": 20, "y": 10, "width": 250, "height": 100 }),
+            ),
+            (
+                "image.canvasSize",
+                serde_json::json!({ "left": -20, "top": -10, "right": -30, "bottom": -10 }),
+            ),
+        ] {
+            let mut d = d.clone();
+            let mut h = History::default();
+            execute_id(&mut Session::new(&mut d, &mut h, Vec::new()), cmd, &params).unwrap();
+            assert_eq!(d.objects.len(), 2, "{cmd}");
+            assert_eq!(fit_canvas_to_objects(&mut d), None, "{cmd}");
+            assert_eq!((d.width(), d.height()), (250, 100), "{cmd}");
+            assert!(picture(&d) == shown, "{cmd}");
+        }
+    }
+
     /// Canvas Size that takes from one side and adds to another: the picture
     /// that is left does not change, and the size is the one asked for.
     #[test]
@@ -2112,6 +2166,93 @@ mod tests {
             .expect("object outside the band stays editable")
             .bounds();
         assert_eq!(b.min.y, 70.0);
+    }
+
+    /// Objects beside a band or a selection, of which only the shadow, the
+    /// outline or the dimming reaches into it.
+    fn beside(area: Rect) -> [(&'static str, ObjectKind, Style); 3] {
+        let plain = Style {
+            shadow: false,
+            ..Style::default()
+        };
+        let above = |by: f32| Rect::from_xywh(area.min.x, area.min.y - by - 30.0, 60.0, 30.0);
+        [
+            (
+                "shadow",
+                ObjectKind::Shape { rect: above(2.0) },
+                Style {
+                    shadow: true,
+                    shadow_dir: [0, 1],
+                    ..Style::default()
+                },
+            ),
+            (
+                "callout outline",
+                ObjectKind::Callout {
+                    rect: above(4.0),
+                    tail: Pt::new(area.min.x + 30.0, area.min.y - 60.0),
+                    text: String::new(),
+                    extra_tails: Vec::new(),
+                },
+                Style {
+                    width: 8.0,
+                    stroke: Color::RED,
+                    ..plain.clone()
+                },
+            ),
+            (
+                "spotlight",
+                ObjectKind::Spotlight { rect: above(20.0) },
+                plain,
+            ),
+        ]
+    }
+
+    /// The part of a shadow or an outline in the band goes with the band. It
+    /// stayed whole, over what came up from below. A spotlight beside the
+    /// band dims the same as before and stays editable.
+    #[test]
+    fn cut_out_cuts_through_a_shadow_and_an_outline() {
+        let band = Rect::from_xywh(40.0, 100.0, 300.0, 6.0);
+        for (name, kind, style) in beside(band) {
+            let mut d = doc(300, 200);
+            let id = d.add(kind, style);
+            let before = picture(&d);
+            assert!(cut_out(&mut d, false, 100.0, 106.0, Seam::Straight, 0));
+            assert_eq!(d.get(id).is_some(), name == "spotlight", "{name}");
+            for (x, y, p) in picture(&d).enumerate_pixels() {
+                let was = before.get_pixel(x, if y < 100 { y } else { y + 6 });
+                assert_eq!(p, was, "{name}: {x}, {y}");
+            }
+        }
+    }
+
+    /// Lifting a selection changes nothing of the picture, whatever is beside
+    /// it; an object that does not reach into it stays editable.
+    #[test]
+    fn a_lifted_selection_looks_as_it_did() {
+        let area = Rect::from_xywh(60.0, 100.0, 90.0, 40.0);
+        for (name, kind, style) in beside(area) {
+            let mut d = doc(300, 200);
+            let far = d.add(
+                ObjectKind::Shape {
+                    rect: Rect::from_xywh(240.0, 20.0, 30.0, 30.0),
+                },
+                Style::default(),
+            );
+            let id = d.add(kind, style);
+            let before = picture(&d);
+            let piece = lift_selection(&mut d, area).unwrap();
+            assert!(d.get(id).is_none(), "{name}");
+            // The dimming lies over the other one too.
+            assert_eq!(d.get(far).is_some(), name != "spotlight", "{name}");
+            assert!(picture(&d) == before, "{name}");
+            let ObjectKind::Image { pixels, .. } = &d.get(piece).unwrap().kind else {
+                panic!("not an image")
+            };
+            let shown = imageops::crop_imm(&before, 60, 100, 90, 40).to_image();
+            assert!(**pixels == shown, "{name}");
+        }
     }
 
     #[test]
