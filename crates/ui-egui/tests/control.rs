@@ -5,6 +5,7 @@
 //! TCP: requests reach the app, commands run, files stay inside the roots.
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
 use peekture_ui::{ControlReply, ControlRequest, Paths, PeektureApp};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -227,6 +228,58 @@ fn captures_left_by_a_crash_are_offered_and_recovered() {
     }
     let err = rig.execute("file.recover", json!({})).unwrap_err();
     assert!(err.contains("nothing to recover"), "{err}");
+}
+
+/// Recover deleted a copy it could not open together with those it had
+/// reopened. The next start does not ask about it again: it is in the menu.
+#[test]
+fn a_capture_that_cannot_be_recovered_is_kept_and_named() {
+    let name = "recover-damaged";
+    let data = std::env::temp_dir().join(format!("peekture-control-{name}-{}", std::process::id()));
+    let old = data.join("recovery").join("1-1");
+    std::fs::create_dir_all(&old).unwrap();
+    let doc = peekture_doc::Document::new(image::RgbaImage::new(33, 22));
+    peekture_io::save(&doc, &old.join("8.peekture")).unwrap();
+    std::fs::write(old.join("9.peekture"), b"damaged").unwrap();
+    std::fs::write(
+        old.join("9.json"),
+        r#"{"title":"Login screen","path":null,"saved":"2026-10-23 14:05"}"#,
+    )
+    .unwrap();
+
+    let mut rig = Rig::new(name);
+    let state = rig.call("ui.inspect", Value::Null).unwrap();
+    assert_eq!(state["dialog"], "recover", "{state}");
+    let done = rig.execute("file.recover", json!({})).unwrap();
+    assert_eq!(done, json!({ "recovered": 1, "failed": 1 }));
+    let start = std::time::Instant::now();
+    while old.join("8.peekture").exists() {
+        assert!(start.elapsed().as_secs() < 10, "the reopened one stays");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(old.join("9.peekture").exists());
+    assert!(old.join("9.json").exists());
+
+    // Named, over what else is there, and offered again.
+    let done = rig.execute("file.recover", json!({})).unwrap();
+    assert_eq!(done, json!({ "recovered": 0, "failed": 1 }));
+    // The rig removes its folder.
+    let aside = data.with_extension("aside");
+    std::fs::rename(&old, &aside).unwrap();
+    drop(rig);
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::rename(&aside, &old).unwrap();
+    let mut rig = Rig::new(name);
+    let state = rig.call("ui.inspect", Value::Null).unwrap();
+    assert_eq!(state["dialog"], Value::Null, "{state}");
+    rig.execute("file.recover", json!({})).unwrap();
+    let state = rig.call("ui.inspect", Value::Null).unwrap();
+    assert_eq!(state["dialog"], "message", "{state}");
+    assert!(
+        rig.harness
+            .query_by_label_contains("“Login screen”")
+            .is_some()
+    );
 }
 
 #[test]

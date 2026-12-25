@@ -532,9 +532,9 @@ fn style_label(tool: Tool, s: &Style) -> String {
         },
         Tool::Spotlight => {
             let shape = if s.shape == ShapeKind::Ellipse {
-                "◯"
+                "○"
             } else {
-                "▭"
+                "□"
             };
             format!("{shape} {}%", (s.dim * 100.0) as i32)
         }
@@ -542,9 +542,9 @@ fn style_label(tool: Tool, s: &Style) -> String {
             "{}× {}",
             s.zoom,
             if s.shape == ShapeKind::Rectangle {
-                "▭"
+                "□"
             } else {
-                "◯"
+                "○"
             }
         ),
         Tool::Eraser => format!("{} px", s.width as i32),

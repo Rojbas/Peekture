@@ -34,6 +34,8 @@ const ALIVE: &str = "alive";
 /// so its captures are offered at the next start, however recently it was
 /// marked alive.
 const ENDED: &str = "ended";
+/// The extension of the mark next to a copy that could not be reopened.
+const FAILED: &str = "failed";
 
 /// What a recovery file was.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,13 +54,15 @@ pub struct Recovered {
     pub title: String,
     pub path: Option<PathBuf>,
     pub saved: String,
+    /// It was tried before and could not be reopened ([`Recovery::trying`]).
+    pub failed: bool,
 }
 
 enum Job {
     /// Bring capture `id`'s files to what is wanted now ([`Shared::wanted`]).
     Capture(u64),
-    /// Delete an old session's folder (after its captures were reopened).
-    RemoveDir(PathBuf),
+    /// Delete an old session's copy ([`forget`]).
+    Forget(PathBuf),
     /// Answer once everything queued before is done.
     Sync(Sender<()>),
 }
@@ -89,6 +93,9 @@ struct Shared {
     unsaved: Mutex<HashMap<u64, Unsaved>>,
     /// Tab id → the version whose recovery file is on disk.
     on_disk: Mutex<HashMap<u64, u64>>,
+    /// Tab id → the old session's copy it was reopened from, until that is not
+    /// needed any more ([`let_go`]).
+    old: Mutex<HashMap<u64, PathBuf>>,
     /// Held while recovery files are written or removed, so the worker and
     /// the end of the session never write the same file at once.
     io: Mutex<()>,
@@ -172,6 +179,7 @@ impl Recovery {
                         saved: String::new(),
                     });
                     found.push(Recovered {
+                        failed: file.with_extension(FAILED).exists(),
                         file,
                         title: meta.title,
                         path: meta.path,
@@ -276,25 +284,44 @@ impl Recovery {
         lock(&self.shared.on_disk).get(&t.id) == Some(&t.version)
     }
 
-    /// Remove the folders `recovered` came from, after anything queued so far
-    /// (the reopened captures' new recovery files) has been written.
-    pub fn forget(&self, recovered: &[Recovered]) {
-        let mut dirs: Vec<PathBuf> = recovered
-            .iter()
-            .filter_map(|r| r.file.parent().map(Path::to_path_buf))
-            .filter(|d| d.starts_with(&self.root) && *d != self.session)
-            .collect();
-        dirs.dedup();
-        for d in dirs {
-            match &self.jobs {
-                Some(jobs) => {
-                    jobs.send(Job::RemoveDir(d)).ok();
-                }
-                None => {
-                    std::fs::remove_dir_all(d).ok();
-                }
-            }
+    /// Remove the old copy `r`, which is not wanted.
+    pub fn forget(&self, r: &Recovered) {
+        if !self.is_old_copy(r) {
+            return;
         }
+        match &self.jobs {
+            Some(jobs) => {
+                jobs.send(Job::Forget(r.file.clone())).ok();
+            }
+            None => forget(&r.file),
+        }
+    }
+
+    /// `r` is about to be reopened. Until [`Self::reopened`] it counts as one
+    /// that cannot be: it stays for File ▸ Recover…, but the next starts do not
+    /// ask about it, also when trying it ends the program.
+    pub fn trying(&self, r: &mut Recovered) {
+        r.failed = true;
+        if self.is_old_copy(r) {
+            std::fs::write(r.file.with_extension(FAILED), b"").ok();
+        }
+    }
+
+    /// Tab `id` was opened from `r`. Its old copy goes once the tab has a new
+    /// one, is saved or closed, or the program ends cleanly. Before that it is
+    /// the only one (the disk may be full), and a crash leaves it for the next
+    /// start (`an_old_copy_stays_until_it_is_not_needed`).
+    pub fn reopened(&self, r: &Recovered, id: u64) {
+        if self.is_old_copy(r) {
+            std::fs::remove_file(r.file.with_extension(FAILED)).ok();
+            lock(&self.shared.old).insert(id, r.file.clone());
+        }
+    }
+
+    /// Whether `r` lies in the folder of another session.
+    fn is_old_copy(&self, r: &Recovered) -> bool {
+        let dir = r.file.parent();
+        dir.is_some_and(|d| d.parent() == Some(&self.root) && d != self.session)
     }
 
     /// The program ends without the Editor's own exit (macOS ends it so at
@@ -341,6 +368,18 @@ impl Recovery {
                     lock(&shared.on_disk).insert(id, version);
                 }
             }
+            // A tab reopened and not written now either keeps its old copy.
+            let done: Vec<u64> = {
+                let (unsaved, on_disk) = (lock(&shared.unsaved), lock(&shared.on_disk));
+                lock(&shared.old)
+                    .keys()
+                    .filter(|id| on_disk.contains_key(id) || !unsaved.contains_key(id))
+                    .copied()
+                    .collect()
+            };
+            for id in done {
+                let_go(&shared, id);
+            }
             let saved: Vec<u64> = {
                 let unsaved = lock(&shared.unsaved);
                 lock(&shared.on_disk)
@@ -368,6 +407,9 @@ impl Drop for Recovery {
         }
         if !self.keep {
             std::fs::remove_dir_all(&self.session).ok();
+            for file in lock(&self.shared.old).values() {
+                forget(file);
+            }
         }
     }
 }
@@ -412,19 +454,21 @@ fn run(session: &Path, job: Job, shared: &Shared) {
                 Some(Wanted::Written { version, doc, meta }) => {
                     if write(session, id, &doc, &meta) {
                         lock(&shared.on_disk).insert(id, version);
+                        let_go(shared, id);
                     }
                 }
                 Some(Wanted::Removed) => {
                     // Forgotten too: needed again as it was, it is written again.
                     lock(&shared.on_disk).remove(&id);
                     remove(session, id);
+                    // Saved or closed: opened again, the old copy would take
+                    // the place of newer work.
+                    let_go(shared, id);
                 }
                 None => {}
             }
         }
-        Job::RemoveDir(dir) => {
-            std::fs::remove_dir_all(dir).ok();
-        }
+        Job::Forget(file) => forget(&file),
         Job::Sync(done) => {
             done.send(()).ok();
         }
@@ -446,6 +490,33 @@ fn write(session: &Path, id: u64, doc: &Document, meta: &Meta) -> bool {
         log::warn!("writing recovery file {} failed: {e}", file.display());
     }
     written.is_ok()
+}
+
+/// Tab `id` does not need the old copy it was reopened from any more, if any.
+fn let_go(shared: &Shared, id: u64) {
+    let file = lock(&shared.old).remove(&id);
+    if let Some(file) = file {
+        forget(&file);
+    }
+}
+
+/// Delete an old session's copy, and its folder with the last one. One that
+/// cannot be deleted keeps its description: it is offered again.
+fn forget(file: &Path) {
+    if let Err(e) = std::fs::remove_file(file)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("removing {} failed: {e}", file.display());
+        return;
+    }
+    std::fs::remove_file(file.with_extension("json")).ok();
+    std::fs::remove_file(file.with_extension(FAILED)).ok();
+    let Some(dir) = file.parent() else { return };
+    let empty = std::fs::read_dir(dir)
+        .is_ok_and(|mut d| d.all(|e| e.is_ok_and(|e| !peekture_io::is_peekture(&e.path()))));
+    if empty {
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
 
 fn remove(session: &Path, id: u64) {
@@ -513,12 +584,99 @@ mod tests {
         assert_eq!(found[0].title, "b");
         assert_eq!(peekture_io::load(&found[0].file).unwrap().width(), 6);
 
-        next.forget(&found);
+        next.forget(&found[0]);
         wait_for("old session removed", || !dir.exists());
         let session = next.session.clone();
         drop(next);
         assert!(!session.exists());
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A reopened capture whose new copy could not be written (a full disk)
+    /// keeps its old one, also after a crash: Recover deleted the only copy
+    /// there was. With a new one, saved, or after a clean exit the old one goes:
+    /// offered again, it would take the place of newer work.
+    #[test]
+    fn an_old_copy_stays_until_it_is_not_needed() {
+        let mut wrong = Vec::new();
+        for end in ["written", "saved", "clean exit", "session end", "crash"] {
+            let root = std::env::temp_dir().join(format!(
+                "peekture-old-copy-{}-{}",
+                end.replace(' ', "-"),
+                std::process::id()
+            ));
+            std::fs::remove_dir_all(&root).ok();
+            let old = root.join("1-1");
+            for id in [1, 2] {
+                std::fs::create_dir_all(&old).unwrap();
+                peekture_io::save(&tab(5).doc, &old.join(format!("{id}.peekture"))).unwrap();
+            }
+            let mut rec = Recovery::start(root.clone());
+            let mut found = rec.find();
+            assert_eq!(found.len(), 2);
+            let mut tabs = [tab(5)];
+            // No folder can be made where a file is.
+            wait_for("the session's folder", || rec.session.join(ALIVE).exists());
+            std::fs::remove_dir_all(&rec.session).unwrap();
+            std::fs::write(&rec.session, b"").unwrap();
+            let mark = found[0].file.with_extension(FAILED);
+            rec.trying(&mut found[0]);
+            assert!(mark.exists());
+            rec.reopened(&found[0], tabs[0].id);
+            assert!(!mark.exists(), "the next start asks about it");
+            rec.tick(&tabs, None, true);
+            assert!(!rec.has_copy(&tabs[0]));
+            assert!(found[0].file.exists());
+
+            let mut gone = true;
+            match end {
+                "written" => {
+                    std::fs::remove_file(&rec.session).unwrap();
+                    tabs[0].version += 1;
+                    rec.tick(&tabs, None, true);
+                    assert!(rec.has_copy(&tabs[0]));
+                }
+                "saved" => {
+                    tabs[0].mark_saved();
+                    rec.tick(&tabs, None, true);
+                    assert!(!rec.has_copy(&tabs[0]));
+                }
+                "clean exit" => drop(rec),
+                "session end" => {
+                    (rec.at_session_end())();
+                    assert!(found[0].file.exists(), "still not written");
+                    std::fs::remove_file(&rec.session).unwrap();
+                    (rec.at_session_end())();
+                    std::mem::forget(rec);
+                }
+                _ => {
+                    std::mem::forget(rec);
+                    gone = false;
+                }
+            }
+            if found[0].file.exists() == gone {
+                wrong.push(end);
+            }
+            assert!(found[1].file.exists(), "{end}: another one");
+            std::fs::remove_dir_all(&root).ok();
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// Without its description it would be offered as "Untitled", of no file.
+    #[test]
+    fn a_copy_that_cannot_be_deleted_keeps_its_description() {
+        let dir = std::env::temp_dir().join(format!("peekture-undeleted-{}", std::process::id()));
+        // No file: it cannot be removed as one.
+        let file = dir.join("1.peekture");
+        std::fs::create_dir_all(&file).unwrap();
+        std::fs::write(file.with_extension("json"), b"{}").unwrap();
+        forget(&file);
+        assert!(file.with_extension("json").exists());
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, b"").unwrap();
+        forget(&file);
+        assert!(!dir.exists());
     }
 
     /// While the disk is slow, a capture's newest state waits in place of its

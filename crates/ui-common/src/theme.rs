@@ -474,6 +474,22 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 mod tests {
     use super::*;
 
+    /// The symbols the interface writes as text. "▸" (in "File ▸ Recover…") has
+    /// no glyph, and showed as an empty box.
+    #[test]
+    fn the_interface_font_has_the_symbols_used() {
+        let ctx = Context::default();
+        install_system_font(&ctx);
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear();
+        let font = egui::FontId::proportional(13.0);
+        let missing: String = "“”…—–·×•●■○□"
+            .chars()
+            .filter(|&c| !ctx.fonts_mut(|f| f.has_glyph(&font, c)))
+            .collect();
+        assert_eq!(missing, "");
+    }
+
     /// WCAG 2 contrast ratio of two opaque colours.
     fn contrast(a: Color32, b: Color32) -> f32 {
         let lum = |c: Color32| {

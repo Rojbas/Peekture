@@ -171,6 +171,8 @@ pub struct PeektureApp {
     session_end_hooked: bool,
     /// Captures a crashed session left behind, not yet recovered or discarded.
     recovered: Vec<Recovered>,
+    /// Reads one of them (a test's own fails as it likes).
+    load_copy: fn(&Path) -> peekture_io::Result<Document>,
     /// Finished captures wait here until the Editor opens them (`inbox.rs`).
     inbox: Inbox,
     /// Captures left in the inbox by an earlier run have been opened.
@@ -316,6 +318,7 @@ impl PeektureApp {
             recovery: None,
             session_end_hooked: false,
             recovered: Vec::new(),
+            load_copy: peekture_io::load,
             inbox: Inbox::new(inbox_dir),
             inbox_swept: false,
             inbox_live_at_start: false,
@@ -326,7 +329,8 @@ impl PeektureApp {
         let recovery = Recovery::start(app.paths.root.join("recovery"));
         app.recovered = recovery.find();
         app.recovery = Some(recovery);
-        if !app.recovered.is_empty() {
+        // Those that could not be reopened stay in the menu only.
+        if app.recovered.iter().any(|r| !r.failed) {
             app.dialog = Some(Dialog::Recover);
         }
         app.editor.tool = Tool::Arrow;
@@ -712,6 +716,8 @@ impl PeektureApp {
 
     /// Reopen the captures a crash left behind, with their unsaved changes
     /// (or throw them away); returns how many opened and how many failed.
+    /// Those that failed stay for another try, and are named
+    /// (`a_capture_that_cannot_be_recovered_is_kept_and_named`).
     fn recover(&mut self, discard: bool) -> Result<(usize, usize), String> {
         // Reopening reads only Peekture's own files; throwing the user's
         // work away is not for a remote caller outside its folders.
@@ -720,8 +726,7 @@ impl PeektureApp {
                 self.guard_path(&r.file)?;
             }
         }
-        // All of them or none: their files go once reopened, so one left out
-        // for want of memory would be lost. They stay for another try.
+        // All of them or none, for want of memory. They stay for another try.
         if !discard {
             let need: u64 = self
                 .recovered
@@ -731,33 +736,70 @@ impl PeektureApp {
                 .sum();
             self.memory_problem(need)?;
         }
-        let found = std::mem::take(&mut self.recovered);
-        let (mut done, mut failed) = (0, 0);
-        if !discard {
-            for r in &found {
-                match peekture_io::load(&r.file) {
-                    Ok(doc) => {
-                        let i = self.editor.open(doc, r.path.clone());
-                        if let Some(t) = self.editor.tabs.get_mut(i) {
-                            t.mark_unsaved();
-                            if r.path.is_none() {
-                                t.name = Some(r.title.clone());
-                            }
-                        }
-                        done += 1;
-                    }
-                    Err(e) => {
-                        log::warn!("recovering {} failed: {e}", r.file.display());
-                        failed += 1;
-                    }
+        if discard {
+            for r in std::mem::take(&mut self.recovered) {
+                if let Some(rec) = &self.recovery {
+                    rec.forget(&r);
                 }
             }
-            self.view = MainView::Editor;
+            return Ok((0, 0));
         }
+        // One at a time, each marked before it is read, and those that failed
+        // before last: one that panics, or ends the program, does not keep the
+        // others from being reopened, at the next start either
+        // (`a_copy_that_panics_does_not_block_the_others`).
+        self.recovered.sort_by_key(|r| r.failed);
+        let (mut done, mut failed) = (0, 0);
+        while let Some(r) = self.recovered.get_mut(failed) {
+            if let Some(rec) = &self.recovery {
+                rec.trying(r);
+            }
+            let (load, file) = (self.load_copy, r.file.clone());
+            let doc = std::panic::catch_unwind(|| load(&file).map_err(|e| e.to_string()))
+                .unwrap_or_else(|_| Err("it panicked".into()));
+            match doc {
+                Ok(doc) => {
+                    let r = self.recovered.remove(failed);
+                    let i = self.editor.open(doc, r.path.clone());
+                    if let Some(t) = self.editor.tabs.get_mut(i) {
+                        t.mark_unsaved();
+                        if r.path.is_none() {
+                            t.name = Some(r.title.clone());
+                        }
+                        if let Some(rec) = &self.recovery {
+                            rec.reopened(&r, t.id);
+                        }
+                    }
+                    done += 1;
+                }
+                Err(e) => {
+                    log::warn!("recovering {} failed: {e}", file.display());
+                    r.failed = true;
+                    failed += 1;
+                }
+            }
+        }
+        self.view = MainView::Editor;
         if let Some(rec) = &mut self.recovery {
-            // Their new recovery files are written before the old ones go.
+            // Once written anew, their old copies go.
             rec.tick(&self.editor.tabs, self.editor.half_done(), true);
-            rec.forget(&found);
+        }
+        if failed > 0 {
+            const NAMED: usize = 5;
+            let mut names: Vec<_> = self
+                .recovered
+                .iter()
+                .take(NAMED)
+                .map(|r| format!("“{}”", r.title))
+                .collect();
+            if failed > NAMED {
+                names.push(format!("and {} more", failed - NAMED));
+            }
+            self.say(&format!(
+                "Could not be reopened: {}. Kept for another try, or to be discarded: \
+                 File > Recover…",
+                names.join(", ")
+            ));
         }
         Ok((done, failed))
     }
@@ -2353,7 +2395,12 @@ impl PeektureApp {
                 Dialog::Recover => {
                     ui.heading("Recover Captures");
                     ui.add_space(6.0);
-                    ui.label("Peekture did not close properly. These captures had unsaved changes:");
+                    let all_failed = self.recovered.iter().all(|r| r.failed);
+                    ui.label(if all_failed {
+                        "These captures could not be reopened last time:"
+                    } else {
+                        "Peekture did not close properly. These captures had unsaved changes:"
+                    });
                     ui.add_space(4.0);
                     let dim = ui.visuals().weak_text_color();
                     egui::ScrollArea::vertical()
@@ -2366,6 +2413,9 @@ impl PeektureApp {
                                     |p| p.display().to_string(),
                                 );
                                 ui.label(RichText::new(format!("{from} · {}", r.saved)).color(dim));
+                                if r.failed && !all_failed {
+                                    ui.label("Could not be reopened last time");
+                                }
                                 ui.add_space(4.0);
                             }
                         });
@@ -2383,7 +2433,7 @@ impl PeektureApp {
                         }
                         if ui
                             .button("Later")
-                            .on_hover_text("Keep them for File ▸ Recover…")
+                            .on_hover_text("Keep them for File > Recover…")
                             .clicked()
                         {
                             close = true;
@@ -4313,6 +4363,73 @@ mod tests {
         assert!(app.inbox.pending().is_empty());
         let told = matches!(&app.dialog, Some(Dialog::Message(m)) if m.contains("is kept in"));
         assert!(told);
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// A copy whose reading panicked emptied the list, and the next start met
+    /// it first again. It is marked before it is read, for one that ends the
+    /// program.
+    #[test]
+    fn a_copy_that_panics_does_not_block_the_others() {
+        use egui_kittest::kittest::Queryable;
+        let (data, paths) = inbox_rig("recover-panics");
+        let old = data.join("recovery").join("1-1");
+        std::fs::create_dir_all(&old).unwrap();
+        for id in 1..=9 {
+            let doc = Document::new(RgbaImage::new(8, 6));
+            peekture_io::save(&doc, &old.join(format!("{id}.peekture"))).unwrap();
+            let json = format!(r#"{{"title":"Shot {id}","path":null,"saved":"2026-10-0{id}"}}"#);
+            std::fs::write(old.join(format!("{id}.json")), json).unwrap();
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        assert!(harness.query_by_label_contains("did not close").is_some());
+        let app = harness.state_mut();
+        app.dialog = None;
+        app.load_copy = |p| {
+            assert!(p.with_extension("failed").exists());
+            let n = p.file_stem().and_then(|s| s.to_str()?.parse::<u32>().ok());
+            assert!(n > Some(7), "a damaged copy");
+            peekture_io::load(p)
+        };
+        assert_eq!(app.recover(false).unwrap(), (2, 7));
+        assert_eq!(app.editor.tabs.len(), 2);
+        let message = match app.dialog.take() {
+            Some(Dialog::Message(m)) => m,
+            _ => String::new(),
+        };
+        assert!(message.contains("“Shot 5”, and 2 more."), "{message}");
+        let rec = app.recovery.as_ref().unwrap();
+        assert!(app.editor.tabs.iter().all(|t| rec.has_copy(t)));
+        let left = |id: u32| old.join(format!("{id}.peekture")).exists();
+        assert!((1..=7).all(left) && !left(8) && !left(9));
+        assert!(old.join("7.failed").exists());
+
+        // Shown again, the dialog says what these are.
+        app.dialog = Some(Dialog::Recover);
+        harness.run();
+        assert!(harness.query_by_label_contains("did not close").is_none());
+        let why = harness.query_by_label_contains("could not be reopened last time");
+        assert!(why.is_some());
+
+        // Those not tried yet come first.
+        let app = harness.state_mut();
+        app.dialog = None;
+        app.recovered[6].failed = false;
+        static TRIED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        app.load_copy = |p| {
+            let before = TRIED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(before == 0 && p.ends_with("7.peekture"));
+            peekture_io::load(p)
+        };
+        assert_eq!(app.recover(false).unwrap(), (1, 6));
+        assert_eq!(app.recover(true).unwrap(), (0, 0));
+        let rec = app.recovery.as_ref().unwrap();
+        assert!(app.editor.tabs.iter().all(|t| rec.has_copy(t)));
+        assert!(!old.exists());
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }
