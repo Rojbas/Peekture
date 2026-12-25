@@ -226,6 +226,8 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                             Rect::from_min_max(pos2(0.5 - u / 2.0, 0.0), pos2(0.5 + u / 2.0, v)),
                             Color32::WHITE,
                         );
+                        // Where a white one ends on the white tray.
+                        p.rect_stroke(r, 0, Stroke::new(1.0, pal.border), StrokeKind::Outside);
                     }
                     if active {
                         p.rect_stroke(rect, 4, Stroke::new(3.0, pal.accent), StrokeKind::Inside);

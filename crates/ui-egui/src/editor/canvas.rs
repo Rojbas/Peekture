@@ -774,6 +774,13 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             Color32::WHITE,
         );
     }
+    // Where a white image ends on the white canvas; a dragged object goes over it.
+    painter.rect_stroke(
+        img_rect,
+        0,
+        Stroke::new(1.0, pal.border),
+        StrokeKind::Outside,
+    );
     if let Some((tex, r)) = &ed.cache.overlay {
         let uv = ERect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
         let to = |p: Pt| xf.to_screen(p);
@@ -2634,6 +2641,7 @@ fn crop_buttons(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect, pal: &Palet
     }
     let cancel_btn = egui::Button::new(label("Cancel", pal.text))
         .fill(pal.panel)
+        .stroke(Stroke::new(1.0, pal.border))
         .truncate();
     if ui
         .put(cancel, cancel_btn)

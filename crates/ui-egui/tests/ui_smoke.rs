@@ -6426,3 +6426,58 @@ fn what_was_drawn_is_moved_with_the_move_tool() {
     let moved = [[100.0, 170.0, 200.0, 230.0], [250.0, 70.0, 300.0, 120.0]];
     assert_eq!(object_boxes(&mut rig), moved);
 }
+
+/// A white capture on the white canvas, and its picture in Recent Captures on
+/// the white tray, have a grey line round them.
+#[test]
+fn a_white_image_has_a_visible_edge() {
+    let mut rig = Rig::new("white-edge", false, 1.0);
+    let worker = rig.harness.state().editor().started_thumbnailer().unwrap();
+    assert!(worker.wait_idle(std::time::Duration::from_secs(30)));
+    rig.frames("a new image");
+    let line = |r: &egui::epaint::RectShape| {
+        r.stroke.color == egui::Color32::from_rgb(209, 212, 213)
+            && r.fill == egui::Color32::TRANSPARENT
+            && r.stroke_kind == egui::StrokeKind::Outside
+    };
+    let sizes: Vec<egui::Vec2> = rig
+        .harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if line(r) => Some(r.rect.size()),
+            _ => None,
+        })
+        .collect();
+    let near = |s: &egui::Vec2, w: f32, h: f32| (*s - egui::vec2(w, h)).length() < 1.0;
+    assert!(sizes.iter().any(|s| near(s, 400.0, 300.0)), "{sizes:?}");
+    assert!(sizes.iter().any(|s| s.x < 200.0), "the tray: {sizes:?}");
+}
+
+/// Cancel beside the crop box and the panel switch that is off keep the shape
+/// of a button: both lie on white.
+#[test]
+fn buttons_on_white_look_like_buttons() {
+    let mut rig = Rig::new("white-buttons", false, 1.0);
+    let drawn = |rig: &Rig, label: &str, is: &dyn Fn(&egui::epaint::RectShape) -> bool| {
+        let nodes = rig.harness.get_all_by_label(label);
+        let points: Vec<_> = nodes.map(|n| n.rect().center()).collect();
+        rig.harness.output().shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Rect(r) => {
+                r.rect.height() < 40.0 && points.iter().any(|p| r.rect.contains(*p)) && is(r)
+            }
+            _ => false,
+        })
+    };
+    let flat = egui::Color32::from_rgb(244, 245, 246);
+    let filled = drawn(&rig, "Effects", &|r| r.fill == flat);
+    // Crop has no side panel, and no switch for it.
+    rig.harness.state_mut().editor_mut().tool = Tool::Crop;
+    rig.frames("the crop box");
+    let grey = egui::Color32::from_rgb(209, 212, 213);
+    let outlined = drawn(&rig, "Cancel", &|r| {
+        r.stroke.width > 0.0 && r.stroke.color == grey
+    });
+    assert_eq!((filled, outlined), (true, true));
+}

@@ -32,6 +32,10 @@ pub struct Palette {
     pub panel: Color32,
     pub canvas_bg: Color32,
     pub tray: Color32,
+    /// The Capture Window, behind its white fields.
+    pub capture_bg: Color32,
+    /// A flat button at rest: seen on the white workspace.
+    pub button_flat: Color32,
     pub text: Color32,
     pub text_dim: Color32,
     pub border: Color32,
@@ -59,13 +63,15 @@ impl Palette {
         }
     }
 
-    /// White chrome around a light grey canvas (the reference app 2026 look).
+    /// White throughout, with grey lines between the parts.
     pub const LIGHT: Palette = Palette {
         chrome: Color32::WHITE,
         toolbar: Color32::WHITE,
         panel: Color32::WHITE,
-        canvas_bg: Color32::from_rgb(244, 245, 246),
-        tray: Color32::from_rgb(244, 245, 246),
+        canvas_bg: Color32::WHITE,
+        tray: Color32::WHITE,
+        capture_bg: Color32::from_rgb(244, 245, 246),
+        button_flat: Color32::from_rgb(244, 245, 246),
         text: Color32::from_rgb(34, 36, 38),
         text_dim: Color32::from_rgb(95, 99, 104),
         border: Color32::from_rgb(209, 212, 213),
@@ -86,6 +92,8 @@ impl Palette {
         panel: Color32::from_rgb(42, 43, 47),
         canvas_bg: Color32::from_rgb(28, 29, 32),
         tray: Color32::from_rgb(34, 35, 39),
+        capture_bg: Color32::from_rgb(28, 29, 32),
+        button_flat: Color32::from_rgb(34, 35, 39),
         text: Color32::from_rgb(232, 233, 236),
         text_dim: Color32::from_rgb(176, 179, 186),
         border: Color32::from_rgb(62, 64, 70),
@@ -522,6 +530,8 @@ mod tests {
                 ("panel", p.panel),
                 ("canvas_bg", p.canvas_bg),
                 ("tray", p.tray),
+                ("capture_bg", p.capture_bg),
+                ("button_flat", p.button_flat),
                 ("header", p.header),
                 ("hover", p.hover),
                 ("selected", p.selected),

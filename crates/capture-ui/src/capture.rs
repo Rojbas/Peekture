@@ -756,7 +756,7 @@ impl CaptureController {
             CaptureTab::Image
         };
         let frame = egui::Frame::new()
-            .fill(pal.canvas_bg)
+            .fill(pal.capture_bg)
             .inner_margin(egui::Margin {
                 left: 4,
                 right: 10,

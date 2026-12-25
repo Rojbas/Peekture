@@ -230,7 +230,7 @@ impl eframe::App for CaptureApp {
         } else {
             theme::Palette::LIGHT
         };
-        pal.canvas_bg.to_normalized_gamma_f32()
+        pal.capture_bg.to_normalized_gamma_f32()
     }
 
     /// Runs every frame, also while the window is hidden.

@@ -126,7 +126,11 @@ pub fn segment_button(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> R
             egui::StrokeKind::Inside,
         );
     } else {
-        let fill = if resp.hovered() { pal.hover } else { pal.tray };
+        let fill = if resp.hovered() {
+            pal.hover
+        } else {
+            pal.button_flat
+        };
         ui.painter().rect_filled(rect, 3, fill);
     }
     let icon_rect =
