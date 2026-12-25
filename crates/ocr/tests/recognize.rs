@@ -59,6 +59,31 @@ fn a_word_box_stays_on_its_line() {
     );
 }
 
+/// Two lines at a normal and at a tight spacing are two lines of Grab Text,
+/// the upper one first, wherever the lower one starts. The boxes of some
+/// overlap, which made one line of them.
+#[test]
+fn close_lines_are_read_as_two() {
+    let Some(engine) = engine() else { return };
+    let mut overlapping = 0;
+    for pitch in [23.0, 25.0, 27.0, 30.0] {
+        for x in [22.0, 30.0, 70.0] {
+            let texts = [
+                (30.0, 20.0, "all about the first Project"),
+                (x, 20.0 + pitch, "Blue Sky and more of it"),
+            ];
+            let img = render(400, 110, &texts);
+            let lines = engine.recognize(&img).expect("recognize");
+            let [first, second] = lines.as_slice() else {
+                panic!("{pitch} {x}: {lines:?}");
+            };
+            assert_eq!([&first.text, &second.text], [texts[0].2, texts[1].2]);
+            overlapping += usize::from(first.rect.max.y > second.rect.min.y);
+        }
+    }
+    assert!(overlapping > 0, "no boxes that overlap were looked at");
+}
+
 fn render(w: u32, h: u32, texts: &[(f32, f32, &str)]) -> RgbaImage {
     let mut doc = Document::new(RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 255])));
     let style = Style {

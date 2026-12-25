@@ -670,35 +670,6 @@ fn find_in_text(
 /// rules that out.
 pub const HIDING_STRENGTH: f32 = 0.5;
 
-/// `line`, or the rows its words are in: two lines close to each other may
-/// come as one, the lower one first if it starts further left
-/// (`a_phrase_over_two_lines_is_redacted`).
-fn rows(line: &TextLine) -> Vec<TextLine> {
-    let same_row = |a: &Rect, b: &Rect| {
-        (a.min.y..=a.max.y).contains(&b.center().y) || (b.min.y..=b.max.y).contains(&a.center().y)
-    };
-    let mut rows: Vec<TextLine> = Vec::new();
-    for w in &line.words {
-        if let Some(row) = rows.iter_mut().find(|r| same_row(&r.rect, &w.rect)) {
-            row.text.push(' ');
-            row.text.push_str(&w.text);
-            row.rect = row.rect.union(&w.rect);
-            row.words.push(w.clone());
-        } else {
-            rows.push(TextLine {
-                text: w.text.clone(),
-                rect: w.rect,
-                words: vec![w.clone()],
-            });
-        }
-    }
-    if rows.len() > 1 {
-        rows
-    } else {
-        vec![line.clone()]
-    }
-}
-
 /// Rectangles (one per matched item, covering every word it touches) to
 /// redact in the image the lines were recognized from.
 pub fn find_redactions(lines: &[TextLine], opts: &RedactOptions) -> Vec<Rect> {
@@ -714,7 +685,6 @@ pub fn find_redactions(lines: &[TextLine], opts: &RedactOptions) -> Vec<Rect> {
             push_unique(&mut rects, hit.fold(first, |a, r| a.union(&r)));
         }
     };
-    let lines: Vec<TextLine> = lines.iter().flat_map(rows).collect();
     let joined: Vec<_> = lines.iter().map(|l| join_words(&l.words)).collect();
     let keywords = Keywords::new(opts);
     for (line, (text, spans)) in lines.iter().zip(&joined) {
@@ -740,7 +710,7 @@ pub fn find_redactions(lines: &[TextLine], opts: &RedactOptions) -> Vec<Rect> {
             .iter()
             .enumerate()
             .flat_map(|(i, f)| f.sure.iter().map(move |r| (i, r.clone())));
-        for (i, range) in sure.chain(address::across_lines(&lines, &found)) {
+        for (i, range) in sure.chain(address::across_lines(lines, &found)) {
             if let (Some(line), Some((_, spans))) = (lines.get(i), joined.get(i)) {
                 cover(line, spans, range);
             }
@@ -1252,11 +1222,6 @@ mod tests {
             let lines = [line(over, 0.0), line(under, 16.0)];
             assert!(find_redactions(&lines, &o).is_empty(), "{over} / {under}");
         }
-        // Read as one line, the lower one first.
-        let mut both = line("Blue Sky, and more", 16.0);
-        both.words.extend(line("about the project", 0.0).words);
-        let found = find_redactions(&[both], &o);
-        assert_eq!(found, [a[2].rect, b[0].rect.union(&b[1].rect)]);
         // Another block, and the line above.
         for y in [60.0, -16.0] {
             let lines = [line("the project", 0.0), line("Blue Sky", y)];
