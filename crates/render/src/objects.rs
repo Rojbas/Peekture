@@ -317,7 +317,7 @@ pub(crate) fn layer_margin(obj: &Object) -> f32 {
 /// There a clipped layer's curved or slanted edges can come out a few
 /// tenths of a pixel off the whole one's (tiny-skia flattens a clipped
 /// curve anew); shadows and opacity are exact.
-const LAYER_LIMIT: u64 = if cfg!(test) { 200_000 } else { 16 << 20 };
+pub(crate) const LAYER_LIMIT: u64 = if cfg!(test) { 200_000 } else { 16 << 20 };
 
 /// How far past the canvas a clipped layer reaches: the drop shadow's blur
 /// reads 3 × its radius around a pixel, from 3 px away (its offset); 8 was

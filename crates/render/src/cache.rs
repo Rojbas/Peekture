@@ -11,17 +11,26 @@
 //! pixels below them and are always drawn live.
 
 use crate::objects::{
-    draw_object, draw_object_in, fits_a_frame, frame, is_layered, layer_margin, layer_spot,
-    rasterize_layer_sized, rasterize_spot, reads_around, shadow_at,
+    LAYER_LIMIT, draw_object, draw_object_in, fits_a_frame, frame, is_layered, layer_margin,
+    layer_spot, rasterize_layer_sized, rasterize_spot, reads_around, shadow_at,
 };
 use crate::pixels::{image_to_pixmap, pixmap_into_image};
 use crate::{RenderOptions, apply_effects};
 use image::RgbaImage;
 use peekture_doc::{Document, Object, ObjectKind, Pt};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
+
+/// Most pixels the layers over [`LAYER_LIMIT`] that are kept have together,
+/// 256 MB, unless one alone takes more: that one is kept. Drawn anew, a frame
+/// around a long page took 10 seconds at every edit
+/// (`a_layer_the_size_of_the_canvas_is_kept`). More of them, 1.6 GB each on a
+/// 400 megapixel image, are drawn every time
+/// (`large_layers_are_kept_within_a_bound`).
+const LARGE_LAYERS: u64 = if cfg!(test) { 2_000_000 } else { 64 << 20 };
 
 struct CachedLayer {
     key: u64,
@@ -177,7 +186,7 @@ impl RenderCache {
                 pm.draw_pixmap(
                     ox,
                     oy,
-                    layer.as_ref(),
+                    layer.as_ref().as_ref(),
                     &PixmapPaint::default(),
                     Transform::identity(),
                     None,
@@ -276,7 +285,7 @@ impl RenderCache {
                 pm.draw_pixmap(
                     ox.saturating_sub_unsigned(r.0),
                     oy.saturating_sub_unsigned(r.1),
-                    layer.as_ref(),
+                    layer.as_ref().as_ref(),
                     &PixmapPaint::default(),
                     Transform::identity(),
                     None,
@@ -303,15 +312,34 @@ impl RenderCache {
     /// cache when the object only moved by whole pixels.
     /// A layer clipped to the canvas (`LAYER_LIMIT`) is keyed by where it
     /// was clipped too: moved, it holds another part of the object.
-    fn layer(&mut self, obj: &Object, image: (u32, u32)) -> Option<(i32, i32, &Pixmap)> {
+    fn layer(&mut self, obj: &Object, image: (u32, u32)) -> Option<(i32, i32, Cow<'_, Pixmap>)> {
         let spot = layer_spot(obj, image)?;
         let key = spot_key(&spot.local, spot.size);
+        let (x, y) = spot.at;
         if self.layers.get(&obj.id).is_none_or(|l| l.key != key) {
+            self.layers.remove(&obj.id);
             let pm = rasterize_spot(&spot)?;
+            let pixels = |pm: &Pixmap| u64::from(pm.width()) * u64::from(pm.height());
+            let large = |n: &u64| *n > LAYER_LIMIT;
+            let new = pixels(&pm);
+            let kept: u64 = self
+                .layers
+                .values()
+                .map(|l| pixels(&l.pm))
+                .filter(large)
+                .sum();
+            if large(&new) && kept + new > LARGE_LAYERS {
+                if new <= kept {
+                    return Some((x, y, Cow::Owned(pm)));
+                }
+                // The one that takes longest to draw stays, not those that
+                // happened to come first.
+                self.layers.retain(|_, l| !large(&pixels(&l.pm)));
+            }
             self.layers.insert(obj.id, CachedLayer { key, pm });
         }
         let l = self.layers.get(&obj.id)?;
-        Some((spot.at.0, spot.at.1, &l.pm))
+        Some((x, y, Cow::Borrowed(&l.pm)))
     }
 
     /// The cached layer of `obj` and its canvas position, when the cache
@@ -659,7 +687,7 @@ mod tests {
     #[test]
     fn a_dragged_object_is_drawn_as_placed_and_only_in_view_when_large() {
         // The canvas holds the arrows: their layers are whole, not clipped
-        // to it (`LAYER_LIMIT`), so the cache keeps them for the overlay.
+        // to it (`LAYER_LIMIT`), so the cache can keep them for the overlay.
         let mut doc = Document::new(image::RgbaImage::new(9100, 200));
         let shadow = Style {
             shadow: true,
@@ -944,6 +972,63 @@ mod tests {
             .render_region(&doc, (0, 8150, 300, 8250), 0)
             .unwrap();
         assert!(pm.data() == crop(&full, d).as_slice());
+    }
+
+    /// Objects across a very large image each took as much memory as the image,
+    /// kept as long as the capture was open. What does not fit the bound is
+    /// drawn again, the same.
+    #[test]
+    fn large_layers_are_kept_within_a_bound() {
+        let mut doc = Document::new(image::RgbaImage::new(1000, 500));
+        for i in 0..6 {
+            let rect = Rect::from_xywh(5.0 + i as f32, 5.0, 900.0, 450.0);
+            doc.add(ObjectKind::Shape { rect }, Style::default());
+        }
+        let rect = Rect::from_xywh(5.0, 5.0, 90.0, 45.0);
+        let small = doc.add(ObjectKind::Shape { rect }, Style::default());
+        let mut cache = RenderCache::new();
+        let opts = RenderOptions::default();
+        let first = cache.render_canvas(&doc, &opts);
+        assert!(first.data() == crate::render_canvas(&doc, &opts).data());
+        let held = |cache: &RenderCache| -> u64 {
+            let layers = cache.layers.values().map(|l| l.pm.data().len() as u64 / 4);
+            layers.filter(|&n| n > LAYER_LIMIT).sum()
+        };
+        assert!(
+            (1..=LARGE_LAYERS).contains(&held(&cache)),
+            "{}",
+            held(&cache)
+        );
+        assert!(cache.layers.contains_key(&small));
+        assert!(cache.render_canvas(&doc, &opts).data() == first.data());
+    }
+
+    /// A frame around a page larger than `LARGE_LAYERS` is drawn once, not at
+    /// every edit, also when a smaller large layer was kept before it.
+    #[test]
+    fn a_layer_the_size_of_the_canvas_is_kept() {
+        let mut doc = Document::new(image::RgbaImage::new(1000, 3000));
+        let mut shape = |x, y, w, h| {
+            let rect = Rect::from_xywh(x, y, w, h);
+            let style = Style {
+                shadow: true,
+                ..Style::default()
+            };
+            doc.add(ObjectKind::Shape { rect }, style)
+        };
+        let small = shape(100.0, 100.0, 800.0, 400.0);
+        // Its layer is clipped to the canvas and all of the pad around it.
+        let page = shape(-100.0, -100.0, 1200.0, 3200.0);
+        let mut cache = RenderCache::new();
+        let opts = RenderOptions::default();
+        let first = cache.render_canvas(&doc, &opts);
+        let at = |cache: &RenderCache| cache.layers.get(&page).map(|l| l.pm.data().as_ptr());
+        let drawn = at(&cache);
+        assert!(drawn.is_some());
+        assert!(!cache.layers.contains_key(&small));
+        assert!(cache.render_canvas(&doc, &opts).data() == first.data());
+        assert_eq!(at(&cache), drawn, "drawn again");
+        assert!(first.data() == crate::render_canvas(&doc, &opts).data());
     }
 
     /// Huge vector objects (`LAYER_LIMIT`), over the image and far off it,

@@ -96,13 +96,34 @@ fn png_bytes(img: &RgbaImage) -> Result<Vec<u8>> {
 /// twice the largest one image may have.
 const MAX_FILE_PIXELS: u64 = 2 * peekture_engine::commands::MAX_PIXELS;
 
+/// Longest `.peekture` file that is read: all its images with nothing
+/// saved by packing them, and its objects.
+const MAX_FILE_BYTES: u64 = MAX_FILE_PIXELS * 4 + (512 << 20);
+
+/// Most objects and effects a file may have: far more than the program can
+/// be used with, few enough to be held.
+const MAX_OBJECTS: usize = 1_000_000;
+const MAX_EFFECTS: usize = 10_000;
+
+/// The bytes of a `.peekture` file, unless it is longer than `max`.
+fn read_at_most(path: &Path, max: u64) -> Result<Vec<u8>> {
+    let len = std::fs::metadata(path)?.len();
+    if len > max {
+        return Err(IoError::TooLarge(format!(
+            "the file has {} MB; at most {} MB can be opened",
+            len >> 20,
+            max >> 20
+        )));
+    }
+    Ok(std::fs::read(path)?)
+}
+
 /// An image file's width and height from its header, without decoding it;
-/// for a `.peekture` file its image's (its entries are read, not decoded).
+/// for a `.peekture` file its image's, reading no more than that header.
 /// `None` when it is neither.
 pub fn file_dimensions(path: &Path) -> Option<(u32, u32)> {
     if is_peekture(path) {
-        let bytes = std::fs::read(path).ok()?;
-        return dimensions(entries(&bytes).ok()?.get("base.png")?).ok();
+        return base_dimensions(std::fs::File::open(path).ok()?).ok();
     }
     image::ImageReader::open(path)
         .ok()?
@@ -130,6 +151,42 @@ pub fn summary(path: &Path) -> Result<Summary> {
     summary_from(std::fs::File::open(path)?)
 }
 
+/// The start of an entry: its name, at most 1024 bytes of it, and its length.
+fn entry_start(r: &mut impl Read) -> Result<(Vec<u8>, u64)> {
+    let mut number = [0u8; 4];
+    r.read_exact(&mut number)?;
+    let mut name = Vec::new();
+    let name_len = u64::from(u32::from_le_bytes(number));
+    r.by_ref().take(name_len.min(1024)).read_to_end(&mut name)?;
+    let mut len = [0u8; 8];
+    r.read_exact(&mut len)?;
+    Ok((name, u64::from_le_bytes(len)))
+}
+
+/// Pass over `len` bytes.
+fn skip<R: Read + Seek>(r: &mut std::io::BufReader<R>, len: u64) -> Result<()> {
+    let len =
+        i64::try_from(len).map_err(|_| IoError::Io(std::io::ErrorKind::UnexpectedEof.into()))?;
+    Ok(r.seek_relative(len)?)
+}
+
+/// How much of an image tells its size.
+const IMAGE_HEADER: u64 = 64 * 1024;
+
+fn base_dimensions(r: impl Read + Seek) -> Result<(u32, u32)> {
+    let mut r = std::io::BufReader::new(r);
+    for _ in 0..read_header(&mut r)? {
+        let (name, len) = entry_start(&mut r)?;
+        if name == b"base.png" {
+            let mut data = Vec::new();
+            r.take(len.min(IMAGE_HEADER)).read_to_end(&mut data)?;
+            return dimensions(&data);
+        }
+        skip(&mut r, len)?;
+    }
+    Err(IoError::Missing("base.png".into()))
+}
+
 fn summary_from(r: impl Read + Seek) -> Result<Summary> {
     // The objects are skipped, not built.
     #[derive(serde::Deserialize)]
@@ -137,25 +194,17 @@ fn summary_from(r: impl Read + Seek) -> Result<Summary> {
         meta: CaptureMeta,
     }
     let mut r = std::io::BufReader::new(r);
-    let mut number = [0u8; 4];
     let count = read_header(&mut r)?;
     let (mut meta, mut size) = (None, None);
     // Both come first in the files Peekture writes.
     for _ in 0..count.min(16) {
-        r.read_exact(&mut number)?;
-        let mut name = Vec::new();
-        let name_len = u64::from(u32::from_le_bytes(number));
-        r.by_ref().take(name_len.min(1024)).read_to_end(&mut name)?;
-        let mut len = [0u8; 8];
-        r.read_exact(&mut len)?;
-        let len = u64::from_le_bytes(len);
+        let (name, len) = entry_start(&mut r)?;
         let most = match name.as_slice() {
             b"doc.json" if len > MAX_SUMMARY => {
                 return Err(IoError::TooLarge("its doc.json".into()));
             }
             b"doc.json" => len,
-            // The header of the image is enough.
-            b"base.png" => len.min(64 * 1024),
+            b"base.png" => len.min(IMAGE_HEADER),
             _ => 0,
         };
         let mut data = Vec::new();
@@ -172,9 +221,7 @@ fn summary_from(r: impl Read + Seek) -> Result<Summary> {
                 height,
             });
         }
-        let rest = i64::try_from(len.saturating_sub(most))
-            .map_err(|_| IoError::Io(std::io::ErrorKind::UnexpectedEof.into()))?;
-        r.seek_relative(rest)?;
+        skip(&mut r, len.saturating_sub(most))?;
     }
     Err(IoError::Missing("doc.json or base.png".into()))
 }
@@ -281,7 +328,7 @@ pub fn load_checked(path: &Path, allow: impl Fn(u64) -> bool) -> Result<Document
             len >> 20
         )));
     }
-    from_bytes_checked(&std::fs::read(path)?, allow)
+    from_bytes_checked(&read_at_most(path, MAX_FILE_BYTES)?, allow)
 }
 
 fn from_bytes_checked(bytes: &[u8], allow: impl Fn(u64) -> bool) -> Result<Document> {
@@ -292,7 +339,26 @@ fn from_bytes_checked(bytes: &[u8], allow: impl Fn(u64) -> bool) -> Result<Docum
             .copied()
             .ok_or_else(|| IoError::Missing(n.to_owned()))
     };
-    let mut doc: Document = serde_json::from_slice(get("doc.json")?)?;
+    // Counted before they are built: in memory an object takes many times
+    // what it takes in the file (`a_file_with_too_many_objects_is_refused`).
+    #[derive(serde::Deserialize)]
+    struct Count {
+        objects: Vec<serde::de::IgnoredAny>,
+        effects: Vec<serde::de::IgnoredAny>,
+    }
+    let json = get("doc.json")?;
+    let n: Count = serde_json::from_slice(json)?;
+    for (n, max, what) in [
+        (n.objects.len(), MAX_OBJECTS, "objects"),
+        (n.effects.len(), MAX_EFFECTS, "effects"),
+    ] {
+        if n > max {
+            return Err(IoError::TooLarge(format!(
+                "it has {n} {what}; at most {max} in one file"
+            )));
+        }
+    }
+    let mut doc: Document = serde_json::from_slice(json)?;
     // Numbers too big for f32 read as infinity, which saves as `null`.
     peekture_engine::commands::numbers_into_range(&mut doc);
     // All its images together, from their headers before any is decoded:
@@ -328,6 +394,8 @@ fn from_bytes_checked(bytes: &[u8], allow: impl Fn(u64) -> bool) -> Result<Docum
             *pixels = Arc::new(img);
         }
     }
+    // Last: its images are found by the ids it was saved with.
+    doc.ids_into_range();
     Ok(doc)
 }
 
@@ -456,7 +524,7 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 pub fn load(path: &Path) -> Result<Document> {
-    from_bytes(&std::fs::read(path)?)
+    from_bytes(&read_at_most(path, MAX_FILE_BYTES)?)
 }
 
 /// Open any supported file: `.peekture` documents or raster images.
@@ -706,6 +774,80 @@ mod tests {
         entries.extend(ids.iter().map(|id| (format!("img/{id}.png"), big.clone())));
         let err = from_bytes(&container(&entries)).unwrap_err().to_string();
         assert!(err.contains("add up"), "{err}");
+    }
+
+    /// The last ids and step numbers there are left none for the next object:
+    /// adding one panicked, or gave it an id already in use. Ids in range stay.
+    #[test]
+    fn a_file_with_the_last_ids_opens_with_room_for_more() {
+        let mut doc = Document::new(RgbaImage::new(4, 4));
+        let pixels = Arc::new(RgbaImage::from_pixel(1, 1, image::Rgba([9, 8, 7, 255])));
+        let rect = Rect::from_xywh(0.0, 0.0, 1.0, 1.0);
+        doc.add(ObjectKind::Image { rect, pixels }, Style::default());
+        let (center, number) = (Pt::ZERO, u32::MAX);
+        doc.add(ObjectKind::Step { center, number }, Style::default());
+        let ids = |d: &Document| d.objects.iter().map(|o| o.id).collect::<Vec<_>>();
+        doc.objects[0].id = 77;
+        let kept = from_bytes(&to_bytes(&doc).unwrap()).unwrap();
+        assert_eq!(ids(&kept), [77, 2]);
+
+        doc.objects[0].id = u64::MAX;
+        let mut doc = from_bytes(&to_bytes(&doc).unwrap()).unwrap();
+        assert!(matches!(&doc.objects[0].kind,
+            ObjectKind::Image { pixels, .. } if pixels.get_pixel(0, 0).0 == [9, 8, 7, 255]));
+        for _ in 0..2 {
+            let number = doc.next_step_number();
+            doc.add(ObjectKind::Step { center, number }, Style::default());
+        }
+        assert_eq!(ids(&doc), [1, 2, 3, 4]);
+        let mut steps = doc.objects.iter().filter_map(|o| match o.kind {
+            ObjectKind::Step { number, .. } => Some(number),
+            _ => None,
+        });
+        let first = steps.next().unwrap();
+        assert_eq!(steps.collect::<Vec<_>>(), [first + 1, first + 2]);
+    }
+
+    #[test]
+    fn a_file_with_too_many_objects_is_refused() {
+        let doc = Document::new(RgbaImage::new(4, 4));
+        let json = serde_json::to_string(&doc).unwrap();
+        for (what, max) in [("objects", MAX_OBJECTS), ("effects", MAX_EFFECTS)] {
+            // Not objects at all: they are counted before they are read.
+            let many = vec!["0"; max + 1].join(",");
+            let json = json.replace(&format!("\"{what}\":["), &format!("\"{what}\":[{many}"));
+            let entries = [
+                ("doc.json".to_owned(), json.into_bytes()),
+                ("base.png".to_owned(), png_bytes(&doc.base).unwrap()),
+            ];
+            let err = from_bytes(&container(&entries)).unwrap_err();
+            assert!(matches!(err, IoError::TooLarge(_)), "{err}");
+            assert!(err.to_string().contains(what), "{err}");
+        }
+    }
+
+    /// The size of the image is read from its header, wherever in the file it
+    /// lies, and a file that is too long is not read.
+    #[test]
+    fn a_long_file_is_not_read_whole() {
+        let mut png = png_bytes(&RgbaImage::new(7, 5)).unwrap();
+        png.resize(IMAGE_HEADER as usize * 40, 0);
+        let entries = [
+            ("img/1.png".to_owned(), vec![0; 3_000_000]),
+            ("base.png".to_owned(), png),
+        ];
+        let bytes = container(&entries);
+        let path =
+            std::env::temp_dir().join(format!("peekture-size-{}.peekture", std::process::id()));
+        // Cut off in the image: only its header is needed.
+        std::fs::write(&path, bytes.get(..3_100_000).unwrap()).unwrap();
+        let size = file_dimensions(&path);
+        let long = read_at_most(&path, 3_000_000);
+        let read = read_at_most(&path, 3_100_000);
+        std::fs::remove_file(&path).ok();
+        assert_eq!(size, Some((7, 5)));
+        assert!(matches!(long, Err(IoError::TooLarge(_))));
+        assert_eq!(read.unwrap().len(), 3_100_000);
     }
 
     /// The file was read whole before its size was checked.

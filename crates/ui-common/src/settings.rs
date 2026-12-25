@@ -244,10 +244,11 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(paths: &Paths) -> Self {
-        let mut s: Settings = std::fs::read(paths.settings_file())
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
+        let mut s: Settings = read_object(paths)
+            .and_then(|m| readable(Value::Object(m), &reads))
+            .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
+        s.numbers_into_range();
         // Old default toolbars (ending in Selection, or Selection, Blur and
         // Step) become the new one; Selection is then the recent tool.
         let old = [Tool::DEFAULT_TOOLBAR.as_slice(), &[Tool::Selection]].concat();
@@ -267,6 +268,22 @@ impl Settings {
             s.presets_version = PRESETS_VERSION;
         }
         s
+    }
+
+    /// A number too big for `f32` reads as infinity. New objects would be drawn
+    /// with it, and it is saved as `null`, which does not read.
+    fn numbers_into_range(&mut self) {
+        for s in self.tool_styles.values_mut() {
+            peekture_engine::commands::style_into_range(s);
+        }
+        // Saved from an object, which resizing may have taken past what a
+        // tool's own style may hold.
+        for s in self.custom_quick_styles.values_mut().flatten() {
+            peekture_engine::commands::saved_style_into_range(s);
+        }
+        if !self.quick_styles_height.is_finite() {
+            self.quick_styles_height = QUICK_STYLES_HEIGHT;
+        }
     }
 
     /// Write the keys `owner` owns into the settings file, keeping the other
@@ -307,18 +324,19 @@ impl Settings {
     /// Take the keys `owner` does not own from the settings file (the other
     /// program changed them: the theme, say); keep the rest as it is.
     pub fn take_others(&mut self, paths: &Paths, owner: Owner) {
-        let (Some(disk), Ok(Value::Object(mut mine))) =
+        let (Some(mut disk), Ok(Value::Object(mut mine))) =
             (read_object(paths), serde_json::to_value(&*self))
         else {
             return;
         };
-        for (k, v) in disk {
-            if !owner.owns(&k) {
-                mine.insert(k, v);
-            }
-        }
+        disk.retain(|k, _| !owner.owns(k));
+        let Some(Value::Object(disk)) = readable(Value::Object(disk), &reads) else {
+            return;
+        };
+        mine.extend(disk);
         if let Ok(s) = serde_json::from_value(Value::Object(mine)) {
             *self = s;
+            self.numbers_into_range();
         }
     }
 
@@ -351,6 +369,37 @@ impl Owner {
     pub fn owns(self, key: &str) -> bool {
         CAPTURE_KEYS.contains(&key) == (self == Owner::Capture)
     }
+}
+
+fn reads(v: Value) -> bool {
+    serde_json::from_value::<Settings>(v).is_ok()
+}
+
+/// `v` without the values in it that do not read (a damaged one, a tool of a
+/// newer version), each tried on its own; `None` when nothing of it reads. One
+/// such value reset all settings
+/// (`a_value_that_does_not_read_loses_no_other_setting`).
+fn readable(v: Value, reads: &dyn Fn(Value) -> bool) -> Option<Value> {
+    if reads(v.clone()) {
+        return Some(v);
+    }
+    let v = match v {
+        Value::Object(m) => {
+            let kept = m.into_iter().filter_map(|(k, v)| {
+                let within = |v| reads(Value::Object([(k.clone(), v)].into_iter().collect()));
+                let v = readable(v, &within)?;
+                Some((k, v))
+            });
+            Value::Object(kept.collect())
+        }
+        Value::Array(a) => {
+            let within = |v| reads(Value::Array(vec![v]));
+            let kept = a.into_iter().filter_map(|v| readable(v, &within));
+            Value::Array(kept.collect())
+        }
+        _ => return None,
+    };
+    reads(v.clone()).then_some(v)
 }
 
 fn read_object(paths: &Paths) -> Option<serde_json::Map<String, Value>> {
@@ -395,6 +444,80 @@ mod tests {
         std::fs::write(paths.settings_file(), "{oops").expect("write");
         capture.save_as(&paths, Owner::Capture);
         assert_eq!(Settings::load(&paths).theme, ThemeChoice::Dark);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// One value that did not read (`null`, as an infinite number is saved)
+    /// reset every setting, and a huge one gave new objects infinite width.
+    #[test]
+    fn a_value_that_does_not_read_loses_no_other_setting() {
+        let root = std::env::temp_dir().join(format!("peekture-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("folder");
+        let paths = Paths {
+            root: root.clone(),
+            portable: true,
+        };
+        let mut s = Settings {
+            theme: ThemeChoice::Dark,
+            new_image_size: [640, 480],
+            quick_styles_height: 123.0,
+            ..Settings::default()
+        };
+        let style = |width| Style {
+            width,
+            font_size: 33.0,
+            ..Style::default()
+        };
+        s.tool_styles.insert(Tool::Arrow, style(9.0));
+        s.tool_styles.insert(Tool::Text, style(8.0));
+        // From an object of an enlarged image.
+        let large = Style {
+            font_size: 1500.0,
+            ..style(500.0)
+        };
+        s.custom_quick_styles
+            .insert(Tool::Arrow, vec![style(2.0), style(3.0), large.clone()]);
+        let whole = serde_json::to_value(&s).expect("serialize");
+        let load = |json: &Value| {
+            std::fs::write(paths.settings_file(), json.to_string()).expect("write");
+            Settings::load(&paths)
+        };
+        assert_eq!(serde_json::to_value(load(&whole)).expect("json"), whole);
+
+        let mut json = whole.clone();
+        for (at, v) in [
+            ("/tool_styles/Arrow/width", Value::Null),
+            ("/tool_styles/Text/width", serde_json::json!(1e39)),
+            (
+                "/custom_quick_styles/Arrow/0/width",
+                serde_json::json!(1e39),
+            ),
+            ("/custom_quick_styles/Arrow/1/opacity", Value::Null),
+            ("/quick_styles_height", serde_json::json!(1e39)),
+            ("/presets/0/mode", "Later".into()),
+            ("/toolbar/0", "Later".into()),
+            ("/new_image_size/1", Value::Null),
+        ] {
+            *json.pointer_mut(at).expect(at) = v;
+        }
+        let back = load(&json);
+        assert_eq!(back.theme, ThemeChoice::Dark);
+        let d = Style::default();
+        // Only the number itself is lost.
+        assert_eq!(back.tool_styles[&Tool::Arrow], style(d.width));
+        assert_eq!(back.tool_styles[&Tool::Text], style(d.width));
+        let quick = &back.custom_quick_styles[&Tool::Arrow];
+        assert_eq!(quick, &[style(d.width), style(3.0), large]);
+        assert_eq!(back.quick_styles_height, QUICK_STYLES_HEIGHT);
+        assert_eq!(back.presets, s.presets[1..]);
+        assert_eq!(back.toolbar, s.toolbar[1..]);
+        assert_eq!(back.new_image_size, Settings::default().new_image_size);
+
+        // The other program's changes come through as well.
+        let mut capture = Settings::load(&paths);
+        capture.theme = ThemeChoice::Light;
+        capture.take_others(&paths, Owner::Capture);
+        assert_eq!(capture.theme, ThemeChoice::Dark);
         std::fs::remove_dir_all(&root).ok();
     }
 

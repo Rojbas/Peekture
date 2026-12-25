@@ -29,6 +29,10 @@ pub const MAX_SIDE: u32 = 1_000_000;
 /// a 1920 px wide capture may be about 208 000 px long.
 pub const MAX_PIXELS: u64 = 400_000_000;
 
+/// Largest object id a file may use: a JSON number holds each up to it
+/// exactly, and no use of the program comes near.
+pub const MAX_ID: u64 = 1 << 53;
+
 /// Whether a `w` × `h` image is within [`MAX_SIDE`] and [`MAX_PIXELS`].
 pub fn size_allowed(w: u64, h: u64) -> bool {
     let side = 1..=u64::from(MAX_SIDE);
@@ -274,10 +278,24 @@ impl Document {
     pub fn alloc_id(&mut self) -> u64 {
         // Ids may have been assigned by a loaded file; never hand out a duplicate.
         let max = self.objects.iter().map(|o| o.id).max().unwrap_or(0);
-        self.next_id = self.next_id.max(max + 1);
+        // Ids of an opened file are at most [`MAX_ID`].
+        self.next_id = self.next_id.max(max.saturating_add(1));
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = id.saturating_add(1);
         id
+    }
+
+    /// For a file just read: ids with no room after them are given anew, in
+    /// the objects' order. The next object's id overflowed, and was then one
+    /// already in use.
+    pub fn ids_into_range(&mut self) {
+        let max = self.objects.iter().map(|o| o.id).max().unwrap_or(0);
+        if max.max(self.next_id) > MAX_ID {
+            for (o, id) in self.objects.iter_mut().zip(1..) {
+                o.id = id;
+            }
+            self.next_id = self.objects.len() as u64 + 1;
+        }
     }
 
     pub fn get(&self, id: u64) -> Option<&Object> {
@@ -321,7 +339,7 @@ impl Document {
                 _ => None,
             })
             .max()
-            .map_or(1, |n| n + 1)
+            .map_or(1, |n: u32| n.saturating_add(1))
     }
 
     pub fn bring_to_front(&mut self, id: u64) {

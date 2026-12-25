@@ -77,6 +77,8 @@ pub(crate) struct GlyphCache {
     /// What the cached entries cost, [`glyph_entry_bytes`] summed.
     bytes: usize,
     budget: usize,
+    /// The most bytes one glyph is drawn with ([`MAX_GLYPH_BYTES`]).
+    largest: usize,
 }
 
 impl GlyphCache {
@@ -85,7 +87,44 @@ impl GlyphCache {
             swash: SwashCache::new(),
             bytes: 0,
             budget,
+            largest: MAX_GLYPH_BYTES,
         }
+    }
+
+    /// About the bytes the picture of `key` takes, from its outline.
+    fn glyph_bytes(&mut self, fonts: &mut FontSystem, key: CacheKey) -> usize {
+        use cosmic_text::Command;
+        let size = f32::from_bits(key.font_size_bits);
+        let color = fonts
+            .get_font(key.font_id, key.font_weight)
+            .is_some_and(|f| {
+                let f = f.as_swash();
+                f.color_palettes().next().is_some() || f.color_strikes().next().is_some()
+            });
+        let outline = self.swash.get_outline_commands_uncached(fonts, key);
+        let mut x = (f32::INFINITY, f32::NEG_INFINITY);
+        let mut y = x;
+        for c in outline.iter().flatten() {
+            let points: &[_] = match c {
+                Command::MoveTo(a) | Command::LineTo(a) => &[*a],
+                Command::QuadTo(a, b) => &[*a, *b],
+                Command::CurveTo(a, b, c) => &[*a, *b, *c],
+                Command::Close => &[],
+            };
+            for p in points {
+                x = (x.0.min(p.x), x.1.max(p.x));
+                y = (y.0.min(p.y), y.1.max(p.y));
+            }
+        }
+        let area = if x.0 <= x.1 {
+            (x.1 - x.0 + 1.0) * (y.1 - y.0 + 1.0)
+        } else if color {
+            // A picture, not an outline (some emoji): a little over the size.
+            size * size * 2.0
+        } else {
+            0.0
+        };
+        (area * if color { 4.0 } else { 1.0 }) as usize
     }
 
     /// [`SwashCache::with_pixels`], then keeps the cache within its budget.
@@ -97,6 +136,14 @@ impl GlyphCache {
         f: F,
     ) {
         let cached = self.swash.image_cache.contains_key(&key);
+        // Looked at before it is drawn, which takes the memory. Below 1024 px
+        // no glyph comes near.
+        if !cached
+            && f32::from_bits(key.font_size_bits) > 1024.0
+            && self.glyph_bytes(fonts, key) > self.largest
+        {
+            return;
+        }
         self.swash.with_pixels(fonts, key, base, f);
         if cached {
             return;
@@ -188,6 +235,12 @@ pub(crate) enum TextAlign {
 /// Far above the text sizes commands allow (1000), so that a Question
 /// stamp drawn several thousand pixels tall on a large image still shows.
 const MAX_GLYPH_PX: f32 = 8192.0;
+
+/// The most memory one glyph is drawn with: four times a square of
+/// [`MAX_GLYPH_PX`], or that square in colour. Past it (a ligature many times
+/// wider than the font size) the glyph is left out
+/// (`a_glyph_that_takes_too_much_memory_is_left_out`).
+const MAX_GLYPH_BYTES: usize = 4 * (MAX_GLYPH_PX * MAX_GLYPH_PX) as usize;
 
 /// The largest text box drawn, in pixels a side: glyph positions stay far
 /// inside i32 (far above any image, `MAX_SIDE`).
@@ -382,6 +435,35 @@ mod tests {
             }
         }
         assert!(evictions > 2, "{evictions} evictions");
+    }
+
+    /// The memory a glyph takes is known before it is drawn, wide and coloured
+    /// ones included, whichever fonts are installed.
+    #[test]
+    fn a_glyph_that_takes_too_much_memory_is_left_out() {
+        let mut eng = TextEngine::global()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut cache = GlyphCache::new(usize::MAX);
+        for text in ["W", "i", "\u{fdfd}", "\u{1f600}"] {
+            for key in keys(&mut eng, text, 1100.0) {
+                let guess = cache.glyph_bytes(&mut eng.fonts, key);
+                assert!(draw(&mut cache, &mut eng.fonts, key) > 0, "{text}");
+                let image = cache.swash.image_cache[&key].as_ref().unwrap();
+                let real = image.data.len();
+                assert!(guess >= real * 9 / 10, "{text}: {guess}, takes {real}");
+                assert!(guess <= real * 5, "{text}: {guess}, takes {real}");
+
+                let mut small = GlyphCache::new(usize::MAX);
+                small.largest = guess - 1;
+                assert_eq!(draw(&mut small, &mut eng.fonts, key), 0, "{text}");
+                assert!(small.swash.image_cache.is_empty(), "{text}: rasterised");
+            }
+        }
+        // The largest letters there are, are drawn.
+        for key in keys(&mut eng, "W", MAX_GLYPH_PX) {
+            assert!(cache.glyph_bytes(&mut eng.fonts, key) <= MAX_GLYPH_BYTES);
+        }
     }
 
     #[test]

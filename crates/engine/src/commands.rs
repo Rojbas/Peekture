@@ -503,6 +503,19 @@ pub fn style_into_range(s: &mut Style) {
     }
 }
 
+/// Bring each number of a style read from a file into the range a file may hold
+/// ([`style_numbers`]): what resizing scales, up to [`MAX_NUMBER`]. For an
+/// object of a document, and a Quick Style saved from one.
+pub fn saved_style_into_range(s: &mut Style) {
+    let max = MAX_NUMBER as f32;
+    let mut defaults = Style::default();
+    let defaults = style_numbers(&mut defaults).map(|(d, ..)| *d);
+    for ((x, lo, hi, scaled), d) in style_numbers(s).into_iter().zip(defaults) {
+        let (lo, hi) = if scaled { (0.0, max) } else { (lo, hi) };
+        *x = if x.is_finite() { x.clamp(lo, hi) } else { d };
+    }
+}
+
 /// Farthest from the origin a coordinate of an opened document may be: a
 /// thousand times the longest image side, which no real object comes near,
 /// and far enough below `f32::MAX` that moving and scaling stay finite.
@@ -533,14 +546,13 @@ pub fn numbers_into_range(doc: &mut Document) {
     };
     let max = MAX_NUMBER as f32;
     let setting = |x: &mut f32| bring(x, -max, max, 0.0);
-    let mut defaults = Style::default();
-    let defaults = style_numbers(&mut defaults).map(|(d, ..)| *d);
     for o in &mut doc.objects {
-        for ((x, lo, hi, scaled), d) in style_numbers(&mut o.style).into_iter().zip(defaults) {
-            let (lo, hi) = if scaled { (0.0, max) } else { (lo, hi) };
-            bring(x, lo, hi, d);
-        }
+        saved_style_into_range(&mut o.style);
         o.for_each_point_mut(coordinate);
+        // The next step's number is one more.
+        if let ObjectKind::Step { number, .. } = &mut o.kind {
+            *number = (*number).min(MAX_NUMBER as u32);
+        }
     }
     if let Some(r) = &mut doc.original {
         coordinate(&mut r.min);
