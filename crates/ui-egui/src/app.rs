@@ -81,12 +81,28 @@ enum Dialog {
     Recover,
     /// Closing with unsaved changes to files outside the Library.
     ConfirmExit,
-    /// Closing these captures (tab ids), several of them not saved.
+    /// Closing these captures (tab ids), at least one of them not saved.
     ConfirmClose(Vec<u64>),
+    /// "Ask for Each" in one of the two above: a question for each capture.
+    AskEach(AskEach),
     /// Deleting several Library captures at once.
     ConfirmDelete(Vec<PathBuf>),
     /// Work that fits in memory but may slow the computer down: go ahead?
     SlowWork(crate::editor::SlowWork),
+}
+
+/// The questions of "Ask for Each" and the answers so far. Nothing is saved or
+/// closed before the last answer, so Cancel leaves every capture open
+/// (`ask_for_each_acts_after_the_last_answer`).
+struct AskEach {
+    /// The captures to close (tab ids); the saved ones are not asked about.
+    ids: Vec<u64>,
+    /// The captures asked about, and whether to save each.
+    answers: Vec<(u64, bool)>,
+    /// Close the window afterwards.
+    exit: bool,
+    /// What was shown before the questions, each asked over its capture.
+    shown: (MainView, Option<u64>),
 }
 
 impl Dialog {
@@ -157,6 +173,71 @@ pub struct PeektureApp {
     start_cloak: Option<(isize, u64, std::time::Instant)>,
     /// How New Capture reaches the Capture program (`None`: capture here).
     capture_link: Option<CaptureLink>,
+}
+
+/// The buttons of Save Changes?.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Save,
+    Each,
+    DontSave,
+    Cancel,
+}
+
+/// The buttons of Save Changes? for the captures `unsaved` (their tab ids
+/// first). Enter is Save until Tab goes to another button. The buttons
+/// belong to the captures listed: when another capture is asked about, or one
+/// comes in, a click begun before does not count and Enter is Save again.
+fn save_buttons(ui: &mut egui::Ui, unsaved: &[(u64, String, String)]) -> Option<Answer> {
+    let several = unsaved.len() > 1;
+    let buttons = [
+        (if several { "Save All" } else { "Save" }, Answer::Save),
+        ("Ask for Each", Answer::Each),
+        ("Don't Save", Answer::DontSave),
+        ("Cancel", Answer::Cancel),
+    ];
+    // A held Enter is one answer, not one to every question of "Ask for Each"
+    // (`save_changes_takes_a_held_enter_once`).
+    ui.input_mut(|i| {
+        i.events.retain(|e| {
+            use egui::{Event, Key};
+            !matches!(
+                e,
+                Event::Key {
+                    key: Key::Enter | Key::Space,
+                    repeat: true,
+                    ..
+                }
+            )
+        });
+    });
+    let (mut answer, mut save, mut focused) = (None, None, false);
+    let ids: Vec<u64> = unsaved.iter().map(|(id, ..)| *id).collect();
+    ui.push_id(ids, |ui| {
+        // The button Enter presses has an accent border; the theme's own mark
+        // is the dark grey of a pressed button.
+        let accent = Palette::get(ui.ctx()).accent;
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.active = widgets.hovered;
+        widgets.active.bg_stroke = egui::Stroke::new(2.0, accent);
+        ui.horizontal(|ui| {
+            for (label, a) in buttons {
+                if a == Answer::Each && !several {
+                    continue;
+                }
+                let r = ui.button(label);
+                if r.clicked() {
+                    answer = Some(a);
+                }
+                focused |= r.has_focus();
+                save.get_or_insert(r);
+            }
+        });
+    });
+    if let Some(save) = save.filter(|_| !focused) {
+        save.request_focus();
+    }
+    answer
 }
 
 /// What a dialog's OK button does, run once the dialog has closed.
@@ -1007,6 +1088,30 @@ impl PeektureApp {
             .collect()
     }
 
+    /// The window is to close: save what saves itself, and ask about the
+    /// changes left (files outside the Library, or a failed Library write).
+    /// Part of `logic`: a minimised or covered window draws no `ui`, and closed
+    /// from the taskbar without asking. The question then brings the window up
+    /// (`closing_a_minimised_window_asks_and_shows_it`).
+    fn close_requested(&mut self, ctx: &Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        for i in 0..self.editor.tabs.len() {
+            self.autosave(i);
+        }
+        if !self.exit_confirmed && !self.unsaved_files().is_empty() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            self.dialog = Some(Dialog::ConfirmExit);
+            return;
+        }
+        self.settings.save_as(&self.paths, Owner::Editor);
+        // A clean exit: nothing to recover next time.
+        self.recovery = None;
+    }
+
     /// Close the window now, without asking about unsaved files again.
     fn exit_now(&mut self, ctx: &Context) {
         self.exit_confirmed = true;
@@ -1050,21 +1155,92 @@ impl PeektureApp {
         self.editor.tabs.iter().position(|t| t.id == id)
     }
 
-    /// Close several captures. When more than one is not saved, one question
-    /// is asked for all of them, and nothing closes before the answer
+    /// Close several captures. When any is not saved, one question is asked
+    /// for all of them, and nothing closes before the answer
     /// (`closing_several_unsaved_captures_asks_once`).
     fn close_tabs(&mut self, many: impl IntoIterator<Item = usize>) {
-        let (mut ids, mut unsaved) = (Vec::new(), 0);
+        let (mut ids, mut unsaved) = (Vec::new(), false);
         for i in many {
             self.autosave(i);
-            unsaved += usize::from(self.has_unsaved_file(i));
+            unsaved |= self.has_unsaved_file(i);
             ids.extend(self.editor.tabs.get(i).map(|t| t.id));
         }
-        if unsaved > 1 {
+        if unsaved {
             self.dialog = Some(Dialog::ConfirmClose(ids));
         } else {
-            self.close_each(&ids, Self::close_tab);
+            self.close_each(&ids, |app, i| {
+                app.editor.close(i);
+            });
         }
+    }
+
+    /// Start the questions of "Ask for Each", for captures `ids` or, on
+    /// exit (`None`), for all that are not saved.
+    fn ask_each(&mut self, ids: Option<Vec<u64>>) {
+        let exit = ids.is_none();
+        let ids = ids.unwrap_or_else(|| {
+            let unsaved = self.unsaved_files().into_iter();
+            unsaved
+                .filter_map(|i| self.editor.tabs.get(i).map(|t| t.id))
+                .collect()
+        });
+        let shown = (self.view, self.editor.tab().map(|t| t.id));
+        self.dialog = Some(Dialog::AskEach(AskEach {
+            ids,
+            answers: Vec::new(),
+            exit,
+            shown,
+        }));
+    }
+
+    /// The capture "Ask for Each" asks about now: the first not saved and not
+    /// answered, so one closed or saved meanwhile is passed over.
+    fn question(&self, ask: &AskEach) -> Option<u64> {
+        let open = |id: &u64| self.index_of(*id).is_some_and(|i| self.has_unsaved_file(i));
+        let asked = |id: &u64| ask.answers.iter().any(|(a, _)| a == id);
+        ask.ids.iter().copied().find(|id| open(id) && !asked(id))
+    }
+
+    /// Every frame before the dialog is drawn: show the capture "Ask for
+    /// Each" asks about (also when another one came in and was shown), or, with
+    /// no question left, do as answered.
+    fn ask_next(&mut self, ctx: &Context) {
+        let question = match &self.dialog {
+            Some(Dialog::AskEach(ask)) => self.question(ask),
+            _ => return,
+        };
+        if question.is_some() {
+            if question != self.editor.tab().map(|t| t.id) {
+                // The canvas is drawn already.
+                ctx.request_repaint();
+            }
+            self.view = MainView::Editor;
+            self.show_again(question);
+        } else if let Some(Dialog::AskEach(ask)) = self.dialog.take() {
+            let exit = ask.exit;
+            if self.answer_each(&ask) && exit {
+                // Not `exit_now`, as in `save_all_and_exit`.
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// Every question of "Ask for Each" is answered: save, then close.
+    /// Returns whether all went as answered. Saving comes first and stops at the
+    /// first capture not saved, so that nothing is thrown away before.
+    fn answer_each(&mut self, ask: &AskEach) -> bool {
+        self.view = ask.shown.0;
+        self.show_again(ask.shown.1);
+        let save = |id: u64| ask.answers.contains(&(id, true));
+        let mut ids = ask.ids.clone();
+        ids.sort_by_key(|id| !save(*id));
+        self.close_each(&ids, |app, i| {
+            if app.editor.tabs.get(i).is_some_and(|t| save(t.id)) {
+                app.save_and_close(i);
+            } else {
+                app.editor.close(i);
+            }
+        })
     }
 
     /// Close captures `ids` with `close`, the unsaved ones first. Stops at the
@@ -1084,42 +1260,15 @@ impl PeektureApp {
         true
     }
 
+    /// Close tab `i`, asking first when it is not saved.
     fn close_tab(&mut self, i: usize) {
-        self.autosave(i);
-        if self.has_unsaved_file(i) {
-            if !self.native_dialog_allowed() {
-                return;
-            }
-            // By name: with several closing, it need not be the one shown.
-            let question = self.editor.tabs.get(i).map_or_else(String::new, |t| {
-                let title = t.title();
-                if t.path.is_some() {
-                    format!("Save changes to “{title}” before closing?")
-                } else {
-                    format!("“{title}” is not saved. Save it before closing?")
-                }
-            });
-            let r = rfd::MessageDialog::new()
-                .set_title(TITLE_PREFIX)
-                .set_description(question)
-                .set_buttons(rfd::MessageButtons::YesNoCancel)
-                .show();
-            match r {
-                rfd::MessageDialogResult::Yes => self.save_and_close(i),
-                rfd::MessageDialogResult::Cancel => {}
-                _ => {
-                    self.editor.close(i);
-                }
-            }
-            return;
-        }
-        self.editor.close(i);
+        self.close_tabs([i]);
     }
 
-    /// "Yes" to saving before closing: save tab `i`, and close it only when
+    /// "Save" before closing: save tab `i`, and close it only when
     /// the save happened. A cancelled Save As or a failed write closed it
     /// anyway, its recovery copy with it, and the changes were lost
-    /// (`yes_closes_a_capture_only_once_it_is_saved`). The capture shown
+    /// (`save_closes_a_capture_only_once_it_is_saved`). The capture shown
     /// before stays shown (saving shows tab `i`; closing it showed its
     /// neighbour).
     fn save_and_close(&mut self, i: usize) {
@@ -1792,26 +1941,36 @@ impl PeektureApp {
     }
 
     fn dialogs(&mut self, ctx: &Context) {
+        self.ask_next(ctx);
         // Read before the dialog borrows `self`: what Save Changes? lists.
-        let unsaved: Vec<(String, String)> = match self.dialog {
-            Some(Dialog::ConfirmExit | Dialog::ConfirmClose(_)) => self
-                .unsaved_files()
-                .into_iter()
-                .filter_map(|i| self.editor.tabs.get(i))
-                .filter(|t| match &self.dialog {
-                    Some(Dialog::ConfirmClose(ids)) => ids.contains(&t.id),
-                    _ => true,
-                })
-                .map(|t| {
-                    let from = t.path.as_ref().map_or_else(
-                        || "Not saved to a file".to_owned(),
-                        |p| p.display().to_string(),
-                    );
-                    (t.title(), from)
-                })
-                .collect(),
-            _ => Vec::new(),
+        let asks = |id: u64| match &self.dialog {
+            Some(Dialog::ConfirmExit) => true,
+            Some(Dialog::ConfirmClose(ids)) => ids.contains(&id),
+            Some(Dialog::AskEach(ask)) => self.question(ask) == Some(id),
+            _ => false,
         };
+        let unsaved: Vec<(u64, String, String)> = self
+            .unsaved_files()
+            .into_iter()
+            .filter_map(|i| self.editor.tabs.get(i))
+            .filter(|t| asks(t.id))
+            .map(|t| {
+                let from = t.path.as_ref().map_or_else(
+                    || "Not saved to a file".to_owned(),
+                    |p| p.display().to_string(),
+                );
+                (t.id, t.title(), from)
+            })
+            .collect();
+        // Saved or closed meanwhile (the control channel): nothing to ask.
+        if unsaved.is_empty()
+            && matches!(
+                self.dialog,
+                Some(Dialog::ConfirmExit | Dialog::ConfirmClose(_))
+            )
+        {
+            self.dialog = None;
+        }
         if !matches!(self.dialog, Some(Dialog::NewImage { .. })) {
             new_image::release(ctx, self.main_window);
         }
@@ -2104,15 +2263,11 @@ impl PeektureApp {
                         }
                     });
                 }
-                Dialog::ConfirmExit | Dialog::ConfirmClose(_) => {
-                    // None: every capture, then exit.
-                    let closing = match dialog {
-                        Dialog::ConfirmClose(ids) => Some(ids.clone()),
-                        _ => None,
-                    };
+                Dialog::ConfirmExit | Dialog::ConfirmClose(_) | Dialog::AskEach(_) => {
                     ui.heading("Save Changes?");
                     ui.add_space(6.0);
-                    ui.label(if unsaved.len() > 1 {
+                    let several = unsaved.len() > 1;
+                    ui.label(if several {
                         "These captures, or changes to them, are not saved:"
                     } else {
                         "This capture, or changes to it, are not saved:"
@@ -2122,65 +2277,33 @@ impl PeektureApp {
                     egui::ScrollArea::vertical()
                         .max_height(220.0)
                         .show(ui, |ui| {
-                            for (title, from) in &unsaved {
+                            for (_, title, from) in &unsaved {
                                 ui.label(RichText::new(title).strong());
                                 ui.label(RichText::new(from).color(dim));
                                 ui.add_space(4.0);
                             }
                         });
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        let ctx = ctx.clone();
-                        let several = unsaved.len() > 1;
-                        if ui.button(if several { "Save All" } else { "Save" }).clicked() {
-                            let (ctx, closing) = (ctx.clone(), closing.clone());
-                            apply = Some(Box::new(move |app| match closing {
-                                None => app.save_all_and_exit(&ctx),
-                                Some(ids) => {
-                                    app.close_each(&ids, |app, i| {
-                                        app.autosave(i);
-                                        if app.has_unsaved_file(i) {
-                                            app.save_and_close(i);
-                                        } else {
-                                            app.editor.close(i);
-                                        }
-                                    });
-                                }
-                            }));
+                    let answer = save_buttons(ui, &unsaved);
+                    let ctx = ctx.clone();
+                    match (answer, dialog) {
+                        (None, _) => {}
+                        (Some(Answer::Cancel), _) => close = true,
+                        (Some(answer), Dialog::AskEach(ask)) => {
+                            let save = answer == Answer::Save;
+                            ask.answers.extend(unsaved.iter().map(|(id, ..)| (*id, save)));
+                            ctx.request_repaint();
+                        }
+                        (Some(answer), dialog) => {
+                            // None: every capture, then exit.
+                            let closing = match dialog {
+                                Dialog::ConfirmClose(ids) => Some(std::mem::take(ids)),
+                                _ => None,
+                            };
+                            apply = Some(Box::new(move |app| app.save_or_not(&ctx, answer, closing)));
                             close = true;
                         }
-                        if several && ui.button("Ask for Each").clicked() {
-                            let (ctx, closing) = (ctx.clone(), closing.clone());
-                            apply = Some(Box::new(move |app| match closing {
-                                None => {
-                                    let ids: Vec<u64> =
-                                        app.editor.tabs.iter().map(|t| t.id).collect();
-                                    // Not `exit_now`, as in `save_all_and_exit`.
-                                    if app.close_each(&ids, Self::close_tab) {
-                                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                                    }
-                                }
-                                Some(ids) => {
-                                    app.close_each(&ids, Self::close_tab);
-                                }
-                            }));
-                            close = true;
-                        }
-                        if ui.button("Don't Save").clicked() {
-                            apply = Some(Box::new(move |app| match closing {
-                                None => app.exit_now(&ctx),
-                                Some(ids) => {
-                                    app.close_each(&ids, |app, i| {
-                                        app.editor.close(i);
-                                    });
-                                }
-                            }));
-                            close = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            close = true;
-                        }
-                    });
+                    }
                 }
                 Dialog::ConfirmDelete(paths) => {
                     ui.heading(format!("Delete {} Captures?", paths.len()));
@@ -2227,10 +2350,45 @@ impl PeektureApp {
             self.settings.keep_aspect_ratio = k;
         }
         if close {
-            self.dialog = None;
+            // Cancel in "Ask for Each": back to what was shown.
+            if let Some(Dialog::AskEach(ask)) = self.dialog.take() {
+                self.view = ask.shown.0;
+                self.show_again(ask.shown.1);
+            }
+            // A text box open under the dialog takes the keys again
+            // (`cancel_goes_on_typing`).
+            if let Some(te) = &mut self.editor.text_edit {
+                te.focus_requested = false;
+            }
         }
         if let Some(f) = apply {
             f(self);
+        }
+    }
+
+    /// Do as answered in Save Changes? for captures `closing`, or for all
+    /// of them and exit.
+    fn save_or_not(&mut self, ctx: &Context, answer: Answer, closing: Option<Vec<u64>>) {
+        match (answer, closing) {
+            (Answer::Cancel, _) => {}
+            (Answer::Each, closing) => self.ask_each(closing),
+            (Answer::Save, None) => self.save_all_and_exit(ctx),
+            (Answer::DontSave, None) => self.exit_now(ctx),
+            (Answer::Save, Some(ids)) => {
+                self.close_each(&ids, |app, i| {
+                    app.autosave(i);
+                    if app.has_unsaved_file(i) {
+                        app.save_and_close(i);
+                    } else {
+                        app.editor.close(i);
+                    }
+                });
+            }
+            (Answer::DontSave, Some(ids)) => {
+                self.close_each(&ids, |app, i| {
+                    app.editor.close(i);
+                });
+            }
         }
     }
 
@@ -2487,6 +2645,7 @@ impl eframe::App for PeektureApp {
             self.dialog = Some(Dialog::Message(format!("Capture failed: {e}")));
         }
         self.keep_recovery();
+        self.close_requested(ctx);
     }
 
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -2763,25 +2922,6 @@ impl eframe::App for PeektureApp {
                 }
                 self.saved_settings = json;
             }
-        }
-
-        if ctx.input(|i| i.viewport().close_requested()) {
-            for i in 0..self.editor.tabs.len() {
-                self.autosave(i);
-            }
-            // Changes the autosave did not keep (files outside the Library, or a
-            // failed Library write): ask first. No test of its own on purpose:
-            // it asks through `unsaved_files`, i.e. `has_unsaved_file`, which
-            // `a_library_capture_whose_autosave_failed_is_not_closed_unasked`
-            // tests for a failed Library write.
-            if !self.exit_confirmed && !self.unsaved_files().is_empty() {
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.dialog = Some(Dialog::ConfirmExit);
-                return;
-            }
-            self.settings.save_as(&self.paths, Owner::Editor);
-            // A clean exit: nothing to recover next time.
-            self.recovery = None;
         }
     }
 }
@@ -3443,12 +3583,13 @@ mod tests {
         assert!(!app.has_unsaved_file(i));
 
         // A folder where its file was: the autosave fails, the changes stay
-        // unsaved, and Close asks (no dialog here, so it stays open).
+        // unsaved, and Close asks.
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         app.editor.tabs[i].mark_unsaved();
         app.close_tab(i);
         assert_eq!(app.editor.tabs.len(), tabs, "closed unasked");
+        assert!(matches!(app.dialog.take(), Some(Dialog::ConfirmClose(_))));
         assert!(app.has_unsaved_file(i));
         // The close command refuses too, unless told to discard.
         assert!(app.run(&ctx, "file.close", &serde_json::json!({})).is_err());
@@ -3476,9 +3617,10 @@ mod tests {
         let image = || RgbaImage::new(40, 30);
         let closes = |app: &mut PeektureApp| {
             let (i, tabs) = (app.editor.active.unwrap(), app.editor.tabs.len());
-            // It asks by staying open: there are no dialogs here.
             app.close_tab(i);
-            app.editor.tabs.len() < tabs
+            let closed = app.editor.tabs.len() < tabs;
+            assert_ne!(closed, app.dialog.take().is_some(), "asked or closed");
+            closed
         };
         let round = |app: &mut PeektureApp| {
             app.editor.edit("Round", |d| d.corner_radius = 5.0);
@@ -3614,7 +3756,7 @@ mod tests {
         for (button, unsaved, left, certain) in [
             ("Save All", [None, Some(&one)], 2, false),
             ("Save All", [Some(&one), Some(&two)], 0, false),
-            ("Ask for Each", [Some(&one), Some(&two)], 2, false),
+            ("Ask for Each", [Some(&one), Some(&two)], 0, false),
             ("Don't Save", [None, Some(&one)], 2, true),
         ] {
             let app = harness.state_mut();
@@ -3629,6 +3771,13 @@ mod tests {
             harness.run_steps(4);
             harness.get_by_label(button).click();
             harness.run_steps(4);
+            if button == "Ask for Each" {
+                for _ in 0..2 {
+                    assert_eq!(harness.state().unsaved_files().len(), 2);
+                    harness.get_by_label("Save").click();
+                    harness.run_steps(4);
+                }
+            }
             let app = harness.state();
             assert_eq!(app.unsaved_files().len(), left, "{button}");
             assert_eq!(app.exit_confirmed, certain, "{button}");
@@ -3677,8 +3826,6 @@ mod tests {
             // Save As is needed for the first, and there are no file dialogs
             // here: as if it was cancelled.
             ("Save All", [None, Some(&one)], 3),
-            // Each question counts as cancelled here.
-            ("Ask for Each", [None, Some(&one)], 3),
         ] {
             open(harness.state_mut(), unsaved);
             let app = harness.state();
@@ -3693,12 +3840,291 @@ mod tests {
             assert_eq!(app.editor.tabs.len(), left, "{button}");
         }
         assert!(one.exists() && two.exists());
-        // One unsaved: its own question, and the saved one waits for it too.
+        // One unsaved: the same question, and the saved one waits for it too.
+        open(harness.state_mut(), [None, None]);
         let app = harness.state_mut();
+        app.dialog = None;
         app.editor.tabs.truncate(2);
         app.tray_action_unguarded(&ctx, TrayAction::CloseAll);
-        assert!(app.dialog.is_none());
+        assert!(matches!(app.dialog, Some(Dialog::ConfirmClose(_))));
         assert_eq!(app.editor.tabs.len(), 2);
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// "Ask for Each": each capture is shown with its question, and nothing
+    /// closes or is saved before the last answer: "No" to the first and then
+    /// Cancel had closed the first. An answer is about the capture asked
+    /// about, also when another one opens or closes meanwhile.
+    #[test]
+    fn ask_for_each_acts_after_the_last_answer() {
+        use egui_kittest::kittest::Queryable;
+        let (data, paths) = inbox_rig("ask-each");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let file = |w: u32| data.join(format!("{w}.peekture"));
+        let doc = |w: u32| Document::new(RgbaImage::new(w, 6));
+        // 10 saved, 20, 30 and 40 not, 10 shown; then the answers.
+        let ask = |harness: &mut egui_kittest::Harness<'_, PeektureApp>| {
+            let app = harness.state_mut();
+            app.editor.tabs.clear();
+            app.editor.active = None;
+            for w in [10, 20, 30, 40] {
+                std::fs::remove_file(file(w)).ok();
+                app.editor.open(doc(w), Some(file(w)));
+                if w > 10 {
+                    app.editor.tab_mut().unwrap().mark_unsaved();
+                }
+            }
+            app.editor.activate(0);
+            app.tray_action_unguarded(&ctx, TrayAction::CloseAll);
+            harness.run_steps(4);
+            harness.get_by_label("Ask for Each").click();
+            harness.run_steps(4);
+        };
+        let click = |harness: &mut egui_kittest::Harness<'_, PeektureApp>, button: &str| {
+            harness.get_by_label(button).click();
+            harness.run_steps(4);
+        };
+        let shown = |app: &PeektureApp| app.editor.doc().map(|d| d.width());
+        let open = |app: &PeektureApp| -> Vec<u32> {
+            app.editor.tabs.iter().map(|t| t.doc.width()).collect()
+        };
+
+        ask(&mut harness);
+        assert_eq!(shown(harness.state()), Some(20));
+        click(&mut harness, "Don't Save");
+        assert_eq!(shown(harness.state()), Some(30), "each behind its question");
+        click(&mut harness, "Save");
+        assert_eq!(shown(harness.state()), Some(40));
+        click(&mut harness, "Cancel");
+        let app = harness.state();
+        assert!(app.dialog.is_none());
+        assert_eq!(open(app), [10, 20, 30, 40], "Cancel leaves every one open");
+        assert_eq!(shown(app), Some(10), "and shows what was shown");
+        assert_eq!(app.unsaved_files().len(), 3);
+
+        ask(&mut harness);
+        for button in ["Don't Save", "Save", "Don't Save"] {
+            assert_eq!(open(harness.state()), [10, 20, 30, 40]);
+            click(&mut harness, button);
+        }
+        assert!(harness.state().dialog.is_none());
+        assert_eq!(open(harness.state()), [0; 0]);
+        let saved = [20, 30, 40].map(|w| file(w).exists());
+        assert_eq!(saved, [false, true, false]);
+
+        // 20 is asked about when 50 comes in and is shown, then 30 closes.
+        ask(&mut harness);
+        let app = harness.state_mut();
+        app.editor.open(doc(50), None);
+        harness.run_steps(4);
+        assert_eq!(
+            shown(harness.state()),
+            Some(20),
+            "still the one asked about"
+        );
+        click(&mut harness, "Don't Save");
+        let app = harness.state_mut();
+        assert_eq!(shown(app), Some(30));
+        app.editor.close(2);
+        harness.run_steps(4);
+        assert_eq!(shown(harness.state()), Some(40));
+        click(&mut harness, "Save");
+        let app = harness.state();
+        assert_eq!(open(app), [50], "it was not asked about");
+        assert!(!file(20).exists() && file(40).exists());
+
+        // The first cannot be saved (a folder in its place): the others stay.
+        ask(&mut harness);
+        std::fs::create_dir(file(20)).unwrap();
+        for button in ["Save", "Don't Save", "Don't Save"] {
+            click(&mut harness, button);
+        }
+        assert_eq!(open(harness.state()), [10, 20, 30, 40]);
+        assert!(matches!(harness.state().dialog, Some(Dialog::Message(_))));
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Closing one unsaved capture asks in Peekture's own dialog, with the
+    /// keyboard too: Enter saves, Escape cancels, Tab goes on to Don't Save.
+    /// The capture asked about goes, also when another one is shown.
+    #[test]
+    fn save_changes_answers_to_the_keyboard() {
+        let (data, paths) = inbox_rig("save-changes-keys");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let file = data.join("one.peekture");
+        for (keys, closed, saved) in [
+            (&[Key::Escape][..], false, false),
+            (&[Key::Enter], true, true),
+            (&[Key::Tab, Key::Enter], true, false),
+            (&[Key::Tab, Key::Tab, Key::Enter], false, false),
+        ] {
+            std::fs::remove_file(&file).ok();
+            let app = harness.state_mut();
+            app.editor.tabs.clear();
+            app.editor.active = None;
+            for (w, path) in [(10, &file), (20, &data.join("two.peekture"))] {
+                app.editor
+                    .open(Document::new(RgbaImage::new(w, 6)), Some(path.clone()));
+            }
+            app.editor.tabs[0].mark_unsaved();
+            app.tray_action_unguarded(&ctx, TrayAction::Close(0));
+            harness.run_steps(4);
+            for key in keys {
+                harness.key_press(*key);
+                harness.run_steps(2);
+            }
+            let app = harness.state();
+            assert!(app.dialog.is_none(), "{keys:?}");
+            assert_eq!(
+                app.editor.tabs.len(),
+                if closed { 1 } else { 2 },
+                "{keys:?}"
+            );
+            assert_eq!(file.exists(), saved, "{keys:?}");
+            assert_eq!(app.editor.doc().map(|d| d.width()), Some(20), "{keys:?}");
+        }
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Enter held down answers one question of "Ask for Each", not all.
+    #[test]
+    fn save_changes_takes_a_held_enter_once() {
+        let (data, paths) = inbox_rig("save-changes-held");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let app = harness.state_mut();
+        for w in [10, 20, 30] {
+            let file = data.join(format!("{w}.peekture"));
+            app.editor
+                .open(Document::new(RgbaImage::new(w, 6)), Some(file));
+            app.editor.tab_mut().unwrap().mark_unsaved();
+        }
+        app.ask_each(None);
+        harness.run_steps(4);
+        let key = |pressed| egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for (pressed, answered) in [(true, 1), (true, 1), (true, 1), (false, 1), (true, 2)] {
+            harness.event(key(pressed));
+            harness.run_steps(3);
+            let Some(Dialog::AskEach(ask)) = &harness.state().dialog else {
+                panic!("no question left");
+            };
+            assert_eq!(ask.answers.len(), answered);
+        }
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Closed from the taskbar while minimised, when only `logic` runs: the
+    /// question is asked, and the window comes up to show it. It closed.
+    #[test]
+    fn closing_a_minimised_window_asks_and_shows_it() {
+        let (data, paths) = inbox_rig("close-minimised");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let ctx = harness.ctx.clone();
+        let root = egui::ViewportId::ROOT;
+        let info = egui::ViewportInfo {
+            minimized: Some(true),
+            events: vec![egui::ViewportEvent::Close],
+            ..Default::default()
+        };
+        let input = egui::RawInput {
+            viewports: std::iter::once((root, info)).collect(),
+            ..Default::default()
+        };
+        let app = harness.state_mut();
+        let close = |app: &mut PeektureApp| {
+            let mut frame = eframe::Frame::_new_kittest();
+            let out = ctx.run_logic(&input, |ctx| eframe::App::logic(app, ctx, &mut frame));
+            out.viewport_commands
+                .get(&root)
+                .cloned()
+                .unwrap_or_default()
+        };
+        app.editor.open(
+            Document::new(RgbaImage::new(8, 6)),
+            Some(data.join("a.peekture")),
+        );
+        app.editor.tab_mut().unwrap().mark_unsaved();
+        let commands = close(app);
+        for c in [
+            ViewportCommand::CancelClose,
+            ViewportCommand::Minimized(false),
+            ViewportCommand::Focus,
+        ] {
+            assert!(commands.contains(&c), "{c:?}: {commands:?}");
+        }
+        assert!(matches!(app.dialog, Some(Dialog::ConfirmExit)));
+
+        // Nothing unsaved: it closes as it is.
+        app.dialog = None;
+        app.editor.tab_mut().unwrap().mark_saved();
+        let commands = close(app);
+        assert!(!commands.contains(&ViewportCommand::CancelClose));
+        assert!(!commands.contains(&ViewportCommand::Minimized(false)));
+        assert!(app.dialog.is_none() && app.recovery.is_none());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Ctrl+W while typing, then Cancel: the text box is still open and the
+    /// next key goes into it.
+    #[test]
+    fn cancel_goes_on_typing() {
+        use peekture_doc::{ObjectKind, Rect, Style};
+        let (data, paths) = inbox_rig("cancel-typing");
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));
+        harness.state_mut().disable_native_ui();
+        harness.run();
+        let app = harness.state_mut();
+        let mut doc = Document::new(RgbaImage::new(200, 100));
+        let rect = Rect::from_xywh(10.0, 10.0, 120.0, 60.0);
+        let text = String::new();
+        let id = doc.add(ObjectKind::Text { rect, text }, Style::default());
+        app.editor.open(doc, None);
+        app.editor.begin_text_edit(id);
+        harness.run_steps(4);
+        let typed = |harness: &mut egui_kittest::Harness<'_, PeektureApp>, s: &str| {
+            harness.event(egui::Event::Text(s.into()));
+            harness.run_steps(4);
+            let app = harness.state();
+            app.editor.text_edit.as_ref().map(|te| te.buffer.clone())
+        };
+        assert_eq!(typed(&mut harness, "a").as_deref(), Some("a"));
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, Key::W);
+        harness.run_steps(4);
+        assert!(matches!(
+            harness.state().dialog,
+            Some(Dialog::ConfirmClose(_))
+        ));
+        assert_eq!(typed(&mut harness, "x").as_deref(), Some("a"), "under it");
+        harness.key_press(Key::Escape);
+        harness.run_steps(4);
+        assert!(harness.state().dialog.is_none());
+        let text = typed(&mut harness, "b").unwrap();
+        assert!(text == "ab" || text == "ba", "{text}");
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }
@@ -3763,6 +4189,7 @@ mod tests {
                 assert_eq!(in_file(&path), "Price 50");
             } else {
                 assert_eq!(app.editor.tabs.len(), tabs, "closed unasked");
+                assert!(matches!(app.dialog.take(), Some(Dialog::ConfirmClose(_))));
                 assert!(app.has_unsaved_file(i));
             }
         }
@@ -3845,7 +4272,7 @@ mod tests {
     }
 
     #[test]
-    fn yes_closes_a_capture_only_once_it_is_saved() {
+    fn save_closes_a_capture_only_once_it_is_saved() {
         let (data, paths) = inbox_rig("save-close");
         let mut harness = egui_kittest::Harness::builder()
             .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths.clone()));

@@ -268,6 +268,7 @@ impl PeektureApp {
             Dialog::Recover => "recover",
             Dialog::ConfirmExit => "confirmExit",
             Dialog::ConfirmClose(_) => "confirmClose",
+            Dialog::AskEach(_) => "askEach",
             Dialog::ConfirmDelete(_) => "confirmDelete",
             Dialog::SlowWork(_) => "slowWork",
         });
