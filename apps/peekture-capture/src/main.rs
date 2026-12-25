@@ -126,9 +126,10 @@ fn main() -> eframe::Result<()> {
     let settings = Settings::load(&paths);
     let hotkeys = register_hotkeys(&settings.capture_hotkey, &tx);
 
-    let (icon_rgba, iw, ih) = peekture_ui_common::app_icon_rgba(64);
+    let (icon_rgba, iw, ih) =
+        peekture_ui_common::app_icon_rgba(peekture_ui_common::AppIcon::Capture, 64);
     let window_icon = egui::IconData {
-        rgba: icon_rgba.clone(),
+        rgba: icon_rgba,
         width: iw,
         height: ih,
     };
@@ -152,7 +153,10 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             let _ = EGUI_CTX.set(cc.egui_ctx.clone());
             // The tray icon must be created on the event-loop thread.
-            let tray = build_tray(&tx, icon_rgba, iw, ih);
+            // The tray shows it at 16 to 24 pixels: the drawing made for that.
+            let (rgba, w, h) =
+                peekture_ui_common::app_icon_rgba(peekture_ui_common::AppIcon::Capture, 24);
+            let tray = build_tray(&tx, rgba, w, h);
             let app = CaptureApp::new(cc, paths, settings, rx, show);
             Ok(Box::new(app::WithTray {
                 app,

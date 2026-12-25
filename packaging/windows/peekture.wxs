@@ -16,6 +16,7 @@
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="PeektureIcon" SourceFile="$(var.RootDir)\assets\peekture.ico" />
+    <Icon Id="PeektureCaptureIcon" SourceFile="$(var.RootDir)\assets\peekture-capture.ico" />
     <Property Id="ARPPRODUCTICON" Value="PeektureIcon" />
 
     <StandardDirectory Id="LocalAppDataFolder">
@@ -73,7 +74,7 @@
                   Description="Tray icon and capture hotkeys"
                   Target="[INSTALLFOLDER]peekture-capture.exe"
                   WorkingDirectory="INSTALLFOLDER"
-                  Icon="PeektureIcon" />
+                  Icon="PeektureCaptureIcon" />
         <RegistryValue Root="HKCU" Key="Software\Peekture" Name="StartMenuCapture" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>

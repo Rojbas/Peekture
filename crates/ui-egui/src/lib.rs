@@ -20,5 +20,5 @@ pub use app::{
 };
 pub use peekture_capture_ui::capture;
 pub use peekture_ui_common::{
-    CaptureMode, Paths, Settings, app_icon_rgba, dropdown, icons, roadmap, settings, theme,
+    AppIcon, CaptureMode, Paths, Settings, app_icon_rgba, dropdown, icons, roadmap, settings, theme,
 };

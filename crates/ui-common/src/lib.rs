@@ -16,7 +16,9 @@ pub mod wire;
 
 pub use settings::{CaptureMode, Paths, Settings};
 
-/// Application icon pixels (RGBA, `size`×`size`).
-pub fn app_icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
-    (peekture_render::app_icon(size).into_raw(), size, size)
+pub use peekture_render::AppIcon;
+
+/// A program's icon pixels (RGBA, `size`×`size`).
+pub fn app_icon_rgba(icon: AppIcon, size: u32) -> (Vec<u8>, u32, u32) {
+    (peekture_render::app_icon(icon, size).into_raw(), size, size)
 }

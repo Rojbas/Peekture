@@ -6,7 +6,8 @@
 //!   * `Peekture-<ver>-windows-x64.msi` (per-user install, no admin needed)
 //!     when the WiX v4+ CLI (`wix`) is available
 //!     (`dotnet tool install --global wix`).
-//! * `icon` — regenerate `assets/peekture.ico` from the procedural app icon.
+//! * `icon` — regenerate `assets/peekture.ico` and `assets/peekture-capture.ico`
+//!   from the procedural icons.
 //! * `layers` — check the crate layering (see `layers.rs`).
 //! * `parity` — regenerate `docs/commands.md` from the command catalogue.
 //! * `assets` — check that `ATTRIBUTION.md` lists every asset file (see `assets.rs`).
@@ -312,11 +313,19 @@ fn exe(name: &str) -> String {
 }
 
 fn icon() -> Result<()> {
-    let out = root().join("assets").join("peekture.ico");
-    run(cargo()
-        .current_dir(root())
-        .args(["run", "--release", "-p", "peekture-cli", "--", "icon", "-o"])
-        .arg(&out))?;
+    let assets = root().join("assets");
+    std::fs::create_dir_all(&assets)?;
+    for (file, which) in [
+        ("peekture.ico", None),
+        ("peekture-capture.ico", Some("--capture")),
+    ] {
+        run(cargo()
+            .current_dir(root())
+            .args(["run", "--release", "-p", "peekture-cli", "--", "icon"])
+            .args(which)
+            .arg("-o")
+            .arg(assets.join(file)))?;
+    }
     Ok(())
 }
 
@@ -407,6 +416,7 @@ fn dist() -> Result<()> {
     eprintln!("portable: {}", zip.display());
 
     if cfg!(windows) {
+        icon()?;
         match msi(&root, &bin, &models, &dist, &ver) {
             Ok(p) => eprintln!("installer: {}", p.display()),
             Err(e) => eprintln!(

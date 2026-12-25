@@ -84,7 +84,7 @@ fn main() -> eframe::Result<()> {
     let open = args.open;
     let take_captures = args.take_captures;
 
-    let (icon_rgba, iw, ih) = peekture_ui::app_icon_rgba(64);
+    let (icon_rgba, iw, ih) = peekture_ui::app_icon_rgba(peekture_ui::AppIcon::Editor, 64);
     let window_icon = egui::IconData {
         rgba: icon_rgba,
         width: iw,

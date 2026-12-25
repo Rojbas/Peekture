@@ -247,7 +247,12 @@ fn main() -> Result<()> {
         }
         "icon" => {
             let out = output()?;
-            std::fs::write(&out, peekture_render::app_icon_ico()?)?;
+            let icon = if args.iter().any(|a| a == "--capture") {
+                peekture_render::AppIcon::Capture
+            } else {
+                peekture_render::AppIcon::Editor
+            };
+            std::fs::write(&out, peekture_render::app_icon_ico(icon)?)?;
             println!("{}", out.display());
         }
         "quickstyles" => {

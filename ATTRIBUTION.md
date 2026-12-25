@@ -19,6 +19,7 @@ A new image, font or other asset file gets a row here.
 | File | Made by | Licence |
 |---|---|---|
 | `assets/peekture.ico` | `crates/render/src/icon.rs` | MIT OR Apache-2.0 (ours); written by `cargo xtask icon`, not checked in |
+| `assets/peekture-capture.ico` | `crates/render/src/icon.rs` | MIT OR Apache-2.0 (ours); written by `cargo xtask icon`, not checked in |
 
 ## Text recognition models
 
