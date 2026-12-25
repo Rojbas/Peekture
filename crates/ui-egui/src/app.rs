@@ -1634,7 +1634,10 @@ impl PeektureApp {
     }
 
     fn shortcuts(&mut self, ctx: &Context) {
-        let typing = ctx.egui_wants_keyboard_input() || self.editor.text_edit.is_some();
+        // A focused button or drop-down takes no Ctrl shortcut: after a pick
+        // with the keyboard they waited until it lost the focus
+        // (`ctrl_shortcuts_work_right_after_a_pick_with_the_keyboard`).
+        let typing = ctx.text_edit_focused() || self.editor.text_edit.is_some();
         self.command_shortcuts(ctx, typing);
         if typing {
             return;

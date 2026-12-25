@@ -97,6 +97,9 @@ impl LibraryView {
             ui.centered_and_justified(|ui| ui.label("The library folder could not be opened."));
             return None;
         };
+        // Before the search box, which gives up the focus on Enter.
+        let focused = ui.memory(|m| m.focused());
+        let typing = ui.ctx().text_edit_focused();
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
@@ -124,14 +127,16 @@ impl LibraryView {
         let order: Vec<PathBuf> = entries.iter().map(|e| lib.path_of(e)).collect();
         // Captures that were deleted or no longer match leave the selection.
         self.selected.retain(|p| order.contains(p));
-        // Keys, unless a text field (the search box) has them: Ctrl+A picks
-        // every capture shown, Enter opens the picked ones, Delete deletes
-        // them, Esc lets go of them.
-        if !ui.ctx().text_edit_focused() && !modal_open(ui.ctx()) {
+        // Keys, unless a text field (the search box) has them, or a dialog or
+        // a menu is over the Library: Ctrl+A picks every capture shown, Enter
+        // opens the picked ones, Delete deletes them, Esc lets go of them.
+        // Enter on a focused button is the button's
+        // (`library_keys_under_a_card_menu_leave_the_picks_alone`).
+        if !typing && !ed.covered {
             let (all, open, delete, none) = ui.input_mut(|i| {
                 (
                     i.consume_key(egui::Modifiers::COMMAND, egui::Key::A),
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                    focused.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Delete),
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
                 )
@@ -149,6 +154,7 @@ impl LibraryView {
                 action = Some(LibraryAction::Delete(self.selected.items().to_vec()));
             }
         }
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
         let ctx = ui.ctx().clone();
         // Cards in view still without a thumbnail, in card order: the
         // worker makes them in this order, and drops queued ones no longer in
@@ -201,6 +207,7 @@ impl LibraryView {
                             },
                             StrokeKind::Inside,
                         );
+                        crate::dropdown::focus_mark(ui, rect.shrink(3.0), &resp);
                         let img_area = Rect::from_min_size(
                             rect.min + vec2(8.0, 8.0),
                             vec2(CARD - 16.0, CARD - 16.0),
@@ -239,7 +246,14 @@ impl LibraryView {
                             FontId::proportional(11.0),
                             pal.text_dim,
                         );
-                        if resp.clicked() {
+                        // Enter on a card the keyboard is on opens it, and
+                        // the others picked with it.
+                        if resp.has_focus() && !ed.covered && enter {
+                            if !selected {
+                                self.selected.select_only(path.clone());
+                            }
+                            action = Some(LibraryAction::Open(self.selected.items().to_vec()));
+                        } else if resp.clicked() {
                             let m = crate::multi_select::click_modifiers(ui.ctx());
                             self.selected
                                 .click(path.clone(), &order, m.command, m.shift);
@@ -310,11 +324,6 @@ impl LibraryView {
             t.request(key, source, (side, side));
         }
     }
-}
-
-/// A dialog is open over the Library: its keys are the dialog's.
-fn modal_open(ctx: &egui::Context) -> bool {
-    ctx.memory(|m| m.top_modal_layer().is_some())
 }
 
 #[cfg(test)]

@@ -3983,6 +3983,21 @@ fn focus_row(rig: &mut Rig, name: &'static str) {
     rig.frames(name);
 }
 
+/// What the focused control is called, or shows when it is a drop-down.
+fn focused(rig: &Rig) -> String {
+    let mut all = rig.harness.query_all_by(|n| n.is_focused());
+    let node = all.next().map(|n| {
+        let label = n.accesskit_node().label();
+        label.or_else(|| n.value()).unwrap_or_default()
+    });
+    node.unwrap_or_default()
+}
+
+fn press(rig: &mut Rig, key: egui::Key) {
+    rig.harness.key_press(key);
+    rig.frames(key.name());
+}
+
 /// A press and a release of the primary button at `at`.
 fn click_at(rig: &mut Rig, at: egui::Pos2) {
     rig.harness.hover_at(at);
@@ -4029,6 +4044,428 @@ fn enter_and_space_pick_a_row_and_close_the_list() {
     assert!(!has_row(&rig, "Dark"), "Space left the list open");
     let field = drop_down(&rig, "Dark").expect("Space picked the row");
     assert!(field.is_focused(), "the focus is not back on the field");
+}
+
+/// The arrow keys go from row to row of an open list, and stay in it: they
+/// went to a field hidden under the list.
+#[test]
+fn arrow_keys_stay_in_the_open_list() {
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Enter};
+    let mut rig = Rig::new("list-arrows", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    // Pictures in rows of four, over the other properties.
+    rig.harness
+        .state_mut()
+        .run(&ctx, "tool.select", &json!({ "tool": "Callout" }))
+        .unwrap();
+    rig.frames("callout");
+    // Not the toolbar's Shape.
+    let shape = rig.harness.query_all_by_label("Shape");
+    shape
+        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap()
+        .focus();
+    rig.frames("the shape tile");
+    press(&mut rig, Enter);
+    let names = peekture_doc::CalloutShape::ALL.map(|k| k.name());
+    focus_row(&mut rig, names[0]);
+    for (key, i) in [
+        (ArrowRight, 1),
+        (ArrowDown, 5),
+        (ArrowDown, 9),
+        (ArrowLeft, 8),
+        (ArrowLeft, 8),
+        (ArrowUp, 4),
+        (ArrowUp, 0),
+    ] {
+        press(&mut rig, key);
+        assert_eq!(focused(&rig), names[i], "{key:?}");
+    }
+    rig.escape();
+    rig.frames("closed");
+
+    // A list over the other fields of a dialog.
+    rig.harness.state_mut().invoke(&ctx, "edit.preferences");
+    rig.frames("Preferences");
+    drop_down(&rig, "Light").expect("the theme").focus();
+    rig.frames("focused");
+    press(&mut rig, Enter);
+    for (key, name) in [
+        (ArrowDown, "System"),
+        (ArrowDown, "Light"),
+        (ArrowDown, "Dark"),
+        (ArrowDown, "Dark"),
+        (ArrowUp, "Light"),
+        (ArrowUp, "System"),
+    ] {
+        press(&mut rig, key);
+        assert_eq!(focused(&rig), name, "{key:?}");
+    }
+    press(&mut rig, ArrowUp);
+    let field = drop_down(&rig, "Light").expect("the theme");
+    assert!(field.is_focused(), "back on the field");
+    assert!(has_row(&rig, "Dark"), "still open");
+}
+
+/// In a low window a menu opens over its button, not under it: the first
+/// arrow down went to the row below the button, in the middle.
+#[test]
+fn arrow_down_goes_to_the_first_row_of_a_menu_over_its_button() {
+    use egui::Key::{ArrowDown, ArrowUp, Enter, Escape};
+    let mut rig = Rig::new("menu-over", false, 1.0);
+    rig.harness.set_size(egui::vec2(1360.0, 420.0));
+    rig.frames("low");
+    for (key, row) in [(ArrowDown, "Selection"), (ArrowUp, "Customize Toolbar…")] {
+        rig.harness.get_by_label("More").focus();
+        rig.frames("More");
+        press(&mut rig, Enter);
+        let button = rig.harness.get_by_label("More").rect();
+        let under = rig.harness.get_by_label("Crop").rect();
+        assert!(under.top() > button.bottom() && under.top() < 250.0);
+        let over = {
+            let mut all = rig.harness.query_all_by_label("Selection");
+            all.any(|n| n.rect().top() < button.top())
+        };
+        assert!(over);
+        press(&mut rig, key);
+        assert_eq!(focused(&rig), row);
+        press(&mut rig, Escape);
+    }
+}
+
+/// The picture the keyboard is on has an accent edge: nothing showed it.
+#[test]
+fn a_picture_the_keyboard_is_on_is_marked() {
+    use egui::epaint::Shape;
+    let mut rig = Rig::new("picture-focus", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.harness
+        .state_mut()
+        .run(&ctx, "tool.select", &json!({ "tool": "Blur" }))
+        .unwrap();
+    rig.frames("blur");
+    let role = egui::accesskit::Role::Button;
+    rig.harness.get_by_role_and_label(role, "Type").focus();
+    rig.frames("the tile");
+    press(&mut rig, egui::Key::Enter);
+    let at = rig.harness.get_by_role_and_label(role, "Solid").rect();
+    let edges = |rig: &Rig| {
+        let shapes = &rig.harness.output().shapes;
+        let on = |s: &Shape| matches!(s, Shape::Rect(r) if r.rect == at && r.stroke.width > 0.0);
+        shapes.iter().filter(|s| on(&s.shape)).count()
+    };
+    assert_eq!(edges(&rig), 0);
+    focus_row(&mut rig, "Solid");
+    assert_eq!(edges(&rig), 1);
+
+    // The current colour, with its ring, too.
+    rig.harness
+        .state_mut()
+        .run(&ctx, "tool.select", &json!({ "tool": "Arrow" }))
+        .unwrap();
+    let settings = rig.harness.state_mut().settings_mut();
+    let hex: &'static str = settings.style_for(Tool::Arrow).stroke.to_hex().leak();
+    rig.frames("arrow");
+    rig.harness.get_by_role_and_label(role, "Color").focus();
+    rig.frames("the colour tile");
+    press(&mut rig, egui::Key::Enter);
+    let at = rig.harness.get_by_role_and_label(role, hex).rect();
+    let edges = |rig: &Rig| {
+        let shapes = &rig.harness.output().shapes;
+        let near =
+            |r: egui::Rect| r.contains_rect(at.shrink(3.0)) && at.expand(6.0).contains_rect(r);
+        let on = |s: &Shape| matches!(s, Shape::Rect(r) if near(r.rect) && r.stroke.width > 0.0);
+        shapes.iter().filter(|s| on(&s.shape)).count()
+    };
+    let without = edges(&rig);
+    focus_row(&mut rig, hex);
+    assert_eq!(edges(&rig), without + 2);
+}
+
+/// Enter on a row of a menu of the toolbar or of Shadow ▾ picks it and
+/// closes the menu, which stayed open; the focus is on nothing, so the
+/// canvas has the keys.
+#[test]
+fn enter_on_a_row_of_a_menu_closes_it() {
+    use egui::Key;
+    use egui::accesskit::Role;
+    let mut rig = Rig::new("menu-enter", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.harness.get_by_label("More").click();
+    rig.frames("More");
+    focus_row(&mut rig, "Magnify");
+    press(&mut rig, Key::Enter);
+    assert!(!has_row(&rig, "Customize Toolbar…"), "More stayed open");
+    let tool = rig.harness.state_mut().editor_mut().tool;
+    assert_eq!(tool, Tool::Magnify);
+    assert_eq!(ctx.memory(|m| m.focused()), None);
+
+    rig.harness
+        .state_mut()
+        .run(&ctx, "tool.select", &json!({ "tool": "Arrow" }))
+        .unwrap();
+    rig.frames("arrow");
+    rig.harness.get_by_label("Shadow ▾").click();
+    rig.frames("Shadow");
+    let row = |rig: &Rig| {
+        let role = Role::RadioButton;
+        let mut all = rig.harness.query_all_by_role_and_label(role, "No shadow");
+        all.next().map(|n| n.focus()).is_some()
+    };
+    assert!(row(&rig));
+    rig.frames("on No shadow");
+    press(&mut rig, Key::Enter);
+    assert!(!row(&rig), "Shadow stayed open");
+    let style = rig.harness.state_mut().settings_mut();
+    assert!(!style.style_for(Tool::Arrow).shadow);
+
+    // Create ▸ New Image…: the menu closes and the dialog is there to fill in.
+    rig.harness.get_by_label("Create").click();
+    rig.frames("Create");
+    assert!(span(&rig, "New from Clipboard").is_some());
+    {
+        let mut rows = rig.harness.query_all_by_label_contains("New Image…");
+        rows.next().unwrap().focus();
+    }
+    rig.frames("on New Image…");
+    press(&mut rig, Key::Enter);
+    assert!(
+        span(&rig, "New from Clipboard").is_none(),
+        "Create stayed open"
+    );
+    assert!(span(&rig, "Cancel").is_some(), "no New Image dialog");
+    assert_eq!(rig.harness.state_mut().editor_mut().tabs.len(), 1);
+}
+
+/// Right after a pick with the keyboard, in a drop-down or the colours, Ctrl
+/// shortcuts work, though the field has the focus; keys without Ctrl stay
+/// with the field, and a text box keeps all of its keys.
+#[test]
+fn ctrl_shortcuts_work_right_after_a_pick_with_the_keyboard() {
+    use egui::accesskit::Role;
+    use egui::{Key, Modifiers};
+    let mut rig = Rig::new("pick-undo", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let size = |rig: &mut Rig| {
+        let d = rig.harness.state_mut().editor_mut().doc().unwrap();
+        (d.width(), d.height())
+    };
+    let run = |rig: &mut Rig, id: &str, p: serde_json::Value| {
+        rig.harness.state_mut().run(&ctx, id, &p).unwrap();
+        rig.frames(id);
+    };
+    let undo = |rig: &mut Rig| {
+        rig.harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        rig.frames("Ctrl+Z");
+    };
+    run(&mut rig, "tool.select", json!({ "tool": "Step" }));
+    run(&mut rig, "image.rotate", json!({ "direction": "left" }));
+    assert_eq!(size(&mut rig), (300, 400));
+    let names = peekture_doc::StepLabel::ALL.map(|l| l.name());
+    drop_down(&rig, names[0]).expect("the labels").focus();
+    rig.frames("focused");
+    press(&mut rig, Key::Enter);
+    focus_row(&mut rig, names[1]);
+    press(&mut rig, Key::Enter);
+    let field = drop_down(&rig, names[1]).expect("picked");
+    assert!(field.is_focused());
+    undo(&mut rig);
+    assert_eq!(size(&mut rig), (400, 300), "after a drop-down");
+
+    // A colour: Enter picks it and closes the colours.
+    run(&mut rig, "tool.select", json!({ "tool": "Arrow" }));
+    run(&mut rig, "image.rotate", json!({ "direction": "left" }));
+    rig.harness
+        .get_by_role_and_label(Role::Button, "Color")
+        .focus();
+    rig.frames("the colour tile");
+    press(&mut rig, Key::Enter);
+    let blue = peekture_doc::Color::BLUE;
+    let hex: &'static str = blue.to_hex().leak();
+    focus_row(&mut rig, hex);
+    press(&mut rig, Key::Enter);
+    assert!(!has_row(&rig, hex), "the colours stayed open");
+    let settings = rig.harness.state_mut().settings_mut();
+    assert_eq!(settings.style_for(Tool::Arrow).stroke, blue);
+    assert_eq!(focused(&rig), "Color");
+    undo(&mut rig);
+    assert_eq!(size(&mut rig), (400, 300), "after a colour");
+
+    // Delete under the focus is not the canvas's.
+    let ed = rig.harness.state_mut().editor_mut();
+    let mut id = 0;
+    ed.edit("Add", |d| {
+        let rect = peekture_doc::Rect::from_xywh(20.0, 20.0, 50.0, 50.0);
+        id = d.add(
+            peekture_doc::ObjectKind::Shape { rect },
+            peekture_doc::Style::default(),
+        );
+    });
+    ed.select_only(id);
+    rig.frames("a shape");
+    rig.harness.get_by_label("Copy All").focus();
+    rig.frames("a button focused");
+    press(&mut rig, Key::Delete);
+    let count = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.doc().unwrap().objects.len()
+    };
+    assert_eq!(count(&mut rig), 1, "Delete with a button focused");
+
+    // The Library's search box: its own undo, not the capture's.
+    run(&mut rig, "view.library", json!({}));
+    rig.harness.get_by_role(Role::TextInput).focus();
+    rig.frames("search");
+    rig.harness.event(egui::Event::Text("ab".into()));
+    rig.frames("typed");
+    undo(&mut rig);
+    assert_eq!(count(&mut rig), 1, "Ctrl+Z in a text box");
+}
+
+/// Enter in New Image creates the image from a number box, opens the
+/// colours on the colour button, and cancels on Cancel: it always created.
+#[test]
+fn enter_in_new_image_is_the_focused_buttons() {
+    use egui::Key;
+    use egui::accesskit::Role;
+    let mut rig = Rig::new("new-image-enter", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let sizes = |rig: &mut Rig| -> Vec<u32> {
+        let tabs = &rig.harness.state_mut().editor_mut().tabs;
+        tabs.iter().map(|t| t.doc.width()).collect()
+    };
+    let cancel = |rig: &Rig| span(rig, "Cancel");
+    rig.harness.state_mut().invoke(&ctx, "file.newImage");
+    rig.frames("New Image");
+    rig.harness
+        .get_by_role_and_label(Role::Button, "Cancel")
+        .focus();
+    rig.frames("on Cancel");
+    press(&mut rig, Key::Enter);
+    assert!(cancel(&rig).is_none(), "still open");
+    assert_eq!(sizes(&mut rig), [400], "created by Cancel");
+
+    rig.harness.state_mut().invoke(&ctx, "file.newImage");
+    rig.frames("New Image");
+    let fields = rig.harness.query_all_by_role(Role::TextInput);
+    let mut fields: Vec<egui::Rect> = fields.map(|n| n.rect()).collect();
+    fields.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let [width, height] = fields[..] else {
+        panic!("{fields:?}");
+    };
+    // The colour button is under the two.
+    let at = height.center() + egui::vec2(0.0, 26.0);
+    rig.harness
+        .root()
+        .children_recursive()
+        .filter(|n| {
+            let b = n.accesskit_node().bounding_box().unwrap_or_default();
+            let at = egui::accesskit::Point::new(at.x.into(), at.y.into());
+            b.contains(at) && b.width() < 70.0
+        })
+        .last()
+        .expect("the colour button")
+        .focus();
+    rig.frames("on the colour button");
+    press(&mut rig, Key::Enter);
+    assert_eq!(sizes(&mut rig), [400], "created by the colour button");
+    assert!(span(&rig, "No colour").is_some(), "no colours");
+    rig.harness.get_by_label("No colour").focus();
+    rig.frames("on No colour");
+    press(&mut rig, Key::Enter);
+    assert!(span(&rig, "No colour").is_none(), "the colours stayed open");
+    assert_eq!(sizes(&mut rig), [400], "created by a colour");
+
+    click_at(&mut rig, width.center());
+    rig.harness
+        .key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    rig.harness.event(egui::Event::Text("250".into()));
+    rig.frames("typed");
+    press(&mut rig, Key::Enter);
+    assert_eq!(sizes(&mut rig), [400, 250]);
+    assert!(cancel(&rig).is_none(), "still open");
+}
+
+/// With a card's menu open, Escape closes the menu only and Delete and
+/// Enter do nothing; Enter on a focused button or card is theirs, and in the
+/// search box it opens nothing.
+#[test]
+fn library_keys_under_a_card_menu_leave_the_picks_alone() {
+    use egui::accesskit::Role;
+    use egui::{Key, Modifiers, PointerButton};
+    let mut rig = Rig::new("library-menu", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let files: Vec<String> = (0..3)
+        .map(|i| {
+            let p = rig.data.join(format!("import{i}.png"));
+            image::RgbaImage::new(20 + i, 20).save(&p).unwrap();
+            p.display().to_string()
+        })
+        .collect();
+    let import = json!({ "paths": files });
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "file.importToLibrary", &import).unwrap();
+    app.run(&ctx, "view.library", &json!({})).unwrap();
+    rig.frames("library");
+    let cards = |rig: &Rig| -> Vec<(String, bool)> {
+        let all = rig.harness.query_all_by_label_contains("Capture ");
+        all.map(|n| n.accesskit_node())
+            .map(|n| {
+                let on = n.toggled() == Some(egui::accesskit::Toggled::True);
+                (n.label().unwrap(), on)
+            })
+            .collect()
+    };
+    let picked = |rig: &Rig| cards(rig).iter().filter(|(_, on)| *on).count();
+    let open = |rig: &mut Rig| rig.harness.state_mut().editor_mut().tabs.len();
+    let names: Vec<String> = cards(&rig).into_iter().map(|(n, _)| n).collect();
+    let tabs = open(&mut rig);
+    let left = PointerButton::Primary;
+    click_with(&mut rig, &names[0], Modifiers::NONE, left);
+    click_with(&mut rig, &names[1], Modifiers::COMMAND, left);
+    let right = PointerButton::Secondary;
+    click_with(&mut rig, &names[0], Modifiers::NONE, right);
+    let menu = |rig: &Rig| span(rig, "Open 2 in Editor").is_some();
+    assert!(menu(&rig));
+    press(&mut rig, Key::Delete);
+    assert!(span(&rig, "from disk").is_none(), "Delete under the menu");
+    press(&mut rig, Key::Enter);
+    assert_eq!(open(&mut rig), tabs, "Enter under the menu");
+    press(&mut rig, Key::Escape);
+    assert!(!menu(&rig), "the menu stayed open");
+    assert_eq!(picked(&rig), 2, "Escape also dropped the picks");
+
+    // Enter on Cancel cancels, on a button it is the button's.
+    press(&mut rig, Key::Delete);
+    assert!(span(&rig, "from disk").is_some(), "not asked");
+    rig.harness
+        .get_by_role_and_label(Role::Button, "Cancel")
+        .focus();
+    rig.frames("on Cancel");
+    press(&mut rig, Key::Enter);
+    assert!(span(&rig, "from disk").is_none(), "still asking");
+    assert_eq!(cards(&rig).len(), names.len());
+    assert_eq!(open(&mut rig), tabs, "Enter on Cancel");
+    rig.harness.get_by_label("Open Library Folder").focus();
+    rig.frames("on a button");
+    press(&mut rig, Key::Enter);
+    assert_eq!(open(&mut rig), tabs, "Enter on a button");
+    rig.harness.get_by_role(Role::TextInput).focus();
+    rig.frames("on the search box");
+    press(&mut rig, Key::Delete);
+    assert!(
+        span(&rig, "from disk").is_none(),
+        "Delete in the search box"
+    );
+    press(&mut rig, Key::Enter);
+    assert_eq!(open(&mut rig), tabs, "Enter in the search box");
+    assert_eq!(picked(&rig), 2);
+
+    // On a card: that one opens.
+    rig.harness.get_by_label(&names[2]).focus();
+    rig.frames("on a card");
+    press(&mut rig, Key::Enter);
+    assert_eq!(open(&mut rig), tabs + 1, "Enter on a card");
 }
 
 /// Enter on the row of a submenu opens the submenu, Enter again closes it;

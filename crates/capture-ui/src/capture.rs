@@ -1075,7 +1075,7 @@ impl CaptureController {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "New preset")
             });
             let add = add.on_hover_text("New preset");
-            egui::Popup::menu(&add).show(|ui| {
+            dropdown::menu(&add).show(|ui| {
                 if ui
                     .add(crate::theme::menu_item("New Preset from Current Settings"))
                     .clicked()
@@ -1264,11 +1264,7 @@ fn icon_choice(
     } else if resp.hovered() || resp.has_focus() {
         ui.painter().rect_filled(rect, 0, pal.hover);
     }
-    if resp.has_focus() {
-        let edge = Stroke::new(1.0, pal.accent);
-        ui.painter()
-            .rect_stroke(rect, 0, edge, egui::StrokeKind::Inside);
-    }
+    dropdown::focus_mark(ui, rect, &resp);
     let r = Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(16.0, 16.0));
     if let Some(icon) = icon {
         paint_icon(ui.painter(), r, icon, pal.icon);

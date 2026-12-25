@@ -5,9 +5,9 @@
 use crate::theme::{Palette, field_colors};
 use egui::containers::menu::{MenuState, SubMenu};
 use egui::{
-    Align2, Color32, Id, InnerResponse, PointerButton, Popup, Pos2, Rect, Response, ScrollArea,
-    Sense, Stroke, StrokeKind, Style, TextStyle, TextWrapMode, Ui, WidgetInfo, WidgetText,
-    WidgetType, pos2, vec2,
+    Align2, Color32, FocusDirection, Id, InnerResponse, Key, LayerId, Modifiers, PointerButton,
+    Popup, Pos2, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Style, TextStyle,
+    TextWrapMode, Ui, WidgetInfo, WidgetText, WidgetType, pos2, vec2,
 };
 
 /// Height of a list's rows: six fit under the first field of the Capture
@@ -63,6 +63,9 @@ pub fn dropdown(
                 // A row longer than the field widens the list.
                 ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
                 rows(ui);
+                if let Some(row) = arrow_keys(ui, &resp) {
+                    ui.scroll_to_rect(row, None);
+                }
             });
     });
     // A long font name does not fit in the field.
@@ -113,6 +116,14 @@ pub fn paint_field(ui: &Ui, resp: &Response) {
     caret(p, pos2(right.x - CARET / 2.0, right.y), pal.icon);
 }
 
+/// An accent edge round the row or the picture `resp` the keyboard is on.
+pub fn focus_mark(ui: &Ui, rect: Rect, resp: &Response) {
+    if resp.has_focus() {
+        let edge = Stroke::new(1.0, Palette::get(ui.ctx()).accent);
+        ui.painter().rect_stroke(rect, 0, edge, StrokeKind::Inside);
+    }
+}
+
 /// A small ▾ around `c`.
 fn caret(p: &egui::Painter, c: Pos2, color: Color32) {
     p.add(egui::Shape::convex_polygon(
@@ -126,30 +137,112 @@ fn caret(p: &egui::Painter, c: Pos2, color: Color32) {
     ));
 }
 
-/// The open list of a field, from [`list`] or [`picture_list`].
+/// The open list of a field or a button, from [`list`], [`picture_list`] or
+/// [`menu`].
 #[must_use = "call `show`"]
 pub struct List {
     popup: Popup<'static>,
     field: Response,
+    /// The field gets the focus back after a pick with the keyboard.
+    focus_back: bool,
 }
 
 impl List {
     /// Show the list while it is open. Enter or Space on one of its rows
-    /// closes it and puts the focus back on the field: egui closes a list
-    /// only for a click of the pointer
-    /// (`enter_and_space_pick_a_row_and_close_the_list`).
+    /// closes it and puts the focus back on the field (after a [`menu`],
+    /// nowhere): egui closes a list only for a click of the pointer
+    /// (`enter_and_space_pick_a_row_and_close_the_list`,
+    /// `enter_on_a_row_of_a_menu_closes_it`).
     pub fn show<R>(self, rows: impl FnOnce(&mut Ui) -> R) -> Option<InnerResponse<R>> {
-        let Self { popup, field } = self;
+        let Self {
+            popup,
+            field,
+            focus_back,
+        } = self;
         popup.show(|ui| {
             let submenu = open_submenu(ui);
             let inner = rows(ui);
+            arrow_keys(ui, &field);
             if picked_by_key(ui, submenu) {
                 ui.close();
-                field.request_focus();
+                // Else it goes with the row, on the next frame: a dialog that the
+                // row opens now must not take the Enter for its own.
+                if focus_back {
+                    field.request_focus();
+                }
             }
             inner
         })
     }
+
+    /// Centred under the button.
+    pub fn centered(mut self) -> Self {
+        self.popup = self.popup.align(egui::RectAlign::BOTTOM);
+        self
+    }
+}
+
+/// An arrow key goes from row to row of the open list `ui`, its submenu
+/// included, and from the first row back to `field`; returns the new row. From
+/// `field`, down is the first row and up the last, wherever the list opened
+/// (`arrow_down_goes_to_the_first_row_of_a_menu_over_its_button`). egui
+/// goes to whatever is nearest, also to a field hidden under the list
+/// (`arrow_keys_stay_in_the_open_list`).
+fn arrow_keys(ui: &Ui, field: &Response) -> Option<Rect> {
+    let focused = ui.memory(|m| m.focused())?;
+    let menu = ui.layer_id();
+    let submenu = open_submenu(ui).map(|id| LayerId::new(menu.order, id));
+    let rows: Vec<(Id, Rect)> = ui.ctx().viewport(|v| {
+        let layers = std::iter::once(menu).chain(submenu);
+        layers
+            .flat_map(|l| v.this_pass.widgets.get_layer(l))
+            .filter(|w| w.enabled && w.sense.senses_click() && w.sense.is_focusable())
+            .map(|w| (w.id, w.rect))
+            .collect()
+    });
+    let from = if focused == field.id {
+        field.rect
+    } else {
+        rows.iter().find(|(id, _)| *id == focused)?.1
+    };
+    let arrows = [
+        (Key::ArrowUp, vec2(0.0, -1.0)),
+        (Key::ArrowDown, vec2(0.0, 1.0)),
+        (Key::ArrowLeft, vec2(-1.0, 0.0)),
+        (Key::ArrowRight, vec2(1.0, 0.0)),
+    ];
+    let (key, way) = arrows
+        .into_iter()
+        .find(|(key, _)| ui.input_mut(|i| i.consume_key(Modifiers::NONE, *key)))?;
+    // The way from `from` to `to`: along the arrow, and to its side.
+    let steps = |to: Rect| {
+        let d = to.center() - from.center();
+        (d.dot(way), d.dot(way.rot90()).abs())
+    };
+    let nearest = rows
+        .iter()
+        .filter(|(id, rect)| {
+            let (along, aside) = steps(*rect);
+            *id != focused && along > 0.0 && aside <= along
+        })
+        .min_by(|a, b| {
+            let far = |(along, aside): (f32, f32)| along + 2.0 * aside;
+            far(steps(a.1)).total_cmp(&far(steps(b.1)))
+        });
+    let next = match key {
+        Key::ArrowDown if focused == field.id => rows.first(),
+        Key::ArrowUp if focused == field.id => rows.last(),
+        _ => nearest,
+    }
+    .copied();
+    // Not where egui would go.
+    ui.memory_mut(|m| m.move_focus(FocusDirection::None));
+    let (id, row) =
+        next.or_else(|| (steps(field.rect).0 > 0.0).then_some((field.id, field.rect)))?;
+    ui.memory_mut(|m| m.request_focus(id));
+    // A consumed key asks for no frame.
+    ui.ctx().request_repaint();
+    Some(row)
 }
 
 fn open_submenu(ui: &Ui) -> Option<Id> {
@@ -161,17 +254,19 @@ fn open_submenu(ui: &Ui) -> Option<Id> {
 /// nothing: the key just opened the submenu, or closed it, and the list
 /// stays (`enter_on_a_submenu_keeps_the_list_open`).
 fn picked_by_key(ui: &Ui, submenu_before: Option<Id>) -> bool {
-    let Some(focused) = ui.memory(|m| m.focused()) else {
-        return false;
-    };
-    let submenu = Some(SubMenu::id_from_widget_id(focused));
-    if submenu == submenu_before || submenu == open_submenu(ui) {
-        return false;
-    }
-    // The field has the focus when the key opened the list: not a row of it.
-    ui.ctx().read_response(focused).is_some_and(|row| {
-        row.layer_id == ui.layer_id() && row.clicked() && !row.clicked_by(PointerButton::Primary)
+    clicked_by_key(ui).is_some_and(|row| {
+        let submenu = Some(SubMenu::id_from_widget_id(row));
+        submenu != submenu_before && submenu != open_submenu(ui)
     })
+}
+
+/// The control of the popup `ui` that Enter or Space just clicked. The field
+/// has the focus when the key opened the popup: not a control of it.
+pub fn clicked_by_key(ui: &Ui) -> Option<Id> {
+    let focused = ui.memory(|m| m.focused())?;
+    let r = ui.ctx().read_response(focused)?;
+    let clicked = r.clicked() && !r.clicked_by(PointerButton::Primary);
+    (clicked && r.layer_id == ui.layer_id()).then_some(focused)
 }
 
 /// The list under `field`, opened and closed by clicking it.
@@ -192,6 +287,7 @@ pub fn list(field: &Response) -> List {
     List {
         popup,
         field: field.clone(),
+        focus_back: true,
     }
 }
 
@@ -209,6 +305,17 @@ pub fn picture_list(field: &Response) -> List {
     List {
         popup,
         field: field.clone(),
+        focus_back: true,
+    }
+}
+
+/// The menu of a button, with egui's look. A row picked with the keyboard
+/// leaves the focus nowhere: the keys are the canvas's again.
+pub fn menu(button: &Response) -> List {
+    List {
+        popup: Popup::menu(button).sense(Sense::CLICK),
+        field: button.clone(),
+        focus_back: false,
     }
 }
 

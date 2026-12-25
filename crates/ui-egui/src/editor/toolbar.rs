@@ -452,7 +452,7 @@ pub fn show(
         }
         let create = toolbar_button(ui, Kind::Main, Icon::Create, "Create", false, true, labels)
             .on_hover_text("New image");
-        egui::Popup::menu(&create).show(|ui| {
+        crate::dropdown::menu(&create).show(|ui| {
             ui.set_min_width(230.0);
             if ui
                 .add(crate::theme::menu_item("New Image…\tCtrl+N"))
@@ -534,7 +534,7 @@ pub fn show(
         // More ▾: the other tools, each with its icon.
         let more_selected = editing && !shown.contains(&ed.tool);
         let more = more_button(ui, more_selected, editing).on_hover_text("More tools");
-        egui::Popup::menu(&more).show(|ui| {
+        crate::dropdown::menu(&more).show(|ui| {
             ui.set_min_width(190.0);
             // Toolbar tools that did not fit, then the others in a fixed
             // order (the last one used included, highlighted).
@@ -596,7 +596,7 @@ pub fn show(
                 ui.spacing_mut().item_spacing.x = 15.0;
                 ui.add_space(RIGHT_MARGIN);
                 let sr = share_button(ui, ed.active.is_some());
-                egui::Popup::menu(&sr).show(|ui| {
+                crate::dropdown::menu(&sr).show(|ui| {
                     ui.set_min_width(190.0);
                     if ui.button("Save to File…").clicked() {
                         action = Some(ToolbarAction::ShareFile);
@@ -640,9 +640,10 @@ fn more_item(ui: &mut Ui, t: Tool, selected: bool) -> Response {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &label));
     if selected {
         ui.painter().rect_filled(rect, 0, pal.selected);
-    } else if resp.hovered() && enabled {
+    } else if (resp.hovered() || resp.has_focus()) && enabled {
         ui.painter().rect_filled(rect, 0, pal.hover);
     }
+    crate::dropdown::focus_mark(ui, rect, &resp);
     let color = if !enabled {
         pal.text_dim.gamma_multiply(0.7)
     } else if selected {

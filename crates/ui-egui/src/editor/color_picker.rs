@@ -10,6 +10,7 @@
 //! ([`take_picked`]), so the change goes through the usual style path.
 
 use super::props;
+use crate::dropdown::clicked_by_key;
 use crate::theme::Palette;
 use egui::{
     Align2, Color32, FontId, Id, Mesh, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
@@ -193,6 +194,13 @@ pub fn show_popup(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             changed = popup(ui, c, allow_none, dropper.then_some(resp.id));
+            // A colour picked with the keyboard closes it, as in the
+            // drop-downs: under it no shortcut works
+            // (`ctrl_shortcuts_work_right_after_a_pick_with_the_keyboard`).
+            if changed && clicked_by_key(ui).is_some() {
+                ui.close();
+                resp.request_focus();
+            }
         });
     // A notch pointing at the control, as the reference app's popups have.
     if let Some(shown) = shown {
@@ -276,6 +284,9 @@ pub fn show_popup_window(resp: &Response, c: &mut Color, allow_none: bool) -> bo
                 )
                 .show(ui, |ui| {
                     changed = popup(ui, c, allow_none, None);
+                    if changed && clicked_by_key(ui).is_some() {
+                        open = false;
+                    }
                 });
             match has_focus {
                 Some(true) => focused = true,
@@ -331,7 +342,7 @@ pub fn popup(ui: &mut Ui, c: &mut Color, allow_none: bool, dropper: Option<Id>) 
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "No colour"));
         let resp = resp.on_hover_text("No colour");
         props::checker(ui.painter(), r);
-        ring(ui, r, c.a == 0, resp.hovered());
+        ring(ui, r, c.a == 0, &resp);
         if resp.clicked() {
             *c = c.with_alpha(0);
         }
@@ -563,7 +574,7 @@ pub fn popup(ui: &mut Ui, c: &mut Color, allow_none: bool, dropper: Option<Id>) 
         });
         props::checker(ui.painter(), r);
         ui.painter().rect_filled(r, 2, to32(*col));
-        ring(ui, r, *col == *c, resp.hovered());
+        ring(ui, r, *col == *c, &resp);
         let resp = resp.on_hover_text(format!("{} · right-click removes it", col.to_hex()));
         if resp.clicked() {
             *c = *col;
@@ -601,13 +612,13 @@ fn swatch(ui: &mut Ui, r: Rect, id: Id, c: Color, selected: bool) -> Response {
     let resp = ui.interact(r, id, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, c.to_hex()));
     ui.painter().rect_filled(r, 2, to32(c));
-    ring(ui, r, selected, resp.hovered());
+    ring(ui, r, selected, &resp);
     resp
 }
 
 /// The thin edge of a colour tile; an accent ring round the current one,
 /// a darker edge under the pointer.
-fn ring(ui: &Ui, r: Rect, selected: bool, hovered: bool) {
+fn ring(ui: &Ui, r: Rect, selected: bool, resp: &Response) {
     let pal = Palette::get(ui.ctx());
     let p = ui.painter();
     p.rect_stroke(
@@ -615,7 +626,7 @@ fn ring(ui: &Ui, r: Rect, selected: bool, hovered: bool) {
         2,
         Stroke::new(
             1.0,
-            Color32::from_black_alpha(if hovered { 110 } else { 40 }),
+            Color32::from_black_alpha(if resp.hovered() { 110 } else { 40 }),
         ),
         StrokeKind::Inside,
     );
@@ -626,6 +637,13 @@ fn ring(ui: &Ui, r: Rect, selected: bool, hovered: bool) {
             Stroke::new(2.0, pal.accent),
             StrokeKind::Outside,
         );
+        // Its ring fills the gap to the next tile: marked inside, apart from it.
+        if resp.has_focus() {
+            p.rect_stroke(r, 0, Stroke::new(2.0, pal.panel), StrokeKind::Inside);
+            crate::dropdown::focus_mark(ui, r.shrink(2.0), resp);
+        }
+    } else {
+        crate::dropdown::focus_mark(ui, r.expand(2.0), resp);
     }
 }
 

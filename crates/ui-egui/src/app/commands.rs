@@ -348,6 +348,8 @@ impl PeektureApp {
 
     /// Keyboard shortcuts of every command.
     pub(super) fn command_shortcuts(&mut self, ctx: &Context, typing: bool) {
+        // Keys without Ctrl belong to the focused button, slider or list.
+        let focused = ctx.egui_wants_keyboard_input();
         let mut bound: Vec<(KeyboardShortcut, &'static str)> = catalogue()
             .iter()
             .filter(|e| !CLIPBOARD_KEYS.contains(&e.id))
@@ -358,6 +360,7 @@ impl PeektureApp {
                     .flat_map(|k| parse_keys(k))
                     .map(move |k| (k, e.id))
             })
+            .filter(|(k, _)| !focused || k.modifiers.command)
             .collect();
         // A shortcut also matches with more modifiers held: try the ones
         // with the most modifiers first.

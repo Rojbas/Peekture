@@ -260,6 +260,7 @@ fn tile_frame(ui: &mut Ui, caption: &str, id: &str) -> (Response, Rect) {
     ui.painter().rect_filled(tile, 4, bg);
     ui.painter()
         .rect_stroke(tile, 4, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+    dropdown::focus_mark(ui, tile, &resp);
     // ▾ indicator
     let c = pos2(tile.center().x, tile.max.y - 6.0);
     ui.painter().add(Shape::convex_polygon(
@@ -404,6 +405,7 @@ fn color_button_sized(
         },
     );
     p.rect_stroke(r, 3, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+    dropdown::focus_mark(ui, r, &resp);
     let sw = Rect::from_min_size(
         r.min + vec2(4.0, ((r.height() - 12.0) / 2.0).floor()),
         vec2(r.width() - 20.0, 12.0),
@@ -549,28 +551,32 @@ fn choice_tile<T: Copy + PartialEq>(
     dropdown::picture_list(&resp).show(|ui| {
         ui.horizontal(|ui| {
             for (k, name) in options {
-                let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
-                re.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *name));
-                let sel = *k == *value;
-                ui.painter().rect_filled(
-                    rr,
-                    4,
-                    if sel {
-                        Palette::get(ui.ctx()).accent_soft
-                    } else if re.hovered() {
-                        Color32::from_gray(150)
-                    } else {
-                        tile_bg(ui)
-                    },
-                );
+                let (rr, re) = option(ui, name, *k == *value);
                 paint(ui.painter(), rr.shrink(7.0), *k, ui.visuals().text_color());
-                if re.on_hover_text(*name).clicked() {
+                if re.clicked() {
                     *value = *k;
                     ui.close();
                 }
             }
         });
     });
+}
+
+/// One picture of a `picture_list`, called `name`: its place and back.
+fn option(ui: &mut Ui, name: &str, selected: bool) -> (Rect, Response) {
+    let pal = Palette::get(ui.ctx());
+    let (r, resp) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    let back = if selected {
+        pal.accent_soft
+    } else if resp.hovered() || resp.has_focus() {
+        pal.hover
+    } else {
+        tile_bg(ui)
+    };
+    ui.painter().rect_filled(r, 4, back);
+    dropdown::focus_mark(ui, r, &resp);
+    (r, resp.on_hover_text(name))
 }
 
 /// Columns of the list of callout shapes.
@@ -684,20 +690,9 @@ pub fn callout_tile(ui: &mut Ui, kind: &mut CalloutShape) {
             .spacing(vec2(4.0, 4.0))
             .show(ui, |ui| {
                 for (i, k) in CalloutShape::ALL.into_iter().enumerate() {
-                    let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
-                    re.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, k.name())
-                    });
-                    let back = if k == *kind {
-                        Palette::get(ui.ctx()).accent_soft
-                    } else if re.hovered() {
-                        Palette::get(ui.ctx()).hover
-                    } else {
-                        tile_bg(ui)
-                    };
-                    ui.painter().rect_filled(rr, 4, back);
+                    let (rr, re) = option(ui, k.name(), k == *kind);
                     paint(ui.painter(), rr.center(), k);
-                    if re.on_hover_text(k.name()).clicked() {
+                    if re.clicked() {
                         *kind = k;
                         ui.close();
                     }
@@ -717,7 +712,8 @@ pub fn shadow_tile(ui: &mut Ui, on: &mut bool, dir: &mut [i8; 2]) {
     let (rect, _) = ui.allocate_exact_size(total, Sense::hover());
     let cap_rect = Rect::from_min_size(rect.min, vec2(TILE.x, 14.0));
     let cap = ui.interact(cap_rect, ui.id().with("shadow-cap"), Sense::click());
-    let cap_col = if cap.hovered() {
+    cap.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Shadow ▾"));
+    let cap_col = if cap.hovered() || cap.has_focus() {
         pal.accent
     } else {
         pal.text_dim
@@ -739,16 +735,14 @@ pub fn shadow_tile(ui: &mut Ui, on: &mut bool, dir: &mut [i8; 2]) {
         cap_col,
         Stroke::NONE,
     ));
-    egui::Popup::menu(&cap)
-        .align(egui::RectAlign::BOTTOM)
-        .show(|ui| {
-            if crate::theme::radio(ui, !*on, "No shadow").clicked() {
-                *on = false;
-            }
-            if crate::theme::radio(ui, *on, "Drop shadow").clicked() {
-                *on = true;
-            }
-        });
+    dropdown::menu(&cap).centered().show(|ui| {
+        if crate::theme::radio(ui, !*on, "No shadow").clicked() {
+            *on = false;
+        }
+        if crate::theme::radio(ui, *on, "Drop shadow").clicked() {
+            *on = true;
+        }
+    });
     let grid = Rect::from_min_size(rect.min + vec2(0.0, 16.0), TILE);
     tile_shadow(ui, grid);
     ui.painter().rect_filled(grid, 4, tile_bg(ui));
@@ -1085,18 +1079,12 @@ pub fn line_style_picker(ui: &mut Ui, dashed: &mut bool, dotted: &mut bool, widt
     dropdown::picture_list(&resp).show(|ui| {
         ui.horizontal(|ui| {
             for s in [LineStyle::Solid, LineStyle::Dashed, LineStyle::Dotted] {
-                let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
-                ui.painter().rect_filled(
-                    rr,
-                    4,
-                    if s == cur {
-                        pal.accent_soft
-                    } else if re.hovered() {
-                        pal.hover
-                    } else {
-                        tile_bg(ui)
-                    },
-                );
+                let name = match s {
+                    LineStyle::Solid => "Solid",
+                    LineStyle::Dashed => "Dashed",
+                    LineStyle::Dotted => "Dotted",
+                };
+                let (rr, re) = option(ui, name, s == cur);
                 paint_line(
                     ui.painter(),
                     rr.left_center() + vec2(6.0, 0.0),
@@ -1105,12 +1093,7 @@ pub fn line_style_picker(ui: &mut Ui, dashed: &mut bool, dotted: &mut bool, widt
                     pal.text,
                     false,
                 );
-                let name = match s {
-                    LineStyle::Solid => "Solid",
-                    LineStyle::Dashed => "Dashed",
-                    LineStyle::Dotted => "Dotted",
-                };
-                if re.on_hover_text(name).clicked() {
+                if re.clicked() {
                     *dashed = s == LineStyle::Dashed;
                     *dotted = s == LineStyle::Dotted;
                     ui.close();
@@ -1213,18 +1196,7 @@ pub fn cap_picker(ui: &mut Ui, cap: &mut ArrowCap, at_end: bool, id: &str) {
                 ArrowCap::Circle,
                 ArrowCap::Square,
             ] {
-                let (rr, re) = ui.allocate_exact_size(vec2(OPT, OPT), Sense::click());
-                ui.painter().rect_filled(
-                    rr,
-                    4,
-                    if c == *cap {
-                        pal.accent_soft
-                    } else if re.hovered() {
-                        pal.hover
-                    } else {
-                        tile_bg(ui)
-                    },
-                );
+                let (rr, re) = option(ui, &format!("{c:?}"), c == *cap);
                 paint_cap(
                     ui.painter(),
                     rr.shrink2(vec2(5.0, 0.0)),
@@ -1233,7 +1205,7 @@ pub fn cap_picker(ui: &mut Ui, cap: &mut ArrowCap, at_end: bool, id: &str) {
                     pal.text,
                     false,
                 );
-                if re.on_hover_text(format!("{c:?}")).clicked() {
+                if re.clicked() {
                     *cap = c;
                     ui.close();
                 }

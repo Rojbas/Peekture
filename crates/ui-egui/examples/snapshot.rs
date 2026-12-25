@@ -24,6 +24,7 @@
 //! * `--drag X1,Y1:X2,Y2`  press at the first point, move to the second, release
 //! * `--hold X1,Y1:X2,Y2`  the same without releasing (the picture shows the drag)
 //! * `--wheel X,Y:DY`      turn the mouse wheel over a point (negative DY scrolls down)
+//! * `--key NAME`          press a key (`Tab`, `Enter`, `ArrowDown`, …)
 //! * `--close`           press the window's close button (shows Save Changes? if needed)
 //!
 //! * `--rects TEXT`        after the last frame, print role, label and rectangle (points)
@@ -62,6 +63,7 @@ enum Step {
     /// From, to, and whether the button is released at the end.
     Drag(Pos2, Pos2, bool),
     Wheel(Pos2, f32),
+    Key(egui::Key),
     Close,
 }
 
@@ -181,6 +183,12 @@ fn parse_args() -> Result<Args> {
             "--shift-click" => a
                 .steps
                 .push(Step::ModClick(point(&value)?, Modifiers::SHIFT)),
+            "--key" => {
+                let key = egui::Key::from_name(&value);
+                a.steps.push(Step::Key(
+                    key.ok_or_else(|| format!("unknown key `{value}`"))?,
+                ));
+            }
             "--right-click" => a.steps.push(Step::RightClick(point(&value)?)),
             "--hover" => a.steps.push(Step::Hover(point(&value)?)),
             "--drag" | "--hold" => {
@@ -280,6 +288,7 @@ fn run_step(harness: &mut Harness<'_, PeektureApp>, step: &Step) -> Result<()> {
         Step::Click(p) => click(harness, *p, PointerButton::Primary),
         Step::RightClick(p) => click(harness, *p, PointerButton::Secondary),
         Step::ModClick(p, m) => click_with(harness, *p, PointerButton::Primary, *m),
+        Step::Key(key) => harness.key_press(*key),
         Step::Hover(p) => harness.hover_at(*p),
         Step::Wheel(p, dy) => {
             harness.hover_at(*p);

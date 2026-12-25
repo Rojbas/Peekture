@@ -148,7 +148,11 @@ fn show(ui: &mut Ui, w: &mut u32, h: &mut u32, color: &mut Color32) -> Option<Ou
         vec2(BUTTON.x + 1.0, BUTTON.y),
     );
     let create = Rect::from_min_size(pos2(cancel.left() - 8.0 - BUTTON.x, cancel.top()), BUTTON);
-    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    // From a number field (which has just given up the focus) or from
+    // nowhere; on the colour button Enter opens the colours, on Cancel it
+    // cancels (`enter_in_new_image_is_the_focused_buttons`).
+    let enter =
+        ui.input(|i| i.key_pressed(egui::Key::Enter)) && ui.memory(|m| m.focused().is_none());
     if dialog_button(ui, create, "Create", true).clicked() || enter {
         outcome = Some(Outcome::Create);
     }
