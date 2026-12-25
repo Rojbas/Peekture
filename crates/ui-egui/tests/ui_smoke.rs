@@ -4524,6 +4524,90 @@ fn a_click_beside_the_pointer_ends_the_typing() {
     assert!(ed.text_edit.is_none(), "a click beside the pointer");
 }
 
+/// Opens a text of `size` px on the 400 x 300 image for typing, zoomed in
+/// around the document point `at`.
+fn type_zoomed_in(rig: &mut Rig, kind: peekture_doc::ObjectKind, size: f32, zoom: f32, at: f32) {
+    let ed = rig.harness.state_mut().editor_mut();
+    let tab = ed.tab_mut().unwrap();
+    tab.doc.objects.clear();
+    let style = peekture_doc::Style {
+        font_size: size,
+        ..Default::default()
+    };
+    let id = tab.doc.add(kind, style);
+    tab.version += 1;
+    tab.view.zoom = zoom;
+    let from_centre = egui::vec2(200.0 - at, 150.0 - 20.0);
+    tab.view.pan = from_centre * zoom;
+    ed.tool = Tool::Move;
+    ed.begin_text_edit(id);
+    rig.frames("open for typing");
+}
+
+/// The glyphs did not fit egui's font texture: it panicked every frame, or
+/// asked for more memory than there is.
+#[test]
+fn huge_text_can_be_typed() {
+    use peekture_doc::{ObjectKind, Pt, Rect};
+    let mut rig = Rig::new("huge-typing", false, 1.5);
+    let rect = Rect::from_xywh(0.0, 0.0, 400.0, 300.0);
+    for size in [1000.0, 1e6] {
+        let text = String::from("Wg");
+        let kinds = [
+            ObjectKind::Text {
+                rect,
+                text: text.clone(),
+            },
+            ObjectKind::Callout {
+                rect,
+                tail: Pt::new(40.0, 290.0),
+                text,
+                extra_tails: Vec::new(),
+            },
+        ];
+        for kind in kinds {
+            type_zoomed_in(&mut rig, kind, size, 16.0, 200.0);
+            rig.harness.event(egui::Event::Text("\u{e9}".into()));
+            rig.frames("typed");
+            let ed = rig.harness.state_mut().editor_mut();
+            let buffer = &ed.text_edit.as_ref().unwrap().buffer;
+            assert!(buffer.contains('\u{e9}'), "{size}: {buffer}");
+            ed.text_edit = None;
+        }
+    }
+}
+
+/// Zoomed in, the text being typed sits where it will be drawn: a click
+/// between two letters puts the caret there. A box larger than the window
+/// was pushed to its edge.
+#[test]
+fn zoomed_in_text_is_typed_in_its_place() {
+    use peekture_doc::{ObjectKind, Rect, Style};
+    let mut rig = Rig::new("zoomed-typing", false, 1.0);
+    let style = Style {
+        font_size: 60.0,
+        ..Default::default()
+    };
+    let rect = Rect::from_xywh(20.0, 0.0, 370.0, 90.0);
+    let left = peekture_doc::Object::text_area(&rect, &style).min.x;
+    // Below and above the size that is scaled up, and at 800 %.
+    for zoom in [1.0, 4.0, 8.0] {
+        for letters in 1..=3 {
+            let (w, _) = peekture_render::measure_text(&"M".repeat(letters), &style, None);
+            let text = String::from("MMMM");
+            let kind = ObjectKind::Text { rect, text };
+            type_zoomed_in(&mut rig, kind, 60.0, zoom, left + w);
+            let at = (left + w + 3.0, 40.0);
+            drag_doc(&mut rig, at, at);
+            let ctx = &rig.harness.ctx;
+            let id = ctx.memory(|m| m.focused()).expect("typing");
+            let state = egui::text_edit::TextEditState::load(ctx, id).unwrap();
+            let caret = state.cursor.char_range().unwrap().primary.index;
+            assert_eq!(caret, letters.into(), "at zoom {zoom}");
+        }
+    }
+}
+
 /// The closed drop-down showing `value`.
 fn drop_down<'a>(rig: &'a Rig, value: &str) -> Option<egui_kittest::Node<'a>> {
     let mut all = rig

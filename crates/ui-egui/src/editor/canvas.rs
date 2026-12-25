@@ -817,7 +817,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         ed.ocr.keep_clear = buttons.into_iter().chain(handles).collect();
     }
     crop_buttons(ui, ed, xf, rect, &pal);
-    text_edit_area(ui, ed, xf);
+    text_edit_area(ui, ed, xf, rect);
 }
 
 /// The eyedropper on the image (where the whole desktop cannot be used:
@@ -2410,12 +2410,12 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
         }
         Drag::Marquee { start, cur } => {
             let r = ERect::from_two_pos(xf.to_screen(*start), xf.to_screen(*cur));
-            dashed_rect(painter, r, Color32::WHITE, Color32::BLACK);
+            dashed_rect(painter, r, 1.0, Color32::WHITE, Color32::BLACK);
         }
         Drag::SelectBox { start, cur } => {
             let r = ERect::from_two_pos(xf.to_screen(*start), xf.to_screen(*cur));
             painter.rect_filled(r, 0, pal.accent.gamma_multiply(0.12));
-            dashed_rect(painter, r, pal.accent, Color32::WHITE);
+            dashed_rect(painter, r, 1.0, pal.accent, Color32::WHITE);
         }
         Drag::None if ed.tool == Tool::CutOut => {
             // Show where the cut would start before the mouse is pressed.
@@ -2494,6 +2494,7 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
                 dashed_rect(
                     painter,
                     xf.rect_to_screen(o.outer_bounds()).expand(0.5),
+                    1.0,
                     accent,
                     Color32::WHITE,
                 );
@@ -2512,7 +2513,7 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
         );
         if !is_line {
             let b = xf.rect_to_screen(o.outer_bounds()).expand(0.5);
-            dashed_rect(painter, b, accent, Color32::WHITE);
+            dashed_rect(painter, b, 1.0, accent, Color32::WHITE);
         }
         for (h, hp) in o.handles() {
             let sp = handle_screen_pos(o, h, hp, xf);
@@ -2679,7 +2680,8 @@ fn handle_square(painter: &egui::Painter, c: Pos2, accent: Color32) {
     painter.rect_stroke(r, 2, Stroke::new(1.5, accent), StrokeKind::Inside);
 }
 
-fn dashed_rect(painter: &egui::Painter, r: ERect, a: Color32, b: Color32) {
+/// `px`: the line width; the dashes follow it.
+fn dashed_rect(painter: &egui::Painter, r: ERect, px: f32, a: Color32, b: Color32) {
     let pts = [
         r.left_top(),
         r.right_top(),
@@ -2687,9 +2689,28 @@ fn dashed_rect(painter: &egui::Painter, r: ERect, a: Color32, b: Color32) {
         r.left_bottom(),
         r.left_top(),
     ];
-    painter.add(Shape::line(pts.to_vec(), Stroke::new(1.0, b)));
+    painter.add(Shape::line(pts.to_vec(), Stroke::new(px, b)));
+    let (dash, gap) = (5.0 * px, 4.0 * px);
+    let seen = painter.clip_rect().expand(dash + gap);
     for (p, q) in pts.iter().zip(pts.iter().skip(1)) {
-        painter.extend(Shape::dashed_line(&[*p, *q], Stroke::new(1.0, a), 5.0, 4.0));
+        // Only the dashes on screen: around a huge box there are billions
+        // (`a_huge_dashed_box_has_only_the_dashes_on_screen`).
+        let long = (*q - *p).length();
+        if !seen.intersects(ERect::from_two_pos(*p, *q)) || !(long.is_finite() && long > 0.0) {
+            continue;
+        }
+        let along = (*q - *p) / long;
+        let at = |c: Pos2| (c - *p).dot(along);
+        let (a0, a1) = (at(seen.min), at(seen.max));
+        // From a whole number of dashes, so they stay where they are.
+        let from = (a0.min(a1).max(0.0) / (dash + gap)).floor() * (dash + gap);
+        let to = a0.max(a1).min(long);
+        painter.extend(Shape::dashed_line(
+            &[*p + along * from, *p + along * to],
+            Stroke::new(px, a),
+            dash,
+            gap,
+        ));
     }
 }
 
@@ -2703,7 +2724,15 @@ fn pill(painter: &egui::Painter, at: Pos2, text: &str) {
 
 // ---------------------------------------------------------------- text edit
 
-fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
+/// The largest font the typing overlay asks egui for, in points: 512 px, less
+/// where the font texture is small. A glyph can be many times wider than its
+/// font size (some ligatures) and must still fit one row of that texture.
+fn max_overlay_font(ctx: &egui::Context) -> f32 {
+    let side = ctx.input(|i| i.max_texture_side) as f32;
+    (side / 16.0).clamp(16.0, 512.0) / ctx.pixels_per_point()
+}
+
+fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect) {
     let Some(id) = ed.text_edit.as_ref().map(|t| t.id) else {
         return;
     };
@@ -2728,14 +2757,23 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
         }
         _ => return,
     };
-    let sr = xf.rect_to_screen(r);
     let size = (obj.style.font_size * xf.scale).max(6.0);
+    // Glyphs over `max_overlay_font` are laid out at that size and the whole
+    // layer is scaled up: egui panics on (or runs out of memory for) a glyph
+    // that does not fit its font texture (`huge_text_can_be_typed`). From here
+    // on everything is in the layer's own points.
+    if !size.is_finite() {
+        return;
+    }
+    let grow = (size / max_overlay_font(ui.ctx())).max(1.0);
+    let to_screen = egui::emath::TSTransform::from_scaling(grow);
+    let (sr, size) = (to_screen.inverse() * xf.rect_to_screen(r), size / grow);
     let font = FontId::new(size, document_font(ui.ctx(), &obj.style));
     // The renderer centres the font's own height in each line (half the
     // difference above, half below); egui starts the glyphs at the top of
     // the line: the box moves by that half.
     let natural = ui.ctx().fonts_mut(|f| f.row_height(&font));
-    let line_height = obj.style.font_size.max(4.0) * peekture_render::LINE_HEIGHT * xf.scale;
+    let line_height = obj.style.font_size.max(4.0) * peekture_render::LINE_HEIGHT * xf.scale / grow;
     let c = obj.style.text_color;
     let color = Color32::from_rgb(c.r, c.g, c.b);
     // Laid out as the renderer lays it out: its font and line height,
@@ -2774,10 +2812,17 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
     let lead = (line_height - natural) / 2.0;
     let top = (sr.min.y + drop + lead).min(sr.max.y - 1.0);
     let sr_text = ERect::from_min_max(pos2(sr.min.x, top), sr.max);
-    egui::Area::new(Id::new(("peekture-text-edit", id)))
+    let area = Id::new(("peekture-text-edit", id));
+    ctx.set_transform_layer(egui::LayerId::new(Order::Foreground, area), to_screen);
+    egui::Area::new(area)
         .order(Order::Foreground)
         .fixed_pos(sr_text.min)
+        // Drawn on the canvas only, and not pushed into the window: text
+        // zoomed in reaches past it (`zoomed_in_text_is_typed_in_its_place`).
+        .constrain_to(to_screen.inverse() * canvas)
+        .constrain(false)
         .show(&ctx, |ui| {
+            ui.visuals_mut().text_cursor.stroke.width /= grow;
             ui.set_min_size(sr_text.size());
             let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
                 ui.ctx()
@@ -2808,7 +2853,8 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
             changed = out.changed();
             dashed_rect(
                 ui.painter(),
-                sr.expand(3.0),
+                sr.expand(3.0 / grow),
+                1.0 / grow,
                 Color32::from_rgb(0, 112, 224),
                 Color32::WHITE,
             );
@@ -3053,6 +3099,21 @@ mod tests {
             [150.0, 110.0, 103.0, 101.0, 90.0, 60.0].map(at),
             [140.0, 103.0, 103.0, 101.0, 97.0, 70.0]
         );
+    }
+
+    /// Around a huge box (text zoomed in far) the dashes off the screen are not
+    /// made: they took all memory.
+    #[test]
+    fn a_huge_dashed_box_has_only_the_dashes_on_screen() {
+        let ctx = egui::Context::default();
+        let layer = egui::LayerId::background();
+        let screen = ERect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let painter = egui::Painter::new(ctx.clone(), layer, screen);
+        let huge = ERect::from_min_max(pos2(-1e6, -1e6), pos2(400.0, 300.0));
+        dashed_rect(&painter, huge, 1.0, Color32::WHITE, Color32::BLACK);
+        let shapes = ctx.graphics(|g| g.get(layer).map_or(0, |l| l.all_entries().len()));
+        // Its right and bottom edges cross the screen: a dash every 9 points.
+        assert!((70..100).contains(&shapes), "{shapes}");
     }
 
     #[test]
