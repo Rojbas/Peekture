@@ -1,14 +1,16 @@
 //! Rasterization of individual annotation objects.
 
-use crate::pixels::{box_blur, box_blur_rgba, image_to_pixmap, pixelate_rgba};
+use crate::pixels::{
+    box_blur, box_blur_rgba, draw_over, fill_over, image_to_pixmap, in_strips, pixelate_rgba,
+};
 use crate::text::{TextAlign, draw_text, draw_text_color};
 use peekture_doc::{
     ArrowCap, BlurMode, CalloutPart, CalloutShape, Color, Object, ObjectKind, Pt, Rect, ShapeKind,
     StampKind, Style, callout_fold, callout_parts, callout_text_rect,
 };
 use tiny_skia::{
-    BlendMode, FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap,
-    PixmapPaint, Stroke, StrokeDash, Transform,
+    BlendMode, FillRule, FilterQuality, IntSize, LineCap, LineJoin, Mask, Paint, Path, PathBuilder,
+    Pixmap, PixmapPaint, Stroke, StrokeDash, Transform,
 };
 
 const SHADOW_OFFSET: f32 = 3.0;
@@ -232,12 +234,8 @@ fn draw_raster(pm: &mut Pixmap, obj: &Object, at: (u32, u32), image: (u32, u32))
         for (x0, y0, x1, y1) in parts {
             let (x0, y0) = (x0.clamp(0, pw as i64), y0.clamp(0, ph as i64));
             let (x1, y1) = (x1.clamp(0, pw as i64), y1.clamp(0, ph as i64));
-            if x0 < x1
-                && y0 < y1
-                && let Some(r) =
-                    tiny_skia::Rect::from_ltrb(x0 as f32, y0 as f32, x1 as f32, y1 as f32)
-            {
-                pm.fill_rect(r, &p, Transform::identity(), None);
+            if x0 < x1 && y0 < y1 {
+                fill_over(pm, (x0 as u32, y0 as u32, x1 as u32, y1 as u32), &p);
             }
         }
     }
@@ -427,10 +425,7 @@ pub(crate) fn rasterize_layer_sized(
     let mut layer = Pixmap::new(w, h)?;
     draw_vector(&mut layer, local, ts);
     let (offset, blur) = shadow_at(ts.sx);
-    let opacity = PixmapPaint {
-        opacity: local.style.opacity.clamp(0.0, 1.0),
-        ..Default::default()
-    };
+    let opacity = local.style.opacity.clamp(0.0, 1.0);
     let mut out = Pixmap::new(w, h)?;
     if local.style.shadow {
         // Black: only its alpha is blurred, a quarter of the work of the
@@ -458,16 +453,9 @@ pub(crate) fn rasterize_layer_sized(
             dx.clamp(-1, 1) as i32 * offset,
             dy.clamp(-1, 1) as i32 * offset,
         );
-        out.draw_pixmap(
-            sx,
-            sy,
-            shadow.as_ref(),
-            &opacity,
-            Transform::identity(),
-            None,
-        );
+        draw_over(&mut out, sx, sy, &shadow, opacity);
     }
-    out.draw_pixmap(0, 0, layer.as_ref(), &opacity, Transform::identity(), None);
+    draw_over(&mut out, 0, 0, &layer, opacity);
     Some(out)
 }
 
@@ -495,14 +483,9 @@ fn draw_layered(pm: &mut Pixmap, obj: &Object, at: (u32, u32), image: (u32, u32)
         return;
     };
     if let Some(layer) = rasterize_spot(&spot) {
-        pm.draw_pixmap(
-            spot.at.0.saturating_sub_unsigned(at.0),
-            spot.at.1.saturating_sub_unsigned(at.1),
-            layer.as_ref(),
-            &PixmapPaint::default(),
-            Transform::identity(),
-            None,
-        );
+        let x = spot.at.0.saturating_sub_unsigned(at.0);
+        let y = spot.at.1.saturating_sub_unsigned(at.1);
+        draw_over(pm, x, y, &layer, 1.0);
     }
 }
 
@@ -1420,6 +1403,9 @@ fn draw_magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
         && let Some(mut src) = Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32)
         && let Some(mut mask) = Mask::new(pm.width(), pm.height())
     {
+        // Not `draw_over`: tiny-skia draws the last row and column of a
+        // picture moved up or left once more, and lenses at the image's edge
+        // show it.
         src.draw_pixmap(
             -(x0 as i32),
             -(y0 as i32),
@@ -1434,17 +1420,22 @@ fn draw_magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
         let z = f64::from(zoom);
         let tx = (f64::from(r.min.x) + (x0 - f64::from(sx)) * z) as f32;
         let ty = (f64::from(r.min.y) + (y0 - f64::from(sy)) * z) as f32;
-        pm.draw_pixmap(
-            0,
-            0,
-            src.as_ref(),
-            &PixmapPaint {
-                quality: FilterQuality::Bilinear,
-                ..Default::default()
-            },
-            Transform::from_row(zoom, 0.0, 0.0, zoom, tx, ty),
-            Some(&mask),
-        );
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..Default::default()
+        };
+        let ts = Transform::from_row(zoom, 0.0, 0.0, zoom, tx, ty);
+        // On all cores: a large lens took 40 ms.
+        let wide = pm.width();
+        in_strips(pm.data_mut(), wide, |y, mut strip| {
+            let (at, len) = ((y * wide) as usize, (wide * strip.height()) as usize);
+            let mask = mask.data().get(at..at + len).unwrap_or_default().to_vec();
+            let size = IntSize::from_wh(wide, strip.height());
+            if let Some(mask) = size.and_then(|size| Mask::from_vec(mask, size)) {
+                let ts = ts.post_translate(0.0, -(y as f32));
+                strip.draw_pixmap(0, 0, src.as_ref(), &paint, ts, Some(&mask));
+            }
+        });
     }
     // At least 1 px wide, and inside at that width.
     let at_least = Style {

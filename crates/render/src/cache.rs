@@ -10,19 +10,22 @@
 //! Raster-effect objects (blur, spotlight, magnify, highlight) depend on the
 //! pixels below them and are always drawn live.
 
+use crate::RenderOptions;
+use crate::effects::{Mark, apply_effects_kept};
 use crate::objects::{
     LAYER_LIMIT, draw_object, draw_object_in, fits_a_frame, frame, is_layered, layer_margin,
     layer_spot, rasterize_layer_sized, rasterize_spot, reads_around, shadow_at,
 };
-use crate::pixels::{image_to_pixmap, pixmap_into_image};
-use crate::{RenderOptions, apply_effects};
+use crate::pixels::{
+    draw_over, image_into_pixmap, image_to_pixmap, pixmap_into_image, pixmap_of, pixmap_to_image,
+};
 use image::RgbaImage;
 use peekture_doc::{Document, Object, ObjectKind, Pt};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use tiny_skia::{Pixmap, Transform};
 
 /// Most pixels the layers over [`LAYER_LIMIT`] that are kept have together,
 /// 256 MB, unless one alone takes more: that one is kept. Drawn anew, a frame
@@ -54,15 +57,59 @@ pub struct RenderCache {
     /// cannot then be taken by a new one and its result reused for it.
     base: Option<(std::sync::Weak<RgbaImage>, CachedBase)>,
     layers: HashMap<u64, CachedLayer>,
+    flat: Option<Flat>,
+    /// The letters of the watermark.
+    mark: Option<Mark>,
+}
+
+/// The picture of a document with effects before they are applied: a step of
+/// an effect's slider then draws no object, and a changed object only its
+/// part (`a_step_of_an_effect_draws_no_object_again`).
+struct Flat {
+    base: std::sync::Weak<RgbaImage>,
+    objects: Vec<Object>,
+    pm: Pixmap,
+}
+
+/// The largest image whose [`Flat`] picture is kept, in pixels: 256 MB.
+const FLAT_LIMIT: u64 = 64 << 20;
+
+/// What changed on an image of `size` when its objects `was` became `now`:
+/// `Some(None)` is nothing, otherwise this part (x0, y0, x1, y1 pixels), by
+/// objects from this index on. `None` is everything, or too much to tell.
+pub fn changed(was: &[Object], now: &[Object], size: (u32, u32)) -> Option<Option<(Px, usize)>> {
+    if was.len() != now.len() {
+        return None;
+    }
+    // Where each changed object was and is, and the lowest.
+    let (mut dirty, mut from) = (None::<Px>, usize::MAX);
+    for (k, (was, now)) in was.iter().zip(now).enumerate() {
+        if was.id != now.id {
+            return None;
+        }
+        if was == now {
+            continue;
+        }
+        // A spotlight dims everything outside it alike: moved, only where
+        // it was and is changes; restyled, all of it.
+        let spot = |o: &Object| matches!(o.kind, ObjectKind::Spotlight { .. });
+        if (spot(was) || spot(now)) && (was.style != now.style || spot(was) != spot(now)) {
+            return None;
+        }
+        from = from.min(k);
+        for f in [was, now].into_iter().filter_map(|o| frame(o, size)) {
+            dirty = Some(dirty.map_or(f, |d| union(d, f)));
+        }
+    }
+    Some(dirty.map(|d| (d, from)))
 }
 
 /// Pixels ready for display.
 pub struct DisplayImage {
     pub width: u32,
     pub height: u32,
-    /// RGBA bytes; premultiplied when `premultiplied` is true.
+    /// Premultiplied RGBA bytes.
     pub data: Vec<u8>,
-    pub premultiplied: bool,
     /// Document origin inside the image (effects can add margins).
     pub origin: Pt,
 }
@@ -100,6 +147,7 @@ impl RenderCache {
     /// its allocation, which such an edit does not change, so without this the
     /// canvas would keep showing the old pixels. Only the region is converted.
     pub fn base_edited(&mut self, base: &Arc<RgbaImage>, region: (u32, u32, u32, u32)) {
+        self.flat = None;
         let Some((ptr, cached)) = &mut self.base else {
             return;
         };
@@ -171,8 +219,8 @@ impl RenderCache {
         // alive), and an opaque one is not copied at all.
         self.base_is_opaque(&doc.base);
         let mut pm = match &self.base {
-            Some((_, CachedBase::Premultiplied(b))) => b.clone(),
-            _ => opaque_pixmap(&doc.base),
+            Some((_, CachedBase::Premultiplied(b))) => pixmap_of(b.data(), b.width(), b.height()),
+            _ => pixmap_of(doc.base.as_raw(), doc.width(), doc.height()),
         };
         for obj in &doc.objects {
             if Some(obj.id) == opts.skip_object {
@@ -183,14 +231,7 @@ impl RenderCache {
                 continue;
             }
             if let Some((ox, oy, layer)) = self.layer(obj, (doc.width(), doc.height())) {
-                pm.draw_pixmap(
-                    ox,
-                    oy,
-                    layer.as_ref().as_ref(),
-                    &PixmapPaint::default(),
-                    Transform::identity(),
-                    None,
-                );
+                draw_over(&mut pm, ox, oy, &layer, 1.0);
             }
         }
         pm
@@ -282,14 +323,11 @@ impl RenderCache {
                 continue;
             }
             if let Some((ox, oy, layer)) = self.layer(obj, image) {
-                pm.draw_pixmap(
+                let (x, y) = (
                     ox.saturating_sub_unsigned(r.0),
                     oy.saturating_sub_unsigned(r.1),
-                    layer.as_ref().as_ref(),
-                    &PixmapPaint::default(),
-                    Transform::identity(),
-                    None,
                 );
+                draw_over(&mut pm, x, y, &layer, 1.0);
             }
         }
         // Only `d`: around it the region is right only as far as `d` needs.
@@ -400,7 +438,6 @@ impl RenderCache {
         let (w, h) = (w.min(max_side), h.min(max_side));
         area.max = Pt::new(area.min.x + w as f32 / s, area.min.y + h as f32 / s);
         let mut pm = Pixmap::new(w, h)?;
-        let paint = PixmapPaint::default();
         for obj in objs {
             // At full size an object whose layer is cached (moved, not
             // changed) is that layer: exact, and nothing is drawn again.
@@ -408,7 +445,7 @@ impl RenderCache {
                 && let Some((ox, oy, l)) = self.cached(obj)
             {
                 let (x, y) = (ox - area.min.x as i32, oy - area.min.y as i32);
-                pm.draw_pixmap(x, y, l.as_ref(), &paint, Transform::identity(), None);
+                draw_over(&mut pm, x, y, l, 1.0);
                 continue;
             }
             // Its own part of the picture, so each object costs only its
@@ -425,7 +462,7 @@ impl RenderCache {
             let ts = Transform::from_row(s, 0.0, 0.0, s, -frac.x, -frac.y);
             if let Some(l) = rasterize_layer_sized(&local, pw, ph, ts) {
                 let (x, y) = (at.x.round() as i32, at.y.round() as i32);
-                pm.draw_pixmap(x, y, l.as_ref(), &paint, Transform::identity(), None);
+                draw_over(&mut pm, x, y, &l, 1.0);
             }
         }
         Some((
@@ -433,7 +470,6 @@ impl RenderCache {
                 width: pm.width(),
                 height: pm.height(),
                 data: pm.take(),
-                premultiplied: true,
                 origin: Pt::new(-area.min.x * s, -area.min.y * s),
             },
             area,
@@ -464,28 +500,75 @@ impl RenderCache {
     pub fn prune(&mut self, doc: &Document) {
         self.layers
             .retain(|id, _| doc.objects.iter().any(|o| o.id == *id));
+        if doc.effects.is_empty() && doc.corner_radius < 0.5 {
+            self.flat = None;
+        }
+        if !doc
+            .effects
+            .iter()
+            .any(|e| matches!(e, peekture_doc::Effect::Watermark { .. }))
+        {
+            self.mark = None;
+        }
+    }
+
+    /// The canvas of `doc` before its effects, as a straight image: of the
+    /// kept picture only what changed since is drawn.
+    fn flat_image(&mut self, doc: &Document, opts: &RenderOptions) -> RgbaImage {
+        let area = u64::from(doc.width()) * u64::from(doc.height());
+        let kept = self.flat.take();
+        if opts.skip_object.is_some() || area > FLAT_LIMIT {
+            return pixmap_into_image(self.render_canvas(doc, opts));
+        }
+        let flat = kept.and_then(|f| self.flat_changed(f, doc));
+        let flat = flat.unwrap_or_else(|| Flat {
+            base: Arc::downgrade(&doc.base),
+            objects: doc.objects.clone(),
+            pm: self.render_canvas(doc, opts),
+        });
+        let image = pixmap_to_image(&flat.pm);
+        self.flat = Some(flat);
+        image
+    }
+
+    /// `flat` made the picture of `doc`, or `None` when all of it changed.
+    fn flat_changed(&mut self, mut flat: Flat, doc: &Document) -> Option<Flat> {
+        if flat.base.as_ptr() != Arc::as_ptr(&doc.base) {
+            return None;
+        }
+        // As a full render does: `base_edited` changes the base kept here,
+        // which could be another image's (`a_kept_picture_keeps_its_base`).
+        self.base_is_opaque(&doc.base);
+        let size = (doc.width(), doc.height());
+        if let Some((dirty, from)) = changed(&flat.objects, &doc.objects, size)? {
+            let ((x0, y0, x1, _), part) = self.render_region(doc, dirty, from)?;
+            let (left, right) = (x0 as usize * 4, x1 as usize * 4);
+            let rows = flat.pm.data_mut().chunks_exact_mut(size.0 as usize * 4);
+            let new = part.data().chunks_exact(right - left);
+            for (row, new) in rows.skip(y0 as usize).zip(new) {
+                row.get_mut(left..right)?.copy_from_slice(new);
+            }
+            flat.objects.clone_from(&doc.objects);
+        }
+        Some(flat)
     }
 
     /// Render for the screen. Skips the un-premultiply pass when there are no
     /// whole-image effects.
     pub fn render_display(&mut self, doc: &Document, opts: &RenderOptions) -> DisplayImage {
-        let pm = self.render_canvas(doc, opts);
-        let (w, h) = (pm.width(), pm.height());
-        if opts.canvas_only || (doc.effects.is_empty() && doc.corner_radius < 0.5) {
-            return DisplayImage {
-                width: w,
-                height: h,
-                data: pm.take(),
-                premultiplied: true,
-                origin: Pt::ZERO,
-            };
-        }
-        let (img, origin) = apply_effects(pixmap_into_image(pm), doc.corner_radius, &doc.effects);
+        let plain = opts.canvas_only || (doc.effects.is_empty() && doc.corner_radius < 0.5);
+        let (pm, origin) = if plain {
+            (self.render_canvas(doc, opts), Pt::ZERO)
+        } else {
+            let img = self.flat_image(doc, opts);
+            let (img, origin) =
+                apply_effects_kept(img, doc.corner_radius, &doc.effects, &mut self.mark);
+            (image_into_pixmap(img), origin)
+        };
         DisplayImage {
-            width: img.width(),
-            height: img.height(),
-            data: img.into_raw(),
-            premultiplied: false,
+            width: pm.width(),
+            height: pm.height(),
+            data: pm.take(),
             origin,
         }
     }
@@ -532,13 +615,6 @@ fn region_opaque(img: &RgbaImage, (x, y, w, h): (u32, u32, u32, u32)) -> bool {
     (y.min(y1)..y1).all(|yy| (x.min(x1)..x1).all(|xx| img.get_pixel(xx, yy).0[3] == 255))
 }
 
-/// An opaque image as a pixmap: premultiplied it is the same bytes.
-fn opaque_pixmap(img: &RgbaImage) -> Pixmap {
-    tiny_skia::IntSize::from_wh(img.width(), img.height())
-        .and_then(|size| Pixmap::from_vec(img.as_raw().clone(), size))
-        .unwrap_or_else(|| crate::pixels::new_pixmap(img.width(), img.height()))
-}
-
 /// The object moved so its layer starts at the origin; returns the integer
 /// canvas position of that layer and the local copy.
 fn local_object(obj: &Object) -> (i32, i32, Object) {
@@ -553,7 +629,108 @@ fn local_object(obj: &Object) -> (i32, i32, Object) {
 mod tests {
     use super::*;
     use crate::objects::rasterize_layer;
+    use crate::pixels::as_pixels;
     use peekture_doc::{Color, ObjectKind, Rect, Style};
+
+    /// Nor does a changed object draw more than its part, and the picture is
+    /// always that of the export.
+    #[test]
+    fn a_step_of_an_effect_draws_no_object_again() {
+        let mut d = Document::new(RgbaImage::from_fn(900, 600, |x, y| {
+            image::Rgba([x as u8, y as u8, 90, 255])
+        }));
+        let rect = Rect::from_xywh(20.0, 20.0, 40.0, 30.0);
+        d.add(ObjectKind::Shape { rect }, Style::default());
+        let rect = Rect::from_xywh(30.0, 30.0, 40.0, 30.0);
+        d.add(ObjectKind::Blur { rect }, Style::default());
+        let mark = |opacity| peekture_doc::Effect::Watermark {
+            text: "DRAFT".into(),
+            opacity,
+            diagonal: true,
+        };
+        let mut cache = RenderCache::new();
+        let opts = RenderOptions::default();
+        // Whether the objects, and what lies away from them, are drawn again:
+        // a pixel of another colour put there in the kept picture is gone.
+        let mut drawn = |d: &Document, what: &str| {
+            const SPOTS: [usize; 2] = [40 * 900 + 40, 100 * 900 + 200];
+            const PUT: [u8; 4] = [7; 4];
+            let was = cache.flat.as_mut().map(|f| {
+                let pixels = as_pixels(f.pm.data_mut());
+                SPOTS.map(|i| std::mem::replace(&mut pixels[i], PUT))
+            });
+            cache.render_display(d, &opts);
+            let pixels = as_pixels(cache.flat.as_mut().unwrap().pm.data_mut());
+            let again = SPOTS.map(|i| pixels[i] != PUT);
+            for (i, was) in SPOTS.into_iter().zip(was.into_iter().flatten()) {
+                if pixels[i] == PUT {
+                    pixels[i] = was;
+                }
+            }
+            cache.prune(d);
+            let ours = cache.render_display(d, &opts);
+            let export = image_to_pixmap(&crate::render(d, &opts).image);
+            assert!(ours.data == export.data(), "{what}");
+            again
+        };
+        d.effects = vec![mark(0.3)];
+        d.corner_radius = 9.0;
+        assert_eq!(drawn(&d, "first"), [true, true]);
+        d.effects = vec![mark(0.4)];
+        assert_eq!(drawn(&d, "opacity"), [false, false]);
+        d.corner_radius = 15.0;
+        assert_eq!(drawn(&d, "corners"), [false, false]);
+        d.objects[0].style.stroke = Color::rgb(1, 2, 3);
+        assert_eq!(drawn(&d, "colour"), [true, false]);
+        d.base_mut()
+            .put_pixel(250, 150, image::Rgba([1, 2, 3, 255]));
+        assert_eq!(drawn(&d, "pixels"), [true, true]);
+        d.objects.pop();
+        assert_eq!(drawn(&d, "deleted"), [true, true]);
+        d.effects.clear();
+        d.corner_radius = 0.0;
+        cache.prune(&d);
+        assert!(cache.flat.is_none() && cache.mark.is_none());
+    }
+
+    /// With effects on, an object moved leaves nothing behind where it was,
+    /// there and back.
+    #[test]
+    fn a_moved_object_is_gone_from_where_it_was() {
+        let mut d = Document::new(RgbaImage::from_pixel(600, 400, image::Rgba([255; 4])));
+        let at = |x| ObjectKind::Shape {
+            rect: Rect::from_xywh(x, 40.0, 60.0, 50.0),
+        };
+        d.add(at(20.0), Style::default());
+        d.corner_radius = 20.0;
+        let mut cache = RenderCache::new();
+        let opts = RenderOptions::default();
+        for x in [20.0, 100.0, 20.0, 480.0, 20.0, 250.0] {
+            d.objects[0].kind = at(x);
+            let shown = cache.render_display(&d, &opts);
+            let export = image_to_pixmap(&crate::render(&d, &opts).image);
+            assert!(shown.data == export.data(), "{x}");
+            cache.prune(&d);
+        }
+    }
+
+    /// Another image drawn in between does not get this one's edit.
+    #[test]
+    fn a_kept_picture_keeps_its_base() {
+        let image = |c| Document::new(RgbaImage::from_pixel(80, 60, image::Rgba([c, c, c, 128])));
+        let (mut d, other) = (image(200), image(20));
+        d.corner_radius = 8.0;
+        let mut cache = RenderCache::new();
+        let opts = RenderOptions::default();
+        for doc in [&d, &other, &d] {
+            cache.render_display(doc, &opts);
+        }
+        d.base_mut().put_pixel(30, 30, image::Rgba([0; 4]));
+        cache.base_edited(&d.base, (30, 30, 1, 1));
+        let shown = cache.render_display(&d, &opts);
+        let export = image_to_pixmap(&crate::render(&d, &opts).image);
+        assert!(shown.data == export.data());
+    }
 
     #[test]
     fn cached_render_matches_uncached() {
@@ -1269,7 +1446,6 @@ mod tests {
         let (over, _, _) = cache
             .render_overlay_in_view(&pick(arrow), 1.0, all, 4096)
             .unwrap();
-        assert!(over.premultiplied);
         // Its right end is the arrow's head, 60 px past the canvas.
         let right = over.width as f32 - over.origin.x;
         assert!(right > 160.0, "ends at {right}");

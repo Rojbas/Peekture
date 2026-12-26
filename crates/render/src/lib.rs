@@ -11,10 +11,10 @@ mod objects;
 mod pixels;
 mod text;
 
-pub use cache::{DisplayImage, RenderCache};
+pub use cache::{DisplayImage, RenderCache, changed};
 pub use effects::{apply_effects, effects_drawn, effects_size};
 pub use icon::{AppIcon, app_icon, app_icon_ico};
-pub use objects::{Drawn, SHADOW_REACH, drawn_bounds, frame as object_frame, is_layered, shows_in};
+pub use objects::{Drawn, SHADOW_REACH, drawn_bounds, is_layered, shows_in};
 pub use pixels::{box_blur_rgba, image_to_pixmap, pixmap_into_image, pixmap_to_image};
 pub use text::{LINE_HEIGHT, TextEngine, font_data, measure_text};
 

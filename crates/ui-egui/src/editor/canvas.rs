@@ -14,6 +14,7 @@ use peekture_doc::{
 };
 use peekture_engine::{Tool, ops};
 use peekture_render::RenderOptions;
+use rayon::prelude::*;
 
 /// Screen ↔ document transform for the current frame.
 #[derive(Clone, Copy)]
@@ -81,22 +82,29 @@ pub(crate) fn mip_level(zoom: f32) -> u32 {
 pub fn halve(data: &[u8], w: usize, h: usize) -> (Vec<u8>, usize, usize) {
     let (w2, h2) = (w.div_ceil(2), h.div_ceil(2));
     let src = data.as_chunks::<4>().0;
-    let px = |xx: usize, yy: usize| src.get(yy * w + xx).copied().unwrap_or_default();
-    let mut out = Vec::with_capacity(w2 * h2 * 4);
-    for y in 0..h2 {
-        let (y0, y1) = (y * 2, (y * 2 + 1).min(h - 1));
-        for x in 0..w2 {
-            let (x0, x1) = (x * 2, (x * 2 + 1).min(w - 1));
-            let mut sum = [2u32; 4];
-            for p in [px(x0, y0), px(x1, y0), px(x0, y1), px(x1, y1)] {
-                for (s, v) in sum.iter_mut().zip(p) {
-                    *s += v as u32;
-                }
+    let mean = |four: [[u8; 4]; 4]| {
+        let mut sum = [2u32; 4];
+        for p in four {
+            for (s, v) in sum.iter_mut().zip(p) {
+                *s += v as u32;
             }
-            out.extend(sum.map(|s| (s / 4) as u8));
         }
-    }
-    (out, w2, h2)
+        sum.map(|s| (s / 4) as u8)
+    };
+    let mut out = vec![[0; 4]; w2 * h2];
+    let rows = out.par_chunks_mut(w2.max(1)).with_min_len(16);
+    rows.enumerate().for_each(|(y, out)| {
+        let row = |y: usize| src.get(y * w..(y + 1) * w).unwrap_or_default();
+        let (above, below) = (row(y * 2), row((y * 2 + 1).min(h - 1)));
+        let ((a, last_a), (b, last_b)) = (above.as_chunks::<2>(), below.as_chunks::<2>());
+        for (o, (&[a, b], &[c, d])) in out.iter_mut().zip(a.iter().zip(b)) {
+            *o = mean([a, b, c, d]);
+        }
+        if let (Some(o), &[a], &[b]) = (out.last_mut(), last_a, last_b) {
+            *o = mean([a, a, b, b]);
+        }
+    });
+    (out.into_flattened(), w2, h2)
 }
 
 /// Side of a canvas tile, in pixels of its mip level.
@@ -247,6 +255,12 @@ fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
         ed.cache.drawn = None;
         return;
     }
+    if editing.is_none() && render_changed(ctx, ed, i) {
+        return;
+    }
+    let Some(tab) = ed.tabs.get(i) else {
+        return;
+    };
     // The old picture goes before the new one is made: both were alive.
     ed.cache.pixels = super::CanvasPixels::default();
     let renderer = &mut ed.cache.renderer;
@@ -277,11 +291,12 @@ fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
     });
 }
 
-/// While an object drawn from the pixels below it (a blur, a spotlight, a
-/// magnifier, the highlighter) is dragged or drawn, only the part of the
-/// picture that changed since the last frame is drawn and sent to the
-/// graphics card: a frame cost a full render of the image and its upload
-/// (`dragging_a_blur_draws_only_what_changed`). False when that cannot be
+/// Only the part of the picture that changed since the last frame is drawn
+/// and sent to the graphics card, for a drag of an object drawn from the
+/// pixels below it (a blur, a spotlight, a magnifier, the highlighter) as for
+/// a step of a style slider or an undo: a frame cost a full render of the
+/// image and its upload (`dragging_a_blur_draws_only_what_changed`,
+/// `a_step_of_a_style_draws_only_the_object`). False when that cannot be
 /// done (another picture shown, the image or its effects changed, objects
 /// added or removed, a spotlight restyled, or too large a part): then the
 /// whole picture is drawn.
@@ -300,38 +315,15 @@ fn render_changed(ctx: &egui::Context, ed: &mut Editor, i: usize) -> bool {
         && ed.cache.live.is_none()
         && matches!(ed.cache.pixels, super::CanvasPixels::Owned(_))
         && ed.cache.size == [size.0 as usize, size.1 as usize]
-        && ed.cache.origin == Pt::ZERO
-        && drawn.objects.len() == doc.objects.len();
+        && ed.cache.origin == Pt::ZERO;
     if !same_picture {
         return false;
     }
-    // What changed: where each changed object was and is, and the lowest.
-    let (mut dirty, mut from) = (None::<(u32, u32, u32, u32)>, usize::MAX);
-    for (k, (was, now)) in drawn.objects.iter().zip(&doc.objects).enumerate() {
-        if was.id != now.id {
-            return false;
-        }
-        if was == now {
-            continue;
-        }
-        // A spotlight dims everything outside it alike: moved, only where
-        // it was and is changes; restyled, all of it.
-        let spot = |o: &peekture_doc::Object| matches!(o.kind, ObjectKind::Spotlight { .. });
-        if (spot(was) || spot(now)) && (was.style != now.style || spot(was) != spot(now)) {
-            return false;
-        }
-        from = from.min(k);
-        for f in [was, now]
-            .into_iter()
-            .filter_map(|o| peekture_render::object_frame(o, size))
-        {
-            dirty = Some(dirty.map_or(f, |d| {
-                (d.0.min(f.0), d.1.min(f.1), d.2.max(f.2), d.3.max(f.3))
-            }));
-        }
-    }
+    let Some(dirty) = peekture_render::changed(&drawn.objects, &doc.objects, size) else {
+        return false;
+    };
     let version = tab.version;
-    if let Some(dirty) = dirty {
+    if let Some((dirty, from)) = dirty {
         let Some((d, pm)) = ed.cache.renderer.render_region(doc, dirty, from) else {
             return false;
         };
@@ -565,16 +557,7 @@ fn render_live(ctx: &egui::Context, ed: &mut Editor, i: usize, live: Vec<u64>) -
 /// Keep a finished render as the canvas image.
 fn store_render(ed: &mut Editor, out: peekture_render::DisplayImage) {
     let size = [out.width as usize, out.height as usize];
-    let mut pixels = out.data;
-    if !out.premultiplied {
-        for p in pixels.as_chunks_mut::<4>().0 {
-            let a = p[3] as u32;
-            for c in &mut p[..3] {
-                *c = ((*c as u32 * a + 127) / 255) as u8;
-            }
-        }
-    }
-    ed.cache.pixels = super::CanvasPixels::Owned(pixels);
+    ed.cache.pixels = super::CanvasPixels::Owned(out.data);
     ed.cache.level = None;
     ed.cache.origin = out.origin;
     ed.cache.size = size;

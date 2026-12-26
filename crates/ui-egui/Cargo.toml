@@ -19,6 +19,7 @@ peekture-capture-ui.workspace = true
 egui.workspace = true
 eframe.workspace = true
 image.workspace = true
+rayon.workspace = true
 rfd.workspace = true
 arboard.workspace = true
 serde.workspace = true

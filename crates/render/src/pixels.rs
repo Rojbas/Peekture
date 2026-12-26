@@ -2,22 +2,47 @@
 
 use image::RgbaImage;
 use rayon::prelude::*;
-use tiny_skia::{IntSize, Pixmap};
+use tiny_skia::{IntSize, Paint, Pixmap, PixmapMut, PixmapPaint, Transform};
 
 /// An RGBA byte buffer as pixels (a trailing partial pixel is ignored).
 pub(crate) fn as_pixels(data: &mut [u8]) -> &mut [[u8; 4]] {
     data.as_chunks_mut::<4>().0
 }
 
+/// `f` on the pixels of `data`, a share at a time, on all cores: handed out one
+/// by one, they took up to twice as long.
+pub(crate) fn in_shares(data: &mut [u8], f: impl Fn(&mut [[u8; 4]]) + Send + Sync) {
+    as_pixels(data).par_chunks_mut(1 << 14).for_each(f);
+}
+
+/// A pixmap of these premultiplied bytes, copied by all cores.
+pub(crate) fn pixmap_of(data: &[u8], w: u32, h: u32) -> Pixmap {
+    let mut pm = new_pixmap(w, h);
+    let parts = pm.data_mut().par_chunks_mut(1 << 16);
+    parts.zip(data.par_chunks(1 << 16)).for_each(|(to, from)| {
+        if let Some(to) = to.get_mut(..from.len()) {
+            to.copy_from_slice(from);
+        }
+    });
+    pm
+}
+
 /// Straight RGBA image → premultiplied tiny-skia pixmap.
 pub fn image_to_pixmap(img: &RgbaImage) -> Pixmap {
+    image_into_pixmap(img.clone())
+}
+
+/// [`image_to_pixmap`] taking the image: converted in place.
+pub(crate) fn image_into_pixmap(img: RgbaImage) -> Pixmap {
     let (w, h) = img.dimensions();
-    let mut data = img.as_raw().clone();
-    as_pixels(&mut data).par_iter_mut().for_each(|p| {
-        let [r, g, b, a] = *p;
-        if a != 255 {
-            let mul = |c: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
-            *p = [mul(r), mul(g), mul(b), a];
+    let mut data = img.into_raw();
+    in_shares(&mut data, |share| {
+        for p in share {
+            let [r, g, b, a] = *p;
+            if a != 255 {
+                let mul = |c: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
+                *p = [mul(r), mul(g), mul(b), a];
+            }
         }
     });
     let Some(size) = IntSize::from_wh(w, h) else {
@@ -46,14 +71,151 @@ pub fn pixmap_into_image(pm: Pixmap) -> RgbaImage {
 
 /// Premultiplied RGBA bytes → straight, in place.
 fn unpremultiply(data: &mut [u8]) {
-    as_pixels(data).par_iter_mut().for_each(|p| {
-        let [r, g, b, alpha] = *p;
-        if alpha != 0 && alpha != 255 {
-            let a = alpha as u32;
-            let div = |c: u8| ((c as u32 * 255 + a / 2) / a).min(255) as u8;
-            *p = [div(r), div(g), div(b), alpha];
+    in_shares(data, |share| {
+        for p in share {
+            let [r, g, b, alpha] = *p;
+            if alpha != 0 && alpha != 255 {
+                let a = alpha as u32;
+                let div = |c: u8| ((c as u32 * 255 + a / 2) / a).min(255) as u8;
+                *p = [div(r), div(g), div(b), alpha];
+            }
         }
     });
+}
+
+/// Rows one task of a parallel drawing loop draws.
+const STRIP: usize = 64;
+
+/// `draw` called, on all cores, for strips of the `w` pixels wide `pixels`:
+/// with the row each starts at.
+pub(crate) fn in_strips(pixels: &mut [u8], w: u32, draw: impl Fn(u32, PixmapMut) + Sync) {
+    let strips = pixels.par_chunks_mut(w as usize * 4 * STRIP).enumerate();
+    strips.for_each(|(i, strip)| {
+        let rows = (strip.len() / 4) as u32 / w;
+        if let Some(strip) = PixmapMut::from_bytes(strip, w, rows) {
+            draw((i * STRIP) as u32, strip);
+        }
+    });
+}
+
+/// `src` drawn over `out` with its corner at `x`, `y`: the pixels tiny-skia
+/// draws (`drawn_over_as_tiny_skia_draws_it`), on all cores and, at full
+/// opacity, without its general machinery, ten times as fast. But tiny-skia
+/// draws the last row and column of a picture moved up or left once more;
+/// those of a layer are transparent.
+pub(crate) fn draw_over(out: &mut Pixmap, x: i32, y: i32, src: &Pixmap, opacity: f32) {
+    let (ow, oh) = (out.width() as usize, out.height() as usize);
+    let (sw, sh) = (src.width() as usize, src.height() as usize);
+    // The columns or rows (start, end) of `src` that lie on `out`, and where.
+    let part = |at: i32, side: usize, whole: usize| {
+        let at = i64::from(at);
+        let from = (-at).clamp(0, side as i64);
+        let to = (whole as i64 - at).clamp(from, side as i64);
+        (from as usize, to as usize, (at + from).max(0) as usize)
+    };
+    let (x0, x1, left) = part(x, sw, ow);
+    let (y0, y1, top) = part(y, sh, oh);
+    let below = as_pixels(out.data_mut()).get_mut(top * ow..(top + y1 - y0) * ow);
+    let below = below.unwrap_or_default();
+    if opacity < 1.0 {
+        let paint = PixmapPaint {
+            opacity,
+            ..PixmapPaint::default()
+        };
+        in_strips(below.as_flattened_mut(), ow as u32, |row, mut strip| {
+            let y = y.saturating_sub_unsigned(top as u32 + row);
+            strip.draw_pixmap(x, y, src.as_ref(), &paint, Transform::identity(), None);
+        });
+        return;
+    }
+    let above = src.data().as_chunks::<4>().0;
+    below
+        .par_chunks_mut(ow)
+        .with_min_len(STRIP)
+        .zip(above.par_chunks(sw).skip(y0))
+        .for_each(|(below, above)| {
+            let below = below.get_mut(left..left + x1 - x0);
+            if let (Some(below), Some(above)) = (below, above.get(x0..x1)) {
+                row_over(below, above);
+            }
+        });
+}
+
+/// Premultiplied `above` over `below`, each channel to the nearest value.
+fn row_over(below: &mut [[u8; 4]], above: &[[u8; 4]]) {
+    const FEW: usize = 8;
+    for (below, above) in below.chunks_mut(FEW).zip(above.chunks(FEW)) {
+        if above.iter().all(|p| p[3] == 255) {
+            below.copy_from_slice(above);
+        } else if above.iter().any(|p| *p != [0; 4]) {
+            for (b, a) in below.iter_mut().zip(above) {
+                let through = 255 - a[3] as u32;
+                for (b, a) in b.iter_mut().zip(a) {
+                    // `v / 255`, rounded.
+                    let v = *b as u32 * through + 128;
+                    *b = (*a as u32 + ((v + (v >> 8)) >> 8)).min(255) as u8;
+                }
+            }
+        }
+    }
+}
+
+/// The rectangle (x0, y0, x1, y1 pixels, inside `pm`) filled with `paint`, a
+/// plain colour drawn over what is there. What a channel becomes depends only
+/// on what it was: tiny-skia fills one pixel of each value, and the rest is
+/// looked up (`a_large_fill_is_that_of_tiny_skia`).
+pub(crate) fn fill_over(pm: &mut Pixmap, (x0, y0, x1, y1): (u32, u32, u32, u32), paint: &Paint) {
+    let (Some(mut filled), Some(all)) = (
+        Pixmap::new(256, 1),
+        tiny_skia::Rect::from_xywh(0.0, 0.0, 256.0, 1.0),
+    ) else {
+        return;
+    };
+    for (v, p) in as_pixels(filled.data_mut()).iter_mut().enumerate() {
+        *p = [v as u8; 4];
+    }
+    filled.fill_rect(all, paint, Transform::identity(), None);
+    let Ok(filled) = <&[[u8; 4]; 256]>::try_from(filled.data().as_chunks::<4>().0) else {
+        return;
+    };
+    let was = |v: u8| filled.get(v as usize).copied().unwrap_or_default();
+    let w = pm.width() as usize;
+    as_pixels(pm.data_mut())
+        .par_chunks_mut(w)
+        .with_min_len(STRIP)
+        .skip(y0 as usize)
+        .take(y1.saturating_sub(y0) as usize)
+        .for_each(|row| {
+            for p in row.get_mut(x0 as usize..x1 as usize).unwrap_or_default() {
+                let [r, g, b, a] = *p;
+                *p = [was(r)[0], was(g)[1], was(b)[2], was(a)[3]];
+            }
+        });
+}
+
+/// `small` made `more` columns and rows larger by repeating its column and
+/// row `at`: the picture of something alike all along its middle.
+pub(crate) fn stretched(small: &Pixmap, at: (u32, u32), more: (u32, u32)) -> Option<Pixmap> {
+    let (sw, more_x, more_y) = (small.width() as usize, more.0 as usize, more.1 as usize);
+    let (cx, cy) = ((at.0 as usize).min(sw - 1), at.1 as usize);
+    let mut out = Pixmap::new(small.width() + more.0, small.height() + more.1)?;
+    let w = out.width() as usize;
+    let src = small.data().as_chunks::<4>().0;
+    as_pixels(out.data_mut())
+        .par_chunks_mut(w)
+        .enumerate()
+        .for_each(|(y, out)| {
+            let y = y.min(y.saturating_sub(more_y).max(cy));
+            let row = src.get(y * sw..(y + 1) * sw).unwrap_or_default();
+            if let (Some((left, right)), Some(&middle)) = (row.split_at_checked(cx), row.get(cx)) {
+                let (start, rest) = out.split_at_mut(cx);
+                let (between, end) = rest.split_at_mut(more_x);
+                start.copy_from_slice(left);
+                between.fill(middle);
+                end.copy_from_slice(right);
+            }
+        });
+    Some(out)
 }
 
 /// Premultiplied pixmap → straight RGBA image.
@@ -101,20 +263,43 @@ pub fn box_blur_rgba(data: &mut [u8], stride_w: u32, region: (u32, u32, u32, u32
 }
 
 /// [`box_blur_rgba`] of a `w` × `h` buffer of `C`-channel pixels, in place.
-/// Each pass reads a copy and writes rows (in parallel) from running sums
-/// over contiguous memory, so it is cheap however tall the buffer; the sums
-/// are those of a pass along a line, so the result is the same.
+/// Each pass reads one buffer and writes rows of the other (in parallel)
+/// from running sums over contiguous memory, so it is cheap however tall the
+/// buffer; the sums are those of a pass along a line, so the result is the same.
 pub(crate) fn box_blur<const C: usize>(buf: &mut [[u8; C]], w: usize, h: usize, r: usize) {
     if r == 0 || w == 0 || h == 0 || buf.len() != w * h {
         return;
     }
     let r = r.min(MAX_RADIUS);
-    let mut src = buf.to_vec();
+    let window = (2 * r + 1) as u32;
+    if window <= MULTIPLIED {
+        let factor = mean_factor(window);
+        blur_passes(buf, w, h, r, |sum| ((sum * factor) >> 24) as u8);
+    } else {
+        blur_passes(buf, w, h, r, |sum| (sum / window) as u8);
+    }
+}
+
+/// Up to this many values, their mean is their sum times [`mean_factor`]:
+/// dividing was much of a blur's time (`a_mean_is_the_division`).
+const MULTIPLIED: u32 = 255;
+
+fn mean_factor(window: u32) -> u32 {
+    (1 << 24) / window + 1
+}
+
+/// `mean` makes a pixel's channel from the sum of its window.
+fn blur_passes<const C: usize>(
+    buf: &mut [[u8; C]],
+    w: usize,
+    h: usize,
+    r: usize,
+    mean: impl Fn(u32) -> u8 + Sync,
+) {
+    let mut other = vec![[0; C]; buf.len()];
     for _ in 0..3 {
-        src.copy_from_slice(buf);
-        blur_rows(&src, buf, w, r);
-        src.copy_from_slice(buf);
-        blur_columns(&src, buf, w, h, r);
+        blur_rows(buf, &mut other, w, r, &mean);
+        blur_columns(&other, buf, w, h, r, &mean);
     }
 }
 
@@ -144,8 +329,13 @@ fn window_at(c: usize, r: usize, n: usize) -> (usize, std::ops::RangeInclusive<u
 
 /// One horizontal pass: each row of `out` is the box average of the same
 /// row of `src`, edges clamped.
-fn blur_rows<const C: usize>(src: &[[u8; C]], out: &mut [[u8; C]], w: usize, r: usize) {
-    let window = (2 * r + 1) as u32;
+fn blur_rows<const C: usize>(
+    src: &[[u8; C]],
+    out: &mut [[u8; C]],
+    w: usize,
+    r: usize,
+    mean: &(impl Fn(u32) -> u8 + Sync),
+) {
     out.par_chunks_mut(w)
         .zip(src.par_chunks(w))
         .for_each(|(out, line)| {
@@ -162,12 +352,27 @@ fn blur_rows<const C: usize>(src: &[[u8; C]], out: &mut [[u8; C]], w: usize, r: 
                     *s += *v as u32;
                 }
             }
-            for (i, o) in out.iter_mut().enumerate() {
-                *o = sum.map(|s| (s / window) as u8);
-                let (add, sub) = (at((i + r + 1).min(w - 1)), at(i.saturating_sub(r)));
+            let mut step = |o: &mut [u8; C], add: &[u8; C], sub: &[u8; C]| {
+                *o = sum.map(mean);
                 for ((s, a), b) in sum.iter_mut().zip(add).zip(sub) {
-                    *s = *s + a as u32 - b as u32;
+                    *s = *s + *a as u32 - *b as u32;
                 }
+            };
+            // Where the window lies wholly in the line, both ends slide along
+            // it: that loop alone is twice as fast as one that clamps them.
+            let (first, last) = (at(0), at(w - 1));
+            let (head, body) = (r.min(w), w.saturating_sub(2 * r + 1));
+            let (start, rest) = out.split_at_mut(head);
+            let (middle, end) = rest.split_at_mut(body);
+            for (i, o) in start.iter_mut().enumerate() {
+                step(o, &at((i + r + 1).min(w - 1)), &first);
+            }
+            let ahead = line.get(2 * r + 1..).unwrap_or_default();
+            for ((o, add), sub) in middle.iter_mut().zip(ahead).zip(line) {
+                step(o, add, sub);
+            }
+            for (i, o) in (head + body..).zip(end) {
+                step(o, &last, &at(i.saturating_sub(r)));
             }
         });
 }
@@ -184,8 +389,8 @@ fn blur_columns<const C: usize>(
     w: usize,
     h: usize,
     r: usize,
+    mean: &(impl Fn(u32) -> u8 + Sync),
 ) {
-    let window = (2 * r + 1) as u32;
     let row = |y: usize| src.get(y * w..(y + 1) * w).unwrap_or(&[]);
     out.par_chunks_mut(w * BAND)
         .enumerate()
@@ -210,7 +415,7 @@ fn blur_columns<const C: usize>(
             for (dy, out) in out.chunks_mut(w).enumerate() {
                 let y = y0 + dy;
                 for (o, s) in out.iter_mut().zip(&sums) {
-                    *o = s.map(|s| (s / window) as u8);
+                    *o = s.map(mean);
                 }
                 let (add, sub) = (row((y + r + 1).min(h - 1)), row(y.saturating_sub(r)));
                 for ((s, a), b) in sums.iter_mut().zip(add).zip(sub) {
@@ -230,21 +435,25 @@ pub fn pixelate_rgba(
     (x0, y0, w, h): (u32, u32, u32, u32),
     block: u32,
 ) {
-    if x0.saturating_add(w) > stride_w {
+    if w == 0 || x0.saturating_add(w) > stride_w {
         return;
     }
-    let pixels = as_pixels(data);
     let block = block.max(2);
-    let mut by = 0;
-    while by < h {
-        let bh = block.min(h - by);
-        let mut bx = 0;
-        while bx < w {
-            let bw = block.min(w - bx);
-            let cell = (x0 + bx, y0 + by, bw, bh);
+    let stride = stride_w as usize;
+    let pixels = as_pixels(data);
+    let end = pixels.len().min((y0 as usize + h as usize) * stride);
+    let rows = pixels.get_mut(y0 as usize * stride..end);
+    // A band is one row of cells.
+    let bands = rows
+        .unwrap_or_default()
+        .par_chunks_mut(stride.saturating_mul(block as usize));
+    bands.for_each(|band| {
+        let bh = (band.len() / stride) as u32;
+        for bx in (0..w).step_by(block as usize) {
+            let cell = (x0 + bx, 0, block.min(w - bx), bh);
             let (mut sum, mut n) = ([0u64; 4], 0u64);
             for row in region_rows(stride_w, cell) {
-                for p in pixels.get(row).unwrap_or_default() {
+                for p in band.get(row).unwrap_or_default() {
                     for (s, v) in sum.iter_mut().zip(p) {
                         *s += *v as u64;
                     }
@@ -254,15 +463,13 @@ pub fn pixelate_rgba(
             if n > 0 {
                 let avg = sum.map(|s| (s / n) as u8);
                 for row in region_rows(stride_w, cell) {
-                    if let Some(row) = pixels.get_mut(row) {
+                    if let Some(row) = band.get_mut(row) {
                         row.fill(avg);
                     }
                 }
             }
-            bx += block;
         }
-        by += block;
-    }
+    });
 }
 
 /// Source-over blend of a straight color with coverage `cov` (0..=255)
@@ -286,6 +493,96 @@ pub(crate) fn blend_premul(dst: &mut [u8; 4], color: [u8; 4], cov: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each cell is the mean of its pixels, cut off at the region's edges,
+    /// and nothing around the region changes.
+    #[test]
+    fn a_pixelated_cell_is_the_mean_of_its_pixels() {
+        let (w, h) = (50u32, 41u32);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| (i * i / 7 + i) as u8).collect();
+        // To the image's bottom edge, with a rest in both directions.
+        let (x0, y0, rw, rh, block) = (7, 5, 38, 36, 8);
+        let mut out = src.clone();
+        pixelate_rgba(&mut out, w, (x0, y0, rw, rh), block);
+        let index = |x: u32, y: u32, c: u32| ((y * w + x) * 4 + c) as usize;
+        for (y, x, c) in (0..h).flat_map(|y| (0..w * 4).map(move |i| (y, i / 4, i % 4))) {
+            let inside = (x0..x0 + rw).contains(&x) && (y0..y0 + rh).contains(&y);
+            let want = if inside {
+                let cell = |v: u32, from: u32, side: u32| {
+                    let start = from + (v - from) / block * block;
+                    start..(start + block).min(from + side)
+                };
+                let all: Vec<u32> = cell(y, y0, rh)
+                    .flat_map(|y| cell(x, x0, rw).map(move |x| (x, y)))
+                    .map(|(x, y)| src[index(x, y, c)] as u32)
+                    .collect();
+                (all.iter().sum::<u32>() / all.len() as u32) as u8
+            } else {
+                src[index(x, y, c)]
+            };
+            assert_eq!(out[index(x, y, c)], want, "{x} {y} {c}");
+        }
+    }
+
+    /// Every mix of a channel above, its alpha and the channel below.
+    #[test]
+    fn drawn_over_as_tiny_skia_draws_it() {
+        let mut above = Pixmap::new(256, 256 * 8).unwrap();
+        let mut below = above.clone();
+        let pixels = as_pixels(above.data_mut()).iter_mut();
+        for (i, (a, b)) in pixels.zip(as_pixels(below.data_mut())).enumerate() {
+            let (x, y) = (i % 256, i / 256);
+            // Transparent in the last column and row, as a layer is.
+            let alpha = if y == 256 * 8 - 1 { 0 } else { 255 - x as u32 };
+            let share = |n: usize| (alpha * n as u32 / 15) as u8;
+            let k = y / 256 * 2;
+            *a = [share(k), share(k + 1), 0, alpha as u8];
+            *b = [y as u8, y as u8 / 2, y as u8, y as u8];
+        }
+        for (x, y) in [(0, 0), (-7, 5), (90, -300), (300, 0), (i32::MIN, i32::MAX)] {
+            for opacity in [1.0, 0.37] {
+                let (mut ours, mut theirs) = (below.clone(), below.clone());
+                draw_over(&mut ours, x, y, &above, opacity);
+                let paint = PixmapPaint {
+                    opacity,
+                    ..PixmapPaint::default()
+                };
+                if x > i32::MIN {
+                    theirs.draw_pixmap(x, y, above.as_ref(), &paint, Transform::identity(), None);
+                }
+                assert!(ours == theirs, "{x} {y} {opacity}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_large_fill_is_that_of_tiny_skia() {
+        let mut pm = Pixmap::new(300, 200).unwrap();
+        for (i, p) in as_pixels(pm.data_mut()).iter_mut().enumerate() {
+            let a = (i / 300 + 55) as u8;
+            *p = [(i % 256) as u8, i as u8 / 2, 3, a].map(|v| v.min(a));
+        }
+        for color in [[0, 0, 0, 120], [200, 30, 9, 77], [1, 2, 3, 255], [0; 4]] {
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
+            paint.anti_alias = false;
+            let (mut ours, mut theirs) = (pm.clone(), pm.clone());
+            fill_over(&mut ours, (10, 20, 290, 199), &paint);
+            let area = tiny_skia::Rect::from_ltrb(10.0, 20.0, 290.0, 199.0).unwrap();
+            theirs.fill_rect(area, &paint, Transform::identity(), None);
+            assert!(ours == theirs, "{color:?}");
+        }
+    }
+
+    #[test]
+    fn a_mean_is_the_division() {
+        for window in (1..=MULTIPLIED).step_by(2) {
+            let factor = mean_factor(window);
+            for sum in 0..=255 * window {
+                assert_eq!((sum * factor) >> 24, sum / window);
+            }
+        }
+    }
 
     #[test]
     fn premultiply_round_trip_opaque() {

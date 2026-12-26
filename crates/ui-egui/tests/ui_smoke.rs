@@ -2798,6 +2798,66 @@ fn dragging_a_blur_draws_only_what_changed() {
     }
 }
 
+/// A step of a style slider draws only the object: each was
+/// a full render of the image and its upload, 0.1 s on a 4K one.
+#[test]
+fn a_step_of_a_style_draws_only_the_object() {
+    let mut rig = Rig::new("style-step", false, 1.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    let tab = ed.tab_mut().unwrap();
+    let line = |y: f32| peekture_doc::ObjectKind::Line {
+        a: peekture_doc::Pt::new(20.0, y),
+        b: peekture_doc::Pt::new(60.0, y),
+    };
+    tab.doc.add(line(20.0), Tool::Line.default_style());
+    tab.doc.add(line(200.0), Tool::Line.default_style());
+    tab.version += 1;
+    // The picture is the document's, every pixel; and how often a part was drawn.
+    let shown = |rig: &mut Rig, what: &str| {
+        rig.frames("changed");
+        let ed = rig.harness.state_mut().editor_mut();
+        let want = peekture_render::RenderCache::new().render_display(
+            ed.doc().unwrap(),
+            &peekture_render::RenderOptions::default(),
+        );
+        assert!(ed.cache.pixels.bytes() == want.data.as_slice(), "{what}");
+        ed.cache.region_renders
+    };
+    let mut parts = shown(&mut rig, "lines");
+    for width in [3.0, 5.0, 2.0] {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.edit("Change Style", |d| d.objects[0].style.width = width);
+        parts += 1;
+        assert_eq!(shown(&mut rig, "width"), parts, "{width}");
+    }
+    // An object fewer: all of it is drawn.
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.edit("Delete", |d| {
+        d.objects.pop();
+    });
+    assert_eq!(shown(&mut rig, "deleted"), parts);
+}
+
+/// Each pixel is the mean of the up to four it stands for.
+#[test]
+fn halving_takes_the_mean_of_four() {
+    for (w, h) in [(1usize, 1usize), (1, 5), (6, 1), (7, 5), (64, 40)] {
+        let data: Vec<u8> = (0..w * h * 4).map(|i| (i * 37 % 251) as u8).collect();
+        let (out, w2, h2) = peekture_ui::editor::canvas::halve(&data, w, h);
+        assert_eq!(
+            (w2, h2, out.len()),
+            (w.div_ceil(2), h.div_ceil(2), w2 * h2 * 4)
+        );
+        for (i, v) in out.iter().enumerate() {
+            let (x, y, c) = (i / 4 % w2 * 2, i / 4 / w2 * 2, i % 4);
+            let at =
+                |x: usize, y: usize| u32::from(data[(y.min(h - 1) * w + x.min(w - 1)) * 4 + c]);
+            let sum = at(x, y) + at(x + 1, y) + at(x, y + 1) + at(x + 1, y + 1);
+            assert_eq!(u32::from(*v), (sum + 2) / 4, "{w} x {h} at {i}");
+        }
+    }
+}
+
 /// A box resized past its other edge turns over: that edge stays where it
 /// was and the box grows the other way, for a blur (by a side and by a
 /// corner) and for the crop box. Past it, the edge being dragged became the
