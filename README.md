@@ -88,6 +88,7 @@ peekture-cli run shot.png --cmd image.trim --cmd 'image.resize={"width":800}' -o
 
 - [Development](docs/development.md): how the code is organised, building, the control channel
 - [Commands](docs/commands.md): every command with its parameters
+- [Changelog](CHANGELOG.md)
 - [Known gaps](docs/gaps.md)
 
 ## Licence

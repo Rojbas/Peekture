@@ -2,6 +2,7 @@
 # macOS and Linux and puts the files in a draft release: nothing is public until
 # it is published by hand, which also makes the tag (v0.1.0). A version that has
 # a release, a draft too, is not built again: delete the draft to repeat it.
+# A new version needs a section in CHANGELOG.md, which its release shows.
 name: Release
 
 on:
@@ -36,6 +37,10 @@ jobs:
           tags=$(git ls-remote --tags origin "refs/tags/$tag")
           if [[ -n $tags ]] || grep -qxF "$tag" <<< "$known"; then new=false; else new=true; fi
           echo "$tag, new: $new"
+          if $new && ! grep -qxF "## ${tag#v}" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section ${tag#v}"
+            exit 1
+          fi
           printf 'tag=%s\nnew=%s\n' "$tag" "$new" >> "$GITHUB_OUTPUT"
 
   build:
@@ -121,5 +126,11 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
         run: |
           (cd files && sha256sum * > SHA256SUMS.txt)
+          {
+            echo "## What's new"
+            awk -v title="## ${TAG#v}" '/^## /{on = $0 == title; next} on' CHANGELOG.md
+            echo
+            cat packaging/release-notes.md
+          } > notes.md
           gh release create "$TAG" files/* --draft --target "$GITHUB_SHA" \
-            --title "Peekture ${TAG#v}" --notes-file packaging/release-notes.md
+            --title "Peekture ${TAG#v}" --notes-file notes.md

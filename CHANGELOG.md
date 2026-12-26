@@ -1,0 +1,15 @@
+# Changelog
+
+What changed for the people who use Peekture. A release shows the section of its version.
+
+## 0.1.0
+
+The first release, for Windows, macOS and Linux.
+
+- **Capture** a region, a window, the full screen or a page longer than the screen, with a magnifier, a delay and your own presets
+- **Explain** with arrows, callouts, text, shapes, numbered steps, a highlighter, a magnifier and a spotlight; everything stays editable
+- **Smart Redact** finds e-mail and postal addresses, phone and card numbers, IP addresses and links, and covers them
+- **Grab Text** copies the text out of an image
+- **Edit the image**: crop, trim, resize, rotate, cut out a strip, or add room around it
+- **Library** with every capture, searchable and still editable; unsaved work comes back after a crash
+- Nothing leaves your computer: no account, no cloud, no tracking
