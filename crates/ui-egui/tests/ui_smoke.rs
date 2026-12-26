@@ -3957,11 +3957,14 @@ fn keys_in_the_custom_text_are_its_own() {
     rig.frames("panel");
     assert!(open(&rig));
 
-    // Tab: types, (nothing to switch), words, Done.
+    // Tab: types, the colour, (nothing to switch), words, Done.
     types(&rig).focus();
     rig.frames("types");
-    rig.harness.key_press(Key::Tab);
-    rig.frames("Tab");
+    for stop in ["the colour", "the words"] {
+        assert!(!focused(&rig));
+        rig.harness.key_press(Key::Tab);
+        rig.frames(stop);
+    }
     assert!(focused(&rig));
     for (text, key) in [
         ("a b", None),

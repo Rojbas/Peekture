@@ -30,9 +30,9 @@ const ROWS: [(MatchKind, &str); 7] = [
 ];
 
 const TYPES: [(BlurMode, &str); 3] = [
+    (BlurMode::Solid, "Solid"),
     (BlurMode::Gaussian, "Blur"),
     (BlurMode::Pixelate, "Pixelate"),
-    (BlurMode::Solid, "Solid"),
 ];
 
 const HELP: &str = "Everything found is redacted at once. Switch a kind off to leave it readable, and on again to redact it. A word that belongs to two kinds stays redacted while one of them is on. Your own words are redacted as you type them. Text recognition can miss something: look the image over before you share it.";
@@ -140,11 +140,10 @@ impl Review {
     }
 }
 
-/// The colour is the Blur tool's: black until one is chosen.
+/// A black box, which leaves nothing of the text, whatever the Blur tool does.
 fn start_style(mut style: Style) -> Style {
-    if style.blur != BlurMode::Solid {
-        style.fill = Color::BLACK;
-    }
+    style.fill = Color::BLACK;
+    style.blur = BlurMode::Solid;
     style
 }
 
@@ -656,6 +655,22 @@ mod tests {
             assert!(row.count > 0 && row.on != on);
             row.on = on;
         });
+    }
+
+    /// The safest one: also when the Blur tool blurs, and the first in the
+    /// list.
+    #[test]
+    fn redactions_are_black_boxes_at_first() {
+        assert_eq!(TYPES[0].0, BlurMode::Solid);
+        let ed = redacted();
+        assert_eq!(Tool::Blur.default_style().blur, BlurMode::Gaussian);
+        for o in &ed.doc().unwrap().objects {
+            let look = (o.style.blur, o.style.fill);
+            assert_eq!(look, (BlurMode::Solid, Color::BLACK));
+        }
+        let mut own = Tool::Blur.default_style();
+        (own.blur, own.fill) = (BlurMode::Solid, Color::WHITE);
+        assert_eq!(start_style(own).fill, Color::BLACK);
     }
 
     #[test]

@@ -745,7 +745,7 @@ fn smart_redact(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> 
 const MAX_REDACT_TEXT: usize = crate::redact_panel::MAX_WORDS;
 
 /// Smart Redact now: reads the text of the capture shown and blurs what it
-/// finds, in the Blur tool's style. All kinds are looked for but those switched
+/// finds with black boxes. All kinds are looked for but those switched
 /// off by a parameter; `text` takes the place of the panel's custom words for
 /// this run.
 fn redact(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {

@@ -245,8 +245,8 @@ pub fn grab_text_image(ed: &mut Editor, image: RgbaImage) {
 }
 
 /// Smart Redact on the capture shown: queues its text to be read; the
-/// result blurs what `opts` finds, in `style` or stronger ([`hiding`]), and
-/// shows it in the side panel. Says why when it cannot start.
+/// result covers what `opts` finds with black boxes, the rest of their look
+/// from `style`, and shows it in the side panel. Says why when it cannot start.
 pub fn smart_redact(ed: &mut Editor, style: &Style, opts: RedactOptions) -> Result<(), String> {
     if !opts.any() {
         return Err("Smart Redact: choose what to look for first".into());
@@ -1208,12 +1208,12 @@ mod tests {
                 let objects = &ed.doc().unwrap().objects;
                 let strengths: Vec<f32> = objects.iter().map(|o| o.style.intensity).collect();
                 assert_eq!(strengths, used, "{blur:?} {chosen}");
-                // The others have no colour: black once made solid.
-                let opaque = match blur {
-                    BlurMode::Solid => Color::rgb(10, 20, 30),
-                    _ => Color::BLACK,
-                };
-                assert!(objects.iter().all(|o| o.style.fill == opaque));
+                // Black boxes, whatever the tool does; a colour chosen later
+                // is not see-through either.
+                let look = |s: &Style| (s.blur, s.fill);
+                let black = (BlurMode::Solid, Color::BLACK);
+                assert!(objects.iter().all(|o| look(&o.style) == black));
+                assert_eq!(hiding(&style, 9.0).fill, Color::rgb(10, 20, 30));
             }
         }
     }
