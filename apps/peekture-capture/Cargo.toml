@@ -26,6 +26,12 @@ log.workspace = true
 raw-window-handle = "0.6"
 env_logger.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The tray icon is a GTK menu there (tray-icon's own version).
+gtk = "0.18"
+# To choose X11 (eframe's own version).
+winit = { version = "0.30", default-features = false, features = ["x11"] }
+
 [dev-dependencies]
 egui_kittest.workspace = true
 

@@ -145,6 +145,7 @@ fn main() -> eframe::Result<()> {
             .with_visible(show)
             .with_icon(Arc::new(window_icon)),
         wgpu_options: wgpu_config(),
+        event_loop_builder: event_loop_hook(),
         ..Default::default()
     };
     eframe::run_native(
@@ -152,11 +153,10 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             let _ = EGUI_CTX.set(cc.egui_ctx.clone());
-            // The tray icon must be created on the event-loop thread.
             // The tray shows it at 16 to 24 pixels: the drawing made for that.
             let (rgba, w, h) =
                 peekture_ui_common::app_icon_rgba(peekture_ui_common::AppIcon::Capture, 24);
-            let tray = build_tray(&tx, rgba, w, h);
+            let tray = start_tray(&tx, rgba, w, h);
             let app = CaptureApp::new(cc, paths, settings, rx, show);
             Ok(Box::new(app::WithTray {
                 app,
@@ -165,6 +165,20 @@ fn main() -> eframe::Result<()> {
             }))
         }),
     )
+}
+
+/// On a Wayland desktop, use its X11 layer when it has one: Wayland lets no
+/// program hide its window or place it, and the capture flow does both (the
+/// Capture Window would stay in every picture).
+fn event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        return Some(Box::new(|builder| {
+            builder.with_x11();
+        }));
+    }
+    None
 }
 
 /// Prefer DX12 (then OpenGL) on Windows: some Intel Vulkan drivers crash
@@ -255,6 +269,34 @@ fn register_hotkeys(key: &str, tx: &Sender<Event>) -> Option<GlobalHotKeyManager
         }
     }));
     Some(manager)
+}
+
+/// The tray icon. On Windows and macOS it must be made on the event-loop
+/// thread, and lives as long as the returned value. On Linux it is a GTK
+/// menu, which needs GTK running, and the event loop is not GTK's: it gets a
+/// thread of its own there. What goes wrong on that thread (no GTK, no
+/// indicator library) costs the icon, not the program.
+fn start_tray(tx: &Sender<Event>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tray_icon::TrayIcon> {
+    #[cfg(target_os = "linux")]
+    {
+        let tx = tx.clone();
+        let started = std::thread::Builder::new()
+            .name("tray".into())
+            .spawn(move || {
+                if let Err(e) = gtk::init() {
+                    log::warn!("tray icon unavailable: {e}");
+                    return;
+                }
+                let _tray = build_tray(&tx, rgba, w, h);
+                gtk::main();
+            });
+        if let Err(e) = started {
+            log::warn!("tray icon unavailable: {e}");
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    build_tray(tx, rgba, w, h)
 }
 
 fn build_tray(tx: &Sender<Event>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tray_icon::TrayIcon> {

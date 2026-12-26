@@ -3944,6 +3944,7 @@ dependencies = [
  "egui_kittest",
  "env_logger",
  "global-hotkey",
+ "gtk",
  "image",
  "log",
  "peekture-capture",
@@ -3953,6 +3954,7 @@ dependencies = [
  "rfd",
  "serde_json",
  "tray-icon",
+ "winit",
 ]
 
 [[package]]
