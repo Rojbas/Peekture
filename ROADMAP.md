@@ -6,8 +6,8 @@ One page; the details live in [docs/gaps.md](docs/gaps.md) (ranked work list),
 
 ## Done
 
-- **Milestone 1**: capture (All-in-One, region, window, fullscreen, scrolling,
-  panoramic), editor with 18 tools, Quick Styles, effects, image operations,
+- **Milestone 1**, on Windows, macOS and Linux: capture (All-in-One, region, window, fullscreen, scrolling,
+  panoramic), editor with its drawing tools, Quick Styles, effects, image operations,
   Library, export, Grab Text and Smart Redact (OCR).
 - **The reference app look**: editor window, toolbar, menus, side panel, status bar, tray
   and Capture Window laid out like the reference app 2025/2026 (P1, P2); crop, Cut Out and
@@ -32,7 +32,7 @@ Shown in the UI already, disabled and marked "(Milestone N)".
 | 2 | Print and PDF |
 | 3 | Templates, assets, stamps, Quick Style themes, Favorites, Quick Effects, text formatting |
 | 4 | Smart tools (Magic Wand, Simplify, Smart Move), grouping, pixel grid, Step Capture |
-| 5 | Cloud destinations and more platforms (macOS, Linux capture) |
+| 5 | Cloud destinations |
 | 6 | Library organisation: sidebar, tags, sortable columns, text search |
 | 7 | Capture extras: advanced selections, cursor, effects on capture, preset hotkeys |
 
