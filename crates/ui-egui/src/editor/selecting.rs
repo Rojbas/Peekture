@@ -9,11 +9,11 @@ use crate::theme::{self, Palette};
 use egui::{
     Color32, Key, Modifiers, Painter, Pos2, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
-use peekture_doc::{Pt, Rect, RgbaImage};
+use peekture_doc::{ObjectKind, Pt, Rect, RgbaImage};
 use peekture_engine::Mark;
 use peekture_engine::edges::snap_box;
 use peekture_engine::lift::{self, LiftFill, LiftShape, MAX_POINTS, SelectShape, SelectionOptions};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// Screen distance (points) from its first corner within which a click closes
 /// a polygon, and from the last one within which it is the same click again.
@@ -37,6 +37,10 @@ struct Last {
     /// The history right after it: nothing was changed since.
     mark: Mark,
     piece: u64,
+    /// The pixels of the piece, which nothing else has, and where it was
+    /// lifted.
+    pixels: Weak<RgbaImage>,
+    at: Rect,
     shape: LiftShape,
 }
 
@@ -243,13 +247,44 @@ fn finish(ed: &mut Editor, shape: LiftShape) -> bool {
     }
     ed.extra.clear();
     ed.selected = piece;
-    ed.selecting.last = piece.zip(ed.tab()).map(|(piece, t)| Last {
-        tab: t.id,
-        mark: t.history.mark(),
-        piece,
-        shape,
+    ed.selecting.last = piece.zip(ed.tab()).and_then(|(piece, t)| {
+        let ObjectKind::Image { rect, pixels } = &t.doc.get(piece)?.kind else {
+            return None;
+        };
+        Some(Last {
+            tab: t.id,
+            mark: t.history.mark(),
+            piece,
+            pixels: Arc::downgrade(pixels),
+            at: *rect,
+            shape,
+        })
     });
     true
+}
+
+/// The piece selected is still where it was lifted: its outline is the shape
+/// drawn, without handles. Once moved it has the box of any other object
+/// (`a_selection_keeps_its_shape_until_it_is_moved`).
+fn in_place(ed: &Editor) -> Option<&Last> {
+    let last = ed.selecting.last.as_ref()?;
+    let ObjectKind::Image { rect, pixels } = &ed.selected_object()?.kind else {
+        return None;
+    };
+    // By its pixels: another object can have its id, in another capture or
+    // after undo (`the_outline_is_only_for_the_piece_itself`).
+    let same = std::ptr::eq(Arc::as_ptr(pixels), last.pixels.as_ptr());
+    (same && ed.extra.is_empty() && *rect == last.at).then_some(last)
+}
+
+/// `p` is in the box of a piece in its place, but outside its outline: there
+/// is nothing of it there, and a press starts the next selection.
+pub(super) fn beside_piece(ed: &Editor, p: Pt) -> bool {
+    in_place(ed).is_some_and(|last| !last.shape.holds(p))
+}
+
+pub(super) fn is_in_place(ed: &Editor) -> bool {
+    in_place(ed).is_some()
 }
 
 /// The fill was changed with a piece just lifted: people draw first and look
@@ -276,26 +311,40 @@ fn refill(ed: &mut Editor) {
     }
 }
 
-/// The outline of the shape being drawn.
-pub fn draw(painter: &Painter, ed: &Editor, xf: Xf, pal: &Palette) {
-    let line = |points: &[Pos2]| dashed_line(painter, points, Color32::WHITE, Color32::BLACK);
+/// The corners of `area`, or points round the ellipse in it, on screen; the
+/// first one again at the end.
+fn around(area: Rect, ellipse: bool, xf: Xf) -> Vec<Pos2> {
+    let r = xf.rect_to_screen(area);
+    let mut points = if ellipse {
+        let n = (r.width().max(r.height()) as usize).clamp(32, 512);
+        let round = lift::ellipse(area, n);
+        round.into_iter().map(|p| xf.to_screen(p)).collect()
+    } else {
+        vec![r.min, r.right_top(), r.max, r.left_bottom()]
+    };
+    points.extend(points.first().copied());
+    points
+}
+
+fn closed(points: &[Pt], xf: Xf) -> Vec<Pos2> {
+    let ends = points.iter().chain(points.first());
+    ends.map(|p| xf.to_screen(*p)).collect()
+}
+
+/// The outline of the shape being drawn, or of the piece just lifted.
+pub fn draw(painter: &Painter, ed: &Editor, xf: Xf, pal: &Palette, ui: &Ui) {
+    let line = |points: &[Pos2]| moving_dashes(painter, points, ed, ui);
+    if let Some(last) = in_place(ed) {
+        line(&match &last.shape {
+            // On whole pixels, as it was lifted.
+            LiftShape::Rect(_) => around(last.at, false, xf),
+            LiftShape::Ellipse(r) => around(r.normalized(), true, xf),
+            LiftShape::Polygon(p) => closed(p, xf),
+        });
+    }
     match &ed.drag {
-        Drag::Select { area, ellipse, .. } => {
-            let r = xf.rect_to_screen(*area);
-            let mut points = if *ellipse {
-                let n = (r.width().max(r.height()) as usize).clamp(32, 512);
-                let round = lift::ellipse(*area, n);
-                round.into_iter().map(|p| xf.to_screen(p)).collect()
-            } else {
-                vec![r.min, r.right_top(), r.max, r.left_bottom()]
-            };
-            points.extend(points.first().copied());
-            line(&points);
-        }
-        Drag::Lasso { points } => {
-            let ends = points.iter().chain(points.first());
-            line(&ends.map(|p| xf.to_screen(*p)).collect::<Vec<_>>());
-        }
+        Drag::Select { area, ellipse, .. } => line(&around(*area, *ellipse, xf)),
+        Drag::Lasso { points } => line(&closed(points, xf)),
         Drag::None if ed.selecting.polygon_open() => {
             let polygon = &ed.selecting.polygon;
             let mut points: Vec<Pos2> = polygon.iter().map(|p| xf.to_screen(*p)).collect();
@@ -323,32 +372,33 @@ pub fn draw(painter: &Painter, ed: &Editor, xf: Xf, pal: &Palette) {
     }
 }
 
-/// `points` joined by a line of `b` with dashes of `a` that run on round the
-/// corners. Only the dashes on screen are drawn: zoomed in, there are
-/// millions (`only_the_dashes_on_screen_are_drawn`).
-fn dashed_line(painter: &Painter, points: &[Pos2], a: Color32, b: Color32) {
-    moving_dashes(painter, points, 1.0, 0.0, a, b);
-}
+/// Width of the line around a selection.
+pub(super) const LINE: f32 = 2.0;
+/// How fast its dashes move, in points a second.
+const SPEED: f64 = 18.0;
 
-/// The same in a line `width` wide, the dashes moved on by `by`.
-pub(super) fn moving_dashes(
-    painter: &Painter,
-    points: &[Pos2],
-    width: f32,
-    by: f64,
-    a: Color32,
-    b: Color32,
-) {
-    painter.add(Shape::line(points.to_vec(), Stroke::new(width, b)));
+/// `points` joined by a light line with dark dashes that run on round the
+/// corners, and move while the keys are for the canvas. Only the dashes on
+/// screen are drawn: zoomed in, there are millions
+/// (`only_the_dashes_on_screen_are_drawn`).
+pub(super) fn moving_dashes(painter: &Painter, points: &[Pos2], ed: &Editor, ui: &Ui) {
+    let (time, focused) = ui.input(|i| (i.time, i.focused));
+    if focused && !ed.covered {
+        let next = std::time::Duration::from_millis(60);
+        ui.ctx().request_repaint_after(next);
+    }
+    let by = (time * SPEED).rem_euclid(PERIOD);
+    let light = Stroke::new(LINE, Color32::WHITE);
+    painter.add(Shape::line(points.to_vec(), light));
     let seen = painter.clip_rect().expand(2.0);
     painter.extend(dashes(seen, points, by).map(|s| {
-        let stroke = Stroke::new(width, a);
+        let stroke = Stroke::new(LINE, Color32::from_gray(40));
         Shape::LineSegment { points: s, stroke }
     }));
 }
 
 /// A dash and the gap after it.
-pub(super) const PERIOD: f64 = 9.0;
+const PERIOD: f64 = 9.0;
 
 fn dashes(seen: egui::Rect, points: &[Pos2], by: f64) -> impl Iterator<Item = [Pos2; 2]> {
     const DASH: f64 = 5.0;

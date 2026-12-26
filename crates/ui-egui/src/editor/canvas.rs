@@ -1202,6 +1202,9 @@ pub(super) fn handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(u64, HandleId
 /// The handle at `pos` and how far from it its middle is.
 pub(super) fn near_handle(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(f32, u64, HandleId)> {
     let obj = ed.selected_object()?;
+    if selecting::is_in_place(ed) {
+        return None;
+    }
     obj.handles()
         .into_iter()
         .filter_map(|(h, hp)| {
@@ -1261,6 +1264,7 @@ fn grabbed_at(ed: &Editor, p: Pt, tol: f32) -> Option<u64> {
     ed.doc()?
         .hit_test(p, tol)
         .filter(|id| !ed.drawn.contains(id) || ed.is_selected(*id))
+        .filter(|id| !(ed.is_selected(*id) && selecting::beside_piece(ed, p)))
 }
 
 fn hover_cursor(ed: &Editor, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
@@ -2375,11 +2379,6 @@ fn on_release(ed: &mut Editor) {
 
 // ------------------------------------------------------------------ overlays
 
-/// Width of the line around the whole image when it is selected.
-const WHOLE_LINE: f32 = 2.0;
-/// How fast its dashes move, in points a second.
-const WHOLE_SPEED: f64 = 18.0;
-
 /// The outer edge of a line `width` wide around `image`, brought inside
 /// `canvas` where the image reaches out of it: zoomed in, the line was off the
 /// screen and nothing showed that Delete would empty the image. None when the
@@ -2489,7 +2488,7 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
         _ => {}
     }
 
-    selecting::draw(painter, ed, xf, pal);
+    selecting::draw(painter, ed, xf, pal, ui);
 
     // Where the dragged object lines up with others.
     if matches!(
@@ -2512,10 +2511,10 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
     if ed.everything_selected() {
         let [w, h] = ed.cache.size;
         let image = ERect::from_min_size(xf.img_min, vec2(w as f32, h as f32) * xf.scale);
-        if let Some(r) = outline_in_view(image, painter.clip_rect(), WHOLE_LINE) {
+        if let Some(r) = outline_in_view(image, painter.clip_rect(), selecting::LINE) {
             // Moving dashes, while the keys are for the image: Delete
             // empties it.
-            let r = r.shrink(WHOLE_LINE / 2.0);
+            let r = r.shrink(selecting::LINE / 2.0);
             let corners = [
                 r.left_top(),
                 r.right_top(),
@@ -2523,14 +2522,7 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
                 r.left_bottom(),
                 r.left_top(),
             ];
-            let (time, focused) = ui.input(|i| (i.time, i.focused));
-            if focused && !ed.covered {
-                let next = std::time::Duration::from_millis(60);
-                ui.ctx().request_repaint_after(next);
-            }
-            let by = (time * WHOLE_SPEED).rem_euclid(selecting::PERIOD);
-            let (dark, light) = (Color32::from_gray(40), Color32::WHITE);
-            selecting::moving_dashes(painter, &corners, WHOLE_LINE, by, dark, light);
+            selecting::moving_dashes(painter, &corners, ed, ui);
         }
     }
 
@@ -2552,6 +2544,7 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
     // Selection outline + handles.
     if let Some(o) = ed.selected_object()
         && (ed.text_edit.is_none() || !matches!(o.kind, ObjectKind::Text { .. }))
+        && !selecting::is_in_place(ed)
     {
         // Lines and callouts show only their handles, no selection border.
         let is_line = matches!(

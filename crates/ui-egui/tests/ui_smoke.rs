@@ -7763,6 +7763,63 @@ fn every_selection_shape_is_drawn_and_moved() {
     }
 }
 
+/// The dark dashes of the moving line around a selection.
+fn dashes(rig: &Rig) -> Vec<[egui::Pos2; 2]> {
+    let dark = egui::Color32::from_gray(40);
+    let shapes = &rig.harness.output().shapes;
+    let ends = shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::LineSegment { points, stroke } if stroke.color == dark => Some(*points),
+        _ => None,
+    });
+    ends.collect()
+}
+
+/// A piece just lifted is outlined as it was drawn, by moving dashes, and has
+/// no handles; moved, it has the box of any other object, and back in its
+/// place by undo the outline again.
+#[test]
+fn a_selection_keeps_its_shape_until_it_is_moved() {
+    for shape in ["Rectangle", "Ellipse", "Freehand"] {
+        let (mut rig, _) = selection_rig(&format!("selection-outline-{shape}"));
+        rig.harness.get_by_label(shape).click();
+        rig.frames(shape);
+        if shape == "Freehand" {
+            let corners = [(200.0, 100.0), (300.0, 100.0), (250.0, 200.0)];
+            drag_through(&mut rig, &corners);
+        } else {
+            drag_doc(&mut rig, (200.0, 100.0), (300.0, 200.0));
+        }
+        let corner = screen_at(&mut rig, 300.0, 200.0);
+        let near =
+            |rig: &Rig, at: egui::Pos2| dashes(rig).iter().any(|[a, _]| a.distance(at) < 12.0);
+        assert!(dashes(&rig).len() > 10, "{shape}");
+        assert_eq!(near(&rig, corner), shape == "Rectangle", "{shape}");
+        let was = dashes(&rig);
+        rig.frames("a moment later");
+        assert_ne!(dashes(&rig), was, "{shape}: they move");
+
+        // No handle at the corner of the box: nothing is resized there.
+        let boxes = object_boxes(&mut rig);
+        let inside = if shape == "Rectangle" { 299.0 } else { 250.0 };
+        drag_doc(&mut rig, (inside, 150.0), (inside + 20.0, 150.0));
+        let now = object_boxes(&mut rig);
+        assert_eq!(now[0][2] - now[0][0], boxes[0][2] - boxes[0][0], "{shape}");
+        assert_eq!(now[0][0], boxes[0][0] + 20.0, "{shape}: moved");
+        assert!(dashes(&rig).is_empty(), "{shape}: the usual box");
+        let right = (now[0][2], 150.0);
+        drag_doc(&mut rig, right, (right.0 + 20.0, 150.0));
+        let wider = object_boxes(&mut rig);
+        assert!(wider[0][2] > now[0][2] + 10.0, "{shape}: it has handles");
+
+        for _ in 0..2 {
+            rig.harness.state_mut().editor_mut().undo();
+        }
+        rig.frames("undo");
+        click_doc(&mut rig, 250.0, 150.0);
+        assert!(dashes(&rig).len() > 10, "{shape}: back in its place");
+    }
+}
+
 /// Ctrl+Z takes back a rounding of the corners, made with the diamond or with
 /// the slider in Effects, one drag at a time.
 #[test]
@@ -7814,6 +7871,47 @@ fn rounding_the_corners_is_undone_with_the_keyboard() {
             assert_eq!(radius(&mut rig), *before, "{slider}");
         }
     }
+}
+
+/// The outline goes with the piece lifted, not with its id: an object in
+/// another capture has the box, and rounding the corners leaves the outline.
+/// Beside the shape, in its box, the next selection starts.
+#[test]
+fn the_outline_is_only_for_the_piece_itself() {
+    let (mut rig, _) = selection_rig("selection-only-it");
+    rig.harness.get_by_label("Ellipse").click();
+    rig.frames("Ellipse");
+    drag_doc(&mut rig, (200.0, 100.0), (300.0, 200.0));
+    let ed = rig.harness.state_mut().editor_mut();
+    let (piece, first) = (ed.selected.unwrap(), ed.tab().unwrap().doc.clone());
+    ed.edit("Round", |d| d.corner_radius = 8.0);
+    rig.frames("rounded");
+    assert!(dashes(&rig).len() > 10, "it did not move");
+
+    // The same id and box in another capture.
+    let mut other = first.clone();
+    let pixels = image::RgbaImage::from_pixel(100, 100, image::Rgba([9, 9, 9, 255]));
+    if let peekture_doc::ObjectKind::Image { pixels: p, .. } =
+        &mut other.get_mut(piece).unwrap().kind
+    {
+        *p = pixels.into();
+    }
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.open(other, None);
+    ed.set_tool(Tool::Selection);
+    ed.selected = Some(piece);
+    rig.frames("another capture");
+    assert!(dashes(&rig).is_empty());
+
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.open(first, None);
+    ed.set_tool(Tool::Selection);
+    ed.selected = Some(piece);
+    rig.frames("the piece again");
+    assert!(dashes(&rig).len() > 10);
+    drag_doc(&mut rig, (204.0, 104.0), (212.0, 112.0));
+    let boxes = object_boxes(&mut rig);
+    assert_eq!(boxes, [[204.0, 104.0, 212.0, 112.0]], "a new selection");
 }
 
 /// With a text box open, rounding the corners ends the typing: Ctrl+Z is for
@@ -8455,6 +8553,10 @@ fn the_selection_options_are_centred() {
     assert_eq!(left.center().y, right.center().y);
     let both = (left.left() + right.right()) / 2.0;
     assert!((both - panel).abs() <= 1.5, "{both} {panel}");
+    // Equally wide, and together almost as wide as the panel.
+    assert!((left.width() - right.width()).abs() < 0.1);
+    let edge = rig.harness.ctx.content_rect().right();
+    assert!(edge - right.right() < 24.0, "{right:?}");
     assert!(
         rig.harness
             .query_by_label_contains("Drag to select")

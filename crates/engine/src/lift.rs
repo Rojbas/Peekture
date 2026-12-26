@@ -83,6 +83,35 @@ impl LiftShape {
         }
     }
 
+    /// Whether `p` is inside, as [`lift`] takes it: a part the outline goes
+    /// round twice is.
+    pub fn holds(&self, p: Pt) -> bool {
+        match self {
+            Self::Rect(r) => r.normalized().contains(p),
+            Self::Ellipse(r) => {
+                let (r, c) = (r.normalized(), r.normalized().center());
+                let across = (p.x - c.x) / (r.width() * 0.5);
+                let down = (p.y - c.y) / (r.height() * 0.5);
+                across * across + down * down <= 1.0
+            }
+            Self::Polygon(points) => {
+                let ends = points.iter().zip(points.iter().cycle().skip(1));
+                let turns = ends.map(|(a, b)| {
+                    if (a.y <= p.y) == (b.y <= p.y) {
+                        return 0;
+                    }
+                    let x = a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x);
+                    match (x > p.x, a.y < b.y) {
+                        (false, _) => 0,
+                        (true, true) => 1,
+                        (true, false) => -1,
+                    }
+                });
+                turns.sum::<i32>() != 0
+            }
+        }
+    }
+
     fn bounds(&self) -> Option<Rect> {
         let corners = |r: &Rect| vec![r.min, r.max];
         let points = match self {
@@ -364,6 +393,23 @@ mod tests {
             ),
             ("freehand", LiftShape::Polygon(pts(odd))),
         ]
+    }
+
+    /// `holds` agrees with what is lifted, at the middle of every pixel that
+    /// is wholly in or out.
+    #[test]
+    fn a_shape_holds_what_is_lifted() {
+        for (name, shape) in shapes() {
+            let mut d = Document::new(photo(60, 40));
+            let id = lift(&mut d, &shape, LiftFill::Transparent).expect(name);
+            let (area, pixels) = piece(&d, id);
+            for (x, y, p) in pixels.enumerate_pixels() {
+                let middle = Pt::new(x as f32 + 0.5, y as f32 + 0.5) + area.min;
+                if matches!(p.0[3], 0 | 255) {
+                    assert_eq!(shape.holds(middle), p.0[3] == 255, "{name} {x},{y}");
+                }
+            }
+        }
     }
 
     fn piece(d: &Document, id: u64) -> (Rect, &RgbaImage) {

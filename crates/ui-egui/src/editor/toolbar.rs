@@ -98,18 +98,23 @@ pub fn bar_button_ex(
 }
 
 /// One half of a two-way switch (Effects | Properties): white when chosen.
-pub fn segment_button(
+pub fn segment_button(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
+    let size = vec2(32.0 + segment_text(ui, label) + 12.0, 28.0);
+    let (_, rect) = ui.allocate_space(size);
+    segment(ui, rect, Some(icon), label, selected)
+}
+
+/// The same in `rect`; without an icon the label is in its middle.
+fn segment(
     ui: &mut Ui,
-    icon: impl Into<Option<Icon>>,
+    rect: egui::Rect,
+    icon: Option<Icon>,
     label: &str,
     selected: bool,
 ) -> Response {
     let pal = Palette::get(ui.ctx());
     let font = FontId::proportional(14.0);
-    let icon = icon.into();
-    let text_at = if icon.is_some() { 32.0 } else { 12.0 };
-    let size = vec2(text_at + segment_text(ui, label) + 12.0, 28.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let resp = ui.interact(rect, ui.id().with(("segment", label)), Sense::click());
     // The reference app's way: the selected one is a raised white button (border and a
     // soft shadow), the other one a flat grey box.
     if selected {
@@ -141,13 +146,12 @@ pub fn segment_button(
         icons::paint(ui.painter(), icon_rect, icon, pal.icon);
     }
     crate::dropdown::focus_mark(ui, rect, &resp);
-    ui.painter().text(
-        rect.left_center() + vec2(text_at, 0.0),
-        Align2::LEFT_CENTER,
-        label,
-        font,
-        pal.text,
-    );
+    let (at, align) = if icon.is_some() {
+        (rect.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER)
+    } else {
+        (rect.center(), Align2::CENTER_CENTER)
+    };
+    ui.painter().text(at, align, label, font, pal.text);
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, label)
     });
@@ -162,22 +166,23 @@ fn segment_text(ui: &Ui, label: &str) -> f32 {
     text.size().x
 }
 
-/// Two [`segment_button`]s without icons, centred: which of them is chosen,
-/// the second or the first. Each comes with its hover text.
+/// Two buttons like [`segment_button`], without icons, equally wide, on a bar as wide as
+/// the panel: which of them is chosen, the second or the first. Each comes
+/// with its hover text.
 pub fn segment_pair(ui: &mut Ui, sides: [(&str, &str); 2], second: &mut bool) {
-    const GAP: f32 = 2.0;
-    let widths = sides.map(|(label, _)| segment_text(ui, label) + 24.0);
-    let pad = (ui.available_width() - widths.iter().sum::<f32>() - GAP) / 2.0;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-        ui.add_space(pad.max(0.0).round());
-        for (is_second, (label, how)) in [false, true].into_iter().zip(sides) {
-            let button = segment_button(ui, None, label, *second == is_second);
-            if button.on_hover_text(how).clicked() {
-                *second = is_second;
-            }
+    const EDGE: f32 = 8.0;
+    let pal = Palette::get(ui.ctx());
+    let room = ui.available_width();
+    let (row, _) = ui.allocate_exact_size(vec2(room, 28.0), Sense::hover());
+    let bar = row.shrink2(vec2(EDGE, 0.0));
+    ui.painter().rect_filled(bar, 3, pal.button_flat);
+    let (left, right) = bar.split_left_right_at_fraction(0.5);
+    for (is_second, at, (label, how)) in [(false, left, sides[0]), (true, right, sides[1])] {
+        let button = segment(ui, at, None, label, *second == is_second);
+        if button.on_hover_text(how).clicked() {
+            *second = is_second;
         }
-    });
+    }
 }
 
 /// How many tools (button widths `widths`, in order) fit into `room`,
