@@ -28,6 +28,8 @@ pub struct ViewState {
     pub pan: Vec2,
     /// Re-fit to the window on next frame.
     pub fit_pending: bool,
+    /// The corner diamond was let go at 0: it is shown there, not at rest.
+    pub diamond_on_corner: bool,
     /// Undo or redo changed the image size while all of it was in view: on
     /// the next frame, zoom out just enough (if at all) to keep it in view.
     /// The zoom otherwise stays as it was
@@ -46,6 +48,7 @@ impl Default for ViewState {
             zoom: 1.0,
             pan: Vec2::ZERO,
             fit_pending: true,
+            diamond_on_corner: false,
             keep_whole: false,
             opened: true,
             visible: None,

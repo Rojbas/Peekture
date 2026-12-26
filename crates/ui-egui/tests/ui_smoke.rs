@@ -264,7 +264,7 @@ fn the_corner_diamond_measures_the_radius_from_the_corner() {
     rig.frames("released");
     let r = radius(&mut rig);
     assert!((r - 40.0 / zoom).abs() <= 1.0, "radius {r} at zoom {zoom}");
-    // Dragged back onto the corner it rests in from it again.
+    // Dragged back past the corner it stays there, at 0.
     let at = diamond_x(&rig);
     rig.harness.hover_at(egui::pos2(at, start.y));
     rig.harness.step();
@@ -276,7 +276,7 @@ fn the_corner_diamond_measures_the_radius_from_the_corner() {
         .event(button(egui::pos2(corner + 50.0, start.y), false));
     rig.frames("back on the corner");
     assert_eq!(radius(&mut rig), 0.0);
-    assert!((diamond_x(&rig) - start.x).abs() < 1.0);
+    assert!((diamond_x(&rig) - corner).abs() < 1.0, "it jumped back");
 
     // Each drag is one "Round Corners" step (the side panel, which sees the
     // release first, named it "Change Style"), and a drag that leaves the
@@ -287,14 +287,15 @@ fn the_corner_diamond_measures_the_radius_from_the_corner() {
             .and_then(|t| t.history.undo_label().map(str::to_owned))
     };
     assert_eq!(undo_label(&mut rig).as_deref(), Some("Round Corners"));
-    rig.harness.hover_at(start);
+    let on_corner = egui::pos2(corner, start.y);
+    rig.harness.hover_at(on_corner);
     rig.harness.step();
-    rig.harness.event(button(start, true));
+    rig.harness.event(button(on_corner, true));
     rig.harness.step();
-    rig.harness.hover_at(start + egui::vec2(60.0, 0.0));
+    rig.harness.hover_at(on_corner + egui::vec2(60.0, 0.0));
     rig.harness.step();
     rig.harness
-        .event(button(start + egui::vec2(60.0, 0.0), false));
+        .event(button(on_corner + egui::vec2(60.0, 0.0), false));
     rig.frames("a drag that changes nothing");
     assert_eq!(radius(&mut rig), 0.0);
     rig.harness.state_mut().editor_mut().undo();
@@ -304,6 +305,75 @@ fn the_corner_diamond_measures_the_radius_from_the_corner() {
         "undo took back a step that changed nothing"
     );
     assert_eq!(undo_label(&mut rig).as_deref(), Some("Round Corners"));
+
+    // So small on screen that it could hardly be dragged from the corner, it
+    // rests in from it again, at 0 all the same.
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.tab_mut().unwrap().view.zoom = 0.2;
+    rig.frames("small");
+    let at = egui::pos2(diamond_x(&rig), 0.0);
+    let right = screen_at(&mut rig, 400.0, 0.0);
+    let at = egui::pos2(at.x, right.y);
+    drag_screen(&mut rig, at, right + egui::vec2(40.0, 0.0), 0);
+    assert_eq!(radius(&mut rig), 0.0);
+    assert!((right.x - diamond_x(&rig) - 10.0).abs() < 1.0);
+}
+
+/// The diamond let go on the corner leaves what else starts there alone: the
+/// handle of a selected object, a selection. It is on the image's corner, not
+/// that of a border around it, and a click on it changes nothing.
+#[test]
+fn the_corner_diamond_goes_out_of_the_way() {
+    use egui::vec2;
+    let mut rig = Rig::new("diamond-way", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let radius = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.doc().unwrap().corner_radius
+    };
+    let diamond_x = |rig: &Rig| span(rig, "Corner radius").map(|d| ((d.0 + d.1) / 2.0) as f32);
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Shape);
+    rig.frames("tool");
+    let corner = screen_at(&mut rig, 400.0, 0.0);
+    let rest = egui::pos2(diamond_x(&rig).unwrap(), corner.y);
+    drag_screen(&mut rig, rest, rest, 2);
+    assert_eq!(radius(&mut rig), 0.0, "a click");
+    drag_screen(&mut rig, rest, corner + vec2(30.0, 0.0), 0);
+    assert!((diamond_x(&rig).unwrap() - corner.x).abs() < 1.0);
+
+    // An object that ends in that corner is resized by its handle there.
+    let ed = rig.harness.state_mut().editor_mut();
+    let rect = peekture_doc::Rect::from_xywh(300.0, 0.0, 100.0, 80.0);
+    let shape = peekture_doc::ObjectKind::Shape { rect };
+    let style = Tool::Shape.default_style();
+    let id = ed.tab_mut().unwrap().doc.add(shape, style);
+    ed.select_only(id);
+    ed.touch();
+    rig.frames("a shape");
+    drag_screen(&mut rig, corner, corner + vec2(-40.0, 30.0), 0);
+    let ed = rig.harness.state_mut().editor_mut();
+    let now = ed.doc().unwrap().get(id).unwrap().bounds();
+    assert!(now.max.x < 380.0 && now.min.y > 10.0, "{now:?}");
+    assert_eq!(radius(&mut rig), 0.0);
+
+    // Selection: at rest, so that a selection can start on the corner.
+    rig.harness
+        .state_mut()
+        .editor_mut()
+        .set_tool(Tool::Selection);
+    rig.frames("selection");
+    assert!((diamond_x(&rig).unwrap() - rest.x).abs() < 1.0);
+
+    // With a border and a shadow around the image.
+    let app = rig.harness.state_mut();
+    app.editor_mut().set_tool(Tool::Move);
+    let shadow = json!({ "effect": { "Shadow": {
+        "offset": 8.0, "blur": 20.0, "color": { "r": 0, "g": 0, "b": 0, "a": 120 },
+    } } });
+    app.run(&ctx, "effects.add", &shadow).unwrap();
+    rig.frames("shadow");
+    let corner = screen_at(&mut rig, 400.0, 0.0);
+    assert!((diamond_x(&rig).unwrap() - corner.x).abs() < 1.0);
 }
 
 /// Click the lowest widget labelled exactly `text` (the Capture Window sits
