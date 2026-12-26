@@ -7691,3 +7691,31 @@ fn the_dashes_round_the_whole_image_move() {
     let soon = std::time::Duration::from_millis(100);
     assert!(windows.values().any(|w| w.repaint_delay < soon));
 }
+
+/// Snap to object and both buttons of the Background fill are in the middle of
+/// the side panel, and no text says how to drag.
+#[test]
+fn the_selection_options_are_centred() {
+    let (mut rig, _) = selection_rig("selection-centred");
+    rig.frames("panel");
+    let middle = |rig: &Rig, label: &str| rig.harness.get_by_label(label).rect().center().x;
+    let panel = middle(&rig, "Background fill");
+    assert!((middle(&rig, "Snap to object") - panel).abs() <= 1.5);
+    let left = rig.harness.get_by_label("Transparent").rect();
+    let right = rig.harness.get_by_label("Auto Fill").rect();
+    assert_eq!(left.center().y, right.center().y);
+    let both = (left.left() + right.right()) / 2.0;
+    assert!((both - panel).abs() <= 1.5, "{both} {panel}");
+    assert!(
+        rig.harness
+            .query_by_label_contains("Drag to select")
+            .is_none()
+    );
+    rig.harness.get_by_label("Polygon").click();
+    rig.frames("polygon");
+    assert!(
+        rig.harness
+            .query_by_label_contains("Click the corners")
+            .is_some()
+    );
+}

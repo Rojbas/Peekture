@@ -7,8 +7,7 @@ use super::{Drag, Editor, align, props};
 use crate::icons::Icon;
 use crate::theme::{self, Palette};
 use egui::{
-    Color32, Key, Modifiers, Painter, Pos2, RichText, Sense, Shape, Stroke, StrokeKind, Ui, pos2,
-    vec2,
+    Color32, Key, Modifiers, Painter, Pos2, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use peekture_doc::{Pt, Rect, RgbaImage};
 use peekture_engine::Mark;
@@ -394,14 +393,11 @@ fn dashes(seen: egui::Rect, points: &[Pos2], by: f64) -> impl Iterator<Item = [P
 /// The tool's properties, with nothing selected.
 pub fn panel(ui: &mut Ui, ed: &mut Editor) {
     options_ui(ui, ed);
-    props::group_separator(ui);
-    let how = if ed.selecting.options.shape == SelectShape::Polygon {
-        "Click the corners of an area, then double-click, press Enter or click the first corner to close it. Backspace takes back a corner, Esc drops the shape."
-    } else {
-        "Drag to select part of the image."
-    };
-    ui.label(how);
-    ui.label("The selection becomes a movable layer; press Delete to remove it, Ctrl+C to copy.");
+    // The other shapes are dragged, as everything is.
+    if ed.selecting.options.shape == SelectShape::Polygon {
+        props::group_separator(ui);
+        ui.label("Click the corners of an area, then double-click, press Enter or click the first corner to close it. Backspace takes back a corner, Esc drops the shape.");
+    }
 }
 
 /// The shapes, Snap to object and Background fill.
@@ -417,51 +413,36 @@ pub fn options_ui(ui: &mut Ui, ed: &mut Editor) {
     });
     props::group_separator(ui);
     let boxed = matches!(o.shape, SelectShape::Rectangle | SelectShape::Ellipse);
-    ui.add_enabled(
-        boxed,
-        theme::Checkbox::new(&mut o.snap, "Snap to object"),
-    )
-    .on_hover_text(
-        "The edges of the box go to the edges of buttons, pictures and windows near them. Hold Alt to place them freely.",
-    )
-    .on_disabled_hover_text("Only a rectangle or an ellipse snaps");
-    props::group_separator(ui);
-    ui.label("Background fill");
-    let was = o.fill;
-    ui.horizontal(|ui| {
-        let mut auto = o.fill == LiftFill::AutoFill;
-        let pal = Palette::get(ui.ctx());
-        let side = |ui: &mut Ui, text: &str, on: bool| {
-            let color = if on { pal.text } else { pal.text_dim };
-            let label = egui::Label::new(RichText::new(text).color(color));
-            // The mouse may click the words too; Tab stops at the switch only.
-            ui.add(label.selectable(false).sense(Sense::CLICK))
-        };
-        if (side(ui, "Transparent", !auto))
-            .on_hover_text("Nothing is left where the selection was (the canvas color, if one is set in Effects)")
-            .clicked()
-        {
-            auto = false;
-        }
-        let switch = theme::toggle_switch(ui, &mut auto, true);
-        crate::dropdown::focus_mark(ui, switch.rect.expand(2.0), &switch);
-        // The switch has no name of its own.
-        let kind = egui::WidgetType::Checkbox;
-        switch.widget_info(|| {
-            egui::WidgetInfo::selected(kind, true, auto, "Background fill: Auto Fill")
-        });
-        if (side(ui, "Auto Fill", auto))
-            .on_hover_text("What is around the selection is continued where it was")
-            .clicked()
-        {
-            auto = true;
-        }
-        o.fill = if auto {
-            LiftFill::AutoFill
-        } else {
-            LiftFill::Transparent
-        };
+    ui.vertical_centered(|ui| {
+        ui.add_enabled(
+            boxed,
+            theme::Checkbox::new(&mut o.snap, "Snap to object"),
+        )
+        .on_hover_text(
+            "The edges of the box go to the edges of buttons, pictures and windows near them. Hold Alt to place them freely.",
+        )
+        .on_disabled_hover_text("Only a rectangle or an ellipse snaps");
     });
+    props::group_separator(ui);
+    ui.vertical_centered(|ui| ui.label("Background fill"));
+    let was = o.fill;
+    let mut auto = o.fill == LiftFill::AutoFill;
+    let sides = [
+        (
+            "Transparent",
+            "Nothing is left where the selection was (the canvas color, if one is set in Effects)",
+        ),
+        (
+            "Auto Fill",
+            "What is around the selection is continued where it was",
+        ),
+    ];
+    super::toolbar::segment_pair(ui, sides, &mut auto);
+    o.fill = if auto {
+        LiftFill::AutoFill
+    } else {
+        LiftFill::Transparent
+    };
     ed.selecting.set_options(o);
     if o.fill != was {
         refill(ed);
@@ -532,9 +513,6 @@ mod tests {
             ..Editor::default()
         };
         let far = 3 * MAX_POINTS;
-        // Moved on by two points; what leaves at the end comes in at the start.
-        let mut moved = dashes(seen, &line[..=18], 2.0).map(|[a, b]| (a.x, b.x));
-        assert_eq!(moved.next().map(|(a, _)| a), Some(2.0));
         for i in 1..=far {
             drag(&mut ed, Pt::new(i as f32, 0.0), Modifiers::NONE, 0.0, 1.0);
         }
@@ -554,5 +532,8 @@ mod tests {
         let line: Vec<Pos2> = (0..=90).map(|i| pos2(i as f32, 10.0)).collect();
         let drawn: f32 = dashes(seen, &line, 0.0).map(|[a, b]| b.distance(a)).sum();
         assert!((drawn - 50.0).abs() < 0.1, "{drawn}");
+        // Moved on by two points; what leaves at the end comes in at the start.
+        let mut moved = dashes(seen, &line[..=18], 2.0).map(|[a, b]| (a.x, b.x));
+        assert_eq!(moved.next().map(|(a, _)| a), Some(2.0));
     }
 }
