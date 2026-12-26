@@ -773,7 +773,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     // ---- overlays
     border::paint(&painter, ed, xf, rect, &pal);
     // Over the square at that corner.
-    corner_handle(ui, ed, xf);
+    corner_handle(ui, ed, xf, rect);
     draw_overlays(&painter, ed, xf, &pal, ui);
     // None while the crop box is dragged: the card stays where it is.
     let buttons = crop_button_rects(ed, xf, rect);
@@ -1196,6 +1196,11 @@ fn handle_screen_pos(obj: &peekture_doc::Object, h: HandleId, hp: Pt, xf: Xf) ->
 }
 
 pub(super) fn handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(u64, HandleId)> {
+    near_handle(ed, pos, xf).map(|(_, id, h)| (id, h))
+}
+
+/// The handle at `pos` and how far from it its middle is.
+pub(super) fn near_handle(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(f32, u64, HandleId)> {
     let obj = ed.selected_object()?;
     obj.handles()
         .into_iter()
@@ -1211,7 +1216,7 @@ pub(super) fn handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(u64, HandleId
         // The nearest: a small fold's diamond is close to the corner's handle
         // (`a_page_callout_is_drawn_like_a_box_and_its_fold_is_dragged`).
         .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, h)| (obj.id, h))
+        .map(|(d, h)| (d, obj.id, h))
 }
 
 /// The crop box: the one being edited, or the whole image while the Crop tool
@@ -2967,7 +2972,7 @@ const LEAST_WAY: f32 = 40.0;
 /// The yellow diamond on the image's top-right corner: drag it inward along
 /// the top edge to round the image's corners (the document's corner radius),
 /// up to half the shorter side, like the reference app's.
-fn corner_handle(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
+fn corner_handle(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect) {
     // The crop box has its own handle on that corner, and a border drag
     // shows the image as it will be.
     if ed.tool == Tool::Crop || matches!(ed.drag, Drag::Border(_)) {
@@ -2995,6 +3000,11 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
         rest
     };
     let mut at = corner - vec2(shown * scale, 0.0);
+    // Outside the image the squares around it go first: the diamond covers one
+    // (`the_diamond_leaves_the_square_beside_it`).
+    let pointer = ui.ctx().pointer_latest_pos();
+    let mut sense = Sense::click_and_drag();
+    let mut cursor = CursorIcon::ResizeHorizontal;
     // While dragged it follows the pointer between the corner and the
     // largest radius, and stops at either end.
     let id = ui.id().with("corner-radius");
@@ -3005,13 +3015,16 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
     } else if handle_at(ed, at, xf).is_some() {
         // The selected object's handle is there, and goes first.
         return;
+    } else if let Some(h) = pointer.and_then(|p| border::handle_at(ed, xf, canvas, p)) {
+        sense = Sense::empty();
+        cursor = resize_cursor(HandleId::Rect(h));
     }
     let hit = ERect::from_center_size(at, vec2(16.0, 16.0));
     let resp = ui
         // Neither a click nor a press without a move is a drag: it rounded
         // the image a little (`the_corner_diamond_goes_out_of_the_way`).
-        .interact(hit, id, Sense::click_and_drag())
-        .on_hover_cursor(CursorIcon::ResizeHorizontal);
+        .interact(hit, id, sense)
+        .on_hover_cursor(cursor);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, "Corner radius"));
     if resp.drag_started() {
         // A new drag, whatever an earlier one left.
@@ -3034,7 +3047,7 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, xf: Xf) {
     if resp.drag_stopped() {
         ed.end_style_edit();
     }
-    if resp.hovered() || resp.dragged() {
+    if sense != Sense::empty() && (resp.hovered() || resp.dragged()) {
         resp.show_tooltip_text(if r > 0.0 || resp.dragged() {
             format!("Radius: {r}")
         } else {

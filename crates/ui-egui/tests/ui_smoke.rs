@@ -3066,7 +3066,7 @@ fn only_the_start_of_an_object_must_be_near_the_image() {
     // placed.
     rig.harness.state_mut().editor_mut().set_tool(Tool::Shape);
     rig.frames("shape tool");
-    drag_doc(&mut rig, (480.0, 295.0), (200.0, 120.0));
+    drag_doc(&mut rig, (520.0, 295.0), (200.0, 120.0));
     assert_eq!(objects(&mut rig), 1);
 
     // Moved and resized far out, each in one step.
@@ -7138,7 +7138,7 @@ fn the_squares_around_the_image_change_its_size() {
 
     // Outwards, on the right and at the top left corner.
     let (fw, fh) = (w as f32, h as f32);
-    let right = screen_at(&mut rig, fw, fh / 2.0) + vec2(10.0, 0.0);
+    let right = screen_at(&mut rig, fw, fh / 2.0) + vec2(4.0, 0.0);
     drag_screen(&mut rig, right, right + vec2(12.0, 5.0), 0);
     let px = (12.0 / was).round() as u32;
     assert_eq!(size(&mut rig), (w + px, h));
@@ -7149,20 +7149,20 @@ fn the_squares_around_the_image_change_its_size() {
     run(&mut rig, "edit.undo", json!({}));
     assert_eq!(size(&mut rig), (w, h), "one step");
 
-    let corner = screen_at(&mut rig, 0.0, 0.0) - vec2(10.0, 10.0);
+    let corner = screen_at(&mut rig, 0.0, 0.0) - vec2(4.0, 4.0);
     drag_screen(&mut rig, corner, corner - vec2(8.0, 6.0), 0);
     let px = |v: f32| (v / was).round() as u32;
     assert_eq!(size(&mut rig), (w + px(8.0), h + px(6.0)));
     run(&mut rig, "edit.undo", json!({}));
 
     // Inwards.
-    let bottom = screen_at(&mut rig, fw / 2.0, fh) + vec2(0.0, 10.0);
+    let bottom = screen_at(&mut rig, fw / 2.0, fh) + vec2(0.0, 4.0);
     drag_screen(&mut rig, bottom, bottom - vec2(0.0, 20.0), 0);
     assert_eq!(size(&mut rig), (w, h - px(20.0)));
     run(&mut rig, "edit.undo", json!({}));
 
     // A click changes nothing, nor does a drag that Escape ends.
-    let right = screen_at(&mut rig, fw, fh / 2.0) + vec2(10.0, 0.0);
+    let right = screen_at(&mut rig, fw, fh / 2.0) + vec2(4.0, 0.0);
     drag_screen(&mut rig, right, right, 3);
     assert_eq!(size(&mut rig), (w, h), "a click");
     let to = right + vec2(12.0, 0.0);
@@ -7230,7 +7230,7 @@ fn the_squares_around_the_image_change_its_size() {
     run(&mut rig, "edit.undo", json!({}));
     let ed = rig.harness.state_mut().editor_mut();
     let d = &mut ed.tab_mut().unwrap().doc;
-    let zoomed = fw + 10.0 / was;
+    let zoomed = fw + 4.0 / was;
     if let Some(o) = d.get_mut(id) {
         o.kind = peekture_doc::ObjectKind::Shape {
             rect: peekture_doc::Rect::from_xywh(zoomed - 80.0, fh / 2.0 - 20.0, 80.0, 40.0),
@@ -7251,6 +7251,297 @@ fn the_squares_around_the_image_change_its_size() {
     assert_eq!(size(&mut rig), (w, h), "all selected");
 }
 
+/// With Shift a corner keeps the proportions, with Ctrl the opposite side does
+/// the same.
+#[test]
+fn ctrl_and_shift_shape_a_border_drag() {
+    use egui::{Modifiers, vec2};
+    let both = Modifiers::COMMAND | Modifiers::SHIFT;
+    let mut rig = Rig::new("border-keys", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Move);
+    rig.frames("tool");
+    // 400 × 300, a marked pixel in the middle shows where the image went.
+    let size = |rig: &mut Rig| {
+        let d = rig.harness.state_mut().editor_mut().doc().unwrap();
+        (d.width(), d.height())
+    };
+    let mark = image::Rgba([1, 2, 3, 255]);
+    let ed = rig.harness.state_mut().editor_mut();
+    let d = &mut ed.tab_mut().unwrap().doc;
+    std::sync::Arc::make_mut(&mut d.base).put_pixel(200, 150, mark);
+    ed.touch();
+    rig.frames("mark");
+    let zoom = rig
+        .harness
+        .state_mut()
+        .editor_mut()
+        .tab()
+        .unwrap()
+        .view
+        .zoom;
+    let corner = screen_at(&mut rig, 400.0, 300.0) + vec2(4.0, 4.0);
+    let side = screen_at(&mut rig, 400.0, 150.0) + vec2(4.0, 0.0);
+    // How far the mark moved: what was added at the left and the top.
+    let mut dragged = |from: egui::Pos2, by: egui::Vec2, keys: Modifiers| {
+        rig.harness.event(egui::Event::ModifiersChanged(keys));
+        drag_screen(&mut rig, from, from + by * zoom, 1);
+        rig.harness
+            .event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        rig.harness.step();
+        let now = size(&mut rig);
+        let d = rig.harness.state_mut().editor_mut().doc().unwrap();
+        let at = d.base.enumerate_pixels().find(|(_, _, p)| **p == mark);
+        let (x, y, _) = at.unwrap();
+        let app = rig.harness.state_mut();
+        app.run(&ctx, "edit.undo", &json!({})).unwrap();
+        rig.frames("undone");
+        assert_eq!(size(&mut rig), (400, 300), "one step");
+        (now, (x - 200, y - 150))
+    };
+    let (none, ctrl, shift) = (Modifiers::NONE, Modifiers::COMMAND, Modifiers::SHIFT);
+    // Straight along the diagonal, and beside it: the nearest point there.
+    for (from, by, keys, wanted, moved) in [
+        (corner, (40.0, 6.0), none, (440, 306), (0, 0)),
+        (corner, (40.0, 30.0), shift, (440, 330), (0, 0)),
+        (corner, (58.0, 6.0), shift, (440, 330), (0, 0)),
+        (corner, (-40.0, -30.0), shift, (360, 270), (0, 0)),
+        (corner, (40.0, 6.0), ctrl, (480, 312), (40, 6)),
+        (corner, (40.0, 30.0), both, (480, 360), (40, 30)),
+        (side, (20.0, 9.0), none, (420, 300), (0, 0)),
+        (side, (20.0, 9.0), shift, (420, 300), (0, 0)),
+        (side, (20.0, 9.0), ctrl, (440, 300), (20, 0)),
+        (side, (20.0, 9.0), both, (440, 300), (20, 0)),
+    ] {
+        let got = dragged(from, by.into(), keys);
+        assert_eq!(got, (wanted, moved), "{by:?} {keys:?}");
+    }
+}
+
+/// An image that fills the view, its corner dragged with Shift to where the
+/// other side leaves the view: the image grows by the way of the pointer, and
+/// not on and on while the pointer rests inside the view.
+#[test]
+fn a_locked_corner_waits_with_the_pointer() {
+    use egui::{Modifiers, vec2};
+    let both = Modifiers::COMMAND | Modifiers::SHIFT;
+    for (keys, times) in [(Modifiers::SHIFT, 1.0), (both, 2.0)] {
+        let mut rig = Rig::new("border-locked", false, 1.0);
+        let ctx = rig.harness.ctx.clone();
+        let size = json!({ "width": 1500, "height": 3000 });
+        let app = rig.harness.state_mut();
+        app.run(&ctx, "file.newImage", &size).unwrap();
+        app.editor_mut().set_tool(Tool::Move);
+        rig.frames("large");
+        let tab = rig.harness.state_mut().editor_mut().tab();
+        let zoom = tab.unwrap().view.zoom;
+        let corner = screen_at(&mut rig, 1500.0, 3000.0) + vec2(4.0, 4.0);
+        rig.harness.event(egui::Event::ModifiersChanged(keys));
+        drag_screen(&mut rig, corner, corner + vec2(40.0, 0.0), 40);
+        let d = rig.harness.state_mut().editor_mut().doc().unwrap();
+        let (w, h) = (d.width() as f32, d.height() as f32);
+        // A fifth of it: the diagonal is steep.
+        let wanted = times * 8.0 / zoom;
+        assert!(
+            w - 1500.0 > wanted - 2.0 && w - 1500.0 < wanted * 1.1 + 2.0,
+            "{w} for {wanted}"
+        );
+        assert!((h - 2.0 * w).abs() <= 2.0, "{w} x {h}");
+    }
+}
+
+/// A wide image grows with a hand that is not steady, and one that ran on
+/// past the view comes back with the pointer.
+#[test]
+fn a_locked_corner_follows_an_unsteady_hand_and_comes_back() {
+    use egui::{Modifiers, vec2};
+    let mut rig = Rig::new("border-steady", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let open = |rig: &mut Rig, w: u32, h: u32| {
+        let app = rig.harness.state_mut();
+        let size = json!({ "width": w, "height": h });
+        app.run(&ctx, "file.newImage", &size).unwrap();
+        app.editor_mut().set_tool(Tool::Move);
+        rig.frames("open");
+        let keys = egui::Event::ModifiersChanged(Modifiers::SHIFT);
+        rig.harness.event(keys);
+        screen_at(rig, w as f32, h as f32) + vec2(4.0, 4.0)
+    };
+    let width = |rig: &mut Rig| rig.harness.state_mut().editor_mut().doc().unwrap().width();
+    let corner = open(&mut rig, 600, 100);
+    drag_screen(&mut rig, corner, corner + vec2(60.0, -20.0), 1);
+    let w = width(&mut rig);
+    assert!((650..=665).contains(&w), "{w}");
+
+    let corner = open(&mut rig, 3000, 2000);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::SHIFT,
+    };
+    rig.harness.hover_at(corner);
+    rig.harness.step();
+    rig.harness.event(button(corner, true));
+    rig.harness.step();
+    let shown = |rig: &mut Rig| {
+        let frame = rig.harness.state_mut().editor_mut().border_drag();
+        frame.unwrap().right_bottom()
+    };
+    for _ in 0..400 {
+        rig.harness.hover_at(corner + vec2(60.0, 60.0));
+        rig.harness.step();
+    }
+    let far = shown(&mut rig);
+    for i in 1..=20 {
+        rig.harness.hover_at(corner - vec2(15.0, 10.0) * i as f32);
+        rig.harness.step();
+    }
+    let back = shown(&mut rig);
+    assert!(far.x - back.x > 250.0, "{far:?} {back:?}");
+    rig.harness.event(button(corner, false));
+    rig.frames("let go");
+}
+
+/// Dragged in past the smallest size and out again, a locked corner is under
+/// the pointer as before.
+#[test]
+fn a_locked_corner_comes_back_from_the_smallest_size() {
+    use egui::{Modifiers, vec2};
+    let mut rig = Rig::new("border-smallest", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    for keys in [Modifiers::SHIFT, Modifiers::COMMAND | Modifiers::SHIFT] {
+        let app = rig.harness.state_mut();
+        let size = json!({ "width": 400, "height": 300 });
+        app.run(&ctx, "file.newImage", &size).unwrap();
+        app.editor_mut().set_tool(Tool::Move);
+        rig.frames("open");
+        let corner = screen_at(&mut rig, 400.0, 300.0) + vec2(4.0, 4.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: corner,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: keys,
+        };
+        rig.harness.event(egui::Event::ModifiersChanged(keys));
+        rig.harness.hover_at(corner);
+        rig.harness.step();
+        rig.harness.event(button(true));
+        rig.harness.step();
+        for i in (0..=24).chain((0..24).rev()) {
+            rig.harness.hover_at(corner - vec2(20.0, 15.0) * i as f32);
+            rig.harness.step();
+        }
+        let frame = rig.harness.state_mut().editor_mut().border_drag().unwrap();
+        assert!((frame.width() - 400.0).abs() < 3.0, "{keys:?}: {frame:?}");
+        // Ctrl pressed or let go while it is past the smallest size.
+        for i in 0..=48 {
+            let (step, now) = if i <= 24 {
+                (i, keys)
+            } else {
+                (
+                    48 - i,
+                    Modifiers {
+                        command: !keys.command,
+                        ctrl: !keys.ctrl,
+                        ..keys
+                    },
+                )
+            };
+            rig.harness.event(egui::Event::ModifiersChanged(now));
+            rig.harness
+                .hover_at(corner - vec2(20.0, 15.0) * step as f32);
+            rig.harness.step();
+        }
+        let frame = rig.harness.state_mut().editor_mut().border_drag().unwrap();
+        assert!((frame.width() - 400.0).abs() < 3.0, "{keys:?}: {frame:?}");
+        rig.harness.event(button(false));
+        rig.frames("let go");
+    }
+}
+
+/// With a picture as large as the image selected, a press on a square still
+/// changes the image, and one on the picture's handle the picture.
+#[test]
+fn a_square_beside_an_object_handle_is_taken() {
+    use egui::vec2;
+    let mut rig = Rig::new("border-beside", false, 1.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.set_tool(Tool::Move);
+    let rect = peekture_doc::Rect::from_xywh(0.0, 0.0, 400.0, 300.0);
+    let shape = peekture_doc::ObjectKind::Shape { rect };
+    let doc = &mut ed.tab_mut().unwrap().doc;
+    let id = doc.add(shape, Tool::Shape.default_style());
+    ed.select_only(id);
+    ed.touch();
+    rig.frames("a shape");
+    let corner = screen_at(&mut rig, 400.0, 300.0);
+    let square = corner + vec2(4.0, 4.0);
+    drag_screen(&mut rig, square, square + vec2(30.0, 30.0), 0);
+    let bounds = |rig: &mut Rig| {
+        let d = rig.harness.state_mut().editor_mut().doc().unwrap();
+        (d.width(), d.get(id).unwrap().bounds().max.x)
+    };
+    let (w, right) = bounds(&mut rig);
+    assert!(w > 420 && right < 410.0, "{w} {right}");
+    let corner = screen_at(&mut rig, 400.0, 300.0);
+    drag_screen(&mut rig, corner, corner - vec2(60.0, 60.0), 0);
+    let (now, right) = bounds(&mut rig);
+    assert!(now == w && right < 360.0, "{now} {right}");
+}
+
+/// The diamond, back on the corner, covers the square there: a press outside
+/// the image still takes the square.
+#[test]
+fn the_diamond_leaves_the_square_beside_it() {
+    use egui::vec2;
+    let mut rig = Rig::new("border-diamond", false, 1.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.set_tool(Tool::Move);
+    ed.tab_mut().unwrap().view.diamond_on_corner = true;
+    rig.frames("diamond");
+    let corner = screen_at(&mut rig, 400.0, 0.0);
+    let square = corner + vec2(4.0, -4.0);
+    drag_screen(&mut rig, square, square + vec2(30.0, -20.0), 0);
+    let d = rig.harness.state_mut().editor_mut().doc().unwrap();
+    assert!(d.width() > 410 && d.height() > 310, "{}", d.width());
+    assert_eq!(d.corner_radius, 0.0);
+}
+
+/// Dragged inwards past the middle with the opposite side, an image keeps at
+/// least a pixel or two: it was cut to nothing, which is refused.
+#[test]
+fn a_border_dragged_from_both_sides_leaves_a_pixel() {
+    use egui::{Modifiers, vec2};
+    let keys = Modifiers::COMMAND;
+    let mut rig = Rig::new("border-least", false, 1.0);
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Move);
+    rig.frames("tool");
+    let side = screen_at(&mut rig, 400.0, 150.0) + vec2(4.0, 0.0);
+    rig.harness.event(egui::Event::ModifiersChanged(keys));
+    drag_screen(&mut rig, side, side - vec2(390.0, 0.0), 1);
+    rig.harness
+        .event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    let d = rig.harness.state_mut().editor_mut().doc().unwrap();
+    assert!((1..=2).contains(&d.width()), "{}", d.width());
+    assert_eq!(d.height(), 300);
+}
+
+/// A blur drawn from the very edge of the image is drawn: the squares there
+/// take presses outside the image only.
+#[test]
+fn a_drawing_starts_on_the_edge_of_the_image() {
+    use egui::vec2;
+    let mut rig = Rig::new("border-inside", false, 1.0);
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Blur);
+    rig.frames("tool");
+    let corner = screen_at(&mut rig, 0.0, 0.0) + vec2(1.0, 1.0);
+    drag_screen(&mut rig, corner, corner + vec2(80.0, 60.0), 0);
+    let d = rig.harness.state_mut().editor_mut().doc().unwrap();
+    assert_eq!((d.width(), d.height()), (400, 300));
+    assert_eq!(d.objects.len(), 1);
+}
+
 /// An image that fills the window can still grow: held past the edge of the
 /// view, the side runs on, and the view zooms out so that all of it shows.
 #[test]
@@ -7268,7 +7559,7 @@ fn a_border_dragged_past_the_view_runs_on() {
         .run(&ctx, "tool.select", &json!({ "tool": "Move" }))
         .unwrap();
     rig.frames("large");
-    let left = screen_at(&mut rig, 0.0, 750.0) - vec2(10.0, 0.0);
+    let left = screen_at(&mut rig, 0.0, 750.0) - vec2(4.0, 0.0);
     drag_screen(&mut rig, left, left - vec2(14.0, 0.0), 60);
     let ed = rig.harness.state_mut().editor_mut();
     let (w, h) = (ed.doc().unwrap().width(), ed.doc().unwrap().height());
@@ -7301,7 +7592,7 @@ fn a_small_border_drag_on_a_fitted_image_adds_a_little() {
         .view
         .zoom
         / 1.5;
-    let right = screen_at(&mut rig, 3000.0, 750.0) + vec2(10.0, 0.0);
+    let right = screen_at(&mut rig, 3000.0, 750.0) + vec2(4.0, 0.0);
     drag_screen(&mut rig, right, right + vec2(6.0, 0.0), 30);
     let w = rig.harness.state_mut().editor_mut().doc().unwrap().width();
     assert!(
@@ -7327,7 +7618,7 @@ fn the_frame_stays_on_the_picture_while_a_side_runs_on() {
         json!({ "effect": { "Border": { "width": 100.0, "color": peekture_doc::Color::RED } } });
     app.run(&ctx, "effects.add", &border).unwrap();
     rig.frames("large");
-    let bottom = screen_at(&mut rig, 1500.0, 1500.0) + vec2(0.0, 10.0);
+    let bottom = screen_at(&mut rig, 1500.0, 1500.0) + vec2(0.0, 4.0);
     let button = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -7375,7 +7666,7 @@ fn a_selection_starts_just_outside_a_corner() {
     rig.frames("tool");
     let size = |rig: &mut Rig| rig.harness.state_mut().editor_mut().doc().unwrap().bounds();
     let was = size(&mut rig);
-    let from = screen_at(&mut rig, 0.0, 0.0) - vec2(9.0, 9.0);
+    let from = screen_at(&mut rig, 0.0, 0.0) - vec2(4.0, 4.0);
     drag_screen(&mut rig, from, from + vec2(80.0, 60.0), 0);
     assert_eq!(size(&mut rig), was);
     let ed = rig.harness.state_mut().editor_mut();

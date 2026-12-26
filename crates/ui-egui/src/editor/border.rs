@@ -9,12 +9,12 @@ use egui::{Color32, Pos2, Rect as ERect, Stroke, StrokeKind, Vec2, pos2, vec2};
 use peekture_doc::{Handle, MAX_PIXELS, MAX_SIDE};
 use peekture_engine::Tool;
 
-/// How far outside the image the frame and its squares lie.
-const GAP: f32 = 10.0;
-/// Half a square's side.
+/// Half a square's side. The squares lie against the image from outside.
 const HALF: f32 = 4.0;
-/// How far from a square's middle a press still takes it.
-const REACH: f32 = 8.0;
+/// How far from a square's middle a press still takes it, outside the image:
+/// inside, the tool draws up to the edge
+/// (`a_drawing_starts_on_the_edge_of_the_image`).
+const REACH: f32 = 7.0;
 /// Smaller on screen than this, the image shows no squares: they would touch.
 const LEAST: f32 = 12.0;
 /// The pointer moves this far before a press becomes a drag.
@@ -36,8 +36,16 @@ pub struct Border {
     handle: Handle,
     pressed: Pos2,
     moved: bool,
+    /// Ctrl: the opposite side moves the same way.
+    both: bool,
     /// From the side to the pointer.
     grab: Vec2,
+    /// Where the pointer wanted the side in the last frame.
+    last: Pos2,
+    /// How far a locked corner went in past the smallest size, as a part of
+    /// the image: the way back out uses it up first
+    /// (`a_locked_corner_comes_back_from_the_smallest_size`).
+    past: f32,
     /// The image's size when the drag began.
     size: Vec2,
     /// Added to the left, top, right and bottom (less than 0: cut off).
@@ -94,49 +102,84 @@ impl Border {
         ERect::from_min_max(self.limit.min + vec2(l, t), self.limit.max - vec2(r, b))
     }
 
-    fn follow(&mut self, pointer: Pos2, seconds: f32) {
+    /// As with an object: Shift keeps the proportions at a corner, and with
+    /// Ctrl the opposite side does the same.
+    fn follow(&mut self, pointer: Pos2, seconds: f32, mods: egui::Modifiers) {
         self.moved |= pointer.distance(self.pressed) >= START;
         if !self.moved {
             return;
         }
         let (x, y) = sides(self.handle);
+        self.both = mods.command;
+        let locked = mods.shift && x != 0 && y != 0;
         let at = pointer - self.grab;
         let share = (seconds * RUN_ON).clamp(0.0, 1.0);
         let limit = self.inner_limit();
-        let was = self.add;
-        let [l, t, r, b] = &mut self.add;
         let (w, h) = (self.size.x, self.size.y);
-        let to = |at: f32, limit: f32, side: i8, min: f32| {
-            (wanted(at, limit, f32::from(side), share) - min) / self.scale
+        // What the pointer adds at the side that moves.
+        let added = |at: f32, (lo, hi): (f32, f32), side: i8, min: f32, size: f32| {
+            let limit = if side < 0 { lo } else { hi };
+            let to = (wanted(at, limit, f32::from(side), share) - min) / self.scale;
+            match side {
+                1 => to - size,
+                -1 => -to,
+                _ => 0.0,
+            }
         };
-        match x {
-            1 => *r = to(at.x, limit.right(), x, self.min.x) - w,
-            -1 => *l = -to(at.x, limit.left(), x, self.min.x),
-            _ => {}
-        }
-        match y {
-            1 => *b = to(at.y, limit.bottom(), y, self.min.y) - h,
-            -1 => *t = -to(at.y, limit.top(), y, self.min.y),
-            _ => {}
-        }
         // Never past what Canvas Size allows, and never less than a pixel.
-        let keep = |v: &mut f32, rest: f32, most: f32| {
-            *v = v.clamp(1.0 - rest, (most - rest).max(1.0 - rest));
+        let times = if self.both { 2.0 } else { 1.0 };
+        let (side, pixels) = (MAX_SIDE as f32, MAX_PIXELS as f32);
+        let last = std::mem::replace(&mut self.last, at);
+        let (mut dx, mut dy);
+        if locked {
+            // By the way of the pointer since the last frame, not by where it
+            // is: the other side can leave the view with the pointer still in
+            // it, the view zooms out, and under the pointer would be more
+            // image on every frame (`a_locked_corner_waits_with_the_pointer`).
+            let way = |at: f32, last: f32, (lo, hi): (f32, f32), side: i8, add: [f32; 2]| {
+                let outward = f32::from(side);
+                let (limit, add) = if side < 0 { (lo, add[0]) } else { (hi, add[1]) };
+                let within = |v: f32| ((v - limit) * outward).min(0.0);
+                let past = ((at - limit) * outward).clamp(0.0, RUN_ON_MOST);
+                add + (within(at) - within(last) + past * share) / self.scale
+            };
+            let [l, t, r, b] = self.add;
+            dx = way(at.x, last.x, (limit.left(), limit.right()), x, [l, r]);
+            dy = way(at.y, last.y, (limit.top(), limit.bottom()), y, [t, b]);
+            let least = (1.0 / w).max(1.0 / h);
+            let most = (side / w).min(side / h).min((pixels / (w * h)).sqrt());
+            // The point of the diagonal nearest to the pointer.
+            let by = (dx * w + dy * h) / (w * w + h * h);
+            let to = 1.0 + times * (by + self.past);
+            self.past = (to - least).min(0.0) / times;
+            let by = (to.clamp(least, most.max(least)) - 1.0) / times;
+            (dx, dy) = (by * w, by * h);
+        } else {
+            self.past = 0.0;
+            dx = added(at.x, (limit.left(), limit.right()), x, self.min.x, w);
+            dy = added(at.y, (limit.top(), limit.bottom()), y, self.min.y, h);
+            let keep = |v: f32, size: f32, other: f32| {
+                let most = side.min((pixels / other.max(1.0)).floor());
+                let least = (1.0 - size) / times;
+                v.clamp(least, ((most - size) / times).max(least))
+            };
+            let [_, t, _, b] = self.add;
+            if x != 0 {
+                dx = keep(dx, w, h + t + b);
+            }
+            if y != 0 {
+                dy = keep(dy, h, w + times * dx);
+            }
+        }
+        // To the side that moves, or to it and the opposite one.
+        let split = |side: i8, d: f32| match side {
+            0 => (0.0, 0.0),
+            _ if self.both => (d, d),
+            1 => (0.0, d),
+            _ => (d, 0.0),
         };
-        let side = MAX_SIDE as f32;
-        let area = |other: f32| (MAX_PIXELS as f32 / other.max(1.0)).floor();
-        let most = side.min(area(h + was[1] + was[3]));
-        match x {
-            1 => keep(r, w + *l, most),
-            -1 => keep(l, w + *r, most),
-            _ => {}
-        }
-        let most = side.min(area(w + *l + *r));
-        match y {
-            1 => keep(b, h + *t, most),
-            -1 => keep(t, h + *b, most),
-            _ => {}
-        }
+        let ((l, r), (t, b)) = (split(x, dx), split(y, dy));
+        self.add = [l, t, r, b];
         self.show(x, y);
     }
 
@@ -154,8 +197,8 @@ impl Border {
             if zoom < 1.0 {
                 // About the side that stays.
                 let still = |side: i8, min: f32, max: f32| match side {
-                    1 => min,
-                    -1 => max,
+                    1 if !self.both => min,
+                    -1 if !self.both => max,
                     _ => (min + max) / 2.0,
                 };
                 let c = pos2(
@@ -196,7 +239,22 @@ impl Border {
             (side - most).clamp(0, (side - 1).max(0)) as i32
         };
         let (w, h) = (self.size.x, self.size.y);
-        match sides(self.handle) {
+        let (x, y) = sides(self.handle);
+        if self.both {
+            // The same on both sides, so by two pixels.
+            let even = |a: i32, size: f32, other: i64| {
+                let a = a - (over(sum(size, a, a), other) + 1) / 2;
+                if sum(size, a, a) < 1 { a + 1 } else { a }
+            };
+            if x != 0 {
+                r = even(r, w, sum(h, t, b));
+            }
+            if y != 0 {
+                b = even(b, h, sum(w, r, r));
+            }
+            return [r, b, r, b];
+        }
+        match (x, y) {
             (_, 1) => b -= over(sum(h, t, b), sum(w, l, r)),
             (_, -1) => t -= over(sum(h, t, b), sum(w, l, r)),
             (1, _) => r -= over(sum(w, l, r), sum(h, t, b)),
@@ -254,7 +312,7 @@ fn squares(image: ERect, canvas: ERect) -> Vec<(Handle, Pos2)> {
     if image.width() < LEAST || image.height() < LEAST || !image.intersects(canvas) {
         return Vec::new();
     }
-    let f = image.expand(GAP);
+    let f = image.expand(HALF);
     let c = image.intersect(canvas).center();
     [
         (Handle::TopLeft, f.left_top()),
@@ -271,19 +329,26 @@ fn squares(image: ERect, canvas: ERect) -> Vec<(Handle, Pos2)> {
     .collect()
 }
 
-/// The square under the pointer. The handles of the selected object go first.
+/// The square under the pointer. The handles of the selected object go first,
+/// unless the square is nearer: a pasted picture as large as the image has one
+/// beside every square (`a_square_beside_an_object_handle_is_taken`).
 pub fn handle_at(ed: &Editor, xf: Xf, canvas: ERect, pos: Pos2) -> Option<Handle> {
-    if !shown(ed)
-        || !matches!(ed.drag, Drag::None)
-        || super::canvas::handle_at(ed, pos, xf).is_some()
-    {
+    if !shown(ed) || !matches!(ed.drag, Drag::None) {
         return None;
     }
     let image = xf.rect_to_screen(ed.doc()?.bounds());
+    if image.contains(pos) {
+        return None;
+    }
     squares(image, canvas)
         .into_iter()
-        .find(|(_, at)| (*at - pos).abs().max_elem() <= REACH)
-        .map(|(h, _)| h)
+        .filter(|(_, at)| (*at - pos).abs().max_elem() <= REACH)
+        .map(|(h, at)| (at.distance(pos), h))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .filter(|(d, _)| {
+            super::canvas::near_handle(ed, pos, xf).is_none_or(|(near, ..)| d + 1.0 < near)
+        })
+        .map(|(_, h)| h)
 }
 
 /// Start a drag when the press is on a square; false when it is not.
@@ -321,7 +386,10 @@ pub fn press(ed: &mut Editor, xf: Xf, canvas: ERect, pos: Pos2) -> bool {
         handle,
         pressed: pos,
         moved: false,
+        both: false,
         grab: pos - edge,
+        last: edge,
+        past: 0.0,
         size,
         add: [0.0; 4],
         min: image.min,
@@ -338,7 +406,8 @@ pub fn press(ed: &mut Editor, xf: Xf, canvas: ERect, pos: Pos2) -> bool {
 
 /// The pointer moved, or is held past the view: the side runs on.
 pub fn drag(b: &mut Border, ctx: &egui::Context, pos: Pos2) {
-    b.follow(pos, ctx.input(|i| i.stable_dt).min(0.1));
+    let (seconds, mods) = ctx.input(|i| (i.stable_dt.min(0.1), i.modifiers));
+    b.follow(pos, seconds, mods);
     if !b.inner_limit().contains(pos - b.grab) {
         ctx.request_repaint();
     }
@@ -396,13 +465,7 @@ pub fn paint(p: &egui::Painter, ed: &Editor, xf: Xf, canvas: ERect, pal: &Palett
         _ if shown(ed) => image,
         _ => return,
     };
-    let squares = squares(frame, canvas);
-    if squares.is_empty() && !matches!(ed.drag, Drag::Border(_)) {
-        return;
-    }
-    let line = Stroke::new(1.0, pal.text_dim.gamma_multiply(0.5));
-    p.rect_stroke(frame.expand(GAP), 0, line, StrokeKind::Middle);
-    for (_, at) in squares {
+    for (_, at) in squares(frame, canvas) {
         let r = ERect::from_center_size(at, Vec2::splat(2.0 * HALF));
         p.rect_filled(r, 1, Color32::WHITE);
         p.rect_stroke(

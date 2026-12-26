@@ -88,7 +88,7 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             return;
         }
         Tool::Move if ed.selected.is_none() => {
-            ui.label("Click an object to select it. Drag to move, drag handles to resize. Drag the squares around the image to make it larger or smaller.");
+            ui.label("Click an object to select it. Drag to move, drag handles to resize. Drag the squares around the image to make it larger or smaller; Shift keeps the proportions, Ctrl changes the opposite side too.");
             return;
         }
         _ => {}
