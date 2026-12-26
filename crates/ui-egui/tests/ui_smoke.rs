@@ -7763,6 +7763,276 @@ fn every_selection_shape_is_drawn_and_moved() {
     }
 }
 
+/// Ctrl+Z takes back a rounding of the corners, made with the diamond or with
+/// the slider in Effects, one drag at a time.
+#[test]
+fn rounding_the_corners_is_undone_with_the_keyboard() {
+    for slider in [false, true] {
+        let mut rig = Rig::new(&format!("corner-undo-{slider}"), false, 1.0);
+        let ctx = rig.harness.ctx.clone();
+        let app = rig.harness.state_mut();
+        let size = json!({ "width": 400, "height": 300 });
+        app.run(&ctx, "file.newImage", &size).unwrap();
+        rig.frames("open");
+        if slider {
+            rig.harness.get_by_label("Effects").click();
+            rig.frames("Effects");
+        }
+        let radius = |rig: &mut Rig| {
+            rig.harness
+                .state_mut()
+                .editor_mut()
+                .doc()
+                .unwrap()
+                .corner_radius
+        };
+        let mut was = vec![0.0];
+        for _ in 0..2 {
+            let (at, by) = if slider {
+                // The row's name first, then the slider.
+                let thumb = 7.0 + radius(&mut rig) / 2.0;
+                let corners = rig.harness.get_all_by_label("Corners").last();
+                (
+                    corners.unwrap().rect().left_center() + egui::vec2(thumb, 0.0),
+                    30.0,
+                )
+            } else {
+                (
+                    rig.harness.get_by_label("Corner radius").rect().center(),
+                    -30.0,
+                )
+            };
+            drag_screen(&mut rig, at, at + egui::vec2(by, 0.0), 0);
+            let now = radius(&mut rig);
+            assert!(now > was[was.len() - 1] + 10.0, "{slider}: {now} {was:?}");
+            was.push(now);
+        }
+        for before in was.iter().rev().skip(1) {
+            let ctrl = egui::Modifiers::COMMAND;
+            rig.harness.key_press_modifiers(ctrl, egui::Key::Z);
+            rig.frames("undo");
+            assert_eq!(radius(&mut rig), *before, "{slider}");
+        }
+    }
+}
+
+/// With a text box open, rounding the corners ends the typing: Ctrl+Z is for
+/// the corners then.
+#[test]
+fn rounding_the_corners_ends_typing() {
+    for slider in [false, true] {
+        let mut rig = Rig::new(&format!("corner-typing-{slider}"), false, 1.0);
+        let ctx = rig.harness.ctx.clone();
+        let app = rig.harness.state_mut();
+        let size = json!({ "width": 400, "height": 300 });
+        app.run(&ctx, "file.newImage", &size).unwrap();
+        app.editor_mut().set_tool(Tool::Text);
+        rig.frames("open");
+        if slider {
+            rig.harness.get_by_label("Effects").click();
+            rig.frames("Effects");
+        }
+        let kind = peekture_doc::ObjectKind::Text {
+            rect: peekture_doc::Rect::from_xywh(60.0, 100.0, 140.0, 60.0),
+            text: "Hello".into(),
+        };
+        let ed = rig.harness.state_mut().editor_mut();
+        let id = ed
+            .tab_mut()
+            .unwrap()
+            .doc
+            .add(kind, Tool::Text.default_style());
+        ed.select_only(id);
+        ed.begin_text_edit(id);
+        rig.frames("typing");
+        let typing = |rig: &Rig| rig.harness.state().editor().text_edit.is_some();
+        assert!(typing(&rig), "{slider}");
+        let (at, by) = if slider {
+            let corners = rig.harness.get_all_by_label("Corners").last();
+            let row = corners.unwrap().rect().left_center();
+            (row + egui::vec2(7.0, 0.0), 30.0)
+        } else {
+            let diamond = rig.harness.get_by_label("Corner radius").rect();
+            (diamond.center(), -30.0)
+        };
+        drag_screen(&mut rig, at, at + egui::vec2(by, 0.0), 0);
+        assert!(!typing(&rig), "{slider}");
+        assert!(shown(&mut rig).corner_radius > 10.0, "{slider}");
+        let ctrl = egui::Modifiers::COMMAND;
+        rig.harness.key_press_modifiers(ctrl, egui::Key::Z);
+        rig.frames("undo");
+        let now = shown(&mut rig);
+        assert_eq!((now.corner_radius, now.objects.len()), (0.0, 1), "{slider}");
+    }
+}
+
+/// A number typed into the box of a slider is one undo step, not one a digit.
+#[test]
+fn a_typed_number_is_one_step() {
+    let mut rig = Rig::new("typed-number", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let app = rig.harness.state_mut();
+    let size = json!({ "width": 400, "height": 300 });
+    app.run(&ctx, "file.newImage", &size).unwrap();
+    rig.frames("open");
+    rig.harness.get_by_label("Effects").click();
+    rig.frames("Effects");
+    let row = rig.harness.get_all_by_label("Corners").last();
+    let at = row.unwrap().rect().right_center() + egui::vec2(24.0, 0.0);
+    click_at(&mut rig, at);
+    for digit in ["5", "0"] {
+        rig.harness.event(egui::Event::Text(digit.into()));
+        rig.frames("typed");
+    }
+    rig.harness.key_press(egui::Key::Enter);
+    rig.frames("Enter");
+    assert_eq!(shown(&mut rig).corner_radius, 50.0);
+    let ctrl = egui::Modifiers::COMMAND;
+    rig.harness.key_press_modifiers(ctrl, egui::Key::Z);
+    rig.frames("undo");
+    assert_eq!(shown(&mut rig).corner_radius, 0.0);
+}
+
+/// At radius 0 too: the diamond dragged to the corner of an unrounded image
+/// goes back with Ctrl+Z or the Undo button, and a rounding undone leaves it
+/// where it was before.
+#[test]
+fn undo_takes_the_diamond_back_from_the_corner() {
+    let mut rig = Rig::new("diamond-undo", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let app = rig.harness.state_mut();
+    let size = json!({ "width": 400, "height": 300 });
+    app.run(&ctx, "file.newImage", &size).unwrap();
+    rig.frames("open");
+    let diamond = |rig: &Rig| rig.harness.get_by_label("Corner radius").rect().center();
+    let state = |rig: &mut Rig| (shown(rig).corner_radius, diamond(rig).x);
+    let drag = |rig: &mut Rig, by: f32| {
+        let at = diamond(rig);
+        drag_screen(rig, at, at + egui::vec2(by, 0.0), 0);
+    };
+    let key = |rig: &mut Rig, key| {
+        rig.harness
+            .key_press_modifiers(egui::Modifiers::COMMAND, key);
+        rig.frames("key");
+    };
+    let rest = state(&mut rig);
+    drag(&mut rig, 40.0);
+    let corner = state(&mut rig);
+    assert!(corner.0 == 0.0 && corner.1 > rest.1 + 5.0, "{corner:?}");
+    rig.harness.get_by_label("Undo").click();
+    rig.frames("Undo");
+    assert_eq!(state(&mut rig), rest, "the button");
+
+    // Put there, rounded, and back to 0: each is taken back in turn.
+    let mut was = vec![rest];
+    for by in [40.0, -50.0, 90.0] {
+        drag(&mut rig, by);
+        let now = state(&mut rig);
+        assert_ne!(now, was[was.len() - 1]);
+        was.push(now);
+    }
+    assert_eq!((was[1], was[2].0), (was[3], 50.0));
+    for before in was.iter().rev().skip(1) {
+        key(&mut rig, egui::Key::Z);
+        assert_eq!(state(&mut rig), *before, "{was:?}");
+    }
+    key(&mut rig, egui::Key::Y);
+    key(&mut rig, egui::Key::Y);
+    assert_eq!(state(&mut rig), was[3], "redone");
+
+    // Rounded from its resting place, it goes back there.
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "file.newImage", &size).unwrap();
+    rig.frames("open");
+    drag(&mut rig, -40.0);
+    drag(&mut rig, 90.0);
+    key(&mut rig, egui::Key::Z);
+    key(&mut rig, egui::Key::Z);
+    assert_eq!(state(&mut rig), rest);
+
+    // Rounded, back to 0, rounded again: undone, it is on the corner again.
+    // Reverted, it is at rest.
+    for by in [-40.0, 90.0, -50.0] {
+        drag(&mut rig, by);
+    }
+    key(&mut rig, egui::Key::Z);
+    assert_eq!(state(&mut rig), corner);
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "edit.revert", &json!({})).unwrap();
+    rig.frames("reverted");
+    assert_eq!(state(&mut rig), rest, "reverted");
+
+    // Rounded with the slider of the Effects panel and back.
+    drag(&mut rig, 40.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.edit("Colour", |d| d.canvas_color = peekture_doc::Color::BLACK);
+    for radius in [50.0, 0.0] {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.begin_style_edit();
+        let t = ed.tab_mut().unwrap();
+        t.doc.corner_radius = radius;
+        t.previewed();
+        ed.end_style_edit();
+        rig.frames("slider");
+    }
+    assert_eq!(state(&mut rig), corner);
+    for (k, radius) in [
+        (egui::Key::Z, 50.0),
+        (egui::Key::Z, 0.0),
+        (egui::Key::Y, 50.0),
+        (egui::Key::Y, 0.0),
+    ] {
+        key(&mut rig, k);
+        let now = state(&mut rig);
+        assert!(
+            now.0 == radius && (radius > 0.0 || now == corner),
+            "{now:?}"
+        );
+    }
+}
+
+/// The diamond put on the corner is taken back only where it is seen, and not
+/// before the text being typed: Undo seemed to do nothing.
+#[test]
+fn undo_leaves_a_hidden_diamond_and_goes_to_the_typing_first() {
+    use peekture_doc::{ObjectKind, Rect};
+    for typing in [false, true] {
+        let mut rig = Rig::new(&format!("diamond-hidden-{typing}"), false, 1.0);
+        let ctx = rig.harness.ctx.clone();
+        let app = rig.harness.state_mut();
+        let size = json!({ "width": 400, "height": 300 });
+        app.run(&ctx, "file.newImage", &size).unwrap();
+        let ed = rig.harness.state_mut().editor_mut();
+        let kind = ObjectKind::Text {
+            rect: Rect::from_xywh(60.0, 100.0, 140.0, 60.0),
+            text: "Hello".into(),
+        };
+        let mut id = 0;
+        ed.edit("Text", |d| id = d.add(kind, Tool::Text.default_style()));
+        rig.frames("open");
+        let at = rig.harness.get_by_label("Corner radius").rect().center();
+        drag_screen(&mut rig, at, at + egui::vec2(40.0, 0.0), 0);
+        let ed = rig.harness.state_mut().editor_mut();
+        assert_eq!(ed.undoes_first(), Some("Round Corners"));
+        if typing {
+            ed.select_only(id);
+            ed.begin_text_edit(id);
+        } else {
+            ed.set_tool(Tool::Crop);
+        }
+        rig.frames("covered");
+        assert_eq!(rig.harness.state().editor().undoes_first(), None);
+        rig.harness.get_by_label("Undo").click();
+        rig.frames("Undo");
+        assert_eq!(
+            object_boxes(&mut rig).len(),
+            0,
+            "{typing}: the step was undone"
+        );
+        assert!(rig.harness.state().editor().text_edit.is_none());
+    }
+}
+
 /// Presses at the first point and moves through the others.
 fn drag_through(rig: &mut Rig, points: &[(f32, f32)]) {
     let at: Vec<_> = points.iter().map(|(x, y)| screen_at(rig, *x, *y)).collect();

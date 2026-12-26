@@ -929,6 +929,9 @@ fn value_box(
         crate::theme::drag_value(v, range.clone())
             .prefix(egui::Atom::grow())
             .speed(step)
+            // Typed digits are one step, on Enter: each was a step of its
+            // own, and Ctrl+Z in the box set the value to the least.
+            .update_while_editing(false)
             .custom_formatter(|v, _| {
                 if (v - v.round()).abs() < 1e-3 {
                     format!("{v:.0}")

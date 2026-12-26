@@ -1771,6 +1771,8 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
     // The first effect or rounding on a capture with nothing drawn on it
     // needs a rendered copy of it.
     if (fx != fx0 || radius != r0 || canvas != c0) && super::canvas::room_for_first_object(ed) {
+        // As with the diamond: Ctrl+Z is for this now, not for the text.
+        ed.commit_text_edit();
         ed.begin_style_edit();
         if let Some(t) = ed.tab_mut() {
             t.doc.effects = fx;

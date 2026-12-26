@@ -559,7 +559,7 @@ fn tool_strip(
     let mut action = None;
     let editing = ed.active.is_some();
     let (can_undo, can_redo) = ed.tab().map_or((false, false), |t| {
-        let can_undo = t.history.can_undo() || ed.selecting.polygon_open();
+        let can_undo = t.history.can_undo() || ed.undoes_first().is_some();
         (can_undo, t.history.can_redo())
     });
     // The strip (Favorites, tools, More, Undo, Redo) sits between the

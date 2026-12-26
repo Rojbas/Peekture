@@ -30,6 +30,15 @@ pub struct ViewState {
     pub fit_pending: bool,
     /// The corner diamond was let go at 0: it is shown there, not at rest.
     pub diamond_on_corner: bool,
+    /// Where the diamond was when its drag began: the state of the history,
+    /// and whether on the corner.
+    diamond_from: Option<(u64, bool)>,
+    /// The state in which it was dragged to the corner of an unrounded image:
+    /// no step in the history, but undo takes it back.
+    diamond_put: Option<u64>,
+    /// It was drawn on the corner in the last frame: not with every tool,
+    /// nor on a small image or below the handle of an object.
+    diamond_shown: bool,
     /// Undo or redo changed the image size while all of it was in view: on
     /// the next frame, zoom out just enough (if at all) to keep it in view.
     /// The zoom otherwise stays as it was
@@ -49,6 +58,9 @@ impl Default for ViewState {
             pan: Vec2::ZERO,
             fit_pending: true,
             diamond_on_corner: false,
+            diamond_from: None,
+            diamond_put: None,
+            diamond_shown: false,
             keep_whole: false,
             opened: true,
             visible: None,
@@ -79,6 +91,8 @@ pub struct Tab {
     /// confirmed for this capture: not asked about again.
     pub slow_approved: u64,
     pub view: ViewState,
+    /// The states ([`History::state`]) with the corner diamond on the corner.
+    on_corner: Vec<u64>,
     /// Name given with File ▸ Rename to a document without a file.
     pub name: Option<String>,
 }
@@ -103,6 +117,7 @@ impl Tab {
             thumb_updated: None,
             slow_approved: 0,
             view: ViewState::default(),
+            on_corner: Vec::new(),
             name: None,
         }
     }
@@ -128,6 +143,21 @@ impl Tab {
     pub fn previewed(&mut self) {
         self.version += 1;
         self.history.touch();
+    }
+
+    /// The diamond was put on the corner last, and is seen there: undo took
+    /// back one that was hidden, and the step before it stayed.
+    fn diamond_was_put(&self) -> bool {
+        let v = &self.view;
+        v.diamond_on_corner && v.diamond_shown && v.diamond_put == Some(self.history.state())
+    }
+
+    /// For undo and redo: the diamond is on the corner in this state.
+    fn keep_diamond_place(&mut self) {
+        let state = self.history.state();
+        if self.view.diamond_on_corner && !self.on_corner.contains(&state) {
+            self.on_corner.push(state);
+        }
     }
 
     pub fn title(&self) -> String {
@@ -683,6 +713,31 @@ impl Editor {
         Some(tab)
     }
 
+    /// What undo takes back first that is no step in the history: the last
+    /// corner of an open polygon, or the diamond put on the corner.
+    pub fn undoes_first(&self) -> Option<&'static str> {
+        if self.selecting.polygon_open() {
+            return Some("Corner");
+        }
+        // Not while typing: the text goes first.
+        let put = !self.edit_in_progress() && self.tab().is_some_and(Tab::diamond_was_put);
+        put.then_some("Round Corners")
+    }
+
+    fn take_diamond_back(&mut self) -> bool {
+        if self.undoes_first().is_none() {
+            return false;
+        }
+        let Some(t) = self.tab_mut() else {
+            return false;
+        };
+        let state = t.history.state();
+        t.on_corner.retain(|s| *s != state);
+        t.view.diamond_on_corner = false;
+        t.view.diamond_put = None;
+        true
+    }
+
     /// Run a document command (see [`peekture_engine::commands`]) on the
     /// active document. The result is the command's JSON reply.
     pub fn run(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
@@ -690,7 +745,7 @@ impl Editor {
         let ask_if_slow = self.ask_if_slow;
         let c = commands::find(id)
             .ok_or_else(|| CommandError::new(format!("unknown command “{id}”")))?;
-        if id == "edit.undo" && self.selecting.take_back() {
+        if id == "edit.undo" && (self.selecting.take_back() || self.take_diamond_back()) {
             return Ok(Value::Null);
         }
         self.finish_interactions();
@@ -699,7 +754,9 @@ impl Editor {
         let Some(t) = self.tab_mut() else {
             return Err(CommandError::new("No image is open."));
         };
+        t.keep_diamond_place();
         let tab = t.id;
+        let radius = t.doc.corner_radius;
         let bounds = t.doc.bounds();
         let was_whole = t
             .view
@@ -717,6 +774,13 @@ impl Editor {
         let slow = s.slow;
         if changed {
             t.version += 1;
+        }
+        // The diamond goes back with the radius: undone to 0, it stayed on
+        // the corner (`undo_takes_the_diamond_back_from_the_corner`).
+        let turned = t.doc.corner_radius != radius;
+        if (matches!(id, "edit.undo" | "edit.redo") && turned) || (id == "edit.revert" && changed) {
+            t.view.diamond_on_corner =
+                t.doc.corner_radius == 0.0 && t.on_corner.contains(&t.history.state());
         }
         if resized {
             // Undo and redo step through edits made at the zoom the user
@@ -988,10 +1052,12 @@ impl Editor {
     /// progress; its live changes are reported with [`Tab::previewed`].
     pub fn begin_style_edit(&mut self) {
         if self.style_edit_before.is_none()
-            && let Some(t) = self.tab()
+            && let Some(t) = self.tab_mut()
         {
+            t.keep_diamond_place();
             let from = (t.id, t.history.state());
-            self.style_edit_before = Some(t.doc.clone());
+            let before = t.doc.clone();
+            self.style_edit_before = Some(before);
             self.style_edit_from = Some(from);
         }
     }

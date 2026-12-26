@@ -305,7 +305,7 @@ impl PeektureApp {
         let Some(spec) = doc_commands::find(id) else {
             return Err("Unknown command.");
         };
-        if id == "edit.undo" && self.editor.selecting.polygon_open() {
+        if id == "edit.undo" && self.editor.undoes_first().is_some() {
             return Ok(());
         }
         let selection = self.editor.selection();

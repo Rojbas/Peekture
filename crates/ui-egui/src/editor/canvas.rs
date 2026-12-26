@@ -2973,6 +2973,9 @@ const LEAST_WAY: f32 = 40.0;
 /// the top edge to round the image's corners (the document's corner radius),
 /// up to half the shorter side, like the reference app's.
 fn corner_handle(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect) {
+    if let Some(t) = ed.tab_mut() {
+        t.view.diamond_shown = false;
+    }
     // The crop box has its own handle on that corner, and a border drag
     // shows the image as it will be.
     if ed.tool == Tool::Crop || matches!(ed.drag, Drag::Border(_)) {
@@ -2994,6 +2997,9 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect) {
         && ed.tab().is_some_and(|t| t.view.diamond_on_corner)
         && border::places(ed.tool)
         && handle_at(ed, corner, xf).is_none();
+    if let Some(t) = ed.tab_mut() {
+        t.view.diamond_shown = stays;
+    }
     let shown = if radius > 0.0 || stays {
         radius.min(max)
     } else {
@@ -3027,25 +3033,40 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect) {
         .on_hover_cursor(cursor);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, "Corner radius"));
     if resp.drag_started() {
-        // A new drag, whatever an earlier one left.
+        // A new drag, whatever an earlier one left. A text box open keeps the
+        // keys: Ctrl+Z went to its text, not to the corners
+        // (`rounding_the_corners_ends_typing`).
+        ed.commit_text_edit();
         ed.end_style_edit();
-        ed.begin_style_edit();
+        if let Some(t) = ed.tab_mut() {
+            t.view.diamond_from = Some((t.history.state(), t.view.diamond_on_corner));
+        }
     }
     let wanted = ((corner.x - at.x) / scale).round();
-    if resp.dragged()
-        && resp.drag_delta() != Vec2::ZERO
-        && room_for_first_object(ed)
-        && let Some(t) = ed.tab_mut()
-    {
-        t.view.diamond_on_corner = wanted == 0.0;
-        if t.doc.corner_radius != wanted {
-            t.doc.corner_radius = wanted;
-            t.previewed();
+    if resp.dragged() && resp.drag_delta() != Vec2::ZERO && room_for_first_object(ed) {
+        // On every move: undo in the middle of the drag ends the edit, and
+        // what followed had no step.
+        ed.begin_style_edit();
+        if let Some(t) = ed.tab_mut() {
+            t.view.diamond_on_corner = wanted == 0.0;
+            if t.doc.corner_radius != wanted {
+                t.doc.corner_radius = wanted;
+                t.previewed();
+            }
         }
     }
     let r = ed.doc().map_or(0.0, |d| d.corner_radius);
     if resp.drag_stopped() {
         ed.end_style_edit();
+        if let Some(t) = ed.tab_mut() {
+            t.keep_diamond_place();
+            let from = t.view.diamond_from.take();
+            // Not where it goes back to its resting place by itself.
+            let moved = t.view.diamond_on_corner && max * scale >= LEAST_WAY;
+            if moved && from == Some((t.history.state(), false)) {
+                t.view.diamond_put = Some(t.history.state());
+            }
+        }
     }
     if sense != Sense::empty() && (resp.hovered() || resp.dragged()) {
         resp.show_tooltip_text(if r > 0.0 || resp.dragged() {
