@@ -255,6 +255,25 @@ fn main() -> Result<()> {
             std::fs::write(&out, peekture_render::app_icon_ico(icon)?)?;
             println!("{}", out.display());
         }
+        "installer-picture" => {
+            use peekture_render::InstallerPicture;
+            let out = output()?;
+            let picture = match args.get(1).map(String::as_str) {
+                Some("setup") => InstallerPicture::Setup,
+                Some("page") => InstallerPicture::Page,
+                Some("banner") => InstallerPicture::Banner,
+                _ => usage(),
+            };
+            let picture = peekture_render::installer_picture(picture);
+            if out.extension().is_some_and(|e| e == "jpg") {
+                let file = std::fs::File::create(&out)?;
+                image::codecs::jpeg::JpegEncoder::new_with_quality(file, 95)
+                    .encode_image(&picture)?;
+            } else {
+                picture.save(&out)?;
+            }
+            println!("{}", out.display());
+        }
         "quickstyles" => {
             // Contact sheet of the built-in Quick Styles (visual check).
             use peekture_doc::{ObjectKind as K, Pt, Rect};

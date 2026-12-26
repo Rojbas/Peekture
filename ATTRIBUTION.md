@@ -11,6 +11,9 @@ code, icons, images or text of the reference vendor's.
 |---|---|---|
 | `assets/peekture.ico` | The Editor's icon, `crates/render/src/icon.rs`; written by `cargo xtask icon` | MIT OR Apache-2.0 (ours) |
 | `assets/peekture-capture.ico` | Peekture Capture's icon, `crates/render/src/icon.rs`; written by `cargo xtask icon` | MIT OR Apache-2.0 (ours) |
+| `packaging/windows/setup.png` | The mountain of the icon, in the installers, `crates/render/src/icon.rs`; written by `cargo xtask icon` | MIT OR Apache-2.0 (ours) |
+| `packaging/windows/page.jpg` | The mountain of the icon, in the installers, `crates/render/src/icon.rs`; written by `cargo xtask icon` | MIT OR Apache-2.0 (ours) |
+| `packaging/windows/banner.jpg` | The mountain of the icon, in the installers, `crates/render/src/icon.rs`; written by `cargo xtask icon` | MIT OR Apache-2.0 (ours) |
 | `docs/images/icon.png` | Peekture's app icon, `crates/render/src/icon.rs` | MIT OR Apache-2.0 (ours) |
 | `docs/images/editor-light.png` | Picture of Peekture itself, with an invented sample page | MIT OR Apache-2.0 (ours) |
 | `docs/images/editor-dark.png` | Picture of Peekture itself, with an invented sample page | MIT OR Apache-2.0 (ours) |

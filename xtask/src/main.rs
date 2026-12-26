@@ -326,6 +326,17 @@ fn icon() -> Result<()> {
             .arg("-o")
             .arg(assets.join(file)))?;
     }
+    for (file, which) in [
+        ("setup.png", "setup"),
+        ("page.jpg", "page"),
+        ("banner.jpg", "banner"),
+    ] {
+        run(cargo()
+            .current_dir(root())
+            .args(["run", "--release", "-p", "peekture-cli", "--"])
+            .args(["installer-picture", which, "-o"])
+            .arg(root().join("packaging/windows").join(file)))?;
+    }
     Ok(())
 }
 
@@ -500,7 +511,7 @@ fn msi(root: &Path, bin: &Path, models: &Path, dist: &Path, ver: &str) -> Result
     run(Command::new(wix)
         .arg("build")
         .arg(root.join("packaging/windows/peekture.wxs"))
-        .args(["-arch", "x64"])
+        .args(["-arch", "x64", "-ext", WIX_PAGES])
         .arg("-d")
         .arg(format!("Version={ver}"))
         .arg("-d")
@@ -514,7 +525,11 @@ fn msi(root: &Path, bin: &Path, models: &Path, dist: &Path, ver: &str) -> Result
     Ok(out)
 }
 
-/// The WiX extension with the window of the setup program.
+/// The WiX extension with the pages of the MSI.
+const WIX_PAGES: &str = "WixToolset.UI.wixext";
+/// The one that finds the folder of an earlier version.
+const WIX_UTIL: &str = "WixToolset.Util.wixext";
+/// The one with the window of the setup program.
 const WIX_SETUP: &str = "WixToolset.BootstrapperApplications.wixext";
 
 /// An `.exe` that installs `msi`.
@@ -524,7 +539,7 @@ fn setup(root: &Path, msi: &Path, dist: &Path, ver: &str) -> Result<PathBuf> {
     run(Command::new(wix)
         .arg("build")
         .arg(root.join("packaging/windows/setup.wxs"))
-        .args(["-arch", "x64", "-ext", WIX_SETUP])
+        .args(["-arch", "x64", "-ext", WIX_SETUP, "-ext", WIX_UTIL])
         .arg("-d")
         .arg(format!("Version={ver}"))
         .arg("-d")

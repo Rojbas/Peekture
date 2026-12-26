@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="en-us" Language="1033" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="Caption" Value="[WixBundleName] Setup" />
+  <String Id="Title" Value="[WixBundleName]" />
+  <String Id="InstallVersion" Value="Version [WixBundleVersion]" />
+  <String Id="InstallHeader" Value="Capture, mark up, share" />
+  <String Id="InstallMessage" Value="Installs the editor and the capture tool for your account." />
+  <String Id="OptionsLocationLabel" Value="Folder, for Peekture alone" />
+  <String Id="OptionsBrowseButton" Value="&amp;Browse…" />
+  <String Id="InstallInstallButton" Value="&amp;Install" />
+  <String Id="InstallCancelButton" Value="&amp;Cancel" />
+  <String Id="ConfirmCancelMessage" Value="Cancel the setup?" />
+  <String Id="ExecuteUpgradeRelatedBundleMessage" Value="Earlier version" />
+  <String Id="HelpHeader" Value="Setup options" />
+  <String Id="HelpText" Value="/install, /repair, /uninstall&#xA;    What to do; installing is the default.&#xA;/passive, /quiet&#xA;    Show progress only, or nothing at all.&#xA;/norestart&#xA;    Never restart the computer.&#xA;/log file.txt&#xA;    Write what happens to this file." />
+  <String Id="HelpCloseButton" Value="&amp;Close" />
+  <String Id="ProgressHeader" Value="One moment…" />
+  <String Id="OverallProgressPackageText" Value="Starting…" />
+  <String Id="ProgressCancelButton" Value="&amp;Cancel" />
+  <String Id="ModifyHeader" Value="Already installed" />
+  <String Id="ModifyMessage" Value="Repair puts missing or damaged files back. Uninstall removes the program; your captures stay." />
+  <String Id="ModifyRepairButton" Value="&amp;Repair" />
+  <String Id="ModifyUninstallButton" Value="&amp;Uninstall" />
+  <String Id="ModifyCancelButton" Value="&amp;Cancel" />
+  <String Id="SuccessHeader" Value="Done" />
+  <String Id="SuccessInstallHeader" Value="Peekture is installed" />
+  <String Id="SuccessRepairHeader" Value="Peekture is repaired" />
+  <String Id="SuccessUninstallHeader" Value="Peekture is removed" />
+  <String Id="SuccessMessage" Value="Peekture and Peekture Capture are in the Start menu." />
+  <String Id="SuccessUninstallMessage" Value="Your captures are still there." />
+  <String Id="SuccessRestartText" Value="Restart the computer to finish." />
+  <String Id="SuccessLaunchButton" Value="&amp;Open" />
+  <String Id="SuccessRestartButton" Value="&amp;Restart" />
+  <String Id="SuccessCloseButton" Value="&amp;Close" />
+  <String Id="FailureHeader" Value="That did not work" />
+  <String Id="FailureInstallHeader" Value="Peekture was not installed" />
+  <String Id="FailureRepairHeader" Value="Peekture was not repaired" />
+  <String Id="FailureUninstallHeader" Value="Peekture was not removed" />
+  <String Id="FailureHyperlinkLogText" Value="The &lt;a href=&quot;#&quot;&gt;log file&lt;/a&gt; says what went wrong." />
+  <String Id="FailureRestartText" Value="Restart the computer to finish undoing the changes." />
+  <String Id="FailureRestartButton" Value="&amp;Restart" />
+  <String Id="FailureCloseButton" Value="&amp;Close" />
+  <String Id="FilesInUseTitle" Value="Files in use" />
+  <String Id="FilesInUseLabel" Value="These programs use files that have to be replaced:" />
+  <String Id="FilesInUseNetfxCloseRadioButton" Value="&amp;Close the programs." />
+  <String Id="FilesInUseCloseRadioButton" Value="&amp;Close the programs and open them again afterwards." />
+  <String Id="FilesInUseDontCloseRadioButton" Value="&amp;Leave them open. The computer has to restart." />
+  <String Id="FilesInUseRetryButton" Value="&amp;Try Again" />
+  <String Id="FilesInUseIgnoreButton" Value="&amp;Ignore" />
+  <String Id="FilesInUseExitButton" Value="E&amp;xit" />
+</WixLocalization>

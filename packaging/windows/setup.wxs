@@ -4,22 +4,42 @@
   which is what it installs, updates and removes.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
-     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Bundle Name="Peekture"
           Manufacturer="Rojbaş"
           Version="$(var.Version)"
           UpgradeCode="B7D0A3F4-52C6-4E1B-9A78-3C1E6F0D8B25"
           IconSourceFile="$(var.RootDir)\assets\peekture.ico">
     <BootstrapperApplication>
+      <!-- Our window in place of that of the theme, which has to be named. -->
       <bal:WixStandardBootstrapperApplication
         Theme="hyperlinkLicense"
         LicenseUrl=""
-        LogoFile="$(var.RootDir)\docs\images\icon.png"
-        LaunchTarget="[LocalAppDataFolder]Programs\Peekture\peekture.exe"
-        SuppressOptionsUI="yes" />
+        ThemeFile="$(var.RootDir)\packaging\windows\setup-theme.xml"
+        LocalizationFile="$(var.RootDir)\packaging\windows\setup-texts.wxl"
+        LaunchTarget="[InstallFolder]\peekture.exe" />
+      <Payload Name="setup.png" SourceFile="$(var.RootDir)\packaging\windows\setup.png" />
     </BootstrapperApplication>
+
+    <!-- An update, a repair and a removal go to the folder chosen before. -->
+    <Variable Name="InstallFolder" Type="formatted" Value="[LocalAppDataFolder]Programs\Peekture" />
+    <util:RegistrySearch Id="EarlierFolder"
+                         Variable="EarlierFolder"
+                         Root="HKCU"
+                         Key="Software\Peekture"
+                         Value="InstallDir" />
+    <SetVariable Id="UseEarlierFolder"
+                 Variable="InstallFolder"
+                 Type="string"
+                 Value="[EarlierFolder]"
+                 After="EarlierFolder"
+                 Condition="EarlierFolder" />
+
     <Chain>
-      <MsiPackage SourceFile="$(var.Msi)" />
+      <MsiPackage SourceFile="$(var.Msi)">
+        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]" />
+      </MsiPackage>
     </Chain>
   </Bundle>
 </Wix>

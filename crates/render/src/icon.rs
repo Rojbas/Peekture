@@ -1,9 +1,10 @@
 //! The icons of the two programs, drawn procedurally (no bundled artwork): a
 //! summit in fading bands against a glow, with the lines of a map in the sky,
 //! on a rounded square, blue for the Editor and red for Peekture Capture.
+//! The pictures of the installers show the same mountain.
 //! Lengths are parts of the icon's side; y grows downwards.
 
-use image::RgbaImage;
+use image::{RgbImage, RgbaImage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppIcon {
@@ -124,31 +125,80 @@ fn square(x: f32, y: f32) -> f32 {
     dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - RADIUS
 }
 
-pub fn app_icon(icon: AppIcon, size: u32) -> RgbaImage {
-    let s = size as f32;
+/// The picture inside the rounded square, `s` pixels high.
+fn scene(colors: [Rgb; 2], detail: &Detail, s: f32, x: f32, y: f32) -> Rgb {
     // How much of a pixel is in what is `d` away from its middle.
     let cover = |d: f32| (0.5 - d * s).clamp(0.0, 1.0);
-    let [top, bottom] = icon.colors();
+    let [top, bottom] = colors;
+    let mountain = cover(polygon(detail.ridge, x, y) - 0.012);
+    let near = (1.0 - (x - 0.63).hypot(y - 0.36) / 0.68).max(0.0);
+    let mut color = mix(mix(top, bottom, y), GLOW, 0.6 * near * near);
+    if let Some((step, width)) = detail.map {
+        // In the sky only: they would show through the bands.
+        let line = cover(map_line(x, y, step) - width / 2.0);
+        color = mix(color, WHITE, 0.34 * line * (1.0 - mountain));
+    }
+    let mut whites = detail.whites.iter().copied();
+    let mut white = whites.next().unwrap_or(1.0);
+    for (i, (height, below)) in detail.bands.iter().zip(whites).enumerate() {
+        let wave = 0.024 * (x * 11.0 + i as f32 * 1.9 + 0.6).sin();
+        let under = cover(height + wave - 0.08 * (x - 0.5) - y);
+        white = white * (1.0 - under) + below * under;
+    }
+    mix(color, WHITE, white * mountain)
+}
+
+pub fn app_icon(icon: AppIcon, size: u32) -> RgbaImage {
+    let s = size as f32;
     let detail = detail(size);
     RgbaImage::from_fn(size, size, |px, py| {
         let (x, y) = ((px as f32 + 0.5) / s, (py as f32 + 0.5) / s);
-        let mountain = cover(polygon(detail.ridge, x, y) - 0.012);
-        let near = (1.0 - (x - 0.63).hypot(y - 0.36) / 0.68).max(0.0);
-        let mut color = mix(mix(top, bottom, y), GLOW, 0.6 * near * near);
-        if let Some((step, width)) = detail.map {
-            // In the sky only: they would show through the bands.
-            let line = cover(map_line(x, y, step) - width / 2.0);
-            color = mix(color, WHITE, 0.34 * line * (1.0 - mountain));
+        let [r, g, b] = scene(icon.colors(), &detail, s, x, y).map(|c| c.round() as u8);
+        let a = (0.5 - square(x, y) * s).clamp(0.0, 1.0);
+        image::Rgba([r, g, b, (a * 255.0).round() as u8])
+    })
+}
+
+/// The pictures of the Windows installers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallerPicture {
+    /// The left of the setup program's window, at twice its size; the rest of
+    /// the window is white.
+    Setup,
+    /// The first and the last page of the MSI, at its size on a display at
+    /// 100 %: Windows speckles a larger one when it shrinks it.
+    Page,
+    /// The top of the MSI's other pages.
+    Banner,
+}
+
+/// The mountain, fading to white where the text begins.
+pub fn installer_picture(picture: InstallerPicture) -> RgbImage {
+    // The size, where the summit is and where it has faded.
+    let (w, h, summit, end) = match picture {
+        InstallerPicture::Setup => (720, 840, 0.44, 1.0),
+        InstallerPicture::Page => (493, 312, 0.15, 0.33),
+        InstallerPicture::Banner => {
+            let mut banner = RgbaImage::from_pixel(493, 58, image::Rgba([255; 4]));
+            let icon = app_icon(AppIcon::Editor, 46);
+            image::imageops::overlay(&mut banner, &icon, 439, 6);
+            return image::DynamicImage::ImageRgba8(banner).to_rgb8();
         }
-        let mut whites = detail.whites.iter().copied();
-        let mut white = whites.next().unwrap_or(1.0);
-        for (i, (height, below)) in detail.bands.iter().zip(whites).enumerate() {
-            let wave = 0.024 * (x * 11.0 + i as f32 * 1.9 + 0.6).sin();
-            let under = cover(height + wave - 0.08 * (x - 0.5) - y);
-            white = white * (1.0 - under) + below * under;
-        }
-        let [r, g, b] = mix(color, WHITE, white * mountain).map(|c| c.round() as u8);
-        image::Rgba([r, g, b, (cover(square(x, y)) * 255.0).round() as u8])
+    };
+    let (width, s) = (w as f32, h as f32);
+    let detail = detail(h);
+    RgbImage::from_fn(w, h, |px, py| {
+        let (x, y) = ((px as f32 + 0.5) / width, (py as f32 + 0.5) / s);
+        let color = scene(
+            AppIcon::Editor.colors(),
+            &detail,
+            s,
+            (x - summit) * width / s + 0.645,
+            y,
+        );
+        let t = ((x / end - 0.35) / 0.65).clamp(0.0, 1.0);
+        let white = t * t * (3.0 - 2.0 * t);
+        image::Rgb(mix(color, WHITE, white).map(|c| c.round() as u8))
     })
 }
 
@@ -198,6 +248,46 @@ mod tests {
                     same,
                     "{file}, {size} px: out of date, run `cargo xtask icon`"
                 );
+            }
+        }
+    }
+
+    /// The pictures in the installers, white where their text is.
+    #[test]
+    fn the_installer_pictures_are_the_drawn_ones() {
+        use InstallerPicture::{Banner, Page, Setup};
+        for (picture, file, white) in [
+            (Setup, "setup.png", 1.0),
+            (Page, "page.jpg", 0.33),
+            (Banner, "banner.jpg", 0.0),
+        ] {
+            let file = format!(
+                "{}/../../packaging/windows/{file}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let kept = image::open(&file).unwrap().to_rgb8();
+            let drawn = installer_picture(picture);
+            assert_eq!(kept.dimensions(), drawn.dimensions(), "{file}");
+            // A JPEG is near, not the same.
+            let apart: u64 = (kept.iter().zip(drawn.iter()))
+                .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                .sum();
+            let apart = apart as f64 / kept.len() as f64;
+            assert!(
+                apart < 1.0,
+                "{file}: out of date ({apart}), run `cargo xtask icon`"
+            );
+            let from = (white * drawn.width() as f32) as u32;
+            let end = if picture == Banner {
+                430
+            } else {
+                drawn.width()
+            };
+            let clear = drawn
+                .enumerate_pixels()
+                .filter(|(x, _, _)| (from..end).contains(x));
+            for (x, y, p) in clear {
+                assert_eq!(p.0, [255; 3], "{file} at {x},{y}");
             }
         }
     }

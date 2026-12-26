@@ -2,23 +2,50 @@
 <!--
   Peekture MSI (WiX v4+). Built by `cargo xtask dist`.
   Per-user install: no administrator rights required; installs to
-  %LOCALAPPDATA%\Programs\Peekture and adds a Start menu shortcut.
+  %LOCALAPPDATA%\Programs\Peekture or a folder that the user chooses, and adds
+  Start menu shortcuts.
 -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="Peekture"
            Manufacturer="Rojbaş"
            Version="$(var.Version)"
            UpgradeCode="6F1C2C3E-8B0B-4C55-9C1E-5A7D3B2E9F41"
+           Codepage="1254"
            Scope="perUser"
            Compressed="yes">
-    <!-- 1254 has the ş, 1252 (the default) does not. -->
+    <!-- 1254, here and above, has the ş; 1252 (the default) does not. -->
     <SummaryInformation Codepage="1254" Description="Peekture — screen capture and image annotation" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Peekture is already installed." />
+    <!-- The same version built again replaces the one installed, too: both
+         would be installed at once. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Peekture is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="PeektureIcon" SourceFile="$(var.RootDir)\assets\peekture.ico" />
     <Icon Id="PeektureCaptureIcon" SourceFile="$(var.RootDir)\assets\peekture-capture.ico" />
     <Property Id="ARPPRODUCTICON" Value="PeektureIcon" />
+
+    <!-- An update, a repair and a removal go to the folder chosen before. -->
+    <Property Id="EARLIERFOLDER">
+      <RegistrySearch Id="EarlierFolder" Root="HKCU" Key="Software\Peekture" Name="InstallDir" Type="raw" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER"
+                 Value="[EARLIERFOLDER]"
+                 After="AppSearch"
+                 Sequence="both"
+                 Condition="EARLIERFOLDER AND NOT INSTALLFOLDER" />
+
+    <!-- Welcome, folder, install, done; without the licence page. -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.RootDir)\packaging\windows\page.jpg" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.RootDir)\packaging\windows\banner.jpg" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
+              Value="Peekture and Peekture Capture are in the Start menu." />
+    <UI>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="2" Condition="NOT Installed" />
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" />
+    </UI>
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">

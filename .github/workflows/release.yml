@@ -68,6 +68,8 @@ jobs:
         run: |
           dotnet tool install --global wix --version 5.0.2
           wix extension add -g WixToolset.BootstrapperApplications.wixext/5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+          wix extension add -g WixToolset.Util.wixext/5.0.2
           # The C runtime goes into the programs: without it, a computer that
           # lacks the Visual C++ package cannot start them.
           "RUSTFLAGS=-C target-feature=+crt-static" >> $env:GITHUB_ENV
