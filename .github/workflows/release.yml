@@ -66,6 +66,21 @@ jobs:
           # lacks the Visual C++ package cannot start them.
           "RUSTFLAGS=-C target-feature=+crt-static" >> $env:GITHUB_ENV
 
+      # The server the program downloads them from refuses GitHub's machines
+      # (403). These are the same files, also from PaddlePaddle; the packaging
+      # checks them against the checksums in crates/ocr/src/models.rs.
+      - name: Text recognition models
+        shell: bash
+        run: |
+          get() {
+            curl -fsSL --retry 5 --retry-all-errors --create-dirs -o "target/ocr-models/$2" "https://huggingface.co/PaddlePaddle/$1"
+          }
+          det=PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62
+          rec=PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513
+          get $det/inference.onnx ppocrv6_small_det.onnx
+          get $rec/inference.onnx ppocrv6_small_rec.onnx
+          get $rec/inference.yml ppocrv6_small_rec.yml
+
       - run: cargo xtask dist
 
       - name: The installer is there
