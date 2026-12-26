@@ -1212,7 +1212,7 @@ fn handle_screen_pos(obj: &peekture_doc::Object, h: HandleId, hp: Pt, xf: Xf) ->
     }
 }
 
-fn handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(u64, HandleId)> {
+pub(super) fn handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(u64, HandleId)> {
     let obj = ed.selected_object()?;
     obj.handles()
         .into_iter()

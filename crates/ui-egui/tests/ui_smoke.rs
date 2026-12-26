@@ -2932,10 +2932,11 @@ fn only_the_start_of_an_object_must_be_near_the_image() {
         assert!(rig.harness.state().editor().text_edit.is_none(), "{tool:?}");
     }
 
-    // Started outside, but near: placed.
+    // Started outside, but near, and not on a square that enlarges the image:
+    // placed.
     rig.harness.state_mut().editor_mut().set_tool(Tool::Shape);
     rig.frames("shape tool");
-    drag_doc(&mut rig, (480.0, 100.0), (200.0, 200.0));
+    drag_doc(&mut rig, (480.0, 295.0), (200.0, 120.0));
     assert_eq!(objects(&mut rig), 1);
 
     // Moved and resized far out, each in one step.
@@ -6974,8 +6975,8 @@ fn drag_screen(rig: &mut Rig, a: egui::Pos2, b: egui::Pos2, hold: usize) {
 }
 
 /// The squares around the image make it larger on their side, or smaller,
-/// in the canvas colour and as one undo step. With something selected, or
-/// with a tool that draws, they are not there.
+/// in the canvas colour and as one undo step. They are there with every tool
+/// that places an object, not with those that change the image.
 #[test]
 fn the_squares_around_the_image_change_its_size() {
     use egui::vec2;
@@ -7053,10 +7054,67 @@ fn the_squares_around_the_image_change_its_size() {
     }
     assert_eq!(size(&mut rig), (w, h), "Escape");
 
-    // Not with a tool that draws, nor with something selected.
-    run(&mut rig, "tool.select", json!({ "tool": "Crop" }));
+    let places = [
+        Tool::Arrow,
+        Tool::Text,
+        Tool::Callout,
+        Tool::Shape,
+        Tool::Stamp,
+        Tool::Blur,
+        Tool::Step,
+        Tool::Magnify,
+        Tool::Spotlight,
+        Tool::Pen,
+        Tool::Highlight,
+        Tool::Line,
+    ];
+    let changes = [Tool::Crop, Tool::Eraser];
+    let tools = places.iter().map(|t| (t, true));
+    for (&tool, places) in tools.chain(changes.iter().map(|t| (t, false))) {
+        rig.harness.state_mut().editor_mut().set_tool(tool);
+        rig.frames("tool");
+        drag_screen(&mut rig, right, right + vec2(12.0, 0.0), 0);
+        assert_eq!(size(&mut rig) != (w, h), places, "{tool:?}");
+        if places {
+            run(&mut rig, "edit.undo", json!({}));
+        }
+        let d = rig.harness.state_mut().editor_mut().doc().unwrap();
+        assert!(d.objects.is_empty(), "{tool:?} placed something");
+    }
+
+    // With an object selected too, but its own handles go first.
+    run(&mut rig, "tool.select", json!({ "tool": "Shape" }));
+    let ed = rig.harness.state_mut().editor_mut();
+    let rect = peekture_doc::Rect::from_xywh(fw - 60.0, fh / 2.0 - 40.0, 40.0, 30.0);
+    let shape = peekture_doc::ObjectKind::Shape { rect };
+    let id = ed
+        .tab_mut()
+        .unwrap()
+        .doc
+        .add(shape, Tool::Shape.default_style());
+    ed.select_only(id);
+    ed.touch();
+    rig.frames("a shape");
     drag_screen(&mut rig, right, right + vec2(12.0, 0.0), 0);
-    assert_eq!(size(&mut rig), (w, h), "Crop");
+    assert!(size(&mut rig).0 > w, "beside a selected object");
+    run(&mut rig, "edit.undo", json!({}));
+    let ed = rig.harness.state_mut().editor_mut();
+    let d = &mut ed.tab_mut().unwrap().doc;
+    let zoomed = fw + 10.0 / was;
+    if let Some(o) = d.get_mut(id) {
+        o.kind = peekture_doc::ObjectKind::Shape {
+            rect: peekture_doc::Rect::from_xywh(zoomed - 80.0, fh / 2.0 - 20.0, 80.0, 40.0),
+        };
+    }
+    ed.select_only(id);
+    ed.touch();
+    rig.frames("its handle on the square");
+    drag_screen(&mut rig, right, right - vec2(30.0, 0.0), 0);
+    assert_eq!(size(&mut rig), (w, h), "the object's handle");
+    let ed = rig.harness.state_mut().editor_mut();
+    let now = ed.doc().unwrap().get(id).unwrap().bounds();
+    assert!(now.width() < 70.0, "{now:?}");
+
     run(&mut rig, "tool.select", json!({ "tool": "Move" }));
     run(&mut rig, "edit.selectAll", json!({}));
     drag_screen(&mut rig, right, right + vec2(12.0, 0.0), 0);

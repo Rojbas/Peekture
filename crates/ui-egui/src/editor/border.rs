@@ -212,16 +212,40 @@ impl Border {
     }
 }
 
-/// Whether the squares are shown: with the Move tool, and nothing picked that
-/// has handles of its own. Not with Selection: a selection is often started
-/// just outside a corner, and the square there cut the image instead
-/// (`a_selection_starts_just_outside_a_corner`).
+/// Whether the squares are shown: with the Move tool and those that place an
+/// object, not with those that change the image. Not with Selection: a
+/// selection is often started just outside a corner, and the square there cut
+/// the image instead (`a_selection_starts_just_outside_a_corner`).
 fn shown(ed: &Editor) -> bool {
-    ed.tool == Tool::Move
-        && ed.selected.is_none()
-        && !ed.everything_selected()
-        && ed.text_edit.is_none()
-        && matches!(ed.drag, Drag::None)
+    places(ed.tool) && !ed.everything_selected() && ed.text_edit.is_none()
+}
+
+/// Whether `tool` moves or places objects, and leaves the image as it is.
+pub fn places(tool: Tool) -> bool {
+    match tool {
+        Tool::Move
+        | Tool::Arrow
+        | Tool::Text
+        | Tool::Callout
+        | Tool::Shape
+        | Tool::Stamp
+        | Tool::Blur
+        | Tool::Step
+        | Tool::Magnify
+        | Tool::Spotlight
+        | Tool::Pen
+        | Tool::Highlight
+        | Tool::Line => true,
+        Tool::Selection
+        | Tool::Fill
+        | Tool::Crop
+        | Tool::CutOut
+        | Tool::Eraser
+        | Tool::MagicWand
+        | Tool::GrabText
+        | Tool::Simplify
+        | Tool::SmartMove => false,
+    }
 }
 
 /// The squares around `image` in `canvas` (both on screen). Zoomed in, those
@@ -247,9 +271,12 @@ fn squares(image: ERect, canvas: ERect) -> Vec<(Handle, Pos2)> {
     .collect()
 }
 
-/// The square under the pointer.
+/// The square under the pointer. The handles of the selected object go first.
 pub fn handle_at(ed: &Editor, xf: Xf, canvas: ERect, pos: Pos2) -> Option<Handle> {
-    if !shown(ed) {
+    if !shown(ed)
+        || !matches!(ed.drag, Drag::None)
+        || super::canvas::handle_at(ed, pos, xf).is_some()
+    {
         return None;
     }
     let image = xf.rect_to_screen(ed.doc()?.bounds());
