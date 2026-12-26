@@ -127,6 +127,17 @@ fn params(r: &mut Rng, id: &str, doc: &Document) -> Value {
             "vertical": r.below(2) == 0, "from": r.num(-20, 200), "to": r.num(-20, 200),
             "seam": r.pick(&["straight", "fade", "tear", "sharktooth", "wave", "saw", "zigzag"]), "seed": r.num(-5, 99),
         }),
+        "image.liftSelection" => {
+            let points: Vec<Value> = (0..r.num(2, 9))
+                .map(|_| json!([r.num(-40, 240), r.num(-40, 200)]))
+                .collect();
+            json!({
+                "shape": r.pick(&["rectangle", "ellipse", "polygon", "star"]),
+                "fill": r.pick(&["transparent", "auto"]),
+                "x": r.num(-20, 150), "y": r.num(-20, 120),
+                "width": r.num(-2, 200), "height": r.num(-2, 200), "points": points,
+            })
+        }
         "object.add" => json!({ "kind": kind(r) }),
         "object.setStyle" => json!({
             "ids": ids(r, doc),

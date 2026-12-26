@@ -3,6 +3,7 @@
 use crate::theme::ThemeChoice;
 use peekture_doc::{Color, Style};
 use peekture_engine::Tool;
+use peekture_engine::lift::SelectionOptions;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -175,6 +176,8 @@ pub struct Settings {
     /// files written before this field existed.
     #[serde(default)]
     pub presets_version: u32,
+    /// The Selection tool's shape, snapping and fill.
+    pub selection: SelectionOptions,
     /// The colour popup's My Colors, in the order they were added.
     pub my_colors: Vec<Color>,
 }
@@ -237,6 +240,7 @@ impl Default for Settings {
             tray_size: TraySize::Large,
             show_side_panel: true,
             presets_version: PRESETS_VERSION,
+            selection: SelectionOptions::default(),
             my_colors: Vec::new(),
         }
     }
@@ -412,6 +416,7 @@ fn read_object(paths: &Paths) -> Option<serde_json::Map<String, Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use peekture_engine::lift::{LiftFill, SelectShape};
 
     #[test]
     fn each_program_saves_only_its_own_settings() {
@@ -461,6 +466,11 @@ mod tests {
             theme: ThemeChoice::Dark,
             new_image_size: [640, 480],
             quick_styles_height: 123.0,
+            selection: SelectionOptions {
+                shape: SelectShape::Lasso,
+                snap: true,
+                fill: LiftFill::AutoFill,
+            },
             ..Settings::default()
         };
         let style = |width| Style {
@@ -497,6 +507,8 @@ mod tests {
             ("/presets/0/mode", "Later".into()),
             ("/toolbar/0", "Later".into()),
             ("/new_image_size/1", Value::Null),
+            ("/selection/shape", "Star".into()),
+            ("/selection/snap", 7.into()),
         ] {
             *json.pointer_mut(at).expect(at) = v;
         }
@@ -512,6 +524,16 @@ mod tests {
         assert_eq!(back.presets, s.presets[1..]);
         assert_eq!(back.toolbar, s.toolbar[1..]);
         assert_eq!(back.new_image_size, Settings::default().new_image_size);
+        let kept = SelectionOptions {
+            fill: LiftFill::AutoFill,
+            ..SelectionOptions::default()
+        };
+        assert_eq!(back.selection, kept);
+        // A file from before there was one.
+        let mut old = whole.clone();
+        old.as_object_mut().expect("object").remove("selection");
+        assert_eq!(load(&old).selection, SelectionOptions::default());
+        load(&json);
 
         // The other program's changes come through as well.
         let mut capture = Settings::load(&paths);

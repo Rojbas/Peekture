@@ -9,6 +9,7 @@
 //! [`CommandError`], they never panic. A command records at most one undo
 //! step.
 
+use crate::lift::{LiftFill, LiftShape, MAX_POINTS};
 use crate::{History, ops};
 use peekture_doc::{Document, Effect, Object, ObjectKind, Pt, Rect, Style};
 use serde_json::{Map, Value, json};
@@ -952,6 +953,54 @@ fn cut_out(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(size_json(s.doc))
 }
 
+/// The box `x`, `y`, `width`, `height`.
+fn rect_param(p: &Value) -> Result<Rect> {
+    let (w, h) = (req_num(p, "width")?, req_num(p, "height")?);
+    if w <= 0.0 || h <= 0.0 {
+        return Err(bad("“width” and “height” must be more than 0"));
+    }
+    let (x, y) = (req_num(p, "x")?, req_num(p, "y")?);
+    Ok(Rect::from_xywh(x as f32, y as f32, w as f32, h as f32))
+}
+
+/// `points`: [[x, y], …], three or more.
+fn points_param(p: &Value) -> Result<Vec<Pt>> {
+    let point = |v: &Value| match v.as_array().map(Vec::as_slice) {
+        Some([x, y]) => Some(Pt::new(x.as_f64()? as f32, y.as_f64()? as f32)),
+        _ => None,
+    };
+    let points = field(p, "points").and_then(Value::as_array);
+    points
+        .filter(|a| (3..=MAX_POINTS).contains(&a.len()))
+        .and_then(|a| a.iter().map(point).collect())
+        .ok_or_else(|| {
+            bad(format!(
+                "“points” must be 3 to {MAX_POINTS} points, each [x, y]"
+            ))
+        })
+}
+
+fn lift_selection(s: &mut Session, p: &Value) -> Result<Value> {
+    let shape = match text(p, "shape")?.unwrap_or("rectangle") {
+        "rectangle" => LiftShape::Rect(rect_param(p)?),
+        "ellipse" => LiftShape::Ellipse(rect_param(p)?),
+        "polygon" => LiftShape::Polygon(points_param(p)?),
+        _ => return Err(bad("“shape” must be rectangle, ellipse or polygon")),
+    };
+    let fill = match text(p, "fill")?.unwrap_or("transparent") {
+        "transparent" => LiftFill::Transparent,
+        "auto" => LiftFill::AutoFill,
+        _ => return Err(bad("“fill” must be transparent or auto")),
+    };
+    s.room_for(crate::lift::room(s.image_bytes(), &shape, fill))?;
+    let id = s.edit("Selection", |d| {
+        crate::lift::lift(d, &shape, fill)
+            .ok_or_else(|| bad("the selection holds no whole pixel of the image"))
+    })?;
+    s.selection = vec![id];
+    Ok(json!({ "id": id }))
+}
+
 fn add_object(s: &mut Session, p: &Value) -> Result<Value> {
     let kind_v = field(p, "kind").ok_or_else(|| bad("missing “kind”"))?;
     let kind: ObjectKind =
@@ -1272,6 +1321,15 @@ const SPECS: &[CommandSpec] = &[
         params: r#"{"vertical":bool=false,"from":px,"to":px,"seam":"straight|fade|tear|sharktooth|wave|saw"=straight,"seed":int?}"#,
         enabled: always,
         run: cut_out,
+    },
+    CommandSpec {
+        id: "image.liftSelection",
+        label: "Lift Selection",
+        menu: "",
+        keys: &[],
+        params: r#"{"shape":"rectangle|ellipse|polygon"=rectangle,"x":px,"y":px,"width":px,"height":px (for a polygon instead: "points":[[x,y],…]),"fill":"transparent|auto"=transparent} (that part becomes a movable object)"#,
+        enabled: always,
+        run: lift_selection,
     },
     CommandSpec {
         id: "object.add",
@@ -1934,6 +1992,10 @@ mod tests {
                 json!({ "x": 0, "y": 0, "width": 4000, "height": 4000 }),
             ),
             ("image.cutOut", json!({ "from": 10, "to": 20 })),
+            (
+                "image.liftSelection",
+                json!({ "x": 5, "y": 5, "width": 9, "height": 9 }),
+            ),
             ("image.flatten", json!({})),
             ("image.flattenAll", json!({})),
             ("image.flipHorizontal", json!({})),
@@ -1984,6 +2046,33 @@ mod tests {
     }
 
     #[test]
+    fn a_selection_is_lifted_and_selected() {
+        let area = |shape| json!({ "shape": shape, "x": 10, "y": 10, "width": 30, "height": 20 });
+        let grey = image::Rgba([90, 90, 90, 255]);
+        for p in [
+            json!({ "x": 10, "y": 10, "width": 30, "height": 20 }),
+            area("ellipse"),
+            json!({ "shape": "polygon", "points": [[10, 10], [40, 10], [40, 30], [10, 30]] }),
+        ] {
+            for (fill, left) in [("transparent", [0; 4]), ("auto", grey.0)] {
+                let grey = peekture_doc::RgbaImage::from_pixel(100, 80, grey);
+                let (mut d, mut h) = (Document::new(grey), History::default());
+                let was = d.clone();
+                let mut p = p.clone();
+                p["fill"] = fill.into();
+                let mut s = Session::new(&mut d, &mut h, Vec::new());
+                let out = execute_id(&mut s, "image.liftSelection", &p).unwrap();
+                assert_eq!(s.selection, [out["id"].as_u64().unwrap()]);
+                assert_eq!(s.doc.base.get_pixel(25, 20).0, left, "{p}");
+                let r = s.doc.objects[0].bounds();
+                assert_eq!(r, Rect::from_xywh(10.0, 10.0, 30.0, 20.0), "{p}");
+                execute_id(&mut s, "edit.undo", &json!({})).unwrap();
+                assert!(s.doc.same_as(&was));
+            }
+        }
+    }
+
+    #[test]
     fn hostile_params_are_errors() {
         let (mut d, mut h) = (doc(), History::default());
         for (id, p) in [
@@ -2013,6 +2102,53 @@ mod tests {
             ),
             ("image.cutOut", json!({ "from": 3, "to": 9, "seam": 2 })),
             ("image.cutOut", json!({ "from": 3, "to": 9, "seed": -1 })),
+            ("image.liftSelection", json!({})),
+            (
+                "image.liftSelection",
+                json!({ "x": 5, "y": 5, "width": 0, "height": 9 }),
+            ),
+            (
+                "image.liftSelection",
+                json!({ "x": 5, "y": 5, "width": -9, "height": 9 }),
+            ),
+            (
+                "image.liftSelection",
+                json!({ "x": 500, "y": 5, "width": 9, "height": 9 }),
+            ),
+            (
+                "image.liftSelection",
+                json!({ "shape": "star", "x": 5, "y": 5, "width": 9, "height": 9 }),
+            ),
+            (
+                "image.liftSelection",
+                json!({ "fill": 1, "x": 5, "y": 5, "width": 9, "height": 9 }),
+            ),
+            (
+                "image.liftSelection",
+                json!({ "fill": "red", "x": 5, "y": 5, "width": 9, "height": 9 }),
+            ),
+            ("image.liftSelection", json!({ "shape": "polygon" })),
+            (
+                "image.liftSelection",
+                json!({ "shape": "polygon", "points": [[1, 1], [9, 9]] }),
+            ),
+            (
+                "image.liftSelection",
+                json!({ "shape": "polygon", "points": [[1, 1], [9, 9], [1]] }),
+            ),
+            (
+                "image.liftSelection",
+                json!({ "shape": "polygon", "points": [[1, 1], [9, 9], [1, "9"]] }),
+            ),
+            (
+                "image.liftSelection",
+                json!({ "shape": "polygon", "points": vec![[1, 1]; MAX_POINTS + 1] }),
+            ),
+            // A line: no area.
+            (
+                "image.liftSelection",
+                json!({ "shape": "polygon", "points": [[1, 1], [9, 9], [20, 20]] }),
+            ),
             ("object.add", json!({ "kind": "Arrow" })),
             ("object.add", json!({ "kind": { "Pen": { "points": [] } } })),
             (
@@ -2103,6 +2239,9 @@ mod tests {
             "seed",
             "start",
             "end",
+            "shape",
+            "points",
+            "fill",
         ];
         let shapes = [
             json!(null),
@@ -2128,6 +2267,18 @@ mod tests {
             ));
             for n in names {
                 out.push(json!({ n: shape }));
+            }
+        }
+        // Selections that are well formed but odd.
+        for shape in ["rectangle", "ellipse", "polygon"] {
+            for fill in ["transparent", "auto"] {
+                for (at, size) in [(-1e6, 1e6), (0.0, 1e6), (0.5, 0.1), (-3.0, 9.0)] {
+                    out.push(json!({
+                        "shape": shape, "fill": fill,
+                        "x": at, "y": at, "width": size, "height": size,
+                        "points": [[at, at], [size, at], [at, size], [size, 1e6]],
+                    }));
+                }
             }
         }
         out

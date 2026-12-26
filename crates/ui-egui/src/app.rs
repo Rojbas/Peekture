@@ -2008,7 +2008,9 @@ impl PeektureApp {
                         t.history.redo_label().map(str::to_owned),
                     )
                 });
-                let undo = u.map(|l| format!("Undo {l}"));
+                let corner = self.editor.selecting.polygon_open();
+                let undo = corner.then(|| "Corner".to_owned()).or(u);
+                let undo = undo.map(|l| format!("Undo {l}"));
                 let redo = r.map(|l| format!("Redo {l}"));
                 self.menu_command(ui, "edit.undo", undo.as_deref());
                 self.menu_command(ui, "edit.redo", redo.as_deref());

@@ -68,6 +68,7 @@ Run them with `peekture-cli run` (document commands) or over the control channel
 | (scripts only) | List Commands | `app.commands` |  | `{}` |
 | (scripts only) | Select | `edit.select` |  | `{"ids":[id]}` |
 | (scripts only) | Cut Out | `image.cutOut` |  | `{"vertical":bool=false,"from":px,"to":px,"seam":"straight\|fade\|tear\|sharktooth\|wave\|saw"=straight,"seed":int?}` |
+| (scripts only) | Lift Selection | `image.liftSelection` |  | `{"shape":"rectangle\|ellipse\|polygon"=rectangle,"x":px,"y":px,"width":px,"height":px (for a polygon instead: "points":[[x,y],…]),"fill":"transparent\|auto"=transparent} (that part becomes a movable object)` |
 | (scripts only) | Add Object | `object.add` |  | `{"kind":{"Arrow":{"a":{"x":0,"y":0},"b":{"x":9,"y":9}}}\|…,"style":{…}=tool default}` |
 | (scripts only) | Change Style | `object.setStyle` |  | `{"ids":[id]=selection,"style":{"stroke":{"r":255,"g":0,"b":0,"a":255},…}}` |
 | (scripts only) | Move | `object.move` |  | `{"ids":[id]=selection,"dx":px=0,"dy":px=0}` |

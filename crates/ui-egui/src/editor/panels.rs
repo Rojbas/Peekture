@@ -1,7 +1,7 @@
 //! Right-hand panel: Quick Styles, Tool Properties and Effects.
 
 use super::canvas::{ERASER, eraser_brush};
-use super::{Editor, props, to_texture};
+use super::{Editor, props, selecting, to_texture};
 use crate::dropdown::dropdown;
 use crate::settings::{QUICK_STYLES_HEIGHT, Settings};
 use crate::theme::Palette;
@@ -34,6 +34,7 @@ pub enum RightTab {
 /// The right panel: Quick Styles and Tool Properties, or Effects. Which one
 /// is chosen in the status bar (like the reference app's Effects / Properties toggle).
 pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tab: RightTab) {
+    ed.selecting.set_options(settings.selection);
     match tab {
         RightTab::Properties if crate::redact_panel::is_shown(ed) => {
             crate::redact_panel::show(ui, ed);
@@ -52,6 +53,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings, tab: RightTab
                 .show(ui, |ui| effects(ui, ed));
         }
     }
+    settings.selection = ed.selecting.options();
     // Close a coalesced style edit once the mouse is released.
     if ed.style_edit_before.is_some() && !ui.input(|i| i.pointer.any_down()) {
         ed.end_style_edit();
@@ -81,12 +83,12 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             crate::ocr_ui::grab_text_panel(ui, ed);
             return;
         }
-        Tool::Selection | Tool::Move if ed.selected.is_none() => {
-            ui.label(if tool == Tool::Selection {
-                "Drag to select part of the image. The selection becomes a movable layer; press Delete to remove it, Ctrl+C to copy."
-            } else {
-                "Click an object to select it. Drag to move, drag handles to resize. Drag the squares around the image to make it larger or smaller."
-            });
+        Tool::Selection if ed.selected.is_none() => {
+            selecting::panel(ui, ed);
+            return;
+        }
+        Tool::Move if ed.selected.is_none() => {
+            ui.label("Click an object to select it. Drag to move, drag handles to resize. Drag the squares around the image to make it larger or smaller.");
             return;
         }
         _ => {}
@@ -1513,6 +1515,10 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             });
             props::group_separator(ui);
             opacity_row(ui, s);
+            if ed.tool == Tool::Selection {
+                props::group_separator(ui);
+                selecting::options_ui(ui, ed);
+            }
         }
     }
     if tool == Tool::Eraser {

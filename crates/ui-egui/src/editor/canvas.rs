@@ -2,7 +2,7 @@
 //! input into tool actions.
 
 use super::canvas_keys::CanvasKeys;
-use super::{CanvasTile, Drag, Editor, align, border, default_rect, grow_text_box};
+use super::{CanvasTile, Drag, Editor, align, border, default_rect, grow_text_box, selecting};
 use crate::settings::Settings;
 use crate::theme::Palette;
 use egui::{
@@ -612,6 +612,7 @@ const CHECK_LIGHT: Color32 = Color32::from_gray(255);
 const CHECK_DARK: Color32 = Color32::from_gray(228);
 
 pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
+    ed.selecting.set_options(settings.selection);
     let pal = Palette::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Canvas"));
@@ -940,6 +941,9 @@ fn handle_keys(ui: &Ui, ed: &mut Editor, keys: &CanvasKeys) {
     if ui.ctx().egui_wants_keyboard_input() {
         return;
     }
+    if selecting::keys(ed, keys) {
+        return;
+    }
     let mods = keys.mods;
     for &key in &keys.pressed {
         // While the pointer drags, only Escape (which cancels the drag)
@@ -1131,6 +1135,7 @@ fn handle_pointer(
 
     if double
         && over_canvas
+        && !ed.selecting.polygon_open()
         && let Some(id) = ed.doc().and_then(|d| d.hit_test(p, 4.0 / xf.scale))
         && ed
             .doc()
@@ -1149,7 +1154,12 @@ fn handle_pointer(
             on_press(ed, settings, p, pos, xf, mods);
         }
     } else if down && !matches!(ed.drag, Drag::None) {
-        on_drag(ed, p, mods, snap_tolerance(xf, mods));
+        let snap = snap_tolerance(xf, mods);
+        if matches!(ed.drag, Drag::Select { .. } | Drag::Lasso { .. }) {
+            selecting::drag(ed, p, mods, snap, xf.scale);
+        } else {
+            on_drag(ed, p, mods, snap);
+        }
     }
     if released && !matches!(ed.drag, Drag::None) {
         if let Drag::Border(b) = &ed.drag {
@@ -1266,6 +1276,9 @@ fn grabbed_at(ed: &Editor, p: Pt, tol: f32) -> Option<u64> {
 }
 
 fn hover_cursor(ed: &Editor, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
+    if ed.selecting.polygon_open() {
+        return CursorIcon::Crosshair;
+    }
     if let Some((_, h)) = handle_at(ed, pos, xf) {
         return resize_cursor(h);
     }
@@ -1312,6 +1325,9 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             return;
         }
         ed.commit_text_edit();
+    }
+    if selecting::polygon_press(ed, p, xf.scale) {
+        return;
     }
     let Some(doc) = ed.doc() else { return };
     let before = doc.clone();
@@ -1427,10 +1443,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             }
             ed.drag = Drag::SelectBox { start: p, cur: p };
         }
-        Tool::Selection => {
-            ed.clear_selection();
-            ed.drag = Drag::Marquee { start: p, cur: p };
-        }
+        Tool::Selection => selecting::press(ed, p),
         Tool::Arrow | Tool::Line => {
             let kind = if tool == Tool::Arrow {
                 ObjectKind::Arrow { a: p, b: p }
@@ -1807,7 +1820,7 @@ fn resized_around_center(r: Rect, h: Handle, p: Pt) -> Rect {
         .drag_handle(across, r.center() * 2.0 - p)
 }
 
-fn square_from(start: Pt, p: Pt) -> Pt {
+pub(super) fn square_from(start: Pt, p: Pt) -> Pt {
     let d = p - start;
     let s = d.x.abs().max(d.y.abs());
     start + Pt::new(s * d.x.signum(), s * d.y.signum())
@@ -2137,7 +2150,13 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
         // The cut snaps to the image border when the cursor goes past it.
         Drag::CutOut { cur, .. } => *cur = snap_cut(p, &tab.doc),
         Drag::Marquee { cur, .. } | Drag::SelectBox { cur, .. } => *cur = p,
-        Drag::Border(_) | Drag::Pan | Drag::None | Drag::Pending { .. } | Drag::Whole { .. } => {}
+        Drag::Border(_)
+        | Drag::Pan
+        | Drag::None
+        | Drag::Pending { .. }
+        | Drag::Whole { .. }
+        | Drag::Select { .. }
+        | Drag::Lasso { .. } => {}
     }
     // Only for what snaps: text is resized freely, and stamps and callouts
     // are drawn freely.
@@ -2337,21 +2356,13 @@ fn on_release(ed: &mut Editor) {
             });
             ed.run_asking("image.cutOut", &params);
         }
-        Drag::Marquee { start, cur } if ed.tool == Tool::GrabText => {
+        Drag::Marquee { start, cur } => {
             // Click = whole image, drag = that area.
             let r = Rect::from_points(start, cur);
             let area = (r.width() >= 4.0 && r.height() >= 4.0).then_some(r);
             crate::ocr_ui::grab_text(ed, area);
         }
-        Drag::Marquee { start, cur } => {
-            let r = Rect::from_points(start, cur);
-            if r.width() >= 2.0 && r.height() >= 2.0 && ed.room_for(2 * ed.image_bytes()) {
-                let mut new_id = None;
-                ed.edit("Selection", |d| new_id = ops::lift_selection(d, r));
-                ed.extra.clear();
-                ed.selected = new_id;
-            }
-        }
+        drawn @ (Drag::Select { .. } | Drag::Lasso { .. }) => selecting::release(ed, drawn),
         Drag::SelectBox { start, cur } => {
             let r = Rect::from_points(start, cur);
             if r.width() >= 2.0 || r.height() >= 2.0 {
@@ -2486,6 +2497,8 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
         }
         _ => {}
     }
+
+    selecting::draw(painter, ed, xf, pal);
 
     // Where the dragged object lines up with others.
     if matches!(

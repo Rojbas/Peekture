@@ -7,10 +7,13 @@
 
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 use peekture_engine::Tool;
+use peekture_engine::lift::SelectShape;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Tool(Tool),
+    /// The outline of a shape of the Selection tool.
+    Select(SelectShape),
     Capture,
     Library,
     Share,
@@ -260,6 +263,36 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
             dashed_rect(&pen, 0.06, 0.06, 0.94, 0.94);
             pen.rect_duo(0.24, 0.24, 0.56, 0.56, r);
             pen.circle_duo(0.62, 0.62, 0.15);
+        }
+        Icon::Select(shape) => {
+            let points = match shape {
+                SelectShape::Rectangle => {
+                    dashed_rect(&pen, 0.08, 0.14, 0.92, 0.86);
+                    return;
+                }
+                SelectShape::Ellipse => arc(0.5, 0.5, 0.42, 0.0, 360.0, 48),
+                SelectShape::Polygon => vec![
+                    (0.3, 0.12),
+                    (0.92, 0.3),
+                    (0.7, 0.9),
+                    (0.36, 0.6),
+                    (0.08, 0.72),
+                    (0.3, 0.12),
+                ],
+                // A loop that a hand draws, with its end trailing off.
+                SelectShape::Lasso => (0..=48)
+                    .map(|i| {
+                        let t = i as f32 / 48.0;
+                        let a = t * std::f32::consts::TAU + 2.2;
+                        let r = 0.36 + 0.07 * (3.0 * a).sin();
+                        (0.5 + (r + 0.05) * a.cos(), 0.46 + r * 0.82 * a.sin())
+                    })
+                    .chain([(0.2, 0.84), (0.27, 0.95)])
+                    .collect(),
+            };
+            let points: Vec<Pos2> = points.into_iter().map(|(x, y)| pen.p(x, y)).collect();
+            let (dash, gap) = (pen.w * 2.0, pen.w * 1.5);
+            painter.extend(Shape::dashed_line(&points, pen.s(), dash, gap));
         }
         Icon::SmartRedact => {
             pen.line(&[(0.08, 0.24), (0.52, 0.24)]);

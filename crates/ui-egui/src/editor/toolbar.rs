@@ -528,7 +528,8 @@ fn tool_strip(
     let mut action = None;
     let editing = ed.active.is_some();
     let (can_undo, can_redo) = ed.tab().map_or((false, false), |t| {
-        (t.history.can_undo(), t.history.can_redo())
+        let can_undo = t.history.can_undo() || ed.selecting.polygon_open();
+        (can_undo, t.history.can_redo())
     });
     // The strip (Favorites, tools, More, Undo, Redo) sits between the
     // left buttons and Copy All / Share, centered where there is room.

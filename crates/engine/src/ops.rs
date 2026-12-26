@@ -6,7 +6,7 @@ use peekture_doc::{Color, Document, Object, ObjectKind, Pt, Rect, ShapeKind, Sty
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-fn rgba(c: Color) -> Rgba<u8> {
+pub(crate) fn rgba(c: Color) -> Rgba<u8> {
     Rgba(c.to_array())
 }
 
@@ -441,7 +441,7 @@ fn overlap(a: &Rect, b: &Rect) -> bool {
 }
 
 /// Ids of the objects that lie over `area` with their `part`.
-fn drawn_in(doc: &Document, area: &Rect, part: impl Fn(&Object) -> Rect) -> Vec<u64> {
+pub(crate) fn drawn_in(doc: &Document, area: &Rect, part: impl Fn(&Object) -> Rect) -> Vec<u64> {
     let over = doc.objects.iter().filter(|o| overlap(&part(o), area));
     over.map(|o| o.id).collect()
 }
@@ -1089,23 +1089,13 @@ fn nearest(p: Pt, a: Pt, b: Pt) -> Pt {
 }
 
 /// Lift the pixels under `rect` into a movable Image object (Selection tool).
-/// The hole is filled with the canvas color.
+/// The hole is filled with the canvas color. Other shapes: [`crate::lift`].
 pub fn lift_selection(doc: &mut Document, rect: Rect) -> Option<u64> {
-    let (x, y, w, h) = rect.to_pixel_bounds(doc.width(), doc.height())?;
-    let r = Rect::from_xywh(x as f32, y as f32, w as f32, h as f32);
-    // The selection takes everything visible inside it, objects included,
-    // also a shadow or an outline of one beside it, and the dimming of a
-    // spotlight anywhere: the piece was at full brightness once lifted.
-    let size = (doc.width(), doc.height());
-    let hit = drawn_in(doc, &r, |o| peekture_render::drawn_bounds(o, size).all);
-    flatten_objects(doc, &hit);
-    let pixels = imageops::crop_imm(&*doc.base, x, y, w, h).to_image();
-    let hole = RgbaImage::from_pixel(w, h, rgba(doc.canvas_color));
-    imageops::replace(doc.base_mut(), &hole, x as i64, y as i64);
-    Some(add_picture(doc, r, Arc::new(pixels)))
+    use crate::lift::{LiftFill, LiftShape, lift};
+    lift(doc, &LiftShape::Rect(rect), LiftFill::Transparent)
 }
 
-fn add_picture(doc: &mut Document, rect: Rect, pixels: Arc<RgbaImage>) -> u64 {
+pub(crate) fn add_picture(doc: &mut Document, rect: Rect, pixels: Arc<RgbaImage>) -> u64 {
     let style = Style {
         shadow: false,
         ..Style::default()

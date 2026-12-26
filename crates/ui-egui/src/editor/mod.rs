@@ -8,6 +8,7 @@ pub mod canvas_keys;
 pub mod color_picker;
 pub mod panels;
 pub mod props;
+pub mod selecting;
 pub mod toolbar;
 pub mod tray;
 
@@ -224,12 +225,25 @@ pub enum Drag {
         start: Pt,
         cur: Pt,
     },
+    /// The area Grab Text reads.
     Marquee {
         start: Pt,
         cur: Pt,
     },
     /// A square of the frame around the image: the canvas grows or shrinks.
     Border(border::Border),
+    /// A box or an ellipse of the Selection tool.
+    Select {
+        start: Pt,
+        area: Rect,
+        ellipse: bool,
+        /// The image as it shows, to snap to its edges; none without.
+        seen: Option<std::sync::Arc<peekture_doc::RgbaImage>>,
+    },
+    /// A freehand outline of the Selection tool.
+    Lasso {
+        points: Vec<Pt>,
+    },
     /// Rubber-band selection of objects (Move tool).
     SelectBox {
         start: Pt,
@@ -397,6 +411,8 @@ pub struct Editor {
     pub pressed: Option<(Pt, f32)>,
     pub text_edit: Option<TextEditState>,
     pub crop: Option<Rect>,
+    /// The Selection tool's options and the polygon being drawn with it.
+    pub selecting: selecting::Selecting,
     pub cut_vertical: bool,
     /// How Cut Out joins the parts (its Quick Styles; the reference app starts on Sharktooth).
     pub cut_seam: peekture_engine::ops::Seam,
@@ -493,6 +509,7 @@ impl Default for Editor {
             drag: Drag::None,
             text_edit: None,
             crop: None,
+            selecting: Default::default(),
             cut_vertical: false,
             cut_seam: peekture_engine::ops::Seam::Sharktooth,
             tray_selection: Default::default(),
@@ -624,6 +641,7 @@ impl Editor {
             self.tool = t;
             self.drawn.clear();
             self.edited_style_tool = None;
+            self.selecting.drop_polygon();
             // The Selection tool may be picked to move it.
             self.whole &= t == Tool::Selection;
             if t != Tool::Crop {
@@ -669,6 +687,9 @@ impl Editor {
         let ask_if_slow = self.ask_if_slow;
         let c = commands::find(id)
             .ok_or_else(|| CommandError::new(format!("unknown command “{id}”")))?;
+        if id == "edit.undo" && self.selecting.take_back() {
+            return Ok(Value::Null);
+        }
         self.finish_interactions();
         let before = self.selection();
         let was_everything = self.everything_selected();
@@ -815,6 +836,7 @@ impl Editor {
         payload: &(dyn std::any::Any + Send),
     ) {
         self.drag = Drag::None;
+        self.selecting.drop_polygon();
         self.text_edit = None;
         self.crop = None;
         self.style_edit_before = None;
@@ -1225,6 +1247,7 @@ impl Editor {
     pub fn finish_interactions(&mut self) {
         self.end_style_edit();
         self.commit_text_edit();
+        self.selecting.drop_polygon();
         let drawn = matches!(self.drag, Drag::Create { .. });
         if let Drag::Create { before, .. }
         | Drag::Move { before, .. }

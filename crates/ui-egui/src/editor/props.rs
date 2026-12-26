@@ -1214,7 +1214,7 @@ pub fn cap_picker(ui: &mut Ui, cap: &mut ArrowCap, at_end: bool, id: &str) {
 }
 
 /// Tile background that works in both themes.
-fn tile_bg(ui: &Ui) -> Color32 {
+pub(super) fn tile_bg(ui: &Ui) -> Color32 {
     tile_bg_dark(ui.visuals().dark_mode)
 }
 

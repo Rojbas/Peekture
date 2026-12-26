@@ -7189,3 +7189,474 @@ fn a_selection_starts_just_outside_a_corner() {
     let ed = rig.harness.state_mut().editor_mut();
     assert!(ed.selected.is_some());
 }
+
+/// A light picture with a grey button at (100, 80), 80 × 40, shown with the
+/// Selection tool.
+fn selection_rig(name: &str) -> (Rig, peekture_doc::Document) {
+    let mut rig = Rig::new(name, false, 1.0);
+    let picture = image::RgbaImage::from_fn(400, 300, |x, y| {
+        let button = (100..180).contains(&x) && (80..120).contains(&y);
+        image::Rgba(if button {
+            [120, 130, 140, 255]
+        } else {
+            [240, 240, 240, 255]
+        })
+    });
+    let doc = peekture_doc::Document::new(picture);
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.open(doc.clone(), None);
+    ed.set_tool(Tool::Selection);
+    rig.frames("opened");
+    (rig, doc)
+}
+
+fn shown(rig: &mut Rig) -> peekture_doc::Document {
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.doc().unwrap().clone()
+}
+
+fn click_doc(rig: &mut Rig, x: f32, y: f32) {
+    let at = screen_at(rig, x, y);
+    click_at(rig, at);
+}
+
+fn alpha(d: &peekture_doc::Document, x: u32, y: u32) -> u8 {
+    d.base.get_pixel(x, y).0[3]
+}
+
+/// Each shape is picked in the panel and drawn on the canvas; its piece is
+/// selected, moved, deleted and undone like any other.
+#[test]
+fn every_selection_shape_is_drawn_and_moved() {
+    use egui::Key;
+    let (mut rig, was) = selection_rig("selection-shapes");
+    for shape in ["Rectangle", "Ellipse", "Polygon", "Freehand"] {
+        rig.harness.get_by_label(shape).click();
+        rig.frames(shape);
+        match shape {
+            "Polygon" => {
+                for (x, y) in [
+                    (200.0, 100.0),
+                    (300.0, 100.0),
+                    (300.0, 200.0),
+                    (200.0, 200.0),
+                ] {
+                    click_doc(&mut rig, x, y);
+                    assert!(shown(&mut rig).same_as(&was), "still open");
+                }
+                click_doc(&mut rig, 203.0, 101.0);
+            }
+            "Freehand" => drag_through(
+                &mut rig,
+                &[
+                    (200.0, 100.0),
+                    (300.0, 100.0),
+                    (300.0, 200.0),
+                    (200.0, 200.0),
+                ],
+            ),
+            _ => drag_doc(&mut rig, (200.0, 100.0), (300.0, 200.0)),
+        }
+        let now = shown(&mut rig);
+        assert_eq!(now.objects.len(), 1, "{shape}");
+        assert_eq!(object_boxes(&mut rig), [[200.0, 100.0, 300.0, 200.0]]);
+        assert_eq!(alpha(&now, 250, 150), 0, "{shape}: a hole");
+        let corner = if shape == "Ellipse" { 255 } else { 0 };
+        assert_eq!(alpha(&now, 203, 103), corner, "{shape}");
+
+        // Pressed inside, the piece moves; no other is started.
+        drag_doc(&mut rig, (250.0, 150.0), (260.0, 170.0));
+        assert_eq!(object_boxes(&mut rig), [[210.0, 120.0, 310.0, 220.0]]);
+        rig.harness.key_press(Key::Delete);
+        rig.frames("Delete");
+        let now = shown(&mut rig);
+        assert!(now.objects.is_empty(), "{shape}");
+        assert_eq!(alpha(&now, 250, 150), 0, "{shape}: deleted");
+        for _ in 0..3 {
+            rig.harness.state_mut().editor_mut().undo();
+        }
+        assert!(shown(&mut rig).same_as(&was), "{shape}: three steps");
+        rig.escape();
+    }
+}
+
+/// Presses at the first point and moves through the others.
+fn drag_through(rig: &mut Rig, points: &[(f32, f32)]) {
+    let at: Vec<_> = points.iter().map(|(x, y)| screen_at(rig, *x, *y)).collect();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let first = *at.first().unwrap();
+    rig.harness.hover_at(first);
+    rig.harness.step();
+    rig.harness.event(button(first, true));
+    for p in &at {
+        rig.harness.hover_at(*p);
+        rig.harness.step();
+    }
+    rig.harness.event(button(*at.last().unwrap(), false));
+    rig.frames("drawn");
+}
+
+/// Shift makes a circle, Ctrl grows it from its centre, a click selects
+/// nothing and Escape drops what is being drawn.
+#[test]
+fn the_modifiers_of_a_drawn_shape_work_for_a_selection() {
+    let (mut rig, was) = selection_rig("selection-modifiers");
+    rig.harness.get_by_label("Ellipse").click();
+    rig.frames("Ellipse");
+    for (mods, area) in [
+        (egui::Modifiers::SHIFT, [200.0, 100.0, 260.0, 160.0]),
+        (egui::Modifiers::COMMAND, [140.0, 80.0, 260.0, 120.0]),
+    ] {
+        drag_doc_holding(&mut rig, mods, (200.0, 100.0), (260.0, 120.0));
+        assert_eq!(object_boxes(&mut rig), [area], "{mods:?}");
+        rig.harness.state_mut().editor_mut().undo();
+        rig.escape();
+    }
+    let keys = [(egui::Modifiers::NONE, egui::Key::Escape)];
+    for shape in ["Rectangle", "Ellipse", "Freehand"] {
+        rig.harness.get_by_label(shape).click();
+        rig.frames(shape);
+        click_doc(&mut rig, 250.0, 200.0);
+        assert!(shown(&mut rig).same_as(&was), "{shape}: a click");
+        drag_doc_pressing(&mut rig, (200.0, 100.0), (260.0, 160.0), &keys);
+        assert!(shown(&mut rig).same_as(&was), "{shape}: Escape");
+    }
+}
+
+/// Enter and a double-click close a polygon; Backspace takes back a corner,
+/// Escape all; none of them does anything else meanwhile.
+#[test]
+fn a_polygon_is_closed_and_taken_back_with_keys() {
+    use egui::Key;
+    let (mut rig, was) = selection_rig("selection-polygon");
+    rig.harness.get_by_label("Polygon").click();
+    rig.frames("Polygon");
+    let corners = |rig: &mut Rig, n: usize| {
+        let all = [
+            (200.0, 100.0),
+            (300.0, 100.0),
+            (300.0, 200.0),
+            (120.0, 90.0),
+        ];
+        for (x, y) in &all[..n] {
+            click_doc(rig, *x, *y);
+        }
+    };
+    let press = |rig: &mut Rig, key: Key| {
+        rig.harness.key_press(key);
+        rig.frames("key");
+    };
+    // The fourth corner is taken back.
+    corners(&mut rig, 4);
+    press(&mut rig, Key::Backspace);
+    press(&mut rig, Key::Enter);
+    assert_eq!(object_boxes(&mut rig), [[200.0, 100.0, 300.0, 200.0]]);
+    rig.harness.state_mut().editor_mut().undo();
+
+    // Two corners make no area: it stays open for a third.
+    corners(&mut rig, 2);
+    press(&mut rig, Key::Enter);
+    assert!(shown(&mut rig).same_as(&was));
+    let at = screen_at(&mut rig, 300.0, 200.0);
+    click_at(&mut rig, at);
+    assert!(shown(&mut rig).same_as(&was), "one click");
+    click_at(&mut rig, at);
+    assert_eq!(object_boxes(&mut rig), [[200.0, 100.0, 300.0, 200.0]]);
+    rig.harness.state_mut().editor_mut().undo();
+
+    corners(&mut rig, 3);
+    press(&mut rig, Key::Escape);
+    press(&mut rig, Key::Enter);
+    assert!(shown(&mut rig).same_as(&was), "Escape");
+    // Ctrl+Z takes back a corner too, the last one with the shape, though
+    // there is nothing in the history; an earlier edit stays.
+    let undo = |rig: &mut Rig| {
+        rig.harness
+            .key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        rig.frames("Ctrl+Z");
+    };
+    let ed = rig.harness.state_mut().editor_mut();
+    assert!(!ed.tab().unwrap().history.can_undo());
+    corners(&mut rig, 4);
+    undo(&mut rig);
+    press(&mut rig, Key::Enter);
+    assert_eq!(object_boxes(&mut rig), [[200.0, 100.0, 300.0, 200.0]]);
+    let lifted = shown(&mut rig);
+    rig.escape();
+    let tool = json!({ "tool": "Selection" });
+    let ctx = rig.harness.ctx.clone();
+    let app = rig.harness.state_mut();
+    app.run(&ctx, "tool.select", &tool).unwrap();
+    rig.frames("again");
+    for (x, y) in [(350.0, 220.0), (380.0, 220.0)] {
+        click_doc(&mut rig, x, y);
+    }
+    for open in [true, false] {
+        undo(&mut rig);
+        let ed = rig.harness.state_mut().editor_mut();
+        assert_eq!(ed.selecting.polygon_open(), open);
+        assert!(shown(&mut rig).same_as(&lifted));
+    }
+    undo(&mut rig);
+    assert!(shown(&mut rig).same_as(&was), "then the selection");
+
+    // A line has no area: said, not silent.
+    for x in [200.0, 250.0, 300.0] {
+        click_doc(&mut rig, x, 100.0);
+    }
+    rig.harness.state_mut().editor_mut().status = None;
+    press(&mut rig, Key::Enter);
+    assert!(shown(&mut rig).same_as(&was));
+    let said = rig.harness.state_mut().editor_mut().status.take();
+    assert!(said.unwrap().0.contains("no whole pixel"));
+
+    // All corners taken back one by one: the next key is for the image.
+    corners(&mut rig, 1);
+    press(&mut rig, Key::Backspace);
+    let ed = rig.harness.state_mut().editor_mut();
+    assert!(!ed.selecting.polygon_open());
+}
+
+/// Another tool, another capture or a command ends a polygon being drawn;
+/// what lies under a corner is not picked up meanwhile.
+#[test]
+fn an_unfinished_polygon_is_dropped() {
+    use egui::{Key, Modifiers};
+    let (mut rig, _) = selection_rig("selection-dropped");
+    let line = json!({
+        "kind": { "Line": { "a": { "x": 200, "y": 200 }, "b": { "x": 300, "y": 200 } } },
+    });
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.run("object.add", &line).unwrap();
+    let rect = json!({ "min": { "x": 10, "y": 200 }, "max": { "x": 90, "y": 250 } });
+    let text = json!({ "kind": { "Text": { "rect": rect, "text": "Hi" } } });
+    ed.run("object.add", &text).unwrap();
+    ed.clear_selection();
+    ed.set_tool(Tool::Selection);
+    let with_objects = shown(&mut rig);
+    rig.frames("line");
+    rig.harness.get_by_label("Polygon").click();
+    rig.frames("Polygon");
+    let open = |rig: &mut Rig| {
+        for (x, y) in [(200.0, 100.0), (300.0, 100.0), (250.0, 200.0)] {
+            click_doc(rig, x, y);
+        }
+        let ed = rig.harness.state_mut().editor_mut();
+        assert!(ed.selection().is_empty() && ed.selecting.polygon_open());
+    };
+    type End = fn(&mut Rig);
+    let ends: [(&str, End); 5] = [
+        ("a tool", |rig| {
+            rig.harness.key_press(Key::V);
+            rig.frames("V");
+            assert_ne!(rig.harness.state_mut().editor_mut().tool, Tool::Selection);
+        }),
+        ("another shape", |rig| {
+            rig.harness.get_by_label("Ellipse").click();
+        }),
+        ("another capture", |rig| {
+            let ed = rig.harness.state_mut().editor_mut();
+            ed.activate(0);
+            ed.activate(1);
+        }),
+        ("another command", |rig| {
+            rig.harness.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+            rig.frames("redo");
+            rig.harness.state_mut().editor_mut().redo();
+        }),
+        ("typing", |rig| {
+            // As Edit Text in the context menu does.
+            let ed = rig.harness.state_mut().editor_mut();
+            let id = ed.doc().unwrap().objects[1].id;
+            ed.begin_text_edit(id);
+        }),
+    ];
+    for (name, end) in ends {
+        open(&mut rig);
+        end(&mut rig);
+        rig.frames(name);
+        let ed = rig.harness.state_mut().editor_mut();
+        assert!(!ed.selecting.polygon_open(), "{name}");
+        ed.finish_interactions();
+        ed.clear_selection();
+        ed.set_tool(Tool::Selection);
+        let doc = shown(&mut rig);
+        assert!(doc.same_as(&with_objects), "{name}");
+        rig.frames(name);
+        rig.harness.get_by_label("Polygon").click();
+        rig.frames("Polygon");
+    }
+}
+
+/// With Snap to object a box drawn roughly round a button is as large as the
+/// button, unless Alt is held; it is off at first.
+#[test]
+fn a_selection_snaps_to_a_button() {
+    let (mut rig, _) = selection_rig("selection-snap");
+    let drawn = |rig: &mut Rig, mods| {
+        drag_doc_holding(rig, mods, (97.0, 76.0), (184.0, 123.0));
+        let boxes = object_boxes(rig);
+        rig.harness.state_mut().editor_mut().undo();
+        rig.escape();
+        boxes
+    };
+    let (none, alt) = (egui::Modifiers::NONE, egui::Modifiers::ALT);
+    let rough = [[97.0, 76.0, 184.0, 123.0]];
+    assert_eq!(drawn(&mut rig, none), rough);
+    rig.harness.get_by_label("Snap to object").click();
+    rig.frames("on");
+    assert_eq!(drawn(&mut rig, none), [[100.0, 80.0, 180.0, 120.0]]);
+    assert_eq!(drawn(&mut rig, alt), rough);
+    // Not for shapes that are no box.
+    let off = |rig: &Rig| {
+        let snap = rig.harness.get_by_label("Snap to object");
+        snap.accesskit_node().is_disabled()
+    };
+    for (shape, disabled) in [("Ellipse", false), ("Polygon", true), ("Freehand", true)] {
+        rig.harness.get_by_label(shape).click();
+        rig.frames(shape);
+        assert_eq!(off(&rig), disabled, "{shape}");
+    }
+}
+
+/// Auto Fill, chosen before or after the selection was drawn, continues what
+/// is around it; still one undo step. A piece moved since is not filled anew.
+/// The choices are kept in the settings.
+#[test]
+fn the_fill_changes_for_the_piece_just_lifted() {
+    let (mut rig, was) = selection_rig("selection-fill");
+    let hole = |rig: &mut Rig| shown(rig).base.get_pixel(140, 100).0;
+    let over_the_button = ((90.0, 70.0), (190.0, 130.0));
+    drag_doc(&mut rig, over_the_button.0, over_the_button.1);
+    assert_eq!(hole(&mut rig), [0; 4]);
+    for (label, expected) in [("Auto Fill", [240, 240, 240, 255]), ("Transparent", [0; 4])] {
+        rig.harness.get_by_label(label).click();
+        rig.frames(label);
+        assert_eq!(hole(&mut rig), expected, "{label}");
+        let ed = rig.harness.state_mut().editor_mut();
+        assert_eq!(ed.selection().len(), 1, "{label}");
+    }
+    rig.harness.state_mut().editor_mut().undo();
+    assert!(shown(&mut rig).same_as(&was), "one step");
+    rig.escape();
+
+    rig.harness.get_by_label("Auto Fill").click();
+    rig.frames("Auto Fill");
+    drag_doc(&mut rig, over_the_button.0, over_the_button.1);
+    assert_eq!(hole(&mut rig), [240, 240, 240, 255]);
+    drag_doc(&mut rig, (140.0, 100.0), (240.0, 200.0));
+    rig.harness.get_by_label("Transparent").click();
+    rig.frames("Transparent");
+    assert_eq!(hole(&mut rig), [240, 240, 240, 255], "moved since");
+
+    rig.harness.get_by_label("Auto Fill").click();
+    rig.harness.get_by_label("Freehand").click();
+    rig.frames("chosen");
+    let kept = rig.harness.state_mut().settings_mut().selection;
+    assert_eq!(kept.shape, peekture_engine::lift::SelectShape::Lasso);
+    assert_eq!(kept.fill, peekture_engine::lift::LiftFill::AutoFill);
+}
+
+/// Without memory for it, a shape is not lifted; a polygon stays to try again.
+#[test]
+fn a_selection_without_room_changes_nothing() {
+    let (mut rig, _) = selection_rig("selection-room");
+    let ed = rig.harness.state_mut().editor_mut();
+    let big = peekture_doc::Document::new(image::RgbaImage::new(5000, 4000));
+    ed.open(big.clone(), None);
+    ed.set_tool(Tool::Selection);
+    rig.frames("big");
+    rig.harness.state_mut().editor_mut().memory = || {
+        Some(peekture_engine::memory::MemoryStatus {
+            available: 1 << 20,
+            physical: 1 << 20,
+            total: 8 << 30,
+        })
+    };
+    for shape in ["Rectangle", "Ellipse", "Freehand", "Polygon"] {
+        rig.harness.get_by_label(shape).click();
+        rig.frames(shape);
+        let corners = [(1000.0, 1000.0), (3000.0, 1000.0), (3000.0, 3000.0)];
+        if shape == "Polygon" {
+            for (x, y) in corners {
+                click_doc(&mut rig, x, y);
+            }
+            rig.harness.key_press(egui::Key::Enter);
+            rig.frames("Enter");
+        } else {
+            drag_through(&mut rig, &corners);
+        }
+        assert!(shown(&mut rig).same_as(&big), "{shape}");
+        let ed = rig.harness.state_mut().editor_mut();
+        let (said, _) = ed.status.take().expect(shape);
+        assert!(said.contains("memory"), "{shape}: {said}");
+    }
+    let ed = rig.harness.state_mut().editor_mut();
+    assert!(ed.selecting.polygon_open());
+}
+
+/// An undo refused for want of memory, or asked about first, changes no
+/// fill: the piece was lifted a second time, out of its own hole.
+#[test]
+fn the_fill_stays_when_undo_is_refused() {
+    let (mut rig, _) = selection_rig("selection-refused");
+    let picture = image::RgbaImage::from_fn(5000, 4000, |x, y| {
+        image::Rgba([(x % 251) as u8, (y % 13) as u8, 0, 255])
+    });
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.open(peekture_doc::Document::new(picture), None);
+    ed.set_tool(Tool::Selection);
+    ed.tab_mut().unwrap().history =
+        peekture_engine::History::with_budgets(200, peekture_engine::history::PIXEL_BUDGET, 0);
+    ed.memory = || None;
+    rig.frames("large");
+    drag_doc(&mut rig, (1000.0, 1000.0), (3000.0, 3000.0));
+    let lifted = shown(&mut rig);
+    assert_eq!(lifted.objects.len(), 1);
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.ask_if_slow = true;
+    ed.memory = || {
+        Some(peekture_engine::memory::MemoryStatus {
+            available: 32 << 30,
+            physical: 512 << 20,
+            total: 8 << 30,
+        })
+    };
+    rig.harness.get_by_label("Auto Fill").click();
+    rig.frames("Auto Fill");
+    assert!(shown(&mut rig).same_as(&lifted));
+    let ed = rig.harness.state_mut().editor_mut();
+    assert!(ed.pending_slow.is_none());
+    assert!(ed.status.take().unwrap().0.contains("next selection"));
+}
+
+/// Snap to object sees what the user sees: an edge under a bar does not
+/// attract.
+#[test]
+fn a_selection_does_not_snap_to_what_is_hidden() {
+    let (mut rig, doc) = selection_rig("selection-hidden");
+    let ed = rig.harness.state_mut().editor_mut();
+    let mut doc = doc;
+    let bar = peekture_doc::ObjectKind::Shape {
+        rect: peekture_doc::Rect::from_xywh(60.0, 50.0, 160.0, 100.0),
+    };
+    let style = peekture_doc::Style {
+        stroke: peekture_doc::Color::BLACK,
+        fill: peekture_doc::Color::BLACK,
+        shadow: false,
+        ..Default::default()
+    };
+    doc.add(bar, style);
+    ed.open(doc, None);
+    ed.set_tool(Tool::Selection);
+    rig.harness.state_mut().settings_mut().selection.snap = true;
+    rig.frames("hidden");
+    // From beside the bar over the button it hides.
+    drag_doc(&mut rig, (230.0, 160.0), (97.0, 76.0));
+    assert_eq!(object_boxes(&mut rig), [[97.0, 76.0, 230.0, 160.0]]);
+}
