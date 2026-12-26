@@ -172,22 +172,52 @@ pub fn paste_chord_down() -> bool {
     }
 }
 
-pub fn monitors() -> Result<Vec<MonitorInfo>> {
-    let mut out = Vec::new();
-    for m in xcap::Monitor::all()? {
-        out.push(MonitorInfo {
-            name: m.friendly_name().or_else(|_| m.name()).unwrap_or_default(),
-            rect: PxRect {
-                x: m.x()?,
-                y: m.y()?,
-                width: m.width()?,
-                height: m.height()?,
-            },
-            scale: m.scale_factor().unwrap_or(1.0),
-            primary: m.is_primary().unwrap_or(false),
-        });
+/// How many pixels one unit of xcap's monitor sizes is. Windows gives pixels.
+/// macOS gives points and Linux divides by the scale, while the pictures have
+/// all pixels: read as pixels, a picture at 200 % kept its top left quarter.
+/// With several scales (macOS), the largest counts for all, so nothing gets
+/// less sharp and the monitors still lie next to each other.
+fn pixels_per_unit(monitors: &[xcap::Monitor]) -> f32 {
+    if cfg!(windows) {
+        return 1.0;
     }
-    Ok(out)
+    let scales = monitors.iter().filter_map(|m| m.scale_factor().ok());
+    scales.filter(|s| s.is_finite()).fold(1.0, f32::max)
+}
+
+/// `rect` in units of `by` pixels, in pixels.
+fn to_pixels(rect: PxRect, by: f32) -> PxRect {
+    PxRect {
+        x: (rect.x as f32 * by).round() as i32,
+        y: (rect.y as f32 * by).round() as i32,
+        width: (rect.width as f32 * by).round() as u32,
+        height: (rect.height as f32 * by).round() as u32,
+    }
+}
+
+fn monitor_info(m: &xcap::Monitor, by: f32) -> Result<MonitorInfo> {
+    let rect = PxRect {
+        x: m.x()?,
+        y: m.y()?,
+        width: m.width()?,
+        height: m.height()?,
+    };
+    Ok(MonitorInfo {
+        name: m.friendly_name().or_else(|_| m.name()).unwrap_or_default(),
+        rect: to_pixels(rect, by),
+        scale: if by == 1.0 {
+            m.scale_factor().unwrap_or(1.0)
+        } else {
+            by
+        },
+        primary: m.is_primary().unwrap_or(false),
+    })
+}
+
+pub fn monitors() -> Result<Vec<MonitorInfo>> {
+    let all = xcap::Monitor::all()?;
+    let by = pixels_per_unit(&all);
+    all.iter().map(|m| monitor_info(m, by)).collect()
 }
 
 /// Visible, non-minimized top-level windows, front-most first.
@@ -195,6 +225,12 @@ pub fn monitors() -> Result<Vec<MonitorInfo>> {
 pub fn windows(exclude_prefix: Option<&str>) -> Vec<WindowInfo> {
     let Ok(all) = xcap::Window::all() else {
         return Vec::new();
+    };
+    // Linux gives windows in pixels, unlike its monitors.
+    let by = if cfg!(target_os = "macos") {
+        xcap::Monitor::all().map_or(1.0, |m| pixels_per_unit(&m))
+    } else {
+        1.0
     };
     let mut v: Vec<(i32, WindowInfo)> = all
         .into_iter()
@@ -212,6 +248,7 @@ pub fn windows(exclude_prefix: Option<&str>) -> Vec<WindowInfo> {
                 width: w.width().ok()?,
                 height: w.height().ok()?,
             };
+            let rect = to_pixels(rect, by);
             if rect.width < 8 || rect.height < 8 {
                 return None;
             }
@@ -232,18 +269,10 @@ pub fn capture_desktop(exclude_prefix: Option<&str>) -> Result<DesktopShot> {
     let cursor = cursor_position();
     let windows = windows(exclude_prefix);
     let mut shots = Vec::new();
-    for m in xcap::Monitor::all()? {
-        let info = MonitorInfo {
-            name: m.friendly_name().or_else(|_| m.name()).unwrap_or_default(),
-            rect: PxRect {
-                x: m.x()?,
-                y: m.y()?,
-                width: m.width()?,
-                height: m.height()?,
-            },
-            scale: m.scale_factor().unwrap_or(1.0),
-            primary: m.is_primary().unwrap_or(false),
-        };
+    let all = xcap::Monitor::all()?;
+    let by = pixels_per_unit(&all);
+    for m in &all {
+        let info = monitor_info(m, by)?;
         match m.capture_image() {
             Ok(img) => shots.push((info, img)),
             Err(e) => log::warn!("monitor {} capture failed: {e}", info.name),
@@ -252,33 +281,7 @@ pub fn capture_desktop(exclude_prefix: Option<&str>) -> Result<DesktopShot> {
     if shots.is_empty() {
         return Err(CaptureError::NoMonitors);
     }
-    let x0 = shots.iter().map(|(m, _)| m.rect.x).min().unwrap_or(0);
-    let y0 = shots.iter().map(|(m, _)| m.rect.y).min().unwrap_or(0);
-    let x1 = shots
-        .iter()
-        .map(|(m, _)| m.rect.x + m.rect.width as i32)
-        .max()
-        .unwrap_or(1);
-    let y1 = shots
-        .iter()
-        .map(|(m, _)| m.rect.y + m.rect.height as i32)
-        .max()
-        .unwrap_or(1);
-    let bounds = PxRect {
-        x: x0,
-        y: y0,
-        width: (x1 - x0) as u32,
-        height: (y1 - y0) as u32,
-    };
-    let mut image = RgbaImage::from_pixel(bounds.width, bounds.height, image::Rgba([0, 0, 0, 255]));
-    for (m, img) in &shots {
-        imageops::replace(
-            &mut image,
-            img,
-            (m.rect.x - x0) as i64,
-            (m.rect.y - y0) as i64,
-        );
-    }
+    let (image, bounds) = compose(&shots);
     Ok(DesktopShot {
         image,
         bounds,
@@ -288,12 +291,50 @@ pub fn capture_desktop(exclude_prefix: Option<&str>) -> Result<DesktopShot> {
     })
 }
 
+/// The pictures of all monitors, each at its place, and the area they cover.
+/// A picture of another size than its monitor's (a less sharp monitor next to
+/// a sharper one) is scaled to it; a pixel or two are only rounding.
+fn compose(shots: &[(MonitorInfo, RgbaImage)]) -> (RgbaImage, PxRect) {
+    let rects = || shots.iter().map(|(m, _)| m.rect);
+    let x0 = rects().map(|r| r.x).min().unwrap_or(0);
+    let y0 = rects().map(|r| r.y).min().unwrap_or(0);
+    let x1 = rects().map(|r| r.x + r.width as i32).max().unwrap_or(1);
+    let y1 = rects().map(|r| r.y + r.height as i32).max().unwrap_or(1);
+    let bounds = PxRect {
+        x: x0,
+        y: y0,
+        width: (x1 - x0) as u32,
+        height: (y1 - y0) as u32,
+    };
+    let mut image = RgbaImage::from_pixel(bounds.width, bounds.height, image::Rgba([0, 0, 0, 255]));
+    for (m, img) in shots {
+        let (w, h) = (m.rect.width, m.rect.height);
+        let scaled = (img.width().abs_diff(w) > 2 || img.height().abs_diff(h) > 2)
+            .then(|| imageops::resize(img, w, h, imageops::FilterType::CatmullRom));
+        imageops::replace(
+            &mut image,
+            scaled.as_ref().unwrap_or(img),
+            (m.rect.x - x0) as i64,
+            (m.rect.y - y0) as i64,
+        );
+    }
+    (image, bounds)
+}
+
 /// Capture one virtual-desktop rectangle (live, not from a snapshot).
 /// Used for the repeated grabs of Scrolling / Panoramic capture.
 pub fn capture_region(r: PxRect) -> Result<RgbaImage> {
     let mut out: Option<RgbaImage> = None;
     let mut hit = false;
-    for m in xcap::Monitor::all()? {
+    let all = xcap::Monitor::all()?;
+    let by = pixels_per_unit(&all);
+    if by != 1.0 {
+        // xcap takes the region in other units than it gives the picture in.
+        return capture_desktop(None)?
+            .crop(r)
+            .ok_or_else(|| CaptureError::Backend("region is outside every monitor".into()));
+    }
+    for m in all {
         let mr = PxRect {
             x: m.x()?,
             y: m.y()?,
@@ -952,6 +993,45 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// macOS gives the size of a sharp screen in points and its picture in
+    /// pixels: all of the picture is kept, and a less sharp screen next to it
+    /// is scaled to fill its place.
+    #[test]
+    fn a_sharp_screen_is_captured_whole() {
+        let info = |x, by| MonitorInfo {
+            name: String::new(),
+            rect: to_pixels(
+                PxRect {
+                    x,
+                    y: 0,
+                    width: 20,
+                    height: 10,
+                },
+                by,
+            ),
+            scale: by,
+            primary: x == 0,
+        };
+        let (red, blue) = (image::Rgba([255, 0, 0, 255]), image::Rgba([0, 0, 255, 255]));
+        let mut sharp = RgbaImage::from_pixel(40, 20, red);
+        sharp.put_pixel(39, 19, blue);
+        let plain = RgbaImage::from_pixel(20, 10, blue);
+        let (image, bounds) = compose(&[(info(0, 2.0), sharp), (info(20, 2.0), plain)]);
+        assert_eq!((bounds.width, bounds.height), (80, 20));
+        assert_eq!(*image.get_pixel(0, 0), red);
+        assert_eq!(
+            *image.get_pixel(39, 19),
+            blue,
+            "the sharp screen's last pixel"
+        );
+        assert_eq!(*image.get_pixel(40, 0), blue);
+        assert_eq!(
+            *image.get_pixel(79, 19),
+            blue,
+            "the other screen fills its place"
+        );
+    }
 
     /// Linux and macOS end a session's programs with SIGTERM (SIGHUP when
     /// the terminal goes): what [`on_session_end`] was given runs first, then
