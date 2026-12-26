@@ -37,7 +37,8 @@
 //! * `--grab-text`         show the Grab Text result window with sample text
 //! * `--redacting STEP`    show the card of a Smart Redact: `download`, `find`, `read`,
 //!   `done` or `failed`, or its `panel` with made-up text found, or with `nothing` but
-//!   the word Hello in the image. With `--tool blur` its panel is there too
+//!   the word Hello in the image. With `--tool blur` its panel is there too.
+//!   Or the folder of the text recognition models: the panel with what they find
 //!
 //! Settings and the capture library live in a temporary folder, so the picture does not
 //! depend on (or change) the user's own data.
@@ -264,6 +265,21 @@ fn demo_document() -> Document {
     d
 }
 
+/// The text in `image`, read with the models in the folder `dir`.
+fn read_text(dir: &str, image: &image::RgbaImage) -> Result<Vec<peekture_ocr::TextLine>> {
+    let models = peekture_ocr::ModelDirs {
+        shipped: None,
+        downloaded: dir.into(),
+    };
+    if !models.present() {
+        return Err(format!("no text recognition models in {dir}").into());
+    }
+    let engine = peekture_ocr::OcrEngine::load(&models)?;
+    let lines = peekture_ocr::Lines::All;
+    let go_on = &mut |_| std::ops::ControlFlow::Continue(());
+    Ok(engine.recognize_watched(image, lines, go_on)?)
+}
+
 /// Lines of text for Smart Redact, as if they stood on the demo document.
 fn sample_text() -> Vec<peekture_ocr::TextLine> {
     let line = |text: &str, x: f32, y: f32| {
@@ -452,6 +468,11 @@ fn run(args: &Args) -> Result<()> {
                 ),
                 "panel" => editor.redact_lines(sample_text(), "Hello, a long custom word"),
                 "nothing" => editor.redact_lines(sample_text().split_off(5), ""),
+                dir if std::path::Path::new(dir).is_dir() => {
+                    let image = editor.doc().map(|d| (*d.base).clone());
+                    let lines = read_text(dir, &image.ok_or("no image is open")?)?;
+                    editor.redact_lines(lines, "");
+                }
                 _ => return Err(format!("unknown step `{at}`").into()),
             }
         }

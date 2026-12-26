@@ -9,8 +9,16 @@ code, icons, images or text of the reference vendor's.
 
 | File | Origin | Licence |
 |---|---|---|
+| `docs/images/icon.png` | Peekture's app icon, `crates/render/src/icon.rs` | MIT OR Apache-2.0 (ours) |
+| `docs/images/editor-light.png` | Picture of Peekture itself, with an invented sample page | MIT OR Apache-2.0 (ours) |
+| `docs/images/editor-dark.png` | Picture of Peekture itself, with an invented sample page | MIT OR Apache-2.0 (ours) |
+| `docs/images/capture-light.png` | Picture of Peekture itself, with an invented sample page | MIT OR Apache-2.0 (ours) |
+| `docs/images/capture-dark.png` | Picture of Peekture itself, with an invented sample page | MIT OR Apache-2.0 (ours) |
+| `docs/images/smart-redact.png` | Picture of Peekture itself, with an invented sample page | MIT OR Apache-2.0 (ours) |
+| `docs/images/magnifier.png` | Picture of Peekture itself, with an invented sample page | MIT OR Apache-2.0 (ours) |
+| `docs/images/grab-text.png` | Picture of Peekture itself, with an invented sample page | MIT OR Apache-2.0 (ours) |
 
-None yet. The toolbar and menu icons are drawn in code
+The toolbar and menu icons are drawn in code
 (`crates/ui-common/src/icons.rs`); Quick Styles and stamps are built in code too.
 A new image, font or other asset file gets a row here.
 
