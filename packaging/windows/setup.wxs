@@ -6,7 +6,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
   <Bundle Name="Peekture"
-          Manufacturer="Peekture contributors"
+          Manufacturer="Rojbaş"
           Version="$(var.Version)"
           UpgradeCode="B7D0A3F4-52C6-4E1B-9A78-3C1E6F0D8B25"
           IconSourceFile="$(var.RootDir)\assets\peekture.ico">

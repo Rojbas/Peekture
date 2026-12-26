@@ -10,7 +10,7 @@ rust-version = "1.90"
 license = "MIT OR Apache-2.0"
 # Nothing is published to crates.io (cargo-deny relies on this too).
 publish = false
-authors = ["Peekture contributors"]
+authors = ["Rojbaş"]
 
 [workspace.dependencies]
 peekture-geom = { path = "crates/geom" }
