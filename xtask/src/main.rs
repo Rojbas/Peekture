@@ -360,7 +360,12 @@ fn dist() -> Result<()> {
     } else {
         "linux"
     };
-    let name = format!("Peekture-{ver}-{os}-x64-portable");
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    };
+    let name = format!("Peekture-{ver}-{os}-{arch}-portable");
     let stage = dist.join(&name);
     if stage.exists() {
         std::fs::remove_dir_all(&stage)?;
@@ -385,7 +390,7 @@ fn dist() -> Result<()> {
     std::fs::write(
         stage.join("portable.txt"),
         "This file switches Peekture to portable mode:\r\n\
-         settings and the capture library are stored in the 'data' folder next to peekture.exe.\r\n\
+         settings and the capture library are stored in the 'data' folder next to the programs.\r\n\
          Delete this file to use the per-user application data folder instead.\r\n",
     )?;
     font_licenses(&stage.join("licenses").join("fonts"))?;
