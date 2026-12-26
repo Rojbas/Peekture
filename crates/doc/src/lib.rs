@@ -72,9 +72,13 @@ pub enum Effect {
     CaptureInfo {
         text: String,
     },
+    /// Always on one line.
     Watermark {
         text: String,
         opacity: f32,
+        /// From the bottom left to the top right.
+        #[serde(default)]
+        diagonal: bool,
     },
 }
 

@@ -1612,6 +1612,7 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
         ("Watermark", || Effect::Watermark {
             text: "CONFIDENTIAL".into(),
             opacity: 0.25,
+            diagonal: true,
         }),
     ];
     let source = doc.meta.source.clone();
@@ -1751,8 +1752,13 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                         Effect::CaptureInfo { text } => {
                             ui.text_edit_singleline(text);
                         }
-                        Effect::Watermark { text, opacity } => {
+                        Effect::Watermark {
+                            text,
+                            opacity,
+                            diagonal,
+                        } => {
                             ui.text_edit_singleline(text);
+                            crate::theme::checkbox(ui, diagonal, "Diagonal");
                             percent_row(ui, "Opacity", opacity, 1.0, 5.0..=100.0);
                         }
                         _ => {}

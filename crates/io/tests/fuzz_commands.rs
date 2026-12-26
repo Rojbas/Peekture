@@ -73,7 +73,9 @@ fn effect(r: &mut Rng) -> Value {
             json!({ "TornEdge": { "size": r.num(0, 30), "top": true, "right": false, "bottom": true, "left": false } })
         }
         3 => json!("Grayscale"),
-        4 => json!({ "Watermark": { "text": "draft", "opacity": 0.5 } }),
+        4 => {
+            json!({ "Watermark": { "text": "draft", "opacity": 0.5, "diagonal": r.below(2) == 0 } })
+        }
         _ => json!("Invert"),
     }
 }

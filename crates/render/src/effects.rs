@@ -3,11 +3,11 @@
 
 use crate::objects::{paint, rounded_rect_path};
 use crate::pixels::{as_pixels, box_blur_rgba, image_to_pixmap, pixmap_into_image};
-use crate::text::{TextAlign, draw_text_color};
+use crate::text::{TextAlign, draw_text_color, measure_text};
 use image::RgbaImage;
 use peekture_doc::{Color, Effect, Pt, Rect, Style};
 use rayon::prelude::*;
-use tiny_skia::{FillRule, Mask, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{FillRule, FilterQuality, Mask, Pixmap, PixmapPaint, Transform};
 
 /// How much `e` adds to the width and the height of a `w` × `h` image, as
 /// [`apply_effects`] makes it (saturating: a huge setting is a huge size).
@@ -115,7 +115,11 @@ pub fn apply_effects(
             } => {
                 torn_edge(&mut img, *size, [*top, *right, *bottom, *left]);
             }
-            Effect::Watermark { text, opacity } => img = watermark(img, text, *opacity),
+            Effect::Watermark {
+                text,
+                opacity,
+                diagonal,
+            } => img = watermark(img, text, *opacity, *diagonal),
             Effect::CaptureInfo { text } if fits(&img, e) => img = capture_info(img, text),
             _ => {}
         }
@@ -394,32 +398,161 @@ fn capture_info(img: RgbaImage, text: &str) -> RgbaImage {
     pixmap_into_image(out)
 }
 
-fn watermark(img: RgbaImage, text: &str, opacity: f32) -> RgbaImage {
-    let (w, h) = img.dimensions();
-    let mut pm = image_to_pixmap(&img);
-    let style = Style {
-        font_size: (w.min(h) as f32 / 7.0).max(12.0),
+/// The font size of a watermark on one line, and the size of that line: as
+/// large as fits `w` × `h` turned by `angle`, up to a share of the shorter side.
+fn watermark_font(text: &str, style: &mut Style, (w, h): (f32, f32), angle: f32) -> (f32, f32) {
+    let share = if angle == 0.0 { 7.0 } else { 2.5 };
+    style.font_size = (w.min(h) / share).clamp(12.0, 4096.0);
+    let (tw, th) = measure_text(text, style, None);
+    let (sin, cos) = angle.sin_cos();
+    let across = tw * cos + th * sin;
+    let down = tw * sin + th * cos;
+    let fits = (0.92 * w / across.max(1.0)).min(0.92 * h / down.max(1.0));
+    if fits < 1.0 {
+        style.font_size *= fits;
+    }
+    measure_text(text, style, None)
+}
+
+fn watermark(img: RgbaImage, text: &str, opacity: f32, diagonal: bool) -> RgbaImage {
+    // The layout breaks lines at all of these.
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let words = text.split(breaks).map(str::trim).filter(|s| !s.is_empty());
+    let text = words.collect::<Vec<_>>().join(" ");
+    // Text takes only its colour's alpha: the watermark's opacity goes there.
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if text.is_empty() || alpha == 0 {
+        return img;
+    }
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    let angle = if diagonal { h.atan2(w) } else { 0.0 };
+    let mut style = Style {
         bold: true,
         ..Style::default()
     };
-    let r = Rect::from_xywh(0.0, 0.0, w as f32, h as f32);
-    // Text takes only its colour's alpha: the watermark's opacity goes there.
-    let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let (tw, th) = watermark_font(&text, &mut style, (w, h), angle);
+    // Drawn flat first, then turned. A text too long for any size is cut off
+    // at both ends. Larger than measured: rounding would break the line, and
+    // letters reach out of it (`the_letters_of_a_watermark_are_whole`).
+    let edge = (style.font_size * 0.5).ceil();
+    let (long, high) = (tw.ceil() + 2.0 * edge, th.ceil() + 2.0 * edge);
+    let seen = long.min(w.hypot(h).ceil());
+    let Some(mut flat) = Pixmap::new(seen as u32, high as u32) else {
+        return img;
+    };
     draw_text_color(
-        &mut pm,
-        text,
-        r,
+        &mut flat,
+        &text,
+        Rect::from_xywh(((seen - long) / 2.0).round(), 0.0, long, high),
         &style,
         TextAlign::Center,
         Color::rgba(128, 128, 128, alpha),
         Transform::identity(),
     );
+    let mut pm = image_to_pixmap(&img);
+    let (x, y) = ((w - seen) / 2.0, (h - high) / 2.0);
+    let (ts, quality) = if diagonal {
+        let turned = Transform::from_rotate_at(-angle.to_degrees(), w / 2.0, h / 2.0);
+        (turned.pre_translate(x, y), FilterQuality::Bilinear)
+    } else {
+        let placed = Transform::from_translate(x.round(), y.round());
+        (placed, FilterQuality::Nearest)
+    };
+    let paint = PixmapPaint {
+        quality,
+        ..PixmapPaint::default()
+    };
+    pm.draw_pixmap(0, 0, flat.as_ref(), &paint, ts, None);
     pixmap_into_image(pm)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where the watermark shows, as (x, y) in shares of the image.
+    fn marked(text: &str, (w, h): (u32, u32), diagonal: bool) -> Vec<(f32, f32)> {
+        let img = RgbaImage::from_pixel(w, h, image::Rgba([255; 4]));
+        let mark = Effect::Watermark {
+            text: text.into(),
+            opacity: 1.0,
+            diagonal,
+        };
+        let (out, _) = apply_effects(img, 0.0, &[mark]);
+        assert_eq!(out.dimensions(), (w, h));
+        let on = out.enumerate_pixels().filter(|(_, _, p)| p.0[0] < 200);
+        on.map(|(x, y, _)| (x as f32 / w as f32, y as f32 / h as f32))
+            .collect()
+    }
+
+    fn span(v: impl Iterator<Item = f32>) -> (f32, f32) {
+        v.fold((1.0, 0.0), |(a, b), x| (a.min(x), b.max(x)))
+    }
+
+    /// It broke into lines on a narrow image.
+    #[test]
+    fn a_watermark_stays_on_one_line() {
+        for (w, h) in [(900, 560), (300, 900), (200, 200)] {
+            for text in ["CONFIDENTIAL", "NOT FOR\nPUBLICATION\r YET"] {
+                let on = marked(text, (w, h), false);
+                let (x0, x1) = span(on.iter().map(|p| p.0));
+                let (y0, y1) = span(on.iter().map(|p| p.1));
+                assert!(x0 > 0.02 && x1 < 0.98 && x1 - x0 > 0.5, "{w}: {x0} {x1}");
+                let lines = (y1 - y0) * h as f32 / (w.min(h) as f32 / 7.0);
+                assert!(lines > 0.1 && lines < 1.2, "{w} x {h}: {lines}");
+                assert!((y0 + y1 - 1.0).abs() < 0.1, "{y0} {y1}");
+            }
+        }
+    }
+
+    /// From the bottom left to the top right, whole, on any shape of image.
+    #[test]
+    fn a_diagonal_watermark_goes_up_to_the_right() {
+        for size in [(900, 560), (300, 900), (1200, 200)] {
+            let on = marked("CONFIDENTIAL", size, true);
+            let (x0, x1) = span(on.iter().map(|p| p.0));
+            let (y0, y1) = span(on.iter().map(|p| p.1));
+            assert!(x0 > 0.0 && x1 < 0.99 && y0 > 0.0 && y1 < 0.99, "{size:?}");
+            assert!(x1 - x0 > 0.4 && y1 - y0 > 0.4, "{size:?}");
+            let (mut up, mut down) = (0, 0);
+            for (x, y) in on.iter().map(|(x, y)| (x - 0.5, y - 0.5)) {
+                if x.abs() > 0.15 && y.abs() > 0.15 {
+                    *(if x * y < 0.0 { &mut up } else { &mut down }) += 1;
+                }
+            }
+            assert!(up > 100 && down == 0, "{size:?}: {up} {down}");
+        }
+    }
+
+    /// The bottom of a "g" and the accents over a capital were cut off at the
+    /// edge of the line: their last row is a round end, not a cut.
+    #[test]
+    fn the_letters_of_a_watermark_are_whole() {
+        for (text, bottom) in [("g", true), ("\u{1ea4}", false)] {
+            let on = marked(text, (1400, 800), false);
+            let (y0, y1) = span(on.iter().map(|p| p.1));
+            let end = if bottom { y1 } else { y0 };
+            let width = |y: f32| on.iter().filter(|p| p.1 == y).count();
+            let widest = on.iter().map(|p| width(p.1)).max().unwrap();
+            assert!(
+                width(end) * 2 < widest,
+                "{text}: {} of {widest}",
+                width(end)
+            );
+        }
+    }
+
+    #[test]
+    fn odd_watermarks_do_not_panic() {
+        let long = "word ".repeat(3000);
+        for size in [(1, 1), (1, 3000), (3000, 1), (40, 30)] {
+            for text in ["", " ", "\n", "x", &long] {
+                for diagonal in [false, true] {
+                    marked(text, size, diagonal);
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_tiny_image_can_have_torn_edges() {

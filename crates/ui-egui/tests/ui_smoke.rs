@@ -1895,6 +1895,7 @@ fn the_effects_panel_leaves_the_settings_it_shows_alone() {
             Effect::Watermark {
                 text: "x".into(),
                 opacity,
+                diagonal: true,
             },
         ];
     });
