@@ -102,6 +102,12 @@ pub struct CaptureController {
     preset_count: usize,
     /// The Capture Window was open when the capture started.
     reopen_window: bool,
+    /// Where the pointer was when the capture started.
+    started_at: Option<(i32, i32)>,
+    /// The countdown was skipped: a full-screen capture is of the monitor of
+    /// `started_at`, not of the one with the Skip button
+    /// (`skip_captures_the_monitor_it_started_on`).
+    skipped: bool,
     saved: Option<SavedWindow>,
     /// The root window was made borderless / moved / resized.
     reshaped: bool,
@@ -147,6 +153,8 @@ impl Default for CaptureController {
             sent_height: WINDOW_SIZE_NO_PRESETS.y,
             preset_count: 0,
             reopen_window: false,
+            started_at: None,
+            skipped: false,
             saved: None,
             reshaped: false,
             cloak: None,
@@ -191,6 +199,8 @@ impl CaptureController {
             return;
         }
         self.options = options;
+        self.started_at = peekture_capture::cursor_position();
+        self.skipped = false;
         self.reopen_window = self.window_open;
         self.window_open = false;
         self.saved = Some(ctx.input(|i| {
@@ -490,8 +500,12 @@ impl CaptureController {
                     return None;
                 }
                 if self.options.mode == CaptureMode::Fullscreen {
-                    let img = shot.active_monitor().and_then(|m| shot.crop(m.rect));
-                    let source = shot.active_monitor().map(|m| m.name.clone());
+                    let first = self.started_at.filter(|_| self.skipped);
+                    let monitor = first
+                        .and_then(|(x, y)| shot.monitor_at(x, y))
+                        .or_else(|| shot.active_monitor());
+                    let img = monitor.and_then(|m| shot.crop(m.rect));
+                    let source = monitor.map(|m| m.name.clone());
                     self.finish(ctx);
                     let options = self.options;
                     return img.map(|image| Captured {
@@ -529,8 +543,13 @@ impl CaptureController {
         match &mut self.state {
             State::Countdown { until } => {
                 let left = until.saturating_duration_since(Instant::now());
-                if countdown_ui(ui, left.as_secs_f32().ceil() as u32) {
-                    self.finish(&ctx);
+                match countdown_ui(ui, left.as_secs_f32().ceil() as u32) {
+                    Some(Waited::Cancel) => self.finish(&ctx),
+                    Some(Waited::Skip) => {
+                        self.skipped = true;
+                        self.hide_and_wait(&ctx);
+                    }
+                    None => {}
                 }
                 None
             }
@@ -1561,9 +1580,16 @@ fn mode_icon(m: CaptureMode) -> Icon {
     }
 }
 
-/// The delay countdown widget. Returns true when cancelled.
-fn countdown_ui(ui: &mut egui::Ui, secs: u32) -> bool {
-    let mut cancel = false;
+/// What was clicked during the countdown.
+enum Waited {
+    Cancel,
+    /// Capture now.
+    Skip,
+}
+
+/// The delay countdown widget.
+fn countdown_ui(ui: &mut egui::Ui, secs: u32) -> Option<Waited> {
+    let mut chosen = None;
     let frame = egui::Frame::new()
         .fill(Color32::from_rgb(40, 42, 46))
         .inner_margin(10);
@@ -1575,18 +1601,30 @@ fn countdown_ui(ui: &mut egui::Ui, secs: u32) -> bool {
                     .color(Color32::WHITE),
             );
             ui.add_space(4.0);
-            let b = egui::Button::new(egui::RichText::new("Cancel").color(Color32::WHITE))
-                .fill(Color32::from_rgb(70, 72, 78));
-            if ui.add(b).clicked() {
-                cancel = true;
+        });
+        let gap = 8.0;
+        let size = vec2((ui.available_width() - gap) / 2.0, 26.0);
+        let button = |ui: &mut egui::Ui, text: &str| {
+            let b = egui::Button::new(egui::RichText::new(text).color(Color32::WHITE))
+                .fill(Color32::from_rgb(70, 72, 78))
+                .min_size(size);
+            ui.add(b).clicked()
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            if button(ui, "Skip") {
+                chosen = Some(Waited::Skip);
+            }
+            if button(ui, "Cancel") {
+                chosen = Some(Waited::Cancel);
             }
         });
     });
     if ui.ctx().input(|i| i.key_pressed(Key::Escape)) {
-        cancel = true;
+        chosen = Some(Waited::Cancel);
     }
     ui.ctx().request_repaint_after(Duration::from_millis(200));
-    cancel
+    chosen
 }
 
 // -------------------------------------------------------------------- overlay
@@ -2577,6 +2615,90 @@ mod tests {
         h.get_by_label("All-in-One").click();
         h.run();
         assert_eq!(h.state().settings.capture.delay_secs, 3);
+    }
+
+    /// The countdown's Skip captures at once, its Cancel does not capture.
+    #[test]
+    fn the_countdown_can_be_skipped() {
+        for (label, captures) in [("Skip", true), ("Cancel", false)] {
+            let capture = super::CaptureController {
+                state: super::State::Countdown {
+                    until: std::time::Instant::now() + std::time::Duration::from_secs(600),
+                },
+                ..super::CaptureController::default()
+            };
+            let mut h = egui_kittest::Harness::builder()
+                // The rig keeps 8 points free around it.
+                .with_size(super::COUNTDOWN_SIZE + egui::Vec2::splat(16.0))
+                .build_ui_state(
+                    |ui, c: &mut super::CaptureController| {
+                        if c.overlay_active() {
+                            let _ = c.overlay_ui(ui);
+                        }
+                    },
+                    capture,
+                );
+            h.step();
+            let all = egui::Rect::from_min_size(egui::pos2(8.0, 8.0), super::COUNTDOWN_SIZE);
+            for b in ["Skip", "Cancel"] {
+                assert!(
+                    all.contains_rect(h.get_by_label(b).rect()),
+                    "{b} is cut off"
+                );
+            }
+            h.get_by_label(label).click();
+            h.step();
+            h.step();
+            let waiting = matches!(h.state().state, super::State::Waiting { .. });
+            assert_eq!(waiting, captures, "{label}");
+            assert_eq!(h.state().is_busy(), captures, "{label}");
+        }
+    }
+
+    /// The Skip button is on the primary monitor, and so is the pointer then.
+    #[test]
+    fn skip_captures_the_monitor_it_started_on() {
+        use peekture_capture::{DesktopShot, MonitorInfo};
+        for (skipped, wanted) in [(true, "Second"), (false, "First")] {
+            let rect = |x| PxRect {
+                x,
+                y: 0,
+                width: 40,
+                height: 30,
+            };
+            let monitor = |name: &str, x| MonitorInfo {
+                name: name.into(),
+                rect: rect(x),
+                scale: 1.0,
+                primary: x == 0,
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(Ok(DesktopShot {
+                image: image::RgbaImage::new(80, 30),
+                bounds: PxRect {
+                    width: 80,
+                    ..rect(0)
+                },
+                monitors: vec![monitor("First", 0), monitor("Second", 40)],
+                windows: Vec::new(),
+                cursor: Some((5, 5)),
+            }))
+            .unwrap();
+            let now = std::time::Instant::now();
+            let mut c = super::CaptureController {
+                state: super::State::Waiting {
+                    until: now,
+                    started: now,
+                    rx: Some(rx),
+                },
+                started_at: Some((50, 5)),
+                skipped,
+                ..super::CaptureController::default()
+            };
+            c.options.mode = crate::settings::CaptureMode::Fullscreen;
+            let taken = c.logic_grab(&egui::Context::default()).unwrap();
+            assert_eq!(taken.source.as_deref(), Some(wanted));
+        }
     }
 
     #[test]
