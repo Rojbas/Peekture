@@ -29,7 +29,7 @@ xtask               packaging (`cargo xtask dist`)
 cargo run --release -p peekture          # the app
 cargo run --release -p peekture-cli -- capture -o shot.png
 cargo test --workspace
-cargo xtask dist                          # portable zip (+ MSI if WiX is installed)
+cargo xtask dist                          # portable zip (+ installers if WiX is installed)
 ```
 
 ### Commands
@@ -69,8 +69,10 @@ On Windows with the GNU toolchain (`x86_64-pc-windows-gnu`), a full
 mingw-w64 toolchain (for `dlltool`/`as`) must be on `PATH`, e.g. a portable
 [WinLibs](https://winlibs.com) folder. The MSVC toolchain needs nothing extra.
 
-The MSI is built with WiX v4+ (`dotnet tool install --global wix`) and installs
-per-user, without administrator rights.
+The MSI is built with WiX v5 (`dotnet tool install --global wix --version 5.0.2`) and
+installs per-user, without administrator rights. The setup program is the MSI in an
+`.exe`; it also needs
+`wix extension add -g WixToolset.BootstrapperApplications.wixext/5.0.2`.
 
 ## Pictures in the README
 

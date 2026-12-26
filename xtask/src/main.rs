@@ -423,7 +423,15 @@ fn dist() -> Result<()> {
     if cfg!(windows) {
         icon()?;
         match msi(&root, &bin, &models, &dist, &ver) {
-            Ok(p) => eprintln!("installer: {}", p.display()),
+            Ok(p) => {
+                eprintln!("installer: {}", p.display());
+                match setup(&root, &p, &dist, &ver) {
+                    Ok(p) => eprintln!("setup program: {}", p.display()),
+                    Err(e) => eprintln!(
+                        "setup program skipped: {e:#}\n  (it needs `wix extension add -g {WIX_SETUP}/<version of wix>`)"
+                    ),
+                }
+            }
             Err(e) => eprintln!(
                 "installer skipped: {e:#}\n  (install WiX with `dotnet tool install --global wix`)"
             ),
@@ -502,6 +510,28 @@ fn msi(root: &Path, bin: &Path, models: &Path, dist: &Path, ver: &str) -> Result
         .arg(format!("RootDir={}", root.display()))
         .arg("-d")
         .arg(format!("ModelsDir={}", models.display()))
+        .arg("-o")
+        .arg(&out))?;
+    Ok(out)
+}
+
+/// The WiX extension with the window of the setup program.
+const WIX_SETUP: &str = "WixToolset.BootstrapperApplications.wixext";
+
+/// An `.exe` that installs `msi`.
+fn setup(root: &Path, msi: &Path, dist: &Path, ver: &str) -> Result<PathBuf> {
+    let wix = which("wix").context("WiX CLI `wix` not found on PATH")?;
+    let out = dist.join(format!("Peekture-{ver}-windows-x64-setup.exe"));
+    run(Command::new(wix)
+        .arg("build")
+        .arg(root.join("packaging/windows/setup.wxs"))
+        .args(["-arch", "x64", "-ext", WIX_SETUP])
+        .arg("-d")
+        .arg(format!("Version={ver}"))
+        .arg("-d")
+        .arg(format!("RootDir={}", root.display()))
+        .arg("-d")
+        .arg(format!("Msi={}", msi.display()))
         .arg("-o")
         .arg(&out))?;
     Ok(out)

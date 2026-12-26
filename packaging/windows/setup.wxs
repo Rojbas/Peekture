@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Peekture setup program (WiX v5). Built by `cargo xtask dist` around the MSI,
+  which is what it installs, updates and removes.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+  <Bundle Name="Peekture"
+          Manufacturer="Peekture contributors"
+          Version="$(var.Version)"
+          UpgradeCode="B7D0A3F4-52C6-4E1B-9A78-3C1E6F0D8B25"
+          IconSourceFile="$(var.RootDir)\assets\peekture.ico">
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication
+        Theme="hyperlinkLicense"
+        LicenseUrl=""
+        LogoFile="$(var.RootDir)\docs\images\icon.png"
+        LaunchTarget="[LocalAppDataFolder]Programs\Peekture\peekture.exe"
+        SuppressOptionsUI="yes" />
+    </BootstrapperApplication>
+    <Chain>
+      <MsiPackage SourceFile="$(var.Msi)" />
+    </Chain>
+  </Bundle>
+</Wix>

@@ -4,7 +4,8 @@ Capture your screen, point at what matters, hide what doesn't.
 
 | System | File |
 |---|---|
-| **Windows**, installer | `…-windows-x64.msi`, needs no administrator rights |
+| **Windows**, installer | `…-windows-x64-setup.exe`, needs no administrator rights |
+| **Windows**, installer as MSI | `…-windows-x64.msi`, installs the same |
 | **Windows**, portable | `…-windows-x64-portable.zip` |
 | **macOS** (Apple chip) | `…-macos-arm64-portable.zip` |
 | **Linux** | `…-linux-x64-portable.zip` |
