@@ -2162,6 +2162,7 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
     // are drawn freely.
     let created = matches!(ed.drag, Drag::Create { .. });
     let moved = matches!(ed.drag, Drag::Move { .. });
+    let image = tab.doc.bounds();
     ed.guides = dragged
         .and_then(|id| tab.doc.get(id))
         .filter(|o| {
@@ -2169,7 +2170,7 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
             moved || snap_rect(o).is_some() || (created && text)
         })
         .and_then(align::outline)
-        .map(|r| align::guides(r, &others))
+        .map(|r| align::guides(r, &others, image))
         .unwrap_or_default();
 }
 
@@ -2513,15 +2514,7 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
                     Pt::new(along, g.at)
                 })
             };
-            let past = if g.vertical {
-                vec2(0.0, 8.0)
-            } else {
-                vec2(8.0, 0.0)
-            };
-            painter.line_segment(
-                [at(g.from) - past, at(g.to) + past],
-                Stroke::new(1.0, pal.capture_red),
-            );
+            painter.line_segment([at(g.from), at(g.to)], Stroke::new(1.0, pal.capture_red));
         }
     }
 

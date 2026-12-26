@@ -48,9 +48,9 @@ pub fn closest(offsets: impl Iterator<Item = f32>, tol: f32) -> Option<f32> {
         .min_by(|a, b| a.abs().total_cmp(&b.abs()))
 }
 
-/// A guide for every edge of `r` that one of `others` shares, reaching over
-/// all that share it.
-pub fn guides(r: Rect, others: &[Rect]) -> Vec<Guide> {
+/// A guide for every edge of `r` that one of `others` shares: through all of
+/// `image`, and over those that share it where they reach out of it.
+pub fn guides(r: Rect, others: &[Rect], image: Rect) -> Vec<Guide> {
     let mut out = Vec::new();
     for vertical in [true, false] {
         let (a, b) = span(&r, vertical);
@@ -61,7 +61,8 @@ pub fn guides(r: Rect, others: &[Rect]) -> Vec<Guide> {
             });
             let reach = sharing.map(|o| span(o, !vertical)).reduce(join);
             if let Some(reach) = reach {
-                let (from, to) = join(reach, span(&r, !vertical));
+                let along = join(reach, span(&r, !vertical));
+                let (from, to) = join(along, span(&image, !vertical));
                 out.push(Guide {
                     vertical,
                     at,
@@ -91,18 +92,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_guide_reaches_over_all_that_share_the_edge() {
+    fn a_guide_runs_through_the_image_and_over_all_that_share_the_edge() {
+        let image = Rect::from_xywh(0.0, 0.0, 300.0, 250.0);
+        let small = Rect::from_xywh(30.0, 0.0, 50.0, 50.0);
         let r = Rect::from_xywh(100.0, 50.0, 40.0, 20.0);
         let same_top = Rect::from_xywh(10.0, 50.0, 30.0, 35.0);
         let elsewhere = Rect::from_xywh(200.0, 200.0, 5.0, 5.0);
-        let top = Guide {
+        let top = |from, to| Guide {
             vertical: false,
             at: 50.0,
-            from: 10.0,
-            to: 140.0,
+            from,
+            to,
         };
-        assert_eq!(guides(r, &[same_top, elsewhere]), [top]);
-        assert_eq!(guides(r, &[elsewhere]), []);
+        let others = [same_top, elsewhere];
+        assert_eq!(guides(r, &others, image), [top(0.0, 300.0)]);
+        assert_eq!(guides(r, &others, small), [top(10.0, 140.0)]);
+        assert_eq!(guides(r, &[elsewhere], image), []);
     }
 
     #[test]
