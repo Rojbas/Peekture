@@ -7664,3 +7664,30 @@ fn a_selection_does_not_snap_to_what_is_hidden() {
     drag_doc(&mut rig, (230.0, 160.0), (97.0, 76.0));
     assert_eq!(object_boxes(&mut rig), [[97.0, 76.0, 230.0, 160.0]]);
 }
+
+/// Select All shows dark dashes round the image that move.
+#[test]
+fn the_dashes_round_the_whole_image_move() {
+    use egui::epaint::Shape;
+    let mut rig = Rig::new("whole-dashes", false, 1.0);
+    let dashes = |rig: &Rig| {
+        let shapes = rig.harness.output().shapes.iter();
+        let dark = egui::Color32::from_gray(40);
+        let ends = shapes.filter_map(|s| match &s.shape {
+            Shape::LineSegment { points, stroke } if stroke.color == dark => Some(*points),
+            _ => None,
+        });
+        ends.collect::<Vec<_>>()
+    };
+    assert!(dashes(&rig).is_empty());
+    rig.harness.state_mut().editor_mut().select_all();
+    rig.frames("all selected");
+    let was = dashes(&rig);
+    assert!(was.len() > 100, "{}", was.len());
+    rig.harness.step();
+    assert!(dashes(&rig) != was, "they stand still");
+    // The next picture is asked for: nothing else moves them.
+    let windows = &rig.harness.output().viewport_output;
+    let soon = std::time::Duration::from_millis(100);
+    assert!(windows.values().any(|w| w.repaint_delay < soon));
+}

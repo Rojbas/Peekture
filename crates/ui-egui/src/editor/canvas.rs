@@ -2389,6 +2389,8 @@ fn on_release(ed: &mut Editor) {
 
 /// Width of the line around the whole image when it is selected.
 const WHOLE_LINE: f32 = 2.0;
+/// How fast its dashes move, in points a second.
+const WHOLE_SPEED: f64 = 18.0;
 
 /// The outer edge of a line `width` wide around `image`, brought inside
 /// `canvas` where the image reaches out of it: zoomed in, the line was off the
@@ -2523,7 +2525,24 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
         let [w, h] = ed.cache.size;
         let image = ERect::from_min_size(xf.img_min, vec2(w as f32, h as f32) * xf.scale);
         if let Some(r) = outline_in_view(image, painter.clip_rect(), WHOLE_LINE) {
-            painter.rect_stroke(r, 0, Stroke::new(WHOLE_LINE, accent), StrokeKind::Inside);
+            // Moving dashes, while the keys are for the image: Delete
+            // empties it.
+            let r = r.shrink(WHOLE_LINE / 2.0);
+            let corners = [
+                r.left_top(),
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+                r.left_top(),
+            ];
+            let (time, focused) = ui.input(|i| (i.time, i.focused));
+            if focused && !ed.covered {
+                let next = std::time::Duration::from_millis(60);
+                ui.ctx().request_repaint_after(next);
+            }
+            let by = (time * WHOLE_SPEED).rem_euclid(selecting::PERIOD);
+            let (dark, light) = (Color32::from_gray(40), Color32::WHITE);
+            selecting::moving_dashes(painter, &corners, WHOLE_LINE, by, dark, light);
         }
     }
 

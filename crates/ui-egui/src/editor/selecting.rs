@@ -328,17 +328,32 @@ pub fn draw(painter: &Painter, ed: &Editor, xf: Xf, pal: &Palette) {
 /// corners. Only the dashes on screen are drawn: zoomed in, there are
 /// millions (`only_the_dashes_on_screen_are_drawn`).
 fn dashed_line(painter: &Painter, points: &[Pos2], a: Color32, b: Color32) {
-    painter.add(Shape::line(points.to_vec(), Stroke::new(1.0, b)));
-    painter.extend(dashes(painter.clip_rect().expand(2.0), points).map(|s| {
-        let stroke = Stroke::new(1.0, a);
+    moving_dashes(painter, points, 1.0, 0.0, a, b);
+}
+
+/// The same in a line `width` wide, the dashes moved on by `by`.
+pub(super) fn moving_dashes(
+    painter: &Painter,
+    points: &[Pos2],
+    width: f32,
+    by: f64,
+    a: Color32,
+    b: Color32,
+) {
+    painter.add(Shape::line(points.to_vec(), Stroke::new(width, b)));
+    let seen = painter.clip_rect().expand(2.0);
+    painter.extend(dashes(seen, points, by).map(|s| {
+        let stroke = Stroke::new(width, a);
         Shape::LineSegment { points: s, stroke }
     }));
 }
 
-fn dashes(seen: egui::Rect, points: &[Pos2]) -> impl Iterator<Item = [Pos2; 2]> {
+/// A dash and the gap after it.
+pub(super) const PERIOD: f64 = 9.0;
+
+fn dashes(seen: egui::Rect, points: &[Pos2], by: f64) -> impl Iterator<Item = [Pos2; 2]> {
     const DASH: f64 = 5.0;
-    const PERIOD: f64 = 9.0;
-    let mut before = 0.0;
+    let mut before = -by;
     let sides = points.iter().zip(points.iter().skip(1));
     sides.flat_map(move |(p, q)| {
         let long = f64::from((*q - *p).length());
@@ -499,11 +514,11 @@ mod tests {
     fn only_the_dashes_on_screen_are_drawn() {
         let seen = ERect::from_min_max(pos2(0.0, 0.0), pos2(900.0, 600.0));
         let far = [pos2(-4e6, 300.0), pos2(4e6, 300.0), pos2(4e6, 5e6)];
-        let n = dashes(seen, &far).count();
+        let n = dashes(seen, &far, 0.0).count();
         assert!((90..=105).contains(&n), "{n}");
-        assert_eq!(dashes(seen, &[pos2(9.0, 9.0)]).count(), 0);
+        assert_eq!(dashes(seen, &[pos2(9.0, 9.0)], 0.0).count(), 0);
         let odd = [pos2(f32::NAN, 0.0), pos2(5.0, 5.0), pos2(5.0, 5.0)];
-        assert_eq!(dashes(seen, &odd).count(), 0);
+        assert_eq!(dashes(seen, &odd, 0.0).count(), 0);
     }
 
     /// A freehand line drawn for minutes gets coarser, but keeps its start and
@@ -517,6 +532,9 @@ mod tests {
             ..Editor::default()
         };
         let far = 3 * MAX_POINTS;
+        // Moved on by two points; what leaves at the end comes in at the start.
+        let mut moved = dashes(seen, &line[..=18], 2.0).map(|[a, b]| (a.x, b.x));
+        assert_eq!(moved.next().map(|(a, _)| a), Some(2.0));
         for i in 1..=far {
             drag(&mut ed, Pt::new(i as f32, 0.0), Modifiers::NONE, 0.0, 1.0);
         }
@@ -534,7 +552,7 @@ mod tests {
     fn dashes_run_on_round_the_corners() {
         let seen = ERect::from_min_max(pos2(0.0, 0.0), pos2(900.0, 600.0));
         let line: Vec<Pos2> = (0..=90).map(|i| pos2(i as f32, 10.0)).collect();
-        let drawn: f32 = dashes(seen, &line).map(|[a, b]| b.distance(a)).sum();
+        let drawn: f32 = dashes(seen, &line, 0.0).map(|[a, b]| b.distance(a)).sum();
         assert!((drawn - 50.0).abs() < 0.1, "{drawn}");
     }
 }
