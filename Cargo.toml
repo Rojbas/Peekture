@@ -6,7 +6,6 @@ default-members = ["apps/peekture", "apps/peekture-capture", "apps/peekture-cli"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
 license = "MIT OR Apache-2.0"
 # Nothing is published to crates.io (cargo-deny relies on this too).
 publish = false
@@ -48,7 +47,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 log = "0.4"
 env_logger = "0.11"
 anyhow = "1"
-proptest = "1"
+# Icon and details of the Windows programs (build script).
+winresource = { version = "0.1", default-features = false }
 # Offscreen UI rendering for `--example snapshot` (dev-dependency only).
 egui_kittest = { version = "0.36", features = ["wgpu", "eframe"] }
 # OCR (Grab Text / Smart Redact): pure-Rust engine + model download.

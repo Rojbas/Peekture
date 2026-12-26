@@ -171,6 +171,37 @@ pub fn app_icon_ico(icon: AppIcon) -> image::ImageResult<Vec<u8>> {
 mod tests {
     use super::*;
 
+    /// The icon files that Windows shows for the programs and the installer.
+    #[test]
+    fn the_icon_files_are_the_drawn_icons() {
+        for (icon, name) in [
+            (AppIcon::Editor, "peekture"),
+            (AppIcon::Capture, "peekture-capture"),
+        ] {
+            let file = format!("{}/../../assets/{name}.ico", env!("CARGO_MANIFEST_DIR"));
+            let ico = std::fs::read(&file).unwrap();
+            // The list of pictures: 16 bytes each, ending in length and offset.
+            let list = ico[6..].as_chunks::<16>().0;
+            let sizes = [16, 24, 32, 48, 64, 128, 256];
+            assert_eq!(usize::from(ico[4]), sizes.len());
+            for (size, e) in sizes.into_iter().zip(list) {
+                let at = |i| u32::from_le_bytes([e[i], e[i + 1], e[i + 2], e[i + 3]]) as usize;
+                let kept = image::load_from_memory(&ico[at(12)..][..at(8)]).unwrap();
+                let (kept, drawn) = (kept.to_rgba8(), app_icon(icon, size));
+                // Another processor may round differently.
+                let same = kept.dimensions() == drawn.dimensions()
+                    && kept
+                        .iter()
+                        .zip(drawn.iter())
+                        .all(|(a, b)| a.abs_diff(*b) <= 2);
+                assert!(
+                    same,
+                    "{file}, {size} px: out of date, run `cargo xtask icon`"
+                );
+            }
+        }
+    }
+
     /// The same white summit at every size, on blue for the Editor and on red
     /// for Peekture Capture, with map lines where there is room for them.
     #[test]

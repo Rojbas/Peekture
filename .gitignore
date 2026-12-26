@@ -2,5 +2,3 @@
 /data
 *.peekture.tmp
 /.claude/
-# The icons the packaging makes (cargo xtask icon)
-/assets/*.ico

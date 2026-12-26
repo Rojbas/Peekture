@@ -3,9 +3,9 @@
 //! * `dist` — release build, then `target/dist/`:
 //!   * `Peekture-<ver>-windows-x64-portable.zip` (programs, text
 //!     recognition models and `portable.txt`)
-//!   * `Peekture-<ver>-windows-x64.msi` (per-user install, no admin needed)
-//!     when the WiX v4+ CLI (`wix`) is available
-//!     (`dotnet tool install --global wix`).
+//!   * `Peekture-<ver>-windows-x64.msi` (per-user install, no admin needed) and
+//!     `Peekture-<ver>-windows-x64-setup.exe` (the same as a program) when the
+//!     WiX v5 CLI (`wix`) is available (see `docs/development.md`).
 //! * `icon` — regenerate `assets/peekture.ico` and `assets/peekture-capture.ico`
 //!   from the procedural icons.
 //! * `layers` — check the crate layering (see `layers.rs`).
@@ -421,7 +421,6 @@ fn dist() -> Result<()> {
     eprintln!("portable: {}", zip.display());
 
     if cfg!(windows) {
-        icon()?;
         match msi(&root, &bin, &models, &dist, &ver) {
             Ok(p) => {
                 eprintln!("installer: {}", p.display());

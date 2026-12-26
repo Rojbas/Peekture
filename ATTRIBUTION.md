@@ -9,6 +9,8 @@ code, icons, images or text of the reference vendor's.
 
 | File | Origin | Licence |
 |---|---|---|
+| `assets/peekture.ico` | The Editor's icon, `crates/render/src/icon.rs`; written by `cargo xtask icon` | MIT OR Apache-2.0 (ours) |
+| `assets/peekture-capture.ico` | Peekture Capture's icon, `crates/render/src/icon.rs`; written by `cargo xtask icon` | MIT OR Apache-2.0 (ours) |
 | `docs/images/icon.png` | Peekture's app icon, `crates/render/src/icon.rs` | MIT OR Apache-2.0 (ours) |
 | `docs/images/editor-light.png` | Picture of Peekture itself, with an invented sample page | MIT OR Apache-2.0 (ours) |
 | `docs/images/editor-dark.png` | Picture of Peekture itself, with an invented sample page | MIT OR Apache-2.0 (ours) |
@@ -21,13 +23,6 @@ code, icons, images or text of the reference vendor's.
 The toolbar and menu icons are drawn in code
 (`crates/ui-common/src/icons.rs`); Quick Styles and stamps are built in code too.
 A new image, font or other asset file gets a row here.
-
-## Generated
-
-| File | Made by | Licence |
-|---|---|---|
-| `assets/peekture.ico` | `crates/render/src/icon.rs` | MIT OR Apache-2.0 (ours); written by `cargo xtask icon`, not checked in |
-| `assets/peekture-capture.ico` | `crates/render/src/icon.rs` | MIT OR Apache-2.0 (ours); written by `cargo xtask icon`, not checked in |
 
 ## Text recognition models
 
