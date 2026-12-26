@@ -682,7 +682,7 @@ impl PeektureApp {
     fn export_to(&mut self, path: &Path) -> Result<(), String> {
         self.guard_path(path)?;
         // The render, its conversion and the encoded file.
-        self.memory_problem(3 * self.rendered_bytes())?;
+        self.memory_problem(3 * self.editor.doc().map_or(0, rendered_bytes))?;
         let doc = self.editor.doc().ok_or("No image is open.")?;
         peekture_io::export(doc, path).map_err(|e| e.to_string())?;
         self.editor
@@ -1078,6 +1078,7 @@ impl PeektureApp {
                     }
                 }
             }
+            LibraryAction::Copy(path) => app.copy_from_library(&path),
             // One goes at once, as before; several are confirmed.
             LibraryAction::Delete(paths) if paths.len() > 1 => {
                 app.dialog = Some(Dialog::ConfirmDelete(paths));
@@ -1101,6 +1102,10 @@ impl PeektureApp {
             TrayAction::Copy(i) => {
                 self.editor.activate(i);
                 self.invoke(ctx, "edit.copyAll");
+            }
+            TrayAction::Paste(i) => {
+                self.editor.activate(i);
+                self.invoke(ctx, "edit.paste");
             }
             TrayAction::Rename(i) => {
                 self.editor.activate(i);
@@ -1487,18 +1492,46 @@ impl PeektureApp {
     /// Copy the whole capture: a flat picture for other programs, picture and
     /// objects for Peekture. False when it was not copied.
     fn copy_all(&mut self) -> bool {
-        if !self.editor.room_for(3 * self.rendered_bytes()) {
-            return false;
-        }
-        let Some(doc) = self.editor.doc() else {
+        let Some(doc) = self.editor.doc().cloned() else {
             return false;
         };
-        let img = peekture_render::render(doc, &Default::default()).image;
+        self.copy_document(doc)
+    }
+
+    /// Copy a capture of the Library as it is in its tab, or else its file.
+    fn copy_from_library(&mut self, path: &Path) {
+        let mut tabs = self.editor.tabs.iter();
+        let open = tabs.find(|t| t.path.as_deref() == Some(path));
+        let doc = match open.map(|t| t.doc.clone()) {
+            Some(doc) => Ok(doc),
+            None => self.guard_path(path).and_then(|()| self.open_checked(path)),
+        };
+        match doc {
+            // The Library has no status bar: a refused copy looked like one
+            // that worked (`a_failed_copy_in_the_library_says_so`).
+            Ok(doc) => {
+                let before = self.editor.copied_at;
+                self.copy_document(doc);
+                if self.editor.copied_at == before
+                    && let Some((why, _)) = self.editor.status.clone()
+                {
+                    self.say(&why);
+                }
+            }
+            Err(e) => self.say(&format!("Could not copy {}:\n{e}", path.display())),
+        }
+    }
+
+    fn copy_document(&mut self, doc: Document) -> bool {
+        if !self.editor.room_for(3 * rendered_bytes(&doc)) {
+            return false;
+        }
+        let img = peekture_render::render(&doc, &Default::default()).image;
         let copied = self.copy_image(&img);
         if copied {
             self.editor.copied_at = Some(std::time::Instant::now());
         }
-        self.editor.copy_whole();
+        self.editor.copy_whole(doc);
         let picture = copied.then_some(&img);
         self.copied = Some(clipboard::Copied::now(&self.clipboard, picture));
         true
@@ -1609,15 +1642,6 @@ impl PeektureApp {
             Some(why) => Err(why),
             None => Ok(()),
         }
-    }
-
-    /// Bytes of the open image as exported (with its effects).
-    fn rendered_bytes(&self) -> u64 {
-        self.editor.doc().map_or(0, |d| {
-            let (w, h) =
-                peekture_render::effects_size(d.width().into(), d.height().into(), &d.effects);
-            memory::image_bytes(w, h)
-        })
     }
 
     /// A new image of one colour; refused, before allocating, beyond what
@@ -3316,6 +3340,12 @@ fn rename_problem(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Bytes of an image as exported (with its effects).
+fn rendered_bytes(d: &Document) -> u64 {
+    let (w, h) = peekture_render::effects_size(d.width().into(), d.height().into(), &d.effects);
+    memory::image_bytes(w, h)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
@@ -4045,6 +4075,92 @@ mod tests {
         );
         assert_eq!(app.editor.tabs.len(), 1);
         assert!(app.editor.doc().unwrap().objects.is_empty());
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Too large for the memory that is free: said in a dialog, as the Library
+    /// has no status bar.
+    #[test]
+    fn a_failed_copy_in_the_library_says_so() {
+        let (data, mut harness) = copy_rig("copy-refused");
+        let file = data.join("other.png");
+        RgbaImage::new(4000, 2500).save(&file).unwrap();
+        let app = harness.state_mut();
+        let doc = app.open_checked(&file).unwrap();
+        let i = app.editor.open(doc, Some(file.clone()));
+        assert_eq!(app.editor.active, Some(i));
+        app.editor.memory = || {
+            Some(peekture_engine::memory::MemoryStatus {
+                available: 1 << 20,
+                physical: 1 << 20,
+                total: 1 << 30,
+            })
+        };
+        app.library_action(LibraryAction::Copy(file));
+        assert!(app.clipboard.image().is_none());
+        assert!(matches!(&app.dialog, Some(Dialog::Message(m)) if !m.is_empty()));
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// The right-click menus of the image, of Recent Captures and of the
+    /// Library all copy; the first two paste as well.
+    #[test]
+    fn the_right_click_menus_copy_and_paste() {
+        use egui_kittest::kittest::Queryable as _;
+        let (data, mut harness) = copy_rig("copy-menus");
+        harness.step();
+        let right_click = |harness: &mut egui_kittest::Harness<'_, PeektureApp>, at| {
+            harness.hover_at(at);
+            harness.step();
+            for pressed in [true, false] {
+                harness.event(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.step();
+            }
+            harness.run_steps(3);
+        };
+        let objects = |app: &PeektureApp| app.editor.doc().unwrap().objects.len();
+        let was = harness.state().editor.doc().unwrap().clone();
+        let flat = peekture_render::render(&was, &Default::default()).image;
+
+        // The image, nothing selected.
+        let canvas = harness.ctx.content_rect().center();
+        right_click(&mut harness, canvas);
+        harness.state_mut().editor.clear_selection();
+        harness.step();
+        harness.get_by_label("Copy All Ctrl+Shift+C").click();
+        harness.run_steps(3);
+        assert!(harness.state().clipboard.image().as_ref() == Some(&flat));
+        right_click(&mut harness, canvas);
+        harness.get_by_label("Paste Ctrl+V").click();
+        harness.run_steps(3);
+        assert_eq!(objects(harness.state()), 2 * was.objects.len() + 1);
+        harness.state_mut().editor.undo();
+        harness.run_steps(3);
+
+        // Recent Captures.
+        let card = harness.get_by_label_contains(" × ").rect().center();
+        right_click(&mut harness, card);
+        harness.get_by_label("Paste").click();
+        harness.run_steps(3);
+        assert_eq!(objects(harness.state()), 2 * was.objects.len() + 1);
+
+        // The Library: a capture that is not open, from its file.
+        let file = data.join("other.png");
+        let other = RgbaImage::from_pixel(9, 7, image::Rgba([1, 2, 3, 255]));
+        other.save(&file).unwrap();
+        let tabs = harness.state().editor.tabs.len();
+        let app = harness.state_mut();
+        app.library_action(LibraryAction::Copy(file));
+        assert!(app.clipboard.image() == Some(other));
+        assert_eq!(app.editor.tabs.len(), tabs, "it was opened");
+        assert!(app.dialog.is_none());
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

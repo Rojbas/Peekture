@@ -3099,6 +3099,9 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
                 ed.chosen = Some("edit.copy");
             }
         }
+        if !whole && item(ui, "Copy All\tCtrl+Shift+C", true) {
+            ed.chosen = Some("edit.copyAll");
+        }
         if item(ui, "Paste\tCtrl+V", true) {
             ed.chosen = Some("edit.paste");
         }

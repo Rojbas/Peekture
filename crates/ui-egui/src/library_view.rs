@@ -29,6 +29,8 @@ pub struct LibraryView {
 pub enum LibraryAction {
     /// Open these captures in the editor (the last one is shown).
     Open(Vec<PathBuf>),
+    /// Put this capture on the clipboard.
+    Copy(PathBuf),
     /// Delete these captures from the Library.
     Delete(Vec<PathBuf>),
     RevealFolder,
@@ -279,6 +281,11 @@ impl LibraryView {
                             };
                             if ui.button(open).clicked() {
                                 action = Some(LibraryAction::Open(picked.clone()));
+                            }
+                            if let [one] = &picked[..]
+                                && ui.button("Copy").clicked()
+                            {
+                                action = Some(LibraryAction::Copy(one.clone()));
                             }
                             if ui.button(delete).clicked() {
                                 action = Some(LibraryAction::Delete(picked.clone()));

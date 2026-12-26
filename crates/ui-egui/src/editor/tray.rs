@@ -19,6 +19,8 @@ pub enum TrayAction {
     /// Close every capture but these.
     CloseOthers(Vec<usize>),
     Copy(usize),
+    /// Paste into this capture.
+    Paste(usize),
     Rename(usize),
     Duplicate(usize),
     Delete(usize),
@@ -386,9 +388,12 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                             pick(TrayAction::CloseOthers(many.clone()));
                         }
                         ui.separator();
-                        // Copy, Rename, Duplicate act on one capture only.
+                        // Copy, Paste, Rename, Duplicate act on one capture only.
                         if item(ui, "Copy", one) {
                             pick(TrayAction::Copy(i));
+                        }
+                        if item(ui, "Paste", one) {
+                            pick(TrayAction::Paste(i));
                         }
                         if item(ui, "Rename\tF2", one) {
                             pick(TrayAction::Rename(i));

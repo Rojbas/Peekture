@@ -1451,9 +1451,9 @@ impl Editor {
         true
     }
 
-    /// Keep the active capture, picture and objects, for [`Self::paste_whole`].
-    pub fn copy_whole(&mut self) {
-        self.clipboard_whole = self.doc().cloned();
+    /// Keep a capture, picture and objects, for [`Self::paste_whole`].
+    pub fn copy_whole(&mut self, doc: Document) {
+        self.clipboard_whole = Some(doc);
         self.clipboard_objects.clear();
         self.clipboard_from = None;
     }
