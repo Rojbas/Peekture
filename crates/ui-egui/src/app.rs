@@ -189,6 +189,9 @@ pub struct PeektureApp {
     start_cloak: Option<(isize, u64, std::time::Instant)>,
     /// How New Capture reaches the Capture program (`None`: capture here).
     capture_link: Option<CaptureLink>,
+    /// A capture was asked for: the tab to save to the Library, once two
+    /// frames after this one have begun.
+    save_next: Option<(u64, u64)>,
 }
 
 /// The buttons of Save Changes?.
@@ -339,6 +342,7 @@ impl PeektureApp {
             maximize_at_start: false,
             start_cloak: None,
             capture_link: None,
+            save_next: None,
         };
         let recovery = Recovery::start(app.paths.root.join("recovery"), locked);
         app.recovered = recovery.find();
@@ -1696,14 +1700,19 @@ impl PeektureApp {
             o.delay_secs = 0;
         }
         self.editor.finish_interactions();
-        if let Some(i) = self.editor.active {
-            self.autosave(i);
-        }
         if let Some(link) = &self.capture_link {
             if let Err(e) = link(mode) {
                 self.dialog = Some(Dialog::Message(format!("Capture failed: {e}")));
             }
+            // Saving a large image takes a while: the capture is not kept
+            // waiting for it.
+            let frame = ctx.cumulative_frame_nr();
+            self.save_next = self.editor.tab().map(|t| (t.id, frame));
+            ctx.request_repaint();
             return;
+        }
+        if let Some(i) = self.editor.active {
+            self.autosave(i);
         }
         self.capture.start(ctx, o);
     }
@@ -2941,6 +2950,19 @@ impl eframe::App for PeektureApp {
             self.inbox_swept = true;
             self.take_from_inbox(ctx, self.inbox_live_at_start);
         }
+        if let Some((id, asked)) = self.save_next {
+            // The menu it was asked from is still drawn in that frame, and
+            // gone in the next: a save before that one kept it on screen, and
+            // in the picture (`a_capture_is_asked_for_before_the_image_is_saved`).
+            if ctx.cumulative_frame_nr() < asked + 2 {
+                ctx.request_repaint();
+            } else {
+                self.save_next = None;
+                if let Some(i) = self.editor.tabs.iter().position(|t| t.id == id) {
+                    self.guarded("Save", |app| app.autosave(i));
+                }
+            }
+        }
         self.poll_events(ctx);
         self.poll_control(ctx);
         if let Some(c) = self.capture.logic(ctx) {
@@ -3377,6 +3399,51 @@ mod tests {
                 .as_deref()
                 .is_some_and(|m| m.contains("Toolbar failed (boom)")),
             "{status:?}"
+        );
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Saving a large image first kept the capture waiting.
+    #[test]
+    fn a_capture_is_asked_for_before_the_image_is_saved() {
+        let data = std::env::temp_dir().join(format!("peekture-asked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let paths = Paths {
+            root: data.clone(),
+            portable: true,
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths));
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        app.disable_native_ui();
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = asked.clone();
+        app.set_capture_link(Box::new(move |_| {
+            count.set(count.get() + 1);
+            Ok(())
+        }));
+        app.new_from_image(RgbaImage::new(40, 30), None);
+        let i = app.editor.active.unwrap();
+        assert!(app.editor.tabs[i].path.is_some());
+        app.editor
+            .edit("Colour", |d| d.canvas_color = peekture_doc::Color::RED);
+        // As from a menu: within a frame, which still draws the menu.
+        app.save_next = None;
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+            app.start_capture(ctx, None);
+        });
+        assert_eq!(asked.get(), 1);
+        assert!(app.editor.tabs[i].unsaved(), "saved first");
+        let asked = app.save_next.unwrap().1;
+        while harness.state().editor.tabs[i].unsaved() {
+            assert!(ctx.cumulative_frame_nr() < asked + 4, "never saved");
+            harness.step();
+        }
+        assert!(
+            ctx.cumulative_frame_nr() > asked + 2,
+            "the menu is still up"
         );
         drop(harness);
         std::fs::remove_dir_all(&data).ok();

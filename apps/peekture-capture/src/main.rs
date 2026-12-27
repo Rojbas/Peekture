@@ -31,6 +31,9 @@ fn wake() {
     }
 }
 
+/// How long the tray menu takes to leave the screen.
+const MENU_FADE: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Command-line arguments.
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -333,11 +336,24 @@ fn build_tray(tx: &Sender<Event>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tray_
     ];
     let menu_tx = Mutex::new(tx.clone());
     MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-        if let Some((_, ev)) = ids.iter().find(|(id, _)| *id == e.id) {
-            if let Ok(tx) = menu_tx.lock() {
-                let _ = tx.send(*ev);
+        let Some((_, ev)) = ids.iter().find(|(id, _)| *id == e.id) else {
+            return;
+        };
+        let (ev, tx) = (*ev, menu_tx.lock().ok().map(|tx| tx.clone()));
+        let send = move || {
+            if let Some(tx) = tx {
+                let _ = tx.send(ev);
             }
             wake();
+        };
+        // Windows fades this menu out: it would be in the picture.
+        if matches!(ev, Event::Capture(_)) {
+            std::thread::spawn(move || {
+                std::thread::sleep(MENU_FADE);
+                send();
+            });
+        } else {
+            send();
         }
     }));
     let click_tx = Mutex::new(tx.clone());

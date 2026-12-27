@@ -134,7 +134,7 @@ impl CaptureApp {
 
     fn hide_window(&mut self, ctx: &Context) {
         self.capture.window_open = false;
-        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        self.capture.hide_root(ctx);
     }
 
     /// Keep the capture, then hand it to the Editor: tell a running one, start
@@ -264,7 +264,7 @@ impl eframe::App for CaptureApp {
             && !self.capture.window_open
             && !self.capture.overlay_active()
         {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            self.capture.hide_at_start(&ctx);
         }
         if let Some(hwnd) = self.tall_surface {
             // Only the swap chain is taller than the window: egui lays out at
@@ -453,6 +453,54 @@ mod tests {
         drop(h);
         let _ = std::fs::remove_dir_all(&root);
         frames
+    }
+
+    /// eframe shows the window after its first frame and hides it only then:
+    /// it flashed as the Editor's Capture button started the program.
+    #[test]
+    fn a_window_that_starts_hidden_is_cloaked_until_it_is() {
+        use std::sync::{Arc, Mutex};
+        let root =
+            std::env::temp_dir().join(format!("peekture-capture-app-cloak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for show in [false, true] {
+            let paths = Paths {
+                root: root.clone(),
+                portable: true,
+            };
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let calls = log.clone();
+            let (_tx, rx) = std::sync::mpsc::channel();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(730.0, 350.0))
+                .build_eframe(move |cc| {
+                    let ctx = cc.egui_ctx.clone();
+                    let mut app = CaptureApp::new(cc, paths, Settings::default(), rx, show);
+                    app.capture.cloak = Some(Box::new(move |cloaked| {
+                        let frame = ctx.cumulative_pass_nr();
+                        calls.lock().unwrap().push((cloaked, frame));
+                        true
+                    }));
+                    Recorder {
+                        app,
+                        frames: Vec::new(),
+                    }
+                });
+            for _ in 0..8 {
+                h.step();
+            }
+            let log = log.lock().unwrap().clone();
+            if show {
+                assert!(log.is_empty(), "{log:?}");
+                continue;
+            }
+            // In the first frame, and back in a later one.
+            assert_eq!(log.first(), Some(&(true, 0)));
+            assert!(matches!(log[1..], [(false, frame)] if frame > 0), "{log:?}");
+            assert_eq!(h.state().frames.first(), Some(&vec![false]));
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -114,7 +114,10 @@ pub struct CaptureController {
     /// Cloaks the root window (true) or uncloaks it: on the Capture program,
     /// which sets it ([`Self::show_root`]). True when it was done.
     pub cloak: Option<Box<dyn FnMut(bool) -> bool>>,
-    /// While the root window is cloaked by [`Self::show_root`]: the passes
+    /// When the root window was last hidden: it takes a moment to leave the
+    /// screen.
+    hidden: Option<Instant>,
+    /// While the root window is cloaked ([`Self::cloak_root`]): the passes
     /// completed then, and the time (a clock of its own: hidden, the window
     /// runs no passes, and egui's time stands still).
     cloaked: Option<(u64, Instant)>,
@@ -159,6 +162,7 @@ impl Default for CaptureController {
             reshaped: false,
             cloak: None,
             cloaked: None,
+            hidden: None,
             excluded: false,
             picking: false,
             root_is_window: false,
@@ -217,9 +221,11 @@ impl CaptureController {
                 until: Instant::now() + Duration::from_secs(options.delay_secs as u64),
             };
         } else {
-            self.hide_and_wait(ctx);
+            // The countdown aside, only the Capture Window can be on screen.
+            let ours = !self.root_is_window || self.reopen_window;
+            self.hide_and_wait(ctx, ours);
         }
-        ctx.request_repaint_after(Duration::from_millis(50));
+        ctx.request_repaint();
     }
 
     /// The colour popup's eyedropper over the whole desktop: the screen is
@@ -244,11 +250,23 @@ impl CaptureController {
         ctx.request_repaint();
     }
 
-    fn hide_and_wait(&mut self, ctx: &Context) {
+    /// Hide the root window, which is on screen now.
+    pub fn hide_root(&mut self, ctx: &Context) {
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        self.hidden = Some(Instant::now());
+    }
+
+    /// Hide the root window, if `shown`, and grab the screen once it is gone,
+    /// also when it was hidden just before.
+    fn hide_and_wait(&mut self, ctx: &Context, shown: bool) {
+        if shown {
+            self.hide_root(ctx);
+        }
         let now = Instant::now();
+        let gone = self.hidden.map(|at| at + OURS_GONE);
+        let until = gone.unwrap_or(now).max(now + MENU_CLOSED);
         self.state = State::Waiting {
-            until: now + Duration::from_millis(350),
+            until,
             started: now,
             rx: None,
         };
@@ -266,6 +284,12 @@ impl CaptureController {
             peekture_capture::exclude_own_windows_from_capture(false);
             self.excluded = false;
         }
+        // Hidden first: the region picker showed as a small window with a
+        // title bar while it faded out.
+        let show = !self.root_is_window || self.window_open;
+        if !show {
+            self.hide_root(ctx);
+        }
         if std::mem::take(&mut self.reshaped) {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
             ctx.send_viewport_cmd(ViewportCommand::Decorations(true));
@@ -282,10 +306,8 @@ impl CaptureController {
                 }
             }
         }
-        if !self.root_is_window || self.window_open {
+        if show {
             self.show_root(ctx);
-        } else {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
         ctx.request_repaint();
     }
@@ -296,6 +318,13 @@ impl CaptureController {
     /// shape: white, black or the last frame stretched, a flash before the
     /// region picker (`the_window_shows_at_a_new_shape_only_once_drawn`).
     pub fn show_root(&mut self, ctx: &Context) {
+        self.cloak_root(ctx);
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.request_repaint();
+    }
+
+    /// Cloak the root window until [`Self::reveal`].
+    fn cloak_root(&mut self, ctx: &Context) {
         let now = (ctx.cumulative_pass_nr(), Instant::now());
         if self.cloaked.is_some() {
             // Shaped again: count again.
@@ -305,8 +334,15 @@ impl CaptureController {
         {
             self.cloaked = Some(now);
         }
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-        ctx.request_repaint();
+    }
+
+    /// In the first frame of a program that starts without a window: eframe
+    /// shows the window after that frame all the same, and hides it only
+    /// then. In between it flashed on the screen, as the Capture button of
+    /// the Editor started the program. Cloaked now, uncloaked once hidden.
+    pub fn hide_at_start(&mut self, ctx: &Context) {
+        self.cloak_root(ctx);
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
     }
 
     /// Uncloak the root window ([`Self::show_root`]) once [`DRAWN_BEFORE_SHOWN`]
@@ -414,7 +450,7 @@ impl CaptureController {
         match &mut self.state {
             State::Countdown { until } => {
                 if Instant::now() >= *until {
-                    self.hide_and_wait(ctx);
+                    self.hide_and_wait(ctx, true);
                 }
                 ctx.request_repaint_after(Duration::from_millis(100));
                 None
@@ -547,7 +583,7 @@ impl CaptureController {
                     Some(Waited::Cancel) => self.finish(&ctx),
                     Some(Waited::Skip) => {
                         self.skipped = true;
-                        self.hide_and_wait(&ctx);
+                        self.hide_and_wait(&ctx, true);
                     }
                     None => {}
                 }
@@ -655,7 +691,7 @@ impl CaptureController {
 
     /// Start an automatic scrolling capture of `rect`; the overlay hides.
     fn scroll(&mut self, ctx: &Context, rect: PxRect, source: Option<String>, axis: ScrollAxis) {
-        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        self.hide_root(ctx);
         let job = capture_stitch::start_scrolling(ctx, rect, axis);
         self.state = State::Scrolling { job, source };
     }
@@ -1190,6 +1226,12 @@ const PRESET_ROW: f32 = 30.0;
 /// asked for the new shape, still at the old one, and the last may still
 /// be on its way to the screen.
 const DRAWN_BEFORE_SHOWN: u64 = 3;
+/// How long a window of ours that is hidden takes to leave the screen: it
+/// fades out.
+const OURS_GONE: Duration = Duration::from_millis(350);
+/// With none of our windows to hide: until the menu or button that asked for
+/// the capture is drawn closed.
+const MENU_CLOSED: Duration = Duration::from_millis(100);
 /// How long the root window stays cloaked when no frames are drawn.
 const CLOAK_WAIT: Duration = Duration::from_millis(500);
 
@@ -2154,6 +2196,84 @@ mod tests {
         c.start(&ctx, CaptureOptions::default());
         c.finish(&ctx);
         assert!(!c.window_open);
+    }
+
+    /// With the Capture Window closed there is nothing to wait for but the
+    /// menu that asked: the picker came a third of a second late.
+    #[test]
+    fn a_capture_waits_only_for_windows_that_are_open() {
+        use super::{CaptureController, CaptureOptions, Duration, MENU_CLOSED, OURS_GONE, State};
+        let ctx = egui::Context::default();
+        for (root_is_window, window_open, wait) in [
+            (true, false, MENU_CLOSED),
+            (true, true, OURS_GONE),
+            // The Editor's own window makes way.
+            (false, false, OURS_GONE),
+        ] {
+            let mut c = CaptureController {
+                window_open,
+                root_is_window,
+                ..CaptureController::default()
+            };
+            c.start(&ctx, CaptureOptions::default());
+            let State::Waiting { until, started, .. } = c.state else {
+                panic!("not waiting");
+            };
+            let waits = until - started;
+            let near = Duration::from_millis(50);
+            assert!(
+                waits <= wait && waits + near > wait,
+                "{root_is_window} {window_open}: {waits:?}"
+            );
+        }
+        // Asked for right after the window was closed, and after a countdown.
+        let mut c = CaptureController {
+            root_is_window: true,
+            ..CaptureController::default()
+        };
+        c.hide_root(&ctx);
+        c.start(&ctx, CaptureOptions::default());
+        assert!(
+            matches!(c.state, State::Waiting { until, started, .. } if until - started > MENU_CLOSED)
+        );
+        let mut c = CaptureController {
+            root_is_window: true,
+            state: State::Countdown {
+                until: std::time::Instant::now(),
+            },
+            ..CaptureController::default()
+        };
+        let _ = c.logic(&ctx);
+        assert!(
+            matches!(c.state, State::Waiting { until, started, .. } if until - started > MENU_CLOSED)
+        );
+    }
+
+    /// Back at its own shape before it was hidden, the region picker showed as
+    /// a small window with a title bar as it faded out.
+    #[test]
+    fn the_picker_is_hidden_before_it_gets_its_old_shape_back() {
+        use super::CaptureController;
+        let ctx = egui::Context::default();
+        let mut c = CaptureController {
+            root_is_window: true,
+            reshaped: true,
+            ..CaptureController::default()
+        };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| c.finish(ui.ctx()));
+        out.textures_delta.clear();
+        let commands: Vec<_> = out
+            .viewport_output
+            .values()
+            .flat_map(|v| v.commands.clone())
+            .collect();
+        let at = |c| commands.iter().position(|x| *x == c);
+        let hidden = at(egui::ViewportCommand::Visible(false));
+        assert!(hidden.is_some(), "{commands:?}");
+        assert!(
+            hidden < at(egui::ViewportCommand::Decorations(true)),
+            "{commands:?}"
+        );
     }
 
     #[test]
