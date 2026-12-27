@@ -827,17 +827,30 @@ fn quick_styles(
                                             ink.gamma_multiply(0.3 * s.opacity.clamp(0.0, 1.0));
                                         p.circle(c, r, fill, egui::Stroke::new(1.5, ink));
                                     }
+                                    // Clear of the "+" of one not saved yet.
+                                    let (x, align) = if is_pending {
+                                        (rect.left() + 3.0, egui::Align2::LEFT_BOTTOM)
+                                    } else {
+                                        (c.x, egui::Align2::CENTER_BOTTOM)
+                                    };
+                                    let label = style_label(tool, s);
+                                    let label = if is_pending {
+                                        label.trim_end_matches(" px")
+                                    } else {
+                                        &label
+                                    };
                                     p.text(
-                                        egui::pos2(c.x, rect.bottom() - 4.0),
-                                        egui::Align2::CENTER_BOTTOM,
-                                        style_label(tool, s),
+                                        egui::pos2(x, rect.bottom() - 4.0),
+                                        align,
+                                        label,
                                         egui::FontId::proportional(10.5),
                                         ink,
                                     );
                                     resp.widget_info(|| {
-                                        egui::WidgetInfo::labeled(
+                                        egui::WidgetInfo::selected(
                                             egui::WidgetType::Button,
                                             true,
+                                            selected,
                                             style_label(tool, s),
                                         )
                                     });

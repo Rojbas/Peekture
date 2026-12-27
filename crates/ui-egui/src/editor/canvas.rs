@@ -1090,6 +1090,23 @@ fn handle_pointer(
             i.pointer.middle_down(),
         )
     });
+    // A drag ends where and as the button is let go: the pointer may have
+    // moved on, or a key come up, within the same frame.
+    let let_go = ctx.input(|i| {
+        i.events.iter().rev().find_map(|e| match e {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers,
+            } => Some((*pos, *modifiers)),
+            _ => None,
+        })
+    });
+    let (pos, mods) = match let_go {
+        Some((at, held)) if released => (Some(at), held),
+        _ => (pos, mods),
+    };
     let Some(pos) = pos else { return };
     let p = xf.to_doc(pos);
     let over_canvas = resp.hovered() && !buttons.iter().any(|r| r.contains(pos));
@@ -1141,7 +1158,10 @@ fn handle_pointer(
             let now = ctx.input(|i| i.time);
             on_press(ed, settings, p, pos, xf, mods, now);
         }
-    } else if down && !matches!(ed.drag, Drag::None) {
+    } else if (down || released) && !matches!(ed.drag, Drag::None) {
+        // Also where it is let go: the pointer may have moved since the last
+        // frame, and a fast stroke ended short
+        // (`a_drag_goes_to_where_it_is_let_go`).
         let snap = snap_tolerance(xf, mods);
         if matches!(ed.drag, Drag::Select { .. } | Drag::Lasso { .. }) {
             selecting::drag(ed, p, mods, snap, xf.scale);
@@ -2642,6 +2662,18 @@ fn draw_overlays(
         // The inside is shaded (more for a stronger brush), so the brush
         // reads as the area it erases, not as a ring.
         let shade = (brush.opacity.clamp(0.0, 1.0) * 110.0) as u8;
+        if brush.one_pixel() {
+            // The pixel it erases.
+            let p = xf.to_doc(hp);
+            let min = xf.to_screen(Pt::new(p.x.floor(), p.y.floor()));
+            let pixel = ERect::from_min_size(min, vec2(xf.scale, xf.scale));
+            painter.rect_filled(pixel, 0, Color32::from_white_alpha(shade));
+            for (by, color) in [(0.0, Color32::BLACK), (1.0, Color32::WHITE)] {
+                let line = Stroke::new(1.0, color);
+                painter.rect_stroke(pixel.expand(by), 0, line, egui::StrokeKind::Outside);
+            }
+            return;
+        }
         painter.circle_filled(hp, r, Color32::from_white_alpha(shade));
         painter.circle_stroke(hp, r, Stroke::new(1.0, Color32::BLACK));
         painter.circle_stroke(hp, r + 1.0, Stroke::new(1.0, Color32::WHITE));

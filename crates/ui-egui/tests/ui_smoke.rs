@@ -2447,14 +2447,16 @@ fn screen_at(rig: &mut Rig, x: f32, y: f32) -> egui::Pos2 {
 /// Presses at document point `from`, drags to `to` and lets go.
 fn drag_doc(rig: &mut Rig, from: (f32, f32), to: (f32, f32)) {
     let (a, b) = (screen_at(rig, from.0, from.1), screen_at(rig, to.0, to.1));
+    rig.harness.hover_at(a);
+    rig.harness.step();
+    // The keys held, as a window sends them.
+    let modifiers = rig.harness.ctx.input(|i| i.modifiers);
     let button = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
         pressed,
-        modifiers: egui::Modifiers::NONE,
+        modifiers,
     };
-    rig.harness.hover_at(a);
-    rig.harness.step();
     rig.harness.event(button(a, true));
     rig.harness.step();
     for i in 1..=6 {
@@ -6915,6 +6917,38 @@ fn a_colour_picked_after_drawing_is_for_the_next_object() {
     assert_eq!(undo_steps(&mut rig), before + 1);
     rig.harness.state_mut().editor_mut().undo();
     assert_eq!(object_boxes(&mut rig).len(), 2);
+}
+
+/// The pointer moved, let go and moved on within one frame: a fast stroke
+/// ended short, or ran on to where the pointer went afterwards.
+#[test]
+fn a_drag_goes_to_where_it_is_let_go() {
+    let mut rig = Rig::new("let-go", false, 1.0);
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Shape);
+    rig.frames("tool");
+    let (a, b) = (
+        screen_at(&mut rig, 50.0, 50.0),
+        screen_at(&mut rig, 150.0, 120.0),
+    );
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    rig.harness.hover_at(a);
+    rig.harness.step();
+    rig.harness.event(button(a, true));
+    rig.harness.step();
+    rig.harness.hover_at(a + (b - a) * 0.5);
+    rig.harness.step();
+    // In one frame: the harness gives each event it is sent its own.
+    let events = &mut rig.harness.input_mut().events;
+    events.push(egui::Event::PointerMoved(b));
+    events.push(button(b, false));
+    events.push(egui::Event::PointerMoved(b + egui::vec2(40.0, 30.0)));
+    rig.frames("let go");
+    assert_eq!(object_boxes(&mut rig), [[50.0, 50.0, 150.0, 120.0]]);
 }
 
 /// A press inside a magnifier takes hold of it: no other one is drawn in it.

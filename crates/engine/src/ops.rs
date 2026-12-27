@@ -974,6 +974,13 @@ pub struct EraserBrush {
     pub antialias: bool,
 }
 
+impl EraserBrush {
+    /// Whether it erases single pixels.
+    pub fn one_pixel(&self) -> bool {
+        self.radius < 0.75
+    }
+}
+
 /// One eraser stroke: how strongly each pixel has been erased so far, so a
 /// stroke that passes a pixel twice does not erase it twice (with an
 /// opacity below 100 %, it would darken where the stroke overlaps itself).
@@ -999,7 +1006,9 @@ impl EraseStroke {
 /// coverage the stroke has given it.
 ///
 /// Returns the pixel rectangle (x, y, width, height) that may have changed,
-/// so the display can refresh just that part.
+/// so the display can refresh just that part. Where nothing changes to see,
+/// none, and the pixels stay shared with the undo history: a stroke over
+/// nothing is no step (`erasing_nothing_changes_nothing`).
 pub fn erase_segment(
     doc: &mut Document,
     original: &RgbaImage,
@@ -1026,7 +1035,7 @@ pub fn erase_segment(
     // A brush of one pixel goes from pixel to pixel, with a hard edge: between
     // them it would miss them all, or half erase several
     // (`a_brush_of_one_pixel_erases_that_pixel`).
-    let one = r < 0.75;
+    let one = brush.one_pixel();
     let (a, b) = if one {
         let middle = |p: Pt| Pt::new(p.x.floor() + 0.5, p.y.floor() + 0.5);
         (middle(a), middle(b))
@@ -1042,7 +1051,7 @@ pub fn erase_segment(
     if x1 <= x0 || y1 <= y0 {
         return None;
     }
-    let img = doc.base_mut();
+    let mut changed = false;
     for y in y0..y1 {
         for x in x0..x1 {
             let p = Pt::new(x as f32 + 0.5, y as f32 + 0.5);
@@ -1064,16 +1073,25 @@ pub fn erase_segment(
                 continue;
             }
             *seen = level;
-            let (Some(orig), Some(px)) = (
-                original.get_pixel_checked(x as u32, y as u32),
-                img.get_pixel_mut_checked(x as u32, y as u32),
+            let (x, y) = (x as u32, y as u32);
+            let (Some(orig), Some(now)) = (
+                original.get_pixel_checked(x, y),
+                doc.base.get_pixel_checked(x, y),
             ) else {
                 continue;
             };
-            *px = blend_toward(*orig, color, f32::from(level) / 255.0);
+            let to = blend_toward(*orig, color, f32::from(level) / 255.0);
+            // Transparent is transparent, in whatever colour.
+            if *now == to || now.0[3] == 0 && to.0[3] == 0 {
+                continue;
+            }
+            if let Some(px) = doc.base_mut().get_pixel_mut_checked(x, y) {
+                *px = to;
+                changed = true;
+            }
         }
     }
-    Some((x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32))
+    changed.then_some((x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32))
 }
 
 /// `from` moved toward `to` by `t` (0..=1), mixed with premultiplied
@@ -1475,6 +1493,32 @@ mod tests {
             erase_segment(&mut d, &original, &mut stroke, *a, *b, brush);
         }
         (*d.base).clone()
+    }
+
+    /// Over the canvas colour, transparent pixels or beside the image.
+    #[test]
+    fn erasing_nothing_changes_nothing() {
+        let brush = EraserBrush {
+            radius: 6.0,
+            opacity: 0.5,
+            antialias: true,
+        };
+        let clear = Color::rgba(255, 255, 255, 0);
+        for (pixel, canvas, at, changes) in [
+            ([255, 255, 255, 255], Color::WHITE, 20.0, false),
+            ([0, 0, 0, 0], clear, 20.0, false),
+            ([255, 255, 255, 255], Color::BLACK, -30.0, false),
+            ([255, 255, 255, 255], Color::BLACK, 20.0, true),
+        ] {
+            let mut d = Document::new(RgbaImage::from_pixel(40, 40, Rgba(pixel)));
+            d.canvas_color = canvas;
+            let before = d.clone();
+            let mut stroke = EraseStroke::new(&d);
+            let at = Pt::new(at, at);
+            let region = erase_segment(&mut d, &before.base, &mut stroke, at, at, brush);
+            assert_eq!(region.is_some(), changes, "{pixel:?} {canvas:?}");
+            assert_eq!(!d.same_as(&before), changes, "{pixel:?} {canvas:?}");
+        }
     }
 
     #[test]
