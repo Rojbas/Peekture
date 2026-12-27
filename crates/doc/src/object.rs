@@ -487,9 +487,12 @@ impl Object {
             }
             ObjectKind::Spotlight { rect, .. } => {
                 // Only the outline is grabbable, the inside stays clickable.
-                let r = rect.normalized();
-                let line = (self.style.width + tol).max(tol * 2.0);
-                r.expand(outer).contains(p) && !r.expand(-line).contains(p)
+                let shape = match self.style.shape {
+                    ShapeKind::Ellipse => ShapeKind::Ellipse,
+                    _ => ShapeKind::Rectangle,
+                };
+                let d = shape_distance(rect.normalized(), shape, p);
+                d <= tol && d >= -(self.style.width + tol).max(tol * 2.0)
             }
             ObjectKind::Callout {
                 rect,
@@ -973,6 +976,29 @@ pub(crate) fn in_polygon(p: Pt, points: &[Pt], tol: f32) -> bool {
 mod tests {
     use super::*;
     use crate::style::{CalloutShape, PointerStyle};
+
+    /// Its box was, so a press off the curve in a corner took hold of it.
+    #[test]
+    fn an_ellipse_spotlight_is_picked_on_its_curve() {
+        let mut o = Object {
+            id: 1,
+            cut: false,
+            kind: ObjectKind::Spotlight {
+                rect: Rect::from_xywh(0.0, 0.0, 200.0, 200.0),
+                corners: Vec::new(),
+            },
+            style: Style {
+                shape: ShapeKind::Ellipse,
+                ..Style::default()
+            },
+        };
+        let (corner, curve) = (Pt::new(2.0, 2.0), Pt::new(29.3, 29.3));
+        let picked = |o: &Object| [corner, curve].map(|p| o.hit_test(p, 4.0));
+        assert_eq!(picked(&o), [false, true]);
+        assert!(!o.hit_test(Pt::new(100.0, 100.0), 4.0));
+        o.style.shape = ShapeKind::Rectangle;
+        assert_eq!(picked(&o), [true, false]);
+    }
 
     #[test]
     fn an_outline_is_picked_on_its_line_and_a_filled_shape_anywhere() {
