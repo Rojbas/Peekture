@@ -482,7 +482,10 @@ mod tests {
                 rect: r,
                 corners: Vec::new(),
             },
-            ObjectKind::Magnify { rect: r },
+            ObjectKind::Magnify {
+                rect: r,
+                source: None,
+            },
         ]
         .into_iter()
         .map(|k| (k, Style::default()))
@@ -497,6 +500,17 @@ mod tests {
                 kinds.push((callout.clone(), style));
             }
         }
+        kinds.push((
+            ObjectKind::Magnify {
+                rect: r,
+                source: Some(Rect::from_xywh(20.0, 25.0, 30.0, 20.0)),
+            },
+            Style {
+                lens_apart: true,
+                zoom: 2.0,
+                ..Style::default()
+            },
+        ));
         for (kind, style) in kinds {
             for (width, shape) in [(0.0, ShapeKind::Rectangle), (9.0, ShapeKind::Ellipse)] {
                 for shadow_dir in [[1, 1], [-1, 0], [0, -1]] {
@@ -578,7 +592,10 @@ mod tests {
                 rect: r,
                 corners: Vec::new(),
             },
-            ObjectKind::Magnify { rect: r },
+            ObjectKind::Magnify {
+                rect: r,
+                source: None,
+            },
         ];
         for k in kinds {
             doc.add(k, Style::default());

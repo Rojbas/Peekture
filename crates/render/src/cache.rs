@@ -1065,8 +1065,19 @@ mod tests {
         doc.add(
             ObjectKind::Magnify {
                 rect: r(100.0, 8140.0, 110.0, 110.0),
+                source: None,
             },
             style(&|s| s.zoom = 2.0),
+        );
+        doc.add(
+            ObjectKind::Magnify {
+                rect: r(190.0, 8110.0, 90.0, 60.0),
+                source: Some(Rect::from_center(Pt::new(60.0, 8205.0), 15.0, 10.0)),
+            },
+            style(&|s| {
+                s.zoom = 3.0;
+                s.lens_apart = true;
+            }),
         );
         doc.add(
             ObjectKind::Blur {
@@ -1376,6 +1387,7 @@ mod tests {
         start.add(
             ObjectKind::Magnify {
                 rect: Rect::from_xywh(20.0, 7900.0, 260.0, 420.0),
+                source: None,
             },
             zoom,
         );

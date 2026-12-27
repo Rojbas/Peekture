@@ -5050,7 +5050,7 @@ fn a_thicker_outline_grows_inwards() {
             rect,
             corners: Vec::new(),
         },
-        ObjectKind::Magnify { rect },
+        ObjectKind::Magnify { rect, source: None },
         ObjectKind::Text {
             rect,
             text: String::new(),
@@ -6917,6 +6917,153 @@ fn a_colour_picked_after_drawing_is_for_the_next_object() {
     assert_eq!(object_boxes(&mut rig).len(), 2);
 }
 
+/// A press inside a magnifier takes hold of it: no other one is drawn in it.
+/// Its outline comes before its shape.
+#[test]
+fn a_magnifier_is_selected_by_a_click_inside_it() {
+    let mut rig = Rig::new("lens-in-lens", false, 1.0);
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Magnify);
+    rig.frames("tool");
+    drag_doc(&mut rig, (50.0, 50.0), (250.0, 250.0));
+    let selected = |rig: &mut Rig| rig.harness.state_mut().editor_mut().selection().len();
+    assert_eq!(selected(&mut rig), 0);
+    let at = screen_at(&mut rig, 120.0, 120.0);
+    click_at(&mut rig, at);
+    rig.frames("clicked");
+    assert_eq!(selected(&mut rig), 1);
+    drag_doc(&mut rig, (120.0, 120.0), (130.0, 130.0));
+    let boxes = object_boxes(&mut rig);
+    assert_eq!(boxes.len(), 1);
+    assert_eq!(boxes[0][..2], [60.0, 60.0]);
+
+    let left = |rig: &Rig, tile| panel_tile(rig, tile).left();
+    assert!(left(&rig, "Outline") < left(&rig, "Shape"));
+}
+
+/// With the type Beside, what is drawn round is enlarged at its bottom
+/// right. A drag in the lens moves only that, one in the shape around the
+/// source both; the source is resized and the lens is not, it follows.
+#[test]
+fn a_magnifier_beside_its_source_is_drawn_and_moved() {
+    use peekture_doc::{Pt, Rect};
+    let mut rig = Rig::new("lens-beside", false, 1.0);
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Magnify);
+    rig.frames("tool");
+    let pick = |rig: &mut Rig, name: &str| {
+        let at = panel_tile(rig, "Type").center();
+        click_at(rig, at);
+        rig.frames("types");
+        rig.harness.get_by_label(name).click();
+        rig.frames("picked");
+    };
+    pick(&mut rig, "Beside");
+    drag_doc(&mut rig, (40.0, 40.0), (80.0, 80.0));
+    let shapes = |rig: &mut Rig| {
+        let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+        assert_eq!(doc.objects.len(), 1);
+        let o = &doc.objects[0];
+        (o.lens_apart().unwrap(), o.lens_source().unwrap())
+    };
+    let (lens, part) = shapes(&mut rig);
+    assert_eq!(part, Rect::from_xywh(40.0, 40.0, 40.0, 40.0));
+    assert_eq!((lens.width(), lens.height()), (80.0, 80.0));
+    let d = lens.center() - part.center();
+    assert!(d.x > 0.0 && d.x == d.y, "{d:?}");
+
+    // In the lens: it alone, not selected yet, by its middle once it is.
+    for grab in [Pt::new(20.0, 0.0), Pt::ZERO] {
+        let (was, _) = shapes(&mut rig);
+        let from = was.center() + grab;
+        drag_doc(&mut rig, (from.x, from.y), (from.x + 10.0, from.y));
+        let by = Pt::new(10.0, 0.0);
+        assert_eq!(shapes(&mut rig), (was.translate(by), part));
+    }
+    // With Ctrl too, in a straight line; let go in place it is deselected.
+    let (was, _) = shapes(&mut rig);
+    let from = was.center() + Pt::new(20.0, 0.0);
+    drag_doc_holding(
+        &mut rig,
+        egui::Modifiers::COMMAND,
+        (from.x, from.y),
+        (from.x - 10.0, from.y + 3.0),
+    );
+    let by = Pt::new(-10.0, 0.0);
+    assert_eq!(shapes(&mut rig), (was.translate(by), part));
+    let steps = |rig: &mut Rig| {
+        let undo = undo_steps(rig);
+        (undo, rig.harness.state_mut().editor_mut().selection().len())
+    };
+    let ed = rig.harness.state_mut().editor_mut();
+    let label = ed.tab().unwrap().history.undo_label();
+    assert_eq!(label, Some("Move Lens"));
+    let before = steps(&mut rig);
+    assert_eq!(before.1, 1);
+    let at = (from.x - 10.0, from.y);
+    drag_doc_holding(&mut rig, egui::Modifiers::COMMAND, at, at);
+    assert_eq!(steps(&mut rig), (before.0, 0));
+    // In the source: both.
+    let (was, _) = shapes(&mut rig);
+    drag_doc(&mut rig, (60.0, 60.0), (60.0, 70.0));
+    let by = Pt::new(0.0, 10.0);
+    assert_eq!(shapes(&mut rig), (was.translate(by), part.translate(by)));
+
+    // The corner of the lens has no handle, that of the source does.
+    let (was, part) = shapes(&mut rig);
+    let out = was.max + Pt::new(-1.0, -1.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    let handles = ed.selected_object().unwrap().handles();
+    assert!(handles.iter().all(|(_, p)| p.distance(out) > 5.0));
+    drag_doc(&mut rig, (part.min.x, part.min.y), (30.0, 40.0));
+    let (lens, now) = shapes(&mut rig);
+    assert_eq!(now, Rect::new(Pt::new(30.0, 40.0), part.max));
+    assert_eq!(lens.width(), now.width() * 2.0);
+    assert_eq!(lens.height(), now.height() * 2.0);
+
+    pick(&mut rig, "In Place");
+    let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+    let o = &doc.objects[0];
+    assert_eq!(o.lens_source(), None);
+    assert_eq!(o.frame().unwrap().center(), now.center());
+}
+
+/// Ended by a command and not by letting go, a drawing has its lens too. It
+/// stayed an outline.
+#[test]
+fn a_magnifier_whose_drawing_is_cut_short_has_its_lens() {
+    let mut rig = Rig::new("lens-cut-short", false, 1.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.set_tool(Tool::Magnify);
+    rig.frames("tool");
+    let at = panel_tile(&rig, "Type").center();
+    click_at(&mut rig, at);
+    rig.frames("types");
+    rig.harness.get_by_label("Beside").click();
+    rig.frames("picked");
+    let (a, b) = (
+        screen_at(&mut rig, 40.0, 100.0),
+        screen_at(&mut rig, 100.0, 160.0),
+    );
+    rig.harness.hover_at(a);
+    rig.harness.step();
+    rig.harness.event(egui::Event::PointerButton {
+        pos: a,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    rig.harness.step();
+    for part in [0.5, 1.0] {
+        rig.harness.hover_at(a + (b - a) * part);
+        rig.harness.step();
+    }
+    let ed = rig.harness.state_mut().editor_mut();
+    let source =
+        |d: Option<&peekture_doc::Document>| d.unwrap().objects.last().unwrap().lens_source();
+    assert_eq!(source(ed.doc()), None, "still being drawn");
+    ed.finish_interactions();
+    assert!(source(ed.doc()).is_some());
+}
+
 /// Over an object just drawn the cursor is the one that moves it, and a drag
 /// there does: with the tool that drew it, another one or Move. A click
 /// selects it, Ctrl adds another.
@@ -6929,8 +7076,8 @@ fn an_object_just_drawn_shows_the_move_cursor_and_is_moved() {
         (Tool::Line, (150.0, 100.0)),
         (Tool::Shape, (150.0, 120.0)),
         (Tool::Blur, (150.0, 120.0)),
-        // On their outline.
-        (Tool::Magnify, (100.0, 130.0)),
+        (Tool::Magnify, (150.0, 120.0)),
+        // On its outline.
         (Tool::Spotlight, (100.0, 130.0)),
     ] {
         let filled = Style {

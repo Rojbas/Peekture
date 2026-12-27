@@ -603,6 +603,7 @@ fn demo_document() -> Document {
     d.add(
         K::Magnify {
             rect: Rect::from_xywh(600.0, 420.0, 140.0, 140.0),
+            source: None,
         },
         tool(&T::Magnify),
     );

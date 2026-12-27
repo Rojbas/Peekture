@@ -262,13 +262,16 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
                 let ids: Vec<u64> = std::iter::once(id)
                     .chain(ed.extra.iter().copied())
                     .collect();
+                let image = t.doc.bounds();
                 for oid in ids {
                     if let Some(o) = t.doc.get_mut(oid)
                         && (oid == id || super::tool_for_kind(&o.kind) == Some(tool))
                     {
                         let own = quick.unwrap_or(&o.style);
                         let new = own.with_changes(&before_props, &style);
+                        let was = o.style.clone();
                         o.set_style(new);
+                        o.settle_lens(Some(&was), image);
                     }
                 }
                 t.previewed();
@@ -521,8 +524,17 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
         },
         Tool::Magnify => {
             let side = h * 0.42;
-            ObjectKind::Magnify {
-                rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), side, side),
+            if s.lens_apart {
+                let lens = h * 0.3;
+                ObjectKind::Magnify {
+                    rect: Rect::from_center(Pt::new(w * 0.64, h * 0.64), lens, lens),
+                    source: Some(Rect::from_center(Pt::new(w * 0.16, h * 0.16), 1.0, 1.0)),
+                }
+            } else {
+                ObjectKind::Magnify {
+                    rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), side, side),
+                    source: None,
+                }
             }
         }
         _ => return None,
@@ -563,13 +575,14 @@ fn style_label(tool: Tool, s: &Style) -> String {
             format!("{shape} {}%", (s.dim * 100.0) as i32)
         }
         Tool::Magnify => format!(
-            "{}× {}",
-            s.zoom,
+            "{}% {}{}",
+            (s.zoom * 100.0).round(),
             if s.shape == ShapeKind::Rectangle {
                 "□"
             } else {
                 "○"
-            }
+            },
+            if s.lens_apart { " Beside" } else { "" }
         ),
         Tool::Eraser => format!("{} px", s.width.round()),
         _ => String::new(),
@@ -1501,16 +1514,17 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
         }
         Tool::Magnify => {
             props::tile_row(ui, |ui| {
+                props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
                 props::shape_tile(
                     ui,
                     "Shape",
                     &mut s.shape,
                     &[ShapeKind::Ellipse, ShapeKind::Rectangle],
                 );
-                props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
+                props::lens_tile(ui, &mut s.lens_apart);
             });
             props::group_separator(ui);
-            props::slider_row(ui, "Zoom", &mut s.zoom, 1.0..=8.0, "×", true);
+            percent_row(ui, "Zoom", &mut s.zoom, 1.0, 100.0..=800.0);
             props::slider_row(ui, "Thickness", &mut s.width, 0.0..=outline_max, "", true);
         }
         Tool::Fill => {

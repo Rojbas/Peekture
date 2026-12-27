@@ -1032,9 +1032,23 @@ fn add_object(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.room_for_first_object()?;
     let tool = crate::tools::tool_for_kind(&kind).unwrap_or(crate::Tool::Move);
-    let style = style_param(p, &tool.default_style())?.unwrap_or_else(|| tool.default_style());
+    let mut style = style_param(p, &tool.default_style())?.unwrap_or_else(|| tool.default_style());
+    // One with a source has its lens apart from it.
+    style.lens_apart |= matches!(
+        kind,
+        ObjectKind::Magnify {
+            source: Some(_),
+            ..
+        }
+    );
     let label = format!("Add {}", kind.name());
-    let id = s.edit(&label, |d| Ok(d.add(kind, style)))?;
+    let id = s.edit(&label, |d| {
+        let (image, id) = (d.bounds(), d.add(kind, style));
+        if let Some(o) = d.get_mut(id) {
+            o.settle_lens(None, image);
+        }
+        Ok(id)
+    })?;
     s.selection = vec![id];
     Ok(json!({ "id": id }))
 }
@@ -1054,11 +1068,13 @@ fn set_style(s: &mut Session, p: &Value) -> Result<Value> {
         styles.push(style_param(p, &base)?.unwrap_or(base));
     }
     s.edit("Change Style", |d| {
+        let image = d.bounds();
         for (id, st) in ids.iter().zip(styles) {
             if let Some(o) = d.get_mut(*id) {
                 let old = o.style.clone();
                 o.set_style(st);
                 ops::grow_restyled_text_box(o, &old);
+                o.settle_lens(Some(&old), image);
             }
         }
         Ok(())
@@ -2368,6 +2384,42 @@ mod tests {
         let p = json!({ "ids": [d.objects[0].id], "dx": 999_999 });
         assert!(run(&mut d, &mut h, "object.move", p).is_err());
         assert_eq!(d.objects[0].bounds(), before);
+    }
+
+    /// Added or changed to have its lens beside it, a magnifier gets a source,
+    /// and loses it with the lens in place.
+    #[test]
+    fn a_magnifiers_lens_follows_its_style() {
+        let (mut d, mut h) = (doc(), History::default());
+        let kind = json!({ "Magnify": { "rect": { "min": { "x": 10, "y": 10 }, "max": { "x": 20, "y": 20 } } } });
+        let add = json!({ "kind": kind, "style": { "lens_apart": true, "zoom": 3 } });
+        let id = run(&mut d, &mut h, "object.add", add).unwrap()["id"].clone();
+        let part = Rect::from_xywh(10.0, 10.0, 10.0, 10.0);
+        let source = |d: &Document| d.objects[0].lens_source();
+        assert_eq!(source(&d), Some(part));
+        let mut style = |d: &mut Document, style: Value| {
+            run(
+                d,
+                &mut h,
+                "object.setStyle",
+                json!({ "ids": [id], "style": style }),
+            )
+            .unwrap();
+        };
+        style(&mut d, json!({ "lens_apart": false }));
+        assert_eq!(source(&d), None);
+        style(&mut d, json!({ "lens_apart": true }));
+        assert_eq!(source(&d), Some(part));
+        // A source given is kept, whatever the style says.
+        let kind = json!({ "Magnify": {
+            "rect": { "min": { "x": 30, "y": 10 }, "max": { "x": 50, "y": 30 } },
+            "source": { "min": { "x": 4, "y": 4 }, "max": { "x": 14, "y": 14 } }
+        } });
+        run(&mut d, &mut h, "object.add", json!({ "kind": kind })).unwrap();
+        assert_eq!(
+            d.objects[1].lens_source().unwrap().center(),
+            Pt::new(9.0, 9.0)
+        );
     }
 
     /// A number that is not finite is saved as `null`, and the file no longer

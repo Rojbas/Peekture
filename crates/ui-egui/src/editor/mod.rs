@@ -225,12 +225,14 @@ pub enum Drag {
     Whole {
         start: Pt,
     },
-    /// Moving only a callout's box (its tail tip stays).
+    /// Moving only a callout's box (its tail tip stays) or a magnifier's lens.
     BoxMove {
         before: Document,
         id: u64,
         start: Pt,
         last: Pt,
+        /// Let go in place it is taken out of the selection.
+        deselect: bool,
     },
     Stroke {
         before: Document,
@@ -498,12 +500,14 @@ pub struct Editor {
 /// being typed stays out of it; it is the text edit's own step.
 fn beneath_text_edit(under: &Document, was: &Document, now: &Document) -> Document {
     let mut out = under.clone();
+    let image = out.bounds();
     for o in &mut out.objects {
         if let (Some(w), Some(n)) = (was.get(o.id), now.get(o.id))
             && w.style != n.style
         {
             let old = o.style.clone();
             o.set_style(n.style.clone());
+            o.settle_lens(Some(&old), image);
             // Ending the typing with the text as it was goes back to this box
             // (`a_box_that_grew_while_typing_goes_back_with_the_text`).
             grow_restyled_text_box(o, &old);
@@ -1324,7 +1328,10 @@ impl Editor {
         self.end_style_edit();
         self.commit_text_edit();
         self.selecting.drop_polygon();
-        let drawn = matches!(self.drag, Drag::Create { .. });
+        let drawn = match self.drag {
+            Drag::Create { id, .. } => Some(id),
+            _ => None,
+        };
         if let Drag::Create { before, .. }
         | Drag::Move { before, .. }
         | Drag::Handle { before, .. }
@@ -1332,8 +1339,12 @@ impl Editor {
         | Drag::Erase { before, .. }
         | Drag::BoxMove { before, .. } = std::mem::replace(&mut self.drag, Drag::None)
         {
+            if let Some(o) = drawn.and_then(|id| self.tab_mut()?.doc.get_mut(id)) {
+                o.normalize();
+                o.settle_lens(None, before.bounds());
+            }
             self.commit_drag("Edit", before);
-            if drawn {
+            if drawn.is_some() {
                 self.clear_selection();
             }
         }

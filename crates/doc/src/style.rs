@@ -320,6 +320,8 @@ pub struct Style {
     pub dim: f32,
     /// Magnify zoom factor.
     pub zoom: f32,
+    /// Magnify: the lens is beside what it enlarges, not over it.
+    pub lens_apart: bool,
     pub stamp: StampKind,
     /// Step badges: how the number shows, and the badge's shape (Ellipse:
     /// a circle; Rectangle: a square; RoundedRectangle: a rounded square).
@@ -358,6 +360,7 @@ impl Default for Style {
             intensity: 12.0,
             dim: 0.6,
             zoom: 2.0,
+            lens_apart: false,
             stamp: StampKind::Check,
             step_label: StepLabel::Numbers,
             step_shape: ShapeKind::Ellipse,
@@ -416,6 +419,7 @@ impl Style {
             intensity,
             dim,
             zoom,
+            lens_apart,
             stamp,
             step_label,
             step_shape,
@@ -454,6 +458,7 @@ impl Style {
             intensity,
             dim,
             zoom,
+            lens_apart,
             stamp,
             step_label,
             step_shape,

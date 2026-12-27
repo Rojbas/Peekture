@@ -130,7 +130,11 @@ fn changes() -> Vec<(&'static str, Change, Change)> {
         Tool::Spotlight,
         gaussian,
     );
-    let magnify = area(|rect| ObjectKind::Magnify { rect }, Tool::Magnify, gaussian);
+    let magnify = area(
+        |rect| ObjectKind::Magnify { rect, source: None },
+        Tool::Magnify,
+        gaussian,
+    );
     let text = effect(|n| watermark(format!("DRAFT {n}"), 0.25));
     let radius: Change = Box::new(|d, n| d.corner_radius = 20.0 + n);
     let all: Change = Box::new(|d, n| {

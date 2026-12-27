@@ -64,7 +64,10 @@ fn kind(r: &mut Rng) -> Value {
                 .collect();
             json!({ "Spotlight": { "rect": rect(r), "corners": corners } })
         }
-        _ => json!({ "Magnify": { "rect": rect(r) } }),
+        _ if r.below(2) == 0 => json!({ "Magnify": { "rect": rect(r) } }),
+        _ => {
+            json!({ "Magnify": { "rect": rect(r), "source": rect(r) } })
+        }
     }
 }
 
@@ -328,9 +331,21 @@ fn a_file_with_huge_objects_opens_and_renders() {
             b: Pt::new(-2.9e9, -2.9e9),
         },
         ObjectKind::Shape { rect: huge },
-        ObjectKind::Magnify { rect: huge },
+        ObjectKind::Magnify {
+            rect: huge,
+            source: None,
+        },
         ObjectKind::Magnify {
             rect: Rect::from_xywh(-1e10, 0.0, 2e10, 30.0),
+            source: None,
+        },
+        ObjectKind::Magnify {
+            rect: huge,
+            source: Some(huge),
+        },
+        ObjectKind::Magnify {
+            rect: Rect::from_xywh(5.0, 5.0, 20.0, 20.0),
+            source: Some(huge.translate(Pt::new(3e9, 3e9))),
         },
         ObjectKind::Stamp { rect: huge },
         ObjectKind::Text {

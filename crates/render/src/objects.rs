@@ -6,7 +6,7 @@ use crate::pixels::{
 use crate::text::{TextAlign, draw_text, draw_text_color};
 use peekture_doc::{
     ArrowCap, BlurMode, CalloutPart, CalloutShape, Color, Object, ObjectKind, Pt, Rect, ShapeKind,
-    StampKind, Style, callout_fold, callout_parts, callout_text_rect,
+    StampKind, Style, callout_fold, callout_parts, callout_text_rect, lens_link,
 };
 use tiny_skia::{
     BlendMode, FillRule, FilterQuality, IntSize, LineCap, LineJoin, Mask, Paint, Path, PathBuilder,
@@ -285,7 +285,7 @@ fn draw_raster_kind(pm: &mut Pixmap, o: &Object) {
     match &o.kind {
         ObjectKind::Blur { rect } => draw_blur(pm, *rect, &o.style),
         ObjectKind::Spotlight { rect, corners } => draw_spotlight(pm, *rect, corners, &o.style),
-        ObjectKind::Magnify { rect } => draw_magnify(pm, *rect, &o.style),
+        ObjectKind::Magnify { rect, .. } => draw_magnify(pm, *rect, o),
         ObjectKind::Highlight { points } => draw_highlight(pm, points, &o.style),
         _ => {}
     }
@@ -1363,20 +1363,42 @@ fn draw_spotlight(pm: &mut Pixmap, rect: Rect, corners: &[Pt], s: &Style) {
     }
 }
 
-fn draw_magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
+fn draw_magnify(pm: &mut Pixmap, rect: Rect, o: &Object) {
+    let s = &o.style;
     let r = rect.normalized();
-    let zoom = s.zoom.clamp(1.0, 8.0);
+    let zoom = o.lens_zoom();
+    let source = o.lens_source();
     let (sw, sh) = (r.width() / zoom, r.height() / zoom);
-    let c = r.center();
+    let c = source.unwrap_or(r).center();
     let (sx, sy) = (c.x - sw * 0.5, c.y - sh * 0.5);
     let path = |r: Rect| {
-        if s.shape == ShapeKind::Rectangle {
+        if o.lens_shape() == ShapeKind::Rectangle {
             rect_path(r)
         } else {
             ellipse_path(r)
         }
     };
     let Some(lens) = path(r) else { return };
+    // At least 1 px wide, and inside at that width.
+    let at_least = Style {
+        width: if s.width > 0.0 { s.width.max(1.0) } else { 0.0 },
+        ..s.clone()
+    };
+    let (line, stroke) = line_inside(r, &at_least);
+    let stroke = stroke.map(|st| Stroke {
+        width: st.width,
+        ..Default::default()
+    });
+    let draw_line = |pm: &mut Pixmap, path: Option<Path>| {
+        if let (Some(path), Some(stroke)) = (path, &stroke) {
+            pm.stroke_path(&path, &paint(s.stroke), stroke, Transform::identity(), None);
+        }
+    };
+    if s.lens_apart && source.is_none() {
+        // Still being drawn: around what is to be enlarged.
+        draw_line(pm, path(line));
+        return;
+    }
     // The source: document pixels floor(s) .. floor(s) + ceil(side) + 2,
     // only as far as `pm` holds them and 4 transparent pixels past its edge;
     // sized by the lens it overflowed or asked for terabytes
@@ -1410,6 +1432,30 @@ fn draw_magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
             Transform::identity(),
             None,
         );
+        if source.is_some() {
+            // In the proportions of the lens's line; over the source only after
+            // that was copied.
+            let around =
+                Rect::from_center(c, line.width() / zoom / 2.0, line.height() / zoom / 2.0);
+            draw_line(pm, path(around));
+            if let Some((a, b)) = lens_link(around, line, o.lens_shape()) {
+                let mut link = PathBuilder::new();
+                link.move_to(a.x, a.y);
+                link.line_to(b.x, b.y);
+                draw_line(pm, link.finish());
+            }
+            // What lies under the lens would show where the source is
+            // transparent.
+            let mut clear = paint(Color::BLACK);
+            clear.blend_mode = BlendMode::DestinationOut;
+            pm.fill_path(
+                &lens,
+                &clear,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
         mask.fill_path(&lens, FillRule::Winding, true, Transform::identity());
         // src pixel (0,0) is document pixel (x0, y0), which must land at
         // r.min + (x0 - s) * zoom.
@@ -1433,20 +1479,7 @@ fn draw_magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
             }
         });
     }
-    // At least 1 px wide, and inside at that width.
-    let at_least = Style {
-        width: if s.width > 0.0 { s.width.max(1.0) } else { 0.0 },
-        ..s.clone()
-    };
-    if let (line, Some(st)) = line_inside(r, &at_least) {
-        let st = Stroke {
-            width: st.width,
-            ..Default::default()
-        };
-        if let Some(edge) = path(line) {
-            pm.stroke_path(&edge, &paint(s.stroke), &st, Transform::identity(), None);
-        }
-    }
+    draw_line(pm, path(line));
 }
 
 /// Point where the ray from the box center toward `t` leaves the box.
@@ -1616,11 +1649,11 @@ mod tests {
             shape: ShapeKind::Rectangle,
             ..Style::default()
         };
-        draw_magnify(&mut pm, Rect::from_xywh(-1e10, 0.0, 2e10, 50.0), &style);
-        draw_magnify(&mut pm, Rect::from_xywh(-5e5, -5e5, 1e6, 1e6), &style);
+        magnify(&mut pm, Rect::from_xywh(-1e10, 0.0, 2e10, 50.0), &style);
+        magnify(&mut pm, Rect::from_xywh(-5e5, -5e5, 1e6, 1e6), &style);
         let mut pm = Pixmap::new(100, 100).unwrap();
         pm.fill(tiny_skia::Color::WHITE);
-        draw_magnify(
+        magnify(
             &mut pm,
             Rect::from_xywh(-4e6, -4e6, 4e6 + 50.0, 4e6 + 50.0),
             &style,
@@ -1745,6 +1778,82 @@ mod tests {
         }
     }
 
+    /// A lens beside what it enlarges shows that, without the outline around
+    /// it, and is joined to it; while it is drawn there is only the outline.
+    #[test]
+    fn a_lens_apart_shows_its_source_enlarged() {
+        // White, with a green square of 20 px in the middle of a source of 40.
+        let mut pm = Pixmap::new(300, 200).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        let green = sk_rect(Rect::from_xywh(40.0, 90.0, 20.0, 20.0)).unwrap();
+        let mut p = paint(Color::rgba(0, 200, 0, 255));
+        p.anti_alias = false;
+        pm.fill_rect(green, &p, Transform::identity(), None);
+        let mut o = Object {
+            id: 1,
+            cut: false,
+            kind: ObjectKind::Magnify {
+                rect: Rect::from_xywh(30.0, 80.0, 40.0, 40.0),
+                source: None,
+            },
+            style: Style {
+                stroke: Color::rgba(255, 0, 0, 255),
+                width: 2.0,
+                zoom: 3.0,
+                shape: ShapeKind::Rectangle,
+                lens_apart: true,
+                ..Style::default()
+            },
+        };
+        let at = |pm: &Pixmap, x: f32, y: f32| {
+            let c = pm.pixel(x as u32, y as u32).unwrap();
+            [c.red(), c.green(), c.blue()]
+        };
+        let (white, lime, red) = ([255; 3], [0, 200, 0], [255, 0, 0]);
+        let mut drawing = pm.clone();
+        draw_raster(&mut drawing, &o, (0, 0), (300, 200));
+        assert_eq!(at(&drawing, 30.0, 100.0), red);
+        assert_eq!(at(&drawing, 50.0, 100.0), lime);
+        assert_eq!(at(&drawing, 200.0, 100.0), white);
+
+        o.settle_lens(None, Rect::from_xywh(0.0, 0.0, 300.0, 200.0));
+        draw_raster(&mut pm, &o, (0, 0), (300, 200));
+        let lens = o.lens_apart().unwrap();
+        let c = lens.center();
+        assert_eq!((lens.width(), lens.height()), (120.0, 120.0));
+        assert_eq!(at(&pm, 50.0, 100.0), lime, "the source stays");
+        assert_eq!(at(&pm, 30.0, 100.0), red, "outlined");
+        assert_eq!(at(&pm, c.x + 27.0, c.y), lime, "three times as large");
+        assert_eq!(at(&pm, c.x + 33.0, c.y), white);
+        assert_eq!(at(&pm, c.x + 57.0, c.y), white, "not the source's outline");
+        assert_eq!(at(&pm, lens.max.x - 1.0, c.y), red);
+        // A transparent source leaves nothing of what is under the lens.
+        let mut half = Pixmap::new(300, 200).unwrap();
+        half.fill_rect(
+            sk_rect(Rect::from_xywh(80.0, 0.0, 220.0, 200.0)).unwrap(),
+            &p,
+            Transform::identity(),
+            None,
+        );
+        draw_raster(&mut half, &o, (0, 0), (300, 200));
+        assert_eq!(half.pixel(c.x as u32, c.y as u32).unwrap().alpha(), 0);
+        // Between the two, on the line.
+        let x = (70.0 + lens.min.x) / 2.0;
+        let rows = 0..200;
+        let marked = rows.filter(|y| at(&pm, x, *y as f32) != white).count();
+        assert!((3..20).contains(&marked), "{marked}");
+    }
+
+    fn magnify(pm: &mut Pixmap, rect: Rect, s: &Style) {
+        let o = Object {
+            id: 1,
+            cut: false,
+            kind: ObjectKind::Magnify { rect, source: None },
+            style: s.clone(),
+        };
+        draw_magnify(pm, rect, &o);
+    }
+
     /// The magnifier as it was before its source was cut to the image: a
     /// source the lens's size, drawn from wherever the lens lies.
     fn magnify_uncut(pm: &mut Pixmap, rect: Rect, s: &Style) {
@@ -1826,7 +1935,7 @@ mod tests {
                     };
                     let (mut old, mut new) = (canvas.clone(), canvas.clone());
                     magnify_uncut(&mut old, rect, &s);
-                    draw_magnify(&mut new, rect, &s);
+                    magnify(&mut new, rect, &s);
                     let diff = old
                         .data()
                         .iter()
@@ -1900,7 +2009,10 @@ mod tests {
                 },
                 style(&|s| s.dim = 0.7),
             ));
-            kinds.push((ObjectKind::Magnify { rect }, style(&|s| s.zoom = 2.5)));
+            kinds.push((
+                ObjectKind::Magnify { rect, source: None },
+                style(&|s| s.zoom = 2.5),
+            ));
         }
         kinds.push((
             ObjectKind::Highlight {
@@ -1928,7 +2040,7 @@ mod tests {
                 ObjectKind::Spotlight { rect, corners } => {
                     draw_spotlight(&mut old, *rect, corners, &obj.style)
                 }
-                ObjectKind::Magnify { rect } => draw_magnify(&mut old, *rect, &obj.style),
+                ObjectKind::Magnify { rect, .. } => draw_magnify(&mut old, *rect, &obj),
                 ObjectKind::Highlight { points } => draw_highlight(&mut old, points, &obj.style),
                 _ => {}
             }

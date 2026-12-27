@@ -33,8 +33,18 @@ pub fn crop(doc: &mut Document, rect: Rect) -> bool {
 }
 
 /// The canvas becomes `area`: delete the objects of which nothing shows
-/// there and mark those that reach out of it as cut off.
+/// there and mark those that reach out of it as cut off. A magnifier that
+/// loses pixels it enlarges becomes part of the image, or its lens would go
+/// empty (`a_lens_keeps_its_picture_when_its_source_is_cropped_away`).
 fn keep_within(doc: &mut Document, area: &Rect) {
+    let image = doc.bounds();
+    let loses = |o: &&Object| {
+        let part = o.lens_part().map(|p| p.intersect(&image));
+        part.is_some_and(|p| !p.is_empty() && !(area.contains(p.min) && area.contains(p.max)))
+            && peekture_render::shows_in(o, area)
+    };
+    let lost: Vec<u64> = doc.objects.iter().filter(loses).map(|o| o.id).collect();
+    flatten_objects(doc, &lost);
     doc.objects.retain_mut(|o| {
         o.cut = !within(o, area);
         !o.cut || peekture_render::shows_in(o, area)
@@ -532,8 +542,10 @@ pub fn trim(doc: &mut Document) -> bool {
     };
     let part = content_bounds(&doc.base, whole, 8)
         .map(|content| {
-            let cut = doc.objects.iter().filter(|o| o.cut);
-            cut.map(|o| visible_bounds(o).intersect(&image))
+            let cut = doc.objects.iter().filter(|o| o.cut).map(visible_bounds);
+            // What a magnifier enlarges stays too.
+            cut.chain(doc.objects.iter().filter_map(Object::lens_part))
+                .map(|r| r.intersect(&image))
                 .filter(|r| !r.is_empty())
                 .fold(content, |a, b| a.union(&b))
         })
@@ -2087,6 +2099,7 @@ mod tests {
                     (
                         ObjectKind::Magnify {
                             rect: rect(90.0, 110.0, 130.0, 70.0),
+                            source: None,
                         },
                         round.clone(),
                         Cut,
@@ -2094,6 +2107,7 @@ mod tests {
                     (
                         ObjectKind::Magnify {
                             rect: rect(120.0, 190.0, 90.0, 50.0),
+                            source: None,
                         },
                         round,
                         Whole,
@@ -2192,6 +2206,59 @@ mod tests {
                 assert!(Arc::ptr_eq(&d.base, &before.base), "{id}: {name}");
             }
         }
+    }
+
+    /// Cropped to its lens, or trimmed, a magnifier apart from what it
+    /// enlarges shows the same as before; one whose source stays is still an
+    /// object.
+    #[test]
+    fn a_lens_keeps_its_picture_when_its_source_is_cropped_away() {
+        let magnified = || {
+            let mut d = doc(400, 300);
+            let mut base = RgbaImage::from_pixel(400, 300, Rgba([255; 4]));
+            for (x, y) in [(150, 150), (260, 200)] {
+                imageops::replace(
+                    &mut base,
+                    &RgbaImage::from_pixel(20, 20, Rgba([9, 99, 9, 255])),
+                    x,
+                    y,
+                );
+            }
+            d.base = Arc::new(base);
+            let kind = ObjectKind::Magnify {
+                rect: Rect::from_xywh(200.0, 100.0, 120.0, 120.0),
+                source: Some(Rect::from_xywh(20.0, 20.0, 60.0, 60.0)),
+            };
+            let style = Style {
+                zoom: 2.0,
+                lens_apart: true,
+                ..Style::default()
+            };
+            d.add(kind, style);
+            d
+        };
+        let shown = |d: &Document, x: u32, y: u32, w: u32, h: u32| {
+            imageops::crop_imm(&peekture_render::flatten(d), x, y, w, h).to_image()
+        };
+        for (x, y, w, h, stays) in [
+            (190, 90, 150, 150, false),
+            (50, 10, 300, 250, false),
+            (10, 10, 330, 250, true),
+        ] {
+            let mut d = magnified();
+            let was = shown(&d, x, y, w, h);
+            assert!(crop(
+                &mut d,
+                Rect::from_xywh(x as f32, y as f32, w as f32, h as f32)
+            ));
+            assert_eq!(!d.objects.is_empty(), stays, "{x} {y}");
+            assert!(shown(&d, 0, 0, w, h) == was, "{x} {y}");
+        }
+        // The source is in the empty margin.
+        let mut d = magnified();
+        assert!(trim(&mut d));
+        let part = d.objects[0].lens_source().unwrap();
+        assert_eq!(d.bounds().intersect(&part), part);
     }
 
     /// What tells whether an object is in the box is what shows of it, not its

@@ -656,6 +656,10 @@ impl Tool {
                     stroke: Color::RED,
                     ..d.clone()
                 },
+                Style {
+                    lens_apart: true,
+                    ..d.clone()
+                },
             ],
             // Eight sizes, from one pixel to a broad wipe.
             Tool::Eraser => [1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 150.0, 200.0]

@@ -2070,7 +2070,7 @@ mod tests {
 
         let pixels = Arc::new(RgbaImage::new(4, 4));
         for kind in [
-            ObjectKind::Magnify { rect },
+            ObjectKind::Magnify { rect, source: None },
             ObjectKind::Image { rect, pixels },
         ] {
             let mut ed = marked_editor();

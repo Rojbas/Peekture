@@ -6,6 +6,7 @@
 //! shared behind `Arc`, which is what the undo history relies on.
 
 mod callout;
+mod lens;
 mod object;
 mod style;
 
@@ -13,6 +14,7 @@ pub use callout::{
     CalloutPart, CalloutTail, MAX_FOLD, MIN_FOLD, TIP_AHEAD, callout_fold, callout_parts,
     callout_text_rect, callout_tip,
 };
+pub use lens::lens_link;
 pub use object::{HandleId, Object, ObjectKind, resize_factor};
 pub use style::{
     ArrowCap, BlurMode, CalloutShape, Color, PointerStyle, ShapeKind, StampKind, StepLabel, Style,

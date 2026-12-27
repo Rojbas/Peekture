@@ -70,7 +70,12 @@ pub enum ObjectKind {
         corners: Vec<Pt>,
     },
     Magnify {
+        /// The lens.
         rect: Rect,
+        /// What it enlarges, when the lens is apart from it (read it with
+        /// [`Object::lens_source`]); otherwise that is under the lens.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<Rect>,
     },
     /// A floating raster (pasted image, moved selection).
     Image {
@@ -91,7 +96,8 @@ pub enum HandleId {
     TailN(u8),
     /// Blue dot that adds a new callout pointer.
     AddTail,
-    /// Moves a callout's box while its tail tip stays put.
+    /// Moves a callout's box while its tail tip stays put, or the lens of a
+    /// magnifier while what it enlarges does.
     MoveBox,
     /// Sets how large the folded corner of a page callout is.
     Fold,
@@ -307,7 +313,7 @@ impl Object {
         if let ObjectKind::Shape { rect }
         | ObjectKind::Blur { rect }
         | ObjectKind::Spotlight { rect, .. }
-        | ObjectKind::Magnify { rect } = &mut self.kind
+        | ObjectKind::Magnify { rect, .. } = &mut self.kind
         {
             for p in [&mut rect.min, &mut rect.max] {
                 *p = Pt::new(p.x.round(), p.y.round());
@@ -394,7 +400,7 @@ impl Object {
         let (rect, by) = match &mut self.kind {
             ObjectKind::Shape { rect }
             | ObjectKind::Spotlight { rect, .. }
-            | ObjectKind::Magnify { rect } => (rect, half.floor()),
+            | ObjectKind::Magnify { rect, .. } => (rect, half.floor()),
             ObjectKind::Text { rect, .. } => (rect, half),
             _ => return,
         };
@@ -428,8 +434,13 @@ impl Object {
             | ObjectKind::Stamp { rect }
             | ObjectKind::Blur { rect }
             | ObjectKind::Spotlight { rect, .. }
-            | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => rect.normalized(),
+            ObjectKind::Magnify { rect, .. } => {
+                let r = rect.normalized();
+                // The outline around the source is on its edge.
+                self.lens_source()
+                    .map_or(r, |s| r.union(&s.expand(half.max(0.5))))
+            }
             ObjectKind::Callout {
                 rect,
                 tail,
@@ -510,6 +521,7 @@ impl Object {
                 let d = shape_distance(rect.normalized(), self.style.shape, p);
                 d <= tol && (self.style.fill.a > 0 || d >= -(self.style.width + tol))
             }
+            ObjectKind::Magnify { rect, .. } => self.lens_hit(*rect, p, tol),
             _ => self.bounds().expand(outer).contains(p),
         }
     }
@@ -526,10 +538,17 @@ impl Object {
             | ObjectKind::Stamp { rect }
             | ObjectKind::Blur { rect }
             | ObjectKind::Spotlight { rect, .. }
-            | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => {
                 f(&mut rect.min);
                 f(&mut rect.max);
+            }
+            ObjectKind::Magnify { rect, source } => {
+                f(&mut rect.min);
+                f(&mut rect.max);
+                if let Some(s) = source {
+                    f(&mut s.min);
+                    f(&mut s.max);
+                }
             }
             ObjectKind::Callout {
                 rect,
@@ -560,8 +579,11 @@ impl Object {
             | ObjectKind::Stamp { rect }
             | ObjectKind::Blur { rect }
             | ObjectKind::Spotlight { rect, .. }
-            | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => *rect = rect.translate(d),
+            ObjectKind::Magnify { rect, source } => {
+                *rect = rect.translate(d);
+                *source = source.map(|s| s.translate(d));
+            }
             ObjectKind::Callout {
                 rect,
                 tail,
@@ -594,8 +616,11 @@ impl Object {
             | ObjectKind::Stamp { rect }
             | ObjectKind::Blur { rect }
             | ObjectKind::Spotlight { rect, .. }
-            | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => *rect = rect.scale(sx, sy),
+            ObjectKind::Magnify { rect, source } => {
+                *rect = rect.scale(sx, sy);
+                *source = source.map(|s| s.scale(sx, sy));
+            }
             ObjectKind::Callout {
                 rect,
                 tail,
@@ -678,6 +703,20 @@ impl Object {
                 v
             }
             ObjectKind::Step { .. } => Vec::new(),
+            ObjectKind::Magnify {
+                rect,
+                source: Some(part),
+            } => {
+                // What is enlarged is resized, and the lens follows it.
+                let mut v: Vec<_> = part
+                    .normalized()
+                    .handles()
+                    .iter()
+                    .map(|(h, p)| (HandleId::Rect(*h), *p))
+                    .collect();
+                v.push((HandleId::MoveBox, rect.center()));
+                v
+            }
             _ => self
                 .outer_bounds()
                 .handles()
@@ -712,9 +751,13 @@ impl Object {
         }
     }
 
-    /// The box that is resized: a callout's without its pointers. The handles
-    /// are on the outer side of the outline around it.
+    /// The box that is resized: a callout's without its pointers, and of a
+    /// magnifier with its lens apart what it enlarges. The handles are on the
+    /// outer side of the outline around it.
     pub fn frame(&self) -> Option<Rect> {
+        if let Some(source) = self.lens_source() {
+            return Some(source);
+        }
         match &self.kind {
             ObjectKind::Shape { rect }
             | ObjectKind::Text { rect, .. }
@@ -722,7 +765,7 @@ impl Object {
             | ObjectKind::Stamp { rect }
             | ObjectKind::Blur { rect }
             | ObjectKind::Spotlight { rect, .. }
-            | ObjectKind::Magnify { rect }
+            | ObjectKind::Magnify { rect, .. }
             | ObjectKind::Image { rect, .. } => Some(rect.normalized()),
             ObjectKind::Pen { .. } | ObjectKind::Highlight { .. } => Some(self.bounds()),
             ObjectKind::Arrow { .. } | ObjectKind::Line { .. } | ObjectKind::Step { .. } => None,
@@ -732,6 +775,10 @@ impl Object {
     /// Resize the object to the box `to`, which may be turned over (max
     /// before min): a stroke is then mirrored.
     pub fn set_frame(&mut self, to: Rect) {
+        if self.lens_source().is_some() {
+            self.resize_source(to);
+            return;
+        }
         self.store_pointers();
         let from = self.bounds();
         match &mut self.kind {
@@ -759,7 +806,7 @@ impl Object {
             | ObjectKind::Callout { rect, .. }
             | ObjectKind::Stamp { rect }
             | ObjectKind::Blur { rect }
-            | ObjectKind::Magnify { rect }
+            | ObjectKind::Magnify { rect, .. }
             | ObjectKind::Image { rect, .. } => *rect = to,
             ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
                 let (w, h) = (from.width().max(1.0), from.height().max(1.0));
@@ -809,6 +856,9 @@ impl Object {
             (ObjectKind::Callout { rect, .. }, HandleId::Fold) => {
                 self.style.fold = fold_at(*rect, p);
             }
+            (ObjectKind::Magnify { rect, .. }, HandleId::MoveBox) => {
+                *rect = rect.translate(p - rect.center());
+            }
             (ObjectKind::Callout { rect, .. }, HandleId::MoveBox) => {
                 let r = rect.normalized();
                 *rect = r.translate(p - Object::move_box_handle(&r));
@@ -826,7 +876,7 @@ impl Object {
             | ObjectKind::Stamp { rect }
             | ObjectKind::Blur { rect }
             | ObjectKind::Spotlight { rect, .. }
-            | ObjectKind::Magnify { rect }
+            | ObjectKind::Magnify { rect, .. }
             | ObjectKind::Image { rect, .. } => *rect = rect.normalized(),
             _ => {}
         }
@@ -1200,7 +1250,13 @@ mod tests {
             },
             style.clone(),
         );
-        doc.add(ObjectKind::Magnify { rect: past }, style);
+        doc.add(
+            ObjectKind::Magnify {
+                rect: past,
+                source: None,
+            },
+            style,
+        );
         doc.outlines_inside = false;
         doc.take_outlines_inside();
         assert_eq!(doc.objects[0].bounds(), size);

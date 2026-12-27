@@ -543,6 +543,35 @@ pub fn blur_tile(ui: &mut Ui, mode: &mut BlurMode) {
     });
 }
 
+/// Where a magnifier shows what it enlarges: over it, or beside it.
+pub fn lens_tile(ui: &mut Ui, apart: &mut bool) {
+    let options = [(false, "In Place"), (true, "Beside")];
+    choice_tile(ui, "Type", apart, &options, |p, r, apart, ink| {
+        let line = Stroke::new(1.5, ink);
+        if !apart {
+            p.circle_stroke(r.center(), r.width() * 0.45, line);
+            return;
+        }
+        let part = peekture_doc::Rect::from_center(
+            peekture_doc::Pt::new(r.left() + r.width() * 0.15, r.top() + r.width() * 0.15),
+            r.width() * 0.13,
+            r.width() * 0.13,
+        );
+        let lens = peekture_doc::Rect::from_center(
+            peekture_doc::Pt::new(r.right() - r.width() * 0.3, r.bottom() - r.width() * 0.3),
+            r.width() * 0.3,
+            r.width() * 0.3,
+        );
+        let at = |q: peekture_doc::Pt| pos2(q.x, q.y);
+        for c in [part, lens] {
+            p.circle_stroke(at(c.center()), c.width() / 2.0, line);
+        }
+        if let Some((a, b)) = peekture_doc::lens_link(part, lens, ShapeKind::Ellipse) {
+            p.line_segment([at(a), at(b)], line);
+        }
+    });
+}
+
 /// A tile showing one of `options`, each drawn by `paint`; a click opens
 /// them all to choose from.
 fn choice_tile<T: Copy + PartialEq>(

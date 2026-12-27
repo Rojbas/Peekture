@@ -1355,6 +1355,7 @@ fn on_press(
                 id,
                 start: p,
                 last: p,
+                deselect: false,
             }
         } else if handle == HandleId::AddTail {
             // The blue dot creates a pointer right here and then drags it.
@@ -1403,6 +1404,19 @@ fn on_press(
             ed.toggle_select(id);
         } else if !ed.is_selected(id) {
             ed.select_only(id);
+        }
+        // The lens of a magnifier is moved alone, by the shape around what it
+        // enlarges or the line both are.
+        let on_lens = before.get(id).is_some_and(|o| o.on_lens_apart(p, tol));
+        if on_lens && ed.extra.is_empty() {
+            ed.drag = Drag::BoxMove {
+                before,
+                id,
+                start: p,
+                last: p,
+                deselect,
+            };
+            return;
         }
         ed.drag = Drag::Move {
             before,
@@ -1466,7 +1480,10 @@ fn on_press(
                     rect: r,
                     corners: Vec::new(),
                 },
-                Tool::Magnify => ObjectKind::Magnify { rect: r },
+                Tool::Magnify => ObjectKind::Magnify {
+                    rect: r,
+                    source: None,
+                },
                 Tool::Stamp => ObjectKind::Stamp { rect: r },
                 _ => ObjectKind::Text {
                     rect: r,
@@ -1681,8 +1698,8 @@ fn snap_rect(o: &peekture_doc::Object) -> Option<Rect> {
     match &o.kind {
         ObjectKind::Shape { rect }
         | ObjectKind::Blur { rect }
-        | ObjectKind::Spotlight { rect, .. }
-        | ObjectKind::Magnify { rect } => Some(rect.normalized()),
+        | ObjectKind::Spotlight { rect, .. } => Some(rect.normalized()),
+        ObjectKind::Magnify { .. } => o.frame(),
         _ => None,
     }
 }
@@ -1960,7 +1977,7 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                     | ObjectKind::Text { rect, .. }
                     | ObjectKind::Blur { rect }
                     | ObjectKind::Spotlight { rect, .. }
-                    | ObjectKind::Magnify { rect } => {
+                    | ObjectKind::Magnify { rect, .. } => {
                         // Whole pixels, and onto the image border or in line
                         // with another object when close to it. Shift keeps the
                         // sides equal; Ctrl grows the box from its centre.
@@ -2036,7 +2053,9 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
             let d = Pt::new(raw.x.round(), raw.y.round());
             if let Some(o) = tab.doc.get_mut(*id) {
                 o.store_pointers();
-                if let ObjectKind::Callout { rect, .. } = &mut o.kind {
+                if let ObjectKind::Callout { rect, .. } | ObjectKind::Magnify { rect, .. } =
+                    &mut o.kind
+                {
                     *rect = rect.translate(d);
                     tab.version += 1;
                 }
@@ -2250,8 +2269,10 @@ fn on_release(ed: &mut Editor) {
                     }
                 }
             }
-            if let Some(o) = tab.doc.get(id) {
+            let image = before.bounds();
+            if let Some(o) = tab.doc.get_mut(id) {
                 needs_text = o.text().is_some();
+                o.settle_lens(None, image);
             }
             tab.version += 1;
             if !ed.commit_drag(&format!("Add {}", tool.name()), before) {
@@ -2311,9 +2332,27 @@ fn on_release(ed: &mut Editor) {
             }
         }
         Drag::Erase { before, .. } => ed.commit("Erase", before),
-        Drag::BoxMove { before, id, .. } => {
+        Drag::BoxMove {
+            before,
+            id,
+            start,
+            last,
+            deselect,
+        } => {
+            if deselect && start == last {
+                ed.toggle_select(id);
+                return;
+            }
             mirror_unmoved_pointers(ed, &before, id);
-            ed.commit_drag("Move Callout Box", before);
+            let lens = before
+                .get(id)
+                .is_some_and(|o| matches!(o.kind, ObjectKind::Magnify { .. }));
+            let label = if lens {
+                "Move Lens"
+            } else {
+                "Move Callout Box"
+            };
+            ed.commit_drag(label, before);
         }
         Drag::Crop { .. } | Drag::CropHandle { .. } => {
             if ed.crop.is_some_and(|r| r.width() < 2.0 || r.height() < 2.0) {
@@ -2529,13 +2568,7 @@ fn draw_overlays(
     if let Some(doc) = ed.doc() {
         for id in &ed.extra {
             if let Some(o) = doc.get(*id) {
-                dashed_rect(
-                    painter,
-                    xf.rect_to_screen(o.outer_bounds()).expand(0.5),
-                    1.0,
-                    accent,
-                    Color32::WHITE,
-                );
+                selection_boxes(painter, o, xf, accent);
             }
         }
     }
@@ -2551,8 +2584,7 @@ fn draw_overlays(
             ObjectKind::Arrow { .. } | ObjectKind::Line { .. } | ObjectKind::Callout { .. }
         );
         if !is_line {
-            let b = xf.rect_to_screen(o.outer_bounds()).expand(0.5);
-            dashed_rect(painter, b, 1.0, accent, Color32::WHITE);
+            selection_boxes(painter, o, xf, accent);
         }
         for (h, hp) in o.handles() {
             let sp = handle_screen_pos(o, h, hp, xf);
@@ -2584,6 +2616,8 @@ fn draw_overlays(
                 );
                 let ir = ERect::from_center_size(sp, vec2(9.0, 9.0));
                 crate::icons::paint(painter, ir, crate::icons::Icon::Plus, Color32::WHITE);
+            } else if h == HandleId::MoveBox && o.lens_apart().is_some() {
+                move_arrows(painter, sp, accent);
             } else if h == HandleId::MoveBox {
                 painter.circle(
                     sp,
@@ -2611,6 +2645,43 @@ fn draw_overlays(
         painter.circle_filled(hp, r, Color32::from_white_alpha(shade));
         painter.circle_stroke(hp, r, Stroke::new(1.0, Color32::BLACK));
         painter.circle_stroke(hp, r + 1.0, Stroke::new(1.0, Color32::WHITE));
+    }
+}
+
+/// The dashed box around a selected object: one around each shape of a
+/// magnifier with its lens apart.
+fn selection_boxes(painter: &egui::Painter, o: &peekture_doc::Object, xf: Xf, accent: Color32) {
+    let boxes = match o.lens_apart() {
+        Some(lens) => [o.frame(), Some(lens)],
+        None => [Some(o.outer_bounds()), None],
+    };
+    for r in boxes.into_iter().flatten() {
+        let b = xf.rect_to_screen(r).expand(0.5);
+        dashed_rect(painter, b, 1.0, accent, Color32::WHITE);
+    }
+}
+
+/// Four arrows from a middle: what lies here is moved. With a white edge, so
+/// that they show on any image.
+fn move_arrows(painter: &egui::Painter, at: Pos2, accent: Color32) {
+    let ways = [
+        vec2(1.0, 0.0),
+        vec2(0.0, 1.0),
+        vec2(-1.0, 0.0),
+        vec2(0.0, -1.0),
+    ];
+    for (color, edge) in [(Color32::WHITE, 1.5), (accent, 0.0)] {
+        for way in ways {
+            let line = Stroke::new(2.0 + 2.0 * edge, color);
+            painter.line_segment([at, at + way * 8.0], line);
+            let head = vec![
+                at + way * 12.0,
+                at + way * 7.0 + way.rot90() * 4.0,
+                at + way * 7.0 - way.rot90() * 4.0,
+            ];
+            let rim = Stroke::new(2.0 * edge, color);
+            painter.add(egui::Shape::convex_polygon(head, color, rim));
+        }
     }
 }
 
