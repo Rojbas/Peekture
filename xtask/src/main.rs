@@ -512,6 +512,8 @@ fn msi(root: &Path, bin: &Path, models: &Path, dist: &Path, ver: &str) -> Result
         .arg("build")
         .arg(root.join("packaging/windows/peekture.wxs"))
         .args(["-arch", "x64", "-ext", WIX_PAGES])
+        .arg("-loc")
+        .arg(root.join("packaging/windows/pages.wxl"))
         .arg("-d")
         .arg(format!("Version={ver}"))
         .arg("-d")

@@ -5,14 +5,15 @@
   <String Id="InstallVersion" Value="Version [WixBundleVersion]" />
   <String Id="InstallHeader" Value="Capture, mark up, share" />
   <String Id="InstallMessage" Value="Installs the editor and the capture tool for your account." />
-  <String Id="OptionsLocationLabel" Value="Folder, for Peekture alone" />
+  <String Id="OptionsLocationLabel" Value="Peekture gets a folder of its own in:" />
+  <String Id="OptionsInstalledLabel" Value="This version is already installed in:" />
   <String Id="OptionsBrowseButton" Value="&amp;Browse…" />
   <String Id="InstallInstallButton" Value="&amp;Install" />
   <String Id="InstallCancelButton" Value="&amp;Cancel" />
   <String Id="ConfirmCancelMessage" Value="Cancel the setup?" />
   <String Id="ExecuteUpgradeRelatedBundleMessage" Value="Earlier version" />
   <String Id="HelpHeader" Value="Setup options" />
-  <String Id="HelpText" Value="/install, /repair, /uninstall&#xA;    What to do; installing is the default.&#xA;/passive, /quiet&#xA;    Show progress only, or nothing at all.&#xA;/norestart&#xA;    Never restart the computer.&#xA;/log file.txt&#xA;    Write what happens to this file." />
+  <String Id="HelpText" Value="/install, /repair, /uninstall&#xA;    What to do; installing is the default.&#xA;/passive, /quiet&#xA;    Show progress only, or nothing at all.&#xA;ParentFolder=&quot;D:\Apps&quot;&#xA;    Install to D:\Apps\Peekture.&#xA;/norestart&#xA;    Never restart the computer.&#xA;/log file.txt&#xA;    Write what happens to this file." />
   <String Id="HelpCloseButton" Value="&amp;Close" />
   <String Id="ProgressHeader" Value="One moment…" />
   <String Id="OverallProgressPackageText" Value="Starting…" />

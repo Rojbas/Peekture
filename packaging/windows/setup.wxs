@@ -7,6 +7,7 @@
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Bundle Name="Peekture"
+          bal:CommandLineVariables="caseInsensitive"
           Manufacturer="Rojbaş"
           Version="$(var.Version)"
           UpgradeCode="B7D0A3F4-52C6-4E1B-9A78-3C1E6F0D8B25"
@@ -18,27 +19,47 @@
         LicenseUrl=""
         ThemeFile="$(var.RootDir)\packaging\windows\setup-theme.xml"
         LocalizationFile="$(var.RootDir)\packaging\windows\setup-texts.wxl"
-        LaunchTarget="[InstallFolder]\peekture.exe" />
+        LaunchTarget="[ParentFolder]\Peekture\peekture.exe" />
       <Payload Name="setup.png" SourceFile="$(var.RootDir)\packaging\windows\setup.png" />
     </BootstrapperApplication>
 
-    <!-- An update, a repair and a removal go to the folder chosen before. -->
-    <Variable Name="InstallFolder" Type="formatted" Value="[LocalAppDataFolder]Programs\Peekture" />
+    <!-- The folder that gets the folder Peekture: from the command line, else the
+         one chosen before if it is still there, else the usual one. With this
+         version installed by the MSI it is always the one chosen before: the
+         same MSI copies nothing again, and Open has to find the program. -->
+    <Variable Name="ParentFolder" bal:Overridable="yes" />
+    <util:ProductSearch Id="InstalledVersion"
+                        Variable="InstalledVersion"
+                        UpgradeCode="6F1C2C3E-8B0B-4C55-9C1E-5A7D3B2E9F41"
+                        Result="version" />
     <util:RegistrySearch Id="EarlierFolder"
                          Variable="EarlierFolder"
                          Root="HKCU"
                          Key="Software\Peekture"
-                         Value="InstallDir" />
+                         Value="ParentDir"
+                         After="InstalledVersion" />
+    <util:DirectorySearch Id="EarlierFolderExists"
+                          Variable="EarlierFolderExists"
+                          Path="[EarlierFolder]"
+                          Result="exists"
+                          After="EarlierFolder"
+                          Condition="EarlierFolder" />
     <SetVariable Id="UseEarlierFolder"
-                 Variable="InstallFolder"
+                 Variable="ParentFolder"
                  Type="string"
                  Value="[EarlierFolder]"
-                 After="EarlierFolder"
-                 Condition="EarlierFolder" />
+                 After="EarlierFolderExists"
+                 Condition="EarlierFolderExists AND (NOT ParentFolder OR InstalledVersion = WixBundleVersion)" />
+    <SetVariable Id="UseUsualFolder"
+                 Variable="ParentFolder"
+                 Type="string"
+                 Value="[LocalAppDataFolder]Programs"
+                 After="UseEarlierFolder"
+                 Condition="NOT ParentFolder" />
 
     <Chain>
       <MsiPackage SourceFile="$(var.Msi)">
-        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]" />
+        <MsiProperty Name="PARENTFOLDER" Value="[ParentFolder]" />
       </MsiPackage>
     </Chain>
   </Bundle>

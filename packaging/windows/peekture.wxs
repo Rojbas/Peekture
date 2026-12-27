@@ -2,8 +2,8 @@
 <!--
   Peekture MSI (WiX v4+). Built by `cargo xtask dist`.
   Per-user install: no administrator rights required; installs to
-  %LOCALAPPDATA%\Programs\Peekture or a folder that the user chooses, and adds
-  Start menu shortcuts.
+  %LOCALAPPDATA%\Programs\Peekture, or to Peekture in a folder that the user
+  chooses, and adds Start menu shortcuts.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -26,18 +26,27 @@
     <Icon Id="PeektureCaptureIcon" SourceFile="$(var.RootDir)\assets\peekture-capture.ico" />
     <Property Id="ARPPRODUCTICON" Value="PeektureIcon" />
 
-    <!-- An update, a repair and a removal go to the folder chosen before. -->
+    <!-- An update, a repair and a removal go to the folder chosen before, if it
+         is still there (Type="directory" finds only what exists): one that is
+         gone, with its drive, would end the installation before its first page.
+         Either folder will do, as the one chosen may be a whole drive (D:\). -->
     <Property Id="EARLIERFOLDER">
-      <RegistrySearch Id="EarlierFolder" Root="HKCU" Key="Software\Peekture" Name="InstallDir" Type="raw" />
+      <RegistrySearch Id="EarlierFolder" Root="HKCU" Key="Software\Peekture" Name="ParentDir" Type="raw" />
     </Property>
-    <SetProperty Id="INSTALLFOLDER"
+    <Property Id="EARLIERFOLDERFOUND">
+      <RegistrySearch Id="EarlierFolderFound" Root="HKCU" Key="Software\Peekture" Name="ParentDir" Type="directory" />
+    </Property>
+    <Property Id="EARLIERPROGRAMFOUND">
+      <RegistrySearch Id="EarlierProgramFound" Root="HKCU" Key="Software\Peekture" Name="InstallDir" Type="directory" />
+    </Property>
+    <SetProperty Id="PARENTFOLDER"
                  Value="[EARLIERFOLDER]"
                  After="AppSearch"
                  Sequence="both"
-                 Condition="EARLIERFOLDER AND NOT INSTALLFOLDER" />
+                 Condition="EARLIERFOLDER AND (EARLIERFOLDERFOUND OR EARLIERPROGRAMFOUND) AND NOT PARENTFOLDER" />
 
     <!-- Welcome, folder, install, done; without the licence page. -->
-    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="PARENTFOLDER" />
     <WixVariable Id="WixUIDialogBmp" Value="$(var.RootDir)\packaging\windows\page.jpg" />
     <WixVariable Id="WixUIBannerBmp" Value="$(var.RootDir)\packaging\windows\banner.jpg" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
@@ -48,7 +57,8 @@
     </UI>
 
     <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="ProgramsDir" Name="Programs">
+      <!-- What the user chooses: Peekture never mixes its files with others. -->
+      <Directory Id="PARENTFOLDER" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="Peekture">
           <Directory Id="ModelsFolder" Name="models" />
         </Directory>
@@ -61,7 +71,7 @@
         <File Id="PeektureExeFile" Source="$(var.BinDir)\peekture.exe" />
         <RegistryValue Root="HKCU" Key="Software\Peekture" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
-        <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\Peekture" Name="ParentDir" Type="string" Value="[PARENTFOLDER]" />
       </Component>
       <Component Id="PeektureCaptureExe" Guid="C9784258-A662-4628-9DCC-4C4AB91DBB18">
         <File Id="PeektureCaptureExeFile" Source="$(var.BinDir)\peekture-capture.exe" />

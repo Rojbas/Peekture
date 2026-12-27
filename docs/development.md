@@ -71,8 +71,8 @@ mingw-w64 toolchain (for `dlltool`/`as`) must be on `PATH`, e.g. a portable
 
 The MSI is built with WiX v5 (`dotnet tool install --global wix --version 5.0.2`) and
 installs per-user, without administrator rights. The setup program is the MSI in an
-`.exe`, with a window of its own (`packaging/windows/setup-theme.xml`). Both ask for the
-folder and need three extensions, each `wix extension add -g NAME/5.0.2`:
+`.exe`, with a window of its own (`packaging/windows/setup-theme.xml`). Both ask where to put the
+folder `Peekture` and need three extensions, each `wix extension add -g NAME/5.0.2`:
 `WixToolset.UI.wixext`, `WixToolset.Util.wixext` and
 `WixToolset.BootstrapperApplications.wixext`. `cargo xtask icon` draws their pictures.
 

@@ -17,7 +17,7 @@
 
         <Page Name="Help">
             <Label X="364" Y="112" Width="304" Height="30" FontId="2" DisablePrefix="yes">#(loc.HelpHeader)</Label>
-            <Label X="364" Y="150" Width="304" Height="190" FontId="0" DisablePrefix="yes">#(loc.HelpText)</Label>
+            <Label X="364" Y="150" Width="304" Height="210" FontId="0" DisablePrefix="yes">#(loc.HelpText)</Label>
             <Button Name="HelpCloseButton" X="-32" Y="-28" Width="96" Height="30" TabStop="yes" FontId="0">
                 <Text>#(loc.HelpCloseButton)</Text>
                 <CloseWindowAction />
@@ -28,11 +28,14 @@
         <Page Name="Install">
             <Label X="364" Y="112" Width="304" Height="30" FontId="2" DisablePrefix="yes">#(loc.InstallHeader)</Label>
             <Label X="364" Y="150" Width="304" Height="40" FontId="0" DisablePrefix="yes">#(loc.InstallMessage)</Label>
-            <Label X="364" Y="216" Width="304" Height="18" FontId="3" DisablePrefix="yes">#(loc.OptionsLocationLabel)</Label>
-            <Editbox Name="InstallFolder" X="364" Y="238" Width="304" Height="24" TabStop="yes" FontId="0" FileSystemAutoComplete="yes" />
-            <Button Name="BrowseButton" X="572" Y="270" Width="96" Height="28" TabStop="yes" FontId="0">
+            <Label X="364" Y="216" Width="304" Height="18" FontId="3" DisablePrefix="yes">
+                <Text>#(loc.OptionsLocationLabel)</Text>
+                <Text Condition="EarlierFolderExists AND InstalledVersion = WixBundleVersion">#(loc.OptionsInstalledLabel)</Text>
+            </Label>
+            <Editbox Name="ParentFolder" X="364" Y="238" Width="304" Height="24" TabStop="yes" FontId="0" FileSystemAutoComplete="yes" EnableCondition="NOT (EarlierFolderExists AND InstalledVersion = WixBundleVersion)" />
+            <Button Name="BrowseButton" X="572" Y="270" Width="96" Height="28" TabStop="yes" FontId="0" VisibleCondition="NOT (EarlierFolderExists AND InstalledVersion = WixBundleVersion)">
                 <Text>#(loc.OptionsBrowseButton)</Text>
-                <BrowseDirectoryAction VariableName="InstallFolder" />
+                <BrowseDirectoryAction VariableName="ParentFolder" />
             </Button>
             <Button Name="InstallButton" X="-136" Y="-28" Width="96" Height="30" TabStop="yes" FontId="0">#(loc.InstallInstallButton)</Button>
             <Button Name="InstallCancelButton" X="-32" Y="-28" Width="96" Height="30" TabStop="yes" FontId="0">
