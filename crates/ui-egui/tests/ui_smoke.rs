@@ -6917,19 +6917,20 @@ fn a_colour_picked_after_drawing_is_for_the_next_object() {
     assert_eq!(object_boxes(&mut rig).len(), 2);
 }
 
-/// Started on one of the objects just drawn, a drag draws the next one: it
-/// moved the old one. A click there selects it, and from then on it is moved
-/// as any other, with a drawing tool or Move. Ctrl adds another.
+/// Over an object just drawn the cursor is the one that moves it, and a drag
+/// there does: with the tool that drew it, another one or Move. A click
+/// selects it, Ctrl adds another.
 #[test]
-fn a_new_object_starts_on_top_of_the_last_one() {
+fn an_object_just_drawn_shows_the_move_cursor_and_is_moved() {
     use peekture_doc::{Color, Style};
-    let mut rig = Rig::new("on-top", false, 1.0);
+    let mut rig = Rig::new("just-drawn", false, 1.0);
     for (tool, on) in [
         (Tool::Arrow, (150.0, 100.0)),
         (Tool::Line, (150.0, 100.0)),
         (Tool::Shape, (150.0, 120.0)),
         (Tool::Blur, (150.0, 120.0)),
-        (Tool::Magnify, (150.0, 120.0)),
+        // On their outline.
+        (Tool::Magnify, (100.0, 130.0)),
         (Tool::Spotlight, (100.0, 130.0)),
     ] {
         let filled = Style {
@@ -6945,36 +6946,41 @@ fn a_new_object_starts_on_top_of_the_last_one() {
         let flat = matches!(tool, Tool::Arrow | Tool::Line);
         let to = (200.0, if flat { 100.0 } else { 220.0 });
         drag_doc(&mut rig, (100.0, 100.0), to);
-        let first = object_boxes(&mut rig);
-        drag_doc(&mut rig, on, (260.0, 250.0));
-        let both = object_boxes(&mut rig);
-        assert_eq!(both.len(), 2, "{tool:?}");
-        assert_eq!(both[0], first[0], "{tool:?}: moved");
-        // Take the new one away again: what is clicked is the first.
-        rig.harness.state_mut().editor_mut().undo();
-        let at = screen_at(&mut rig, on.0, on.1);
-        click_at(&mut rig, at);
-        rig.frames("clicked");
         let ed = rig.harness.state_mut().editor_mut();
-        assert_eq!(ed.selection().len(), 1, "{tool:?}");
-        assert_eq!(object_boxes(&mut rig), first, "{tool:?}");
-        drag_doc(&mut rig, on, (on.0 + 30.0, on.1 + 60.0));
-        let moved = object_boxes(&mut rig);
-        assert_eq!(moved.len(), 1, "{tool:?}");
-        assert_eq!(moved[0][1], first[0][1] + 60.0, "{tool:?}");
-        // Deselected, it is taken hold of all the same.
-        for other in [tool, Tool::Callout, Tool::Move] {
+        assert!(ed.selection().is_empty(), "{tool:?}");
+
+        let cursor = |rig: &mut Rig, (x, y): (f32, f32)| {
+            let at = screen_at(rig, x, y);
+            rig.harness.hover_at(at);
+            rig.harness.step();
+            rig.harness.step();
+            rig.harness.output().platform_output.cursor_icon
+        };
+        assert_eq!(cursor(&mut rig, on), egui::CursorIcon::Move, "{tool:?}");
+        let beside = cursor(&mut rig, (on.0, 280.0));
+        assert_eq!(beside, egui::CursorIcon::Crosshair, "{tool:?}");
+
+        let first = object_boxes(&mut rig)[0][1];
+        for with in [tool, Tool::Callout, Tool::Move] {
             let ed = rig.harness.state_mut().editor_mut();
             ed.clear_selection();
-            ed.tool = other;
-            rig.frames("other tool");
+            ed.tool = with;
+            rig.frames("deselected");
             let was = object_boxes(&mut rig)[0][1];
-            let from = (on.0 + 30.0, was + on.1 - first[0][1]);
+            let from = (on.0, was + on.1 - first);
             drag_doc(&mut rig, from, (from.0, from.1 + 20.0));
             let now = object_boxes(&mut rig);
-            assert_eq!(now.len(), 1, "{tool:?} {other:?}");
-            assert_eq!(now[0][1], was + 20.0, "{tool:?} {other:?}");
+            assert_eq!(now.len(), 1, "{tool:?} {with:?}");
+            assert_eq!(now[0][1], was + 20.0, "{tool:?} {with:?}");
         }
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.clear_selection();
+        ed.tool = tool;
+        rig.frames("deselected again");
+        let at = (on.0, object_boxes(&mut rig)[0][1] + on.1 - first);
+        drag_doc(&mut rig, at, at);
+        let ed = rig.harness.state_mut().editor_mut();
+        assert_eq!(ed.selection().len(), 1, "{tool:?}");
     }
     // Ctrl+click on a second arrow adds it to the first.
     let ed = rig.harness.state_mut().editor_mut();

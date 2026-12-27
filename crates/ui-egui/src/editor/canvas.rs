@@ -1255,10 +1255,9 @@ fn resize_cursor(h: HandleId) -> CursorIcon {
     }
 }
 
-/// The object that a press at `p` takes hold of, to select and move it. On
-/// one just drawn ([`Editor::drawn`]) the next one starts: the second arrow,
-/// started on the first, moved it (`a_new_object_starts_on_top_of_the_last_one`).
-/// A click still selects it ([`Drag::Pending`]).
+/// The object that a press at `p` takes hold of, to select and move it: the
+/// cursor shows it, also over one just drawn
+/// (`an_object_just_drawn_shows_the_move_cursor_and_is_moved`).
 fn grabbed_at(ed: &Editor, p: Pt, tol: f32) -> Option<u64> {
     if matches!(
         ed.tool,
@@ -1268,7 +1267,6 @@ fn grabbed_at(ed: &Editor, p: Pt, tol: f32) -> Option<u64> {
     }
     ed.doc()?
         .hit_test(p, tol)
-        .filter(|id| !ed.drawn.contains(id) || ed.is_selected(*id))
         .filter(|id| !(ed.is_selected(*id) && selecting::beside_piece(ed, p)))
 }
 
@@ -1440,7 +1438,6 @@ fn on_press(
     }
     let tool = ed.tool;
     let style = settings.style_for(tool);
-    let over = before.hit_test(p, tol);
     match tool {
         Tool::Move => {
             if !(mods.shift || mods.command) {
@@ -1458,7 +1455,7 @@ fn on_press(
             } else {
                 ObjectKind::Line { a: p, b: p }
             };
-            create(ed, before, kind, style, p, 4.0 / xf.scale, over);
+            create(ed, before, kind, style, p, 4.0 / xf.scale);
         }
         Tool::Shape | Tool::Blur | Tool::Spotlight | Tool::Magnify | Tool::Stamp | Tool::Text => {
             let r = Rect::new(p, p);
@@ -1482,7 +1479,7 @@ fn on_press(
             } else {
                 4.0 / xf.scale
             };
-            create(ed, before, kind, style, p, threshold, over);
+            create(ed, before, kind, style, p, threshold);
         }
         Tool::Callout => {
             create(
@@ -1497,7 +1494,6 @@ fn on_press(
                 style,
                 p,
                 4.0 / xf.scale,
-                None,
             );
         }
         Tool::Step => {
@@ -1720,7 +1716,7 @@ fn on_pixels(r: Rect, d: &peekture_doc::Document) -> Rect {
 
 /// Start creating an object. With a `threshold` (document px) the object only
 /// appears once the pointer has been dragged that far, so a plain click
-/// creates nothing, but selects the object it is `over`.
+/// creates nothing.
 fn create(
     ed: &mut Editor,
     before: peekture_doc::Document,
@@ -1728,7 +1724,6 @@ fn create(
     style: Style,
     start: Pt,
     threshold: f32,
-    over: Option<u64>,
 ) {
     ed.clear_selection();
     if threshold > 0.0 {
@@ -1738,7 +1733,6 @@ fn create(
             style,
             start,
             threshold,
-            over,
         };
         return;
     }
@@ -1772,8 +1766,7 @@ fn add_created(
         id = t.doc.add(kind, style);
         t.version += 1;
     }
-    // For its size on screen and the pointer's frame while it is drawn. Not
-    // `select_only`: that ends the run of objects drawn (`Editor::drawn`).
+    // For its size on screen and the pointer's frame while it is drawn.
     ed.selected = Some(id);
     ed.extra.clear();
     ed.drag = Drag::Create { before, id, start };
@@ -2271,9 +2264,6 @@ fn on_release(ed: &mut Editor) {
                 // picked for that one changed the one just drawn
                 // (`a_colour_picked_after_drawing_is_for_the_next_object`).
                 ed.clear_selection();
-                if tool != Tool::Stamp {
-                    ed.drawn.push(id);
-                }
             }
         }
         Drag::Move {
@@ -2375,7 +2365,6 @@ fn on_release(ed: &mut Editor) {
         }
         // A click.
         Drag::Whole { .. } => ed.clear_selection(),
-        Drag::Pending { over: Some(id), .. } => ed.select_only(id),
         Drag::Border(_) | Drag::Pan | Drag::None | Drag::Pending { .. } => {}
     }
 }

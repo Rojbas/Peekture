@@ -194,9 +194,6 @@ pub enum Drag {
         style: Style,
         start: Pt,
         threshold: f32,
-        /// The object just drawn it was pressed on: let go without a drag,
-        /// that is selected.
-        over: Option<u64>,
     },
     Create {
         before: Document,
@@ -432,9 +429,6 @@ pub struct Editor {
     pub extra: Vec<u64>,
     /// Select All: see [`Editor::everything_selected`].
     whole: bool,
-    /// The objects drawn one after the other with the current tool, until
-    /// one is selected: a drag that starts on them draws the next one.
-    pub drawn: Vec<u64>,
     pub drag: Drag,
     /// The edges the dragged object shares with others, shown as lines.
     pub guides: Vec<align::Guide>,
@@ -539,7 +533,6 @@ impl Default for Editor {
             selected: None,
             extra: Vec::new(),
             whole: false,
-            drawn: Vec::new(),
             drag: Drag::None,
             text_edit: None,
             crop: None,
@@ -639,7 +632,6 @@ impl Editor {
         let i = self.tabs.len() - 1;
         self.active = Some(i);
         self.clear_selection();
-        self.drawn.clear();
         self.drop_crop();
         i
     }
@@ -649,7 +641,6 @@ impl Editor {
             self.finish_interactions();
             self.active = Some(i);
             self.clear_selection();
-            self.drawn.clear();
             self.drop_crop();
         }
     }
@@ -673,7 +664,6 @@ impl Editor {
     pub fn set_tool(&mut self, t: Tool) {
         if self.tool != t {
             self.tool = t;
-            self.drawn.clear();
             self.edited_style_tool = None;
             self.selecting.drop_polygon();
             // The Selection tool may be picked to move it.
@@ -702,7 +692,6 @@ impl Editor {
         };
         self.clear_selection();
         if self.tab().map(|t| t.id) != shown {
-            self.drawn.clear();
             self.drop_crop();
         }
         // Its picture goes with it: the canvas kept it (and its tiles, its
@@ -1189,9 +1178,8 @@ impl Editor {
         true
     }
 
-    /// Add an object that is clicked, not dragged. A click on it picks it: it
-    /// is not one of `drawn`, which a press draws over. False, with the reason in the
-    /// status bar, when there is no room for it.
+    /// Add an object that is clicked, not dragged. False, with the reason in
+    /// the status bar, when there is no room for it.
     fn place(&mut self, kind: ObjectKind, style: Style) -> bool {
         let label = format!("Add {}", kind.name());
         let Some(t) = self.tab_mut() else {
@@ -1491,7 +1479,6 @@ impl Editor {
 
     /// Clicking an object activates the tool that made it (Image layers: Move).
     fn sync_tool_to_selection(&mut self) {
-        self.drawn.clear();
         let kind_tool = self
             .selected_object()
             .map(|o| tool_for_kind(&o.kind).unwrap_or(Tool::Move));
