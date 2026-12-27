@@ -8570,3 +8570,33 @@ fn the_selection_options_are_centred() {
             .is_some()
     );
 }
+
+/// The icon of an effect that is on lies on the accent colour, in its row.
+#[test]
+fn the_effects_show_which_are_on() {
+    let mut rig = Rig::new("effect-icons", false, 1.0);
+    rig.harness.get_by_label("Effects").click();
+    rig.frames("panel");
+    let accent = peekture_ui::theme::Palette::get(&rig.harness.ctx).accent;
+    let tiles = |rig: &Rig| {
+        let shapes = &rig.harness.output().shapes;
+        let tiles = shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == accent && r.rect.size() == egui::vec2(24.0, 24.0) => {
+                Some(r.rect)
+            }
+            _ => None,
+        });
+        tiles.collect::<Vec<_>>()
+    };
+    assert!(tiles(&rig).is_empty());
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.edit("Effect", |d| {
+        d.effects.push(peekture_doc::Effect::Grayscale)
+    });
+    rig.frames("on");
+    let row = rig.harness.get_by_label("Filters").rect();
+    let [tile] = tiles(&rig)[..] else {
+        panic!("{:?}", tiles(&rig));
+    };
+    assert!(row.contains_rect(tile), "{row:?} {tile:?}");
+}

@@ -3,6 +3,7 @@
 use super::canvas::{ERASER, eraser_brush};
 use super::{Editor, props, selecting, to_texture};
 use crate::dropdown::dropdown;
+use crate::icons::{self, EffectIcon, Icon};
 use crate::settings::{QUICK_STYLES_HEIGHT, Settings};
 use crate::theme::Palette;
 use egui::{Color32, RichText, TextureOptions, Ui, pos2, vec2};
@@ -1646,34 +1647,34 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
     };
     // One row per effect, like the reference app's list; a row opens its settings.
     enum Row {
-        One(&'static str),
+        One(&'static str, EffectIcon),
         Filters,
-        Planned(&'static str),
+        Planned(&'static str, EffectIcon),
     }
     let rows = [
-        Row::One("Border"),
-        Row::One("Edges"),
-        Row::One("Capture Info"),
-        Row::Planned("Perspective"),
-        Row::Planned("Page Curl"),
-        Row::One("Shadow"),
+        Row::One("Border", EffectIcon::Border),
+        Row::One("Edges", EffectIcon::Edges),
+        Row::One("Capture Info", EffectIcon::CaptureInfo),
+        Row::Planned("Perspective", EffectIcon::Perspective),
+        Row::Planned("Page Curl", EffectIcon::PageCurl),
+        Row::One("Shadow", EffectIcon::Shadow),
         Row::Filters,
-        Row::One("Color Adjustments"),
-        Row::Planned("Color Replacement"),
-        Row::Planned("Spotlight & Magnify"),
-        Row::One("Watermark"),
+        Row::One("Color Adjustments", EffectIcon::ColorAdjust),
+        Row::Planned("Color Replacement", EffectIcon::ColorReplace),
+        Row::Planned("Spotlight & Magnify", EffectIcon::SpotlightMagnify),
+        Row::One("Watermark", EffectIcon::Watermark),
     ];
     for row in rows {
         match row {
-            Row::Planned(name) => {
-                effect_row(ui, &planned.label(name), false, false)
+            Row::Planned(name, icon) => {
+                effect_row(ui, icon, &planned.label(name), false, false)
                     .1
                     .on_disabled_hover_text(planned.hover());
             }
             Row::Filters => {
                 let names = ["Grayscale", "Sepia", "Invert"];
                 let active = names.iter().any(|n| fx.iter().any(|e| e.name() == *n));
-                if effect_row(ui, "Filters", active, true).0 {
+                if effect_row(ui, EffectIcon::Filters, "Filters", active, true).0 {
                     ui.indent("filters", |ui| {
                         for n in names {
                             let mut on = fx.iter().any(|e| e.name() == n);
@@ -1684,9 +1685,9 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                     });
                 }
             }
-            Row::One(name) => {
+            Row::One(name, icon) => {
                 let active = fx.iter().any(|e| e.name() == name);
-                if !effect_row(ui, name, active, true).0 {
+                if !effect_row(ui, icon, name, active, true).0 {
                     continue;
                 }
                 ui.indent(name, |ui| {
@@ -1783,9 +1784,16 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
     }
 }
 
-/// One effect row: a dot when the effect is on, its name, and ▾ / ▴.
-/// Clicking opens or closes it; returns (open, row response).
-fn effect_row(ui: &mut Ui, name: &str, active: bool, enabled: bool) -> (bool, egui::Response) {
+/// A row of the effects list: its icon, on the accent colour when the effect is
+/// on, its name and ▾ / ▴; a planned effect has nothing to open. Returns whether
+/// it is open, and its response.
+fn effect_row(
+    ui: &mut Ui,
+    icon: EffectIcon,
+    name: &str,
+    active: bool,
+    enabled: bool,
+) -> (bool, egui::Response) {
     let pal = Palette::get(ui.ctx());
     let id = ui.id().with(("fx-row", name));
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) && enabled;
@@ -1804,17 +1812,24 @@ fn effect_row(ui: &mut Ui, name: &str, active: bool, enabled: bool) -> (bool, eg
     if resp.hovered() && enabled {
         p.rect_filled(rect.expand2(vec2(props::PANEL_MARGIN, 0.0)), 0, pal.hover);
     }
-    if active {
-        p.circle_filled(rect.left_center() + vec2(5.0, 0.0), 4.0, pal.accent);
-    }
     let color = if enabled { pal.text } else { pal.text_dim };
+    // On: the icon lies on the accent colour.
+    let at = egui::Rect::from_center_size(rect.left_center() + vec2(12.0, 0.0), vec2(24.0, 24.0));
+    if active {
+        p.rect_filled(at, 5, pal.accent);
+    }
+    let ink = if active { pal.on_accent } else { color };
+    icons::paint(p, at.shrink(3.0), Icon::Effect(icon), ink);
     p.text(
-        rect.left_center() + vec2(16.0, 0.0),
+        rect.left_center() + vec2(32.0, 0.0),
         egui::Align2::LEFT_CENTER,
         name,
         egui::FontId::proportional(13.5),
         color,
     );
+    if !enabled {
+        return (open, resp);
+    }
     let c = rect.right_center() - vec2(10.0, 0.0);
     let tri = if open {
         vec![c + vec2(-4.0, 2.0), c + vec2(4.0, 2.0), c + vec2(0.0, -2.5)]

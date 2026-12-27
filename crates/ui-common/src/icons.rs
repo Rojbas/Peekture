@@ -14,6 +14,8 @@ pub enum Icon {
     Tool(Tool),
     /// The outline of a shape of the Selection tool.
     Select(SelectShape),
+    /// A row of the Effects panel.
+    Effect(EffectIcon),
     Capture,
     Library,
     Share,
@@ -58,6 +60,22 @@ pub enum Icon {
     Edit,
     /// A pipette (the colour picker's eyedropper).
     Eyedropper,
+}
+
+/// The rows of the Effects panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectIcon {
+    Border,
+    Edges,
+    CaptureInfo,
+    Perspective,
+    PageCurl,
+    Shadow,
+    Filters,
+    ColorAdjust,
+    ColorReplace,
+    SpotlightMagnify,
+    Watermark,
 }
 
 type Pt = (f32, f32);
@@ -363,6 +381,7 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
             pen.line(&[(0.05, 0.5), (0.3, 0.5)]);
             pen.line(&[(0.7, 0.5), (0.95, 0.5)]);
         }
+        Icon::Effect(e) => effect_icon(&pen, e, r),
         Icon::Effects => {
             // Sparkles.
             sparkle(&pen, 0.42, 0.58, 0.36);
@@ -482,22 +501,7 @@ pub fn paint_weight(painter: &Painter, rect: Rect, icon: Icon, color: Color32, w
             ]);
             pencil(&pen, 0.36, 0.64, 0.86, 0.14, 0.11);
         }
-        Icon::Eyedropper => {
-            // A tinted bulb, a collar across the neck, a slim glass tube
-            // down to a point at the bottom left.
-            pen.circle_duo(0.76, 0.24, 0.14);
-            pen.thick(&[(0.5, 0.32), (0.68, 0.5)], 1.5);
-            pen.duo(
-                (0.38, 0.62),
-                &[
-                    (0.62, 0.47),
-                    (0.24, 0.85),
-                    (0.1, 0.9),
-                    (0.15, 0.76),
-                    (0.53, 0.38),
-                ],
-            );
-        }
+        Icon::Eyedropper => pipette(&pen),
         Icon::Back => pen.line(&[(0.62, 0.18), (0.3, 0.5), (0.62, 0.82)]),
         Icon::Reset => {
             // Most of a circle, open at the top right, with an arrowhead
@@ -644,6 +648,153 @@ fn cursor_shape(pen: &Pen, color: Color32) {
         &[(0.3, 0.1), (0.3, 0.8), (0.46, 0.64), (0.78, 0.6)],
         color.gamma_multiply(0.35),
     );
+}
+
+/// A tinted bulb, a collar across the neck, a slim glass tube down to a point at
+/// the bottom left.
+fn pipette(pen: &Pen) {
+    pen.circle_duo(0.76, 0.24, 0.14);
+    pen.thick(&[(0.5, 0.32), (0.68, 0.5)], 1.5);
+    pen.duo(
+        (0.38, 0.62),
+        &[
+            (0.62, 0.47),
+            (0.24, 0.85),
+            (0.1, 0.9),
+            (0.15, 0.76),
+            (0.53, 0.38),
+        ],
+    );
+}
+
+/// The outline of what circles of radius `r` around `centers` have in common.
+fn common(centers: &[Pt], r: f32) -> Vec<Pt> {
+    let mut pts: Vec<Pt> = centers
+        .iter()
+        .flat_map(|(x, y)| arc(*x, *y, r, 0.0, 354.0, 59))
+        .filter(|p| {
+            let inside = |c: &Pt| (p.0 - c.0).hypot(p.1 - c.1) <= r + 1e-4;
+            centers.iter().all(inside)
+        })
+        .collect();
+    let n = pts.len().max(1) as f32;
+    let (x, y) = pts.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0, s.1 + p.1));
+    let angle = |p: &Pt| (p.1 - y / n).atan2(p.0 - x / n);
+    pts.sort_by(|a, b| angle(a).total_cmp(&angle(b)));
+    pts
+}
+
+fn effect_icon(pen: &Pen, e: EffectIcon, r: u8) {
+    let c = pen.color;
+    match e {
+        EffectIcon::Border => {
+            // A picture in a thick frame.
+            let ring = [
+                (0.13, 0.13),
+                (0.87, 0.13),
+                (0.87, 0.87),
+                (0.13, 0.87),
+                (0.13, 0.13),
+            ];
+            pen.thick(&ring, 2.0);
+            pen.rect_fill(0.32, 0.32, 0.68, 0.68, 0, pen.tint());
+        }
+        EffectIcon::Edges => {
+            // A page torn off at the bottom.
+            let pts = [
+                (0.14, 0.1),
+                (0.86, 0.1),
+                (0.86, 0.74),
+                (0.74, 0.88),
+                (0.62, 0.72),
+                (0.5, 0.88),
+                (0.38, 0.72),
+                (0.26, 0.88),
+                (0.14, 0.74),
+            ];
+            pen.duo((0.5, 0.4), &pts);
+        }
+        EffectIcon::CaptureInfo => {
+            // A picture with its line of details below.
+            pen.rect_duo(0.08, 0.08, 0.92, 0.68, r);
+            pen.line(&[
+                (0.18, 0.56),
+                (0.38, 0.32),
+                (0.52, 0.48),
+                (0.64, 0.38),
+                (0.82, 0.56),
+            ]);
+            pen.line(&[(0.08, 0.9), (0.6, 0.9)]);
+        }
+        EffectIcon::Perspective => {
+            // A picture turned away to the right.
+            let pts = [(0.12, 0.08), (0.88, 0.27), (0.88, 0.73), (0.12, 0.92)];
+            pen.duo((0.45, 0.5), &pts);
+            pen.line(&[(0.5, 0.18), (0.5, 0.82)]);
+        }
+        EffectIcon::PageCurl => {
+            // A page with its lower right corner lifted.
+            let page = [
+                (0.14, 0.1),
+                (0.86, 0.1),
+                (0.86, 0.52),
+                (0.5, 0.9),
+                (0.14, 0.9),
+            ];
+            pen.duo((0.4, 0.4), &page);
+            pen.fill(&[(0.86, 0.52), (0.56, 0.56), (0.5, 0.9)], c);
+        }
+        EffectIcon::Shadow => {
+            // A sheet and its shadow, down to the right.
+            let shade = c.gamma_multiply(0.45);
+            pen.rect_fill(0.74, 0.28, 0.92, 0.92, 0, shade);
+            pen.rect_fill(0.28, 0.74, 0.74, 0.92, 0, shade);
+            pen.rect(0.1, 0.1, 0.7, 0.7, r);
+        }
+        EffectIcon::Filters => {
+            // Three coloured glasses over each other, mixing where they meet.
+            let [red, yellow, blue] = [(0.5, 0.34), (0.34, 0.63), (0.66, 0.63)];
+            for (glasses, color) in [
+                (&[red][..], Color32::from_rgb(236, 72, 72)),
+                (&[yellow], Color32::from_rgb(250, 200, 40)),
+                (&[blue], Color32::from_rgb(70, 170, 245)),
+                (&[red, yellow], Color32::from_rgb(245, 135, 30)),
+                (&[yellow, blue], Color32::from_rgb(70, 180, 90)),
+                (&[red, blue], Color32::from_rgb(150, 85, 215)),
+                (&[red, yellow, blue], Color32::WHITE),
+            ] {
+                pen.fill(&common(glasses, 0.29), color);
+            }
+        }
+        EffectIcon::ColorAdjust => {
+            // A sun, half of it filled: brightness and contrast.
+            pen.circle(0.5, 0.5, 0.21);
+            pen.fan((0.5, 0.5), &arc(0.5, 0.5, 0.21, -90.0, 90.0, 12), c);
+            for i in 0..8 {
+                let (s, k) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                let at = |r: f32| (0.5 + k * r, 0.5 + s * r);
+                pen.line(&[at(0.34), at(0.44)]);
+            }
+        }
+        EffectIcon::ColorReplace => pipette(pen),
+        EffectIcon::SpotlightMagnify => {
+            // A magnifier with a light in it.
+            pen.circle_duo(0.42, 0.42, 0.3);
+            pen.thick(&[(0.65, 0.65), (0.9, 0.9)], 1.5);
+            sparkle(pen, 0.42, 0.42, 0.18);
+        }
+        EffectIcon::Watermark => {
+            // A letter on a picture, drawn as lines: sharp at every size.
+            pen.rect(0.06, 0.06, 0.94, 0.94, r);
+            let mut top = arc(0.5, 0.41, 0.15, 200.0, 360.0, 10);
+            top.push((0.65, 0.74));
+            pen.thick(&top, 1.2);
+            let mut bowl = vec![(0.65, 0.5)];
+            bowl.extend(arc(0.47, 0.62, 0.12, 270.0, 90.0, 10));
+            bowl.push((0.65, 0.66));
+            pen.thick(&bowl, 1.2);
+        }
+    }
 }
 
 fn tool_icon(pen: &Pen, t: Tool, r: u8) {
