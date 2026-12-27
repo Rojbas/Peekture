@@ -1583,23 +1583,43 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
     }
 }
 
+/// The number of the selected step, or of the next one: a step just placed is
+/// not selected, and the box vanished with every press
+/// (`the_number_box_stays_and_sets_the_next_step`).
 fn step_number(ui: &mut Ui, ed: &mut Editor) {
-    let Some(id) = ed.selected else { return };
-    let Some(ObjectKind::Step { number, .. }) = ed.selected_object().map(|o| o.kind.clone()) else {
-        return;
+    let selected = ed.selected;
+    let number = match ed.selected_object().map(|o| &o.kind) {
+        Some(ObjectKind::Step { number, .. }) => *number,
+        Some(_) => return,
+        None => match ed.tab() {
+            Some(t) => t.next_step_number(),
+            None => return,
+        },
     };
     let mut n = number;
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Number"));
-        // Roman numerals go to 3999; a step numbered beyond the box (the
-        // next after 999, or from a file) keeps its number until changed.
-        if ui.add(crate::theme::drag_value(&mut n, 0..=3999)).changed() && n != number {
-            ed.edit("Step Number", |d| {
-                if let Some(ObjectKind::Step { number, .. }) = d.get_mut(id).map(|o| &mut o.kind) {
-                    *number = n;
-                }
-            });
-        }
+    // A box of its own for each: one being typed in when another step is
+    // selected would hand its text on to that one.
+    ui.push_id(("step-number", selected), |ui| {
+        ui.horizontal(|ui| {
+            ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Number"));
+            // Roman numerals go to 3999; a step numbered beyond the box (the
+            // next after 999, or from a file) keeps its number until changed.
+            if ui.add(crate::theme::drag_value(&mut n, 0..=3999)).changed() && n != number {
+                let Some(id) = selected else {
+                    if let Some(t) = ed.tab_mut() {
+                        t.set_next_step_number(n);
+                    }
+                    return;
+                };
+                ed.edit("Step Number", |d| {
+                    if let Some(ObjectKind::Step { number, .. }) =
+                        d.get_mut(id).map(|o| &mut o.kind)
+                    {
+                        *number = n;
+                    }
+                });
+            }
+        });
     });
 }
 

@@ -1538,7 +1538,7 @@ fn on_press(
                 ed.clear_selection();
                 return;
             }
-            let number = before.next_step_number();
+            let number = ed.tab().map_or(1, |t| t.next_step_number());
             let turn = before.next_step_turn();
             let mut new_id = 0;
             if let Some(t) = ed.tab_mut() {
@@ -1550,6 +1550,7 @@ fn on_press(
                     },
                     style,
                 );
+                t.step_placed(new_id);
                 t.version += 1;
             }
             ed.select_only(new_id);

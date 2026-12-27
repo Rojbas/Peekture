@@ -4660,6 +4660,88 @@ fn the_tray_and_the_library_make_thumbnails_off_the_ui_thread() {
     assert_eq!(tab.thumb.as_ref().map(|(v, _)| *v), Some(first + 1));
 }
 
+/// The box shows the next step's number while none is selected, and stays
+/// after a press. Typed over, the steps count on from there; an undone one
+/// gives its number back.
+#[test]
+fn the_number_box_stays_and_sets_the_next_step() {
+    use peekture_doc::ObjectKind;
+    let numbers = |rig: &mut Rig| -> Vec<u32> {
+        let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+        let number = |o: &peekture_doc::Object| match o.kind {
+            ObjectKind::Step { number, .. } => Some(number),
+            _ => None,
+        };
+        doc.objects.iter().filter_map(number).collect()
+    };
+    // The box right of its label, with the number it shows.
+    let number_box = |rig: &Rig| {
+        let label = rig.harness.get_by_label("Number").rect();
+        let boxes = rig
+            .harness
+            .query_all_by_role(egui::accesskit::Role::SpinButton);
+        let b = boxes
+            .filter(|n| (n.rect().center().y - label.center().y).abs() < 6.0)
+            .find(|n| n.rect().left() >= label.right() - 1.0)
+            .expect("a box beside the label");
+        (b.rect().center(), b.value().unwrap_or_default())
+    };
+    let mut rig = Rig::new("next-step", false, 1.0);
+    // High enough to show the whole panel.
+    rig.harness.set_size(egui::vec2(1360.0, 960.0));
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Step);
+    rig.frames("tool");
+    assert_eq!(number_box(&rig).1, "1");
+    click_doc(&mut rig, 60.0, 60.0);
+    click_doc(&mut rig, 110.0, 60.0);
+    assert_eq!(numbers(&mut rig), [1, 2]);
+    let (at, shown) = number_box(&rig);
+    assert_eq!(shown, "3");
+
+    let steps = undo_steps(&mut rig);
+    click_at(&mut rig, at);
+    rig.harness.event(egui::Event::Text("7".into()));
+    rig.frames("typed");
+    assert_eq!(undo_steps(&mut rig), steps, "nothing changed yet");
+    click_doc(&mut rig, 160.0, 60.0);
+    click_doc(&mut rig, 60.0, 110.0);
+    assert_eq!(numbers(&mut rig), [1, 2, 7, 8]);
+    assert_eq!(number_box(&rig).1, "9");
+    // Down to before the number was set, and on.
+    for next in ["8", "7", "7"] {
+        rig.harness.state_mut().editor_mut().undo();
+        rig.frames("undo");
+        assert_eq!(number_box(&rig).1, next);
+    }
+    click_doc(&mut rig, 110.0, 110.0);
+    click_doc(&mut rig, 160.0, 110.0);
+    assert_eq!(numbers(&mut rig), [1, 7, 8]);
+
+    // A step a redo brings back, or a copy of an older one, is not counted.
+    rig.harness.state_mut().editor_mut().undo();
+    let tab = rig.harness.state_mut().editor_mut().tab_mut().unwrap();
+    tab.set_next_step_number(20);
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.redo();
+    let first = ed.doc().unwrap().objects.iter();
+    let first = first
+        .filter(|o| matches!(o.kind, ObjectKind::Step { .. }))
+        .map(|o| o.id)
+        .next();
+    let first = first.unwrap();
+    ed.select_only(first);
+    ed.run("edit.duplicate", &json!({ "ids": [first] }))
+        .unwrap();
+    assert_eq!(numbers(&mut rig), [1, 7, 8, 1]);
+    assert_eq!(ed_next(&mut rig), 20);
+}
+
+/// The number the next step gets.
+fn ed_next(rig: &mut Rig) -> u32 {
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.tab().unwrap().next_step_number()
+}
+
 /// A step numbered beyond the Number box's range (the next after 999, or
 /// one from a file) keeps its number when it is selected and the box shows
 /// it: the box pulled it into its range, renumbering the step with an undo

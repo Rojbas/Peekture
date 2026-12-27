@@ -95,9 +95,42 @@ pub struct Tab {
     on_corner: Vec<u64>,
     /// Name given with File ▸ Rename to a document without a file.
     pub name: Option<String>,
+    /// Steps count from this number, set while none was selected; the ids of
+    /// those placed since.
+    steps_from: Option<(u32, Vec<u64>)>,
 }
 
 impl Tab {
+    /// The number of the next step: one more than the highest, of those
+    /// placed since a number was set. Read from the document, so an undone
+    /// step gives its number back.
+    pub fn next_step_number(&self) -> u32 {
+        let Some((first, placed)) = &self.steps_from else {
+            return self.doc.next_step_number();
+        };
+        // Not a copy of an older one, nor one a redo brings back.
+        let placed = self.doc.objects.iter().filter(|o| placed.contains(&o.id));
+        placed
+            .filter_map(|o| match o.kind {
+                ObjectKind::Step { number, .. } => Some(number.saturating_add(1)),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(*first)
+    }
+
+    /// Count steps from `number`.
+    pub fn set_next_step_number(&mut self, number: u32) {
+        self.steps_from = Some((number, Vec::new()));
+    }
+
+    /// A step was placed with the tool.
+    pub fn step_placed(&mut self, id: u64) {
+        if let Some((_, placed)) = &mut self.steps_from {
+            placed.push(id);
+        }
+    }
+
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         // In no file (Library autosave off, or its write failed), it is
@@ -119,6 +152,7 @@ impl Tab {
             view: ViewState::default(),
             on_corner: Vec::new(),
             name: None,
+            steps_from: None,
         }
     }
 
