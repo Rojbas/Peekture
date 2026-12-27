@@ -348,6 +348,18 @@ impl Document {
             .map_or(1, |n: u32| n.saturating_add(1))
     }
 
+    /// Where the point of the next step is: as the last one was turned.
+    pub fn next_step_turn(&self) -> f32 {
+        self.objects
+            .iter()
+            .rev()
+            .find_map(|o| match o.kind {
+                ObjectKind::Step { turn, .. } => Some(turn),
+                _ => None,
+            })
+            .unwrap_or(Object::STEP_TURN)
+    }
+
     pub fn bring_to_front(&mut self, id: u64) {
         if let Some(o) = self.remove(id) {
             self.objects.push(o);
@@ -406,6 +418,7 @@ mod tests {
             ObjectKind::Step {
                 center: Pt::ZERO,
                 number: 1,
+                turn: Object::STEP_TURN,
             },
             Style::default(),
         );
@@ -413,6 +426,7 @@ mod tests {
             ObjectKind::Step {
                 center: Pt::ZERO,
                 number: 2,
+                turn: Object::STEP_TURN,
             },
             Style::default(),
         );

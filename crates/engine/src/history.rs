@@ -737,6 +737,7 @@ mod tests {
                 ObjectKind::Step {
                     center: Pt::ZERO,
                     number: i,
+                    turn: peekture_doc::Object::STEP_TURN,
                 },
                 Style::default(),
             );
@@ -764,6 +765,7 @@ mod tests {
                 ObjectKind::Step {
                     center: Pt::ZERO,
                     number: i,
+                    turn: peekture_doc::Object::STEP_TURN,
                 },
                 Style::default(),
             );
@@ -800,6 +802,7 @@ mod tests {
             ObjectKind::Step {
                 center: Pt::ZERO,
                 number: 99,
+                turn: peekture_doc::Object::STEP_TURN,
             },
             Style::default(),
         );
@@ -980,6 +983,7 @@ mod tests {
             ObjectKind::Step {
                 center: Pt::ZERO,
                 number: 1,
+                turn: peekture_doc::Object::STEP_TURN,
             },
             Style::default(),
         );

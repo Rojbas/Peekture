@@ -1539,9 +1539,17 @@ fn on_press(
                 return;
             }
             let number = before.next_step_number();
+            let turn = before.next_step_turn();
             let mut new_id = 0;
             if let Some(t) = ed.tab_mut() {
-                new_id = t.doc.add(ObjectKind::Step { center: p, number }, style);
+                new_id = t.doc.add(
+                    ObjectKind::Step {
+                        center: p,
+                        number,
+                        turn,
+                    },
+                    style,
+                );
                 t.version += 1;
             }
             ed.select_only(new_id);
@@ -2127,6 +2135,7 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                         ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } if mods.shift => {
                             snap45(if *handle == HandleId::Start { *b } else { *a }, p)
                         }
+                        ObjectKind::Step { center, .. } if mods.shift => snap45(*center, p),
                         _ => p,
                     }
                 };
@@ -2329,13 +2338,17 @@ fn on_release(ed: &mut Editor) {
             }
         }
         Drag::Handle { before, id, handle } => {
+            let mut label = "Resize";
             if let Some(o) = ed.tab_mut().and_then(|t| t.doc.get_mut(id)) {
+                if matches!(o.kind, ObjectKind::Step { .. }) {
+                    label = "Turn Step";
+                }
                 o.drop_pointer_if_inside(handle);
                 o.normalize();
                 grow_text_box(o);
             }
             mirror_unmoved_pointers(ed, &before, id);
-            ed.commit_drag("Resize", before);
+            ed.commit_drag(label, before);
         }
         Drag::Stroke { before, id } => {
             let degenerate = ed

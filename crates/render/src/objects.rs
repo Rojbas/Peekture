@@ -521,7 +521,11 @@ fn draw_vector(pm: &mut Pixmap, obj: &Object, ts: Transform) {
             s,
             ts,
         ),
-        ObjectKind::Step { center, number } => draw_step(pm, *center, *number, s, ts),
+        ObjectKind::Step {
+            center,
+            number,
+            turn,
+        } => draw_step(pm, *center, *number, *turn, s, ts),
         ObjectKind::Stamp { rect } => draw_stamp(pm, rect.normalized(), s, ts),
         ObjectKind::Pen { points } => {
             if let Some(path) = smooth_polyline(points) {
@@ -686,7 +690,7 @@ fn shape_path(r: Rect, kind: ShapeKind) -> Option<Path> {
     match kind {
         ShapeKind::Rectangle => rect_path(r),
         ShapeKind::RoundedRectangle => rounded_rect_path(r, Object::rounded_corner_radius(r)),
-        ShapeKind::Ellipse => ellipse_path(r),
+        ShapeKind::Ellipse | ShapeKind::Drop => ellipse_path(r),
         ShapeKind::Triangle => polygon(&[
             Pt::new(r.center().x, r.min.y),
             Pt::new(r.max.x, r.max.y),
@@ -969,7 +973,32 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
 
 // ---------------------------------------------------------------- step
 
-fn draw_step(pm: &mut Pixmap, center: Pt, number: u32, s: &Style, ts: Transform) {
+/// A raindrop: the badge's circle with a point.
+fn drop_path(center: Pt, r: f32, turn: f32) -> Option<Path> {
+    let [tip, from, to] = Object::step_drop(center, r, turn);
+    let mut pb = PathBuilder::new();
+    pb.move_to(tip.x, tip.y);
+    pb.line_to(from.x, from.y);
+    // Round the far side in four curves, each a part of the circle.
+    let start = (from - center).y.atan2((from - center).x);
+    let end = (to - center).y.atan2((to - center).x);
+    let part = (end - start).rem_euclid(std::f32::consts::TAU) / 4.0;
+    let pull = r * 4.0 / 3.0 * (part / 4.0).tan();
+    let on = |angle: f32| {
+        let way = Pt::new(angle.cos(), angle.sin());
+        (center + way * r, Pt::new(-way.y, way.x) * pull)
+    };
+    for i in 0..4 {
+        let (a, a_way) = on(start + part * i as f32);
+        let (b, b_way) = on(start + part * (i + 1) as f32);
+        let (c1, c2) = (a + a_way, b - b_way);
+        pb.cubic_to(c1.x, c1.y, c2.x, c2.y, b.x, b.y);
+    }
+    pb.close();
+    pb.finish()
+}
+
+fn draw_step(pm: &mut Pixmap, center: Pt, number: u32, turn: f32, s: &Style, ts: Transform) {
     let r = Object::step_radius(s);
     let bg = if s.fill.a > 0 { s.fill } else { s.stroke };
     let half = Object::step_half_side(s);
@@ -977,6 +1006,7 @@ fn draw_step(pm: &mut Pixmap, center: Pt, number: u32, s: &Style, ts: Transform)
     let (path, room) = match s.step_shape {
         ShapeKind::Rectangle => (rect_path(square), 1.7 * half),
         ShapeKind::RoundedRectangle => (rounded_rect_path(square, half * 0.35), 1.6 * half),
+        ShapeKind::Drop => (drop_path(center, r, turn), 1.5 * r),
         _ => (circle(center, r), 1.5 * r),
     };
     if let Some(path) = path {
@@ -984,6 +1014,12 @@ fn draw_step(pm: &mut Pixmap, center: Pt, number: u32, s: &Style, ts: Transform)
         if s.stroke.a > 0 && s.fill.a > 0 && s.width > 0.0 {
             let st = Stroke {
                 width: (s.width * 0.5).max(1.0),
+                line_join: if s.step_shape == ShapeKind::Drop {
+                    // A sharp point stuck out of the bounds.
+                    LineJoin::Round
+                } else {
+                    LineJoin::Miter
+                },
                 ..Default::default()
             };
             pm.stroke_path(&path, &paint(s.stroke), &st, ts, None);
@@ -1759,6 +1795,7 @@ mod tests {
             ObjectKind::Step {
                 center: Pt::new(50.0, 50.0),
                 number: 7,
+                turn: peekture_doc::Object::STEP_TURN,
             },
             ObjectKind::Stamp {
                 rect: Rect::from_xywh(-5e5, -5e5, 1e6, 1e6),

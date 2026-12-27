@@ -482,6 +482,7 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
             ObjectKind::Step {
                 center: Pt::new(w * 0.5, h * 0.5),
                 number: 1,
+                turn: peekture_doc::Object::STEP_TURN,
             }
         }
         Tool::Stamp => {
@@ -1413,6 +1414,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                         (ShapeKind::Ellipse, "Circle"),
                         (ShapeKind::Rectangle, "Square"),
                         (ShapeKind::RoundedRectangle, "Rounded Square"),
+                        (ShapeKind::Drop, "Raindrop"),
                     ],
                 );
                 props::shadow_tile(ui, &mut s.shadow, &mut s.shadow_dir);

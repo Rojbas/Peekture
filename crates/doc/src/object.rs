@@ -49,6 +49,10 @@ pub enum ObjectKind {
     Step {
         center: Pt,
         number: u32,
+        /// Where the point of a [`ShapeKind::Drop`] is, in degrees clockwise
+        /// from the right.
+        #[serde(default = "step_turn")]
+        turn: f32,
     },
     Stamp {
         rect: Rect,
@@ -101,6 +105,10 @@ pub enum HandleId {
     MoveBox,
     /// Sets how large the folded corner of a page callout is.
     Fold,
+}
+
+fn step_turn() -> f32 {
+    Object::STEP_TURN
 }
 
 impl ObjectKind {
@@ -255,6 +263,20 @@ impl Object {
     /// box, so a square and a circle look the same size.
     pub fn step_half_side(style: &Style) -> f32 {
         Self::step_radius(style) * 0.9
+    }
+
+    /// Where a step's point is when it was never turned: on the left.
+    pub const STEP_TURN: f32 = 180.0;
+
+    /// The point of a raindrop Step badge, and where its straight sides meet
+    /// the circle, clockwise from the point.
+    pub fn step_drop(center: Pt, r: f32, turn: f32) -> [Pt; 3] {
+        // How far out the point is, in radii.
+        const REACH: f32 = 1.6;
+        let turn = turn.to_radians();
+        let side = REACH.recip().acos();
+        let at = |angle: f32, r: f32| center + Pt::new(angle.cos(), angle.sin()) * r;
+        [at(turn, r * REACH), at(turn + side, r), at(turn - side, r)]
     }
 
     /// Corner radius of a rounded-rectangle shape drawn in `r`: shared by
@@ -450,14 +472,22 @@ impl Object {
                 let tails = Object::callout_tails(rect, *tail, extra_tails, &self.style);
                 callout_bounds(*rect, &tails, &self.style)
             }
-            ObjectKind::Step { center, .. } => {
+            ObjectKind::Step { center, turn, .. } => {
                 let r = match self.style.step_shape {
                     ShapeKind::Rectangle | ShapeKind::RoundedRectangle => {
                         Self::step_half_side(&self.style)
                     }
                     _ => Self::step_radius(&self.style),
                 };
-                Rect::from_center(*center, r, r)
+                let badge = Rect::from_center(*center, r, r);
+                if self.style.step_shape == ShapeKind::Drop {
+                    let [tip, ..] = Self::step_drop(*center, r, *turn);
+                    return Rect::new(
+                        Pt::new(badge.min.x.min(tip.x), badge.min.y.min(tip.y)),
+                        Pt::new(badge.max.x.max(tip.x), badge.max.y.max(tip.y)),
+                    );
+                }
+                badge
             }
             ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
                 bounds_of(points).expand(half)
@@ -476,12 +506,17 @@ impl Object {
             ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
                 distance_to_polyline(p, points) <= half
             }
-            ObjectKind::Step { center, .. } => match self.style.step_shape {
+            ObjectKind::Step { center, turn, .. } => match self.style.step_shape {
                 ShapeKind::Rectangle | ShapeKind::RoundedRectangle => {
                     let h = Self::step_half_side(&self.style) + outer;
                     Rect::from_center(*center, h, h).contains(p)
                 }
-                _ => center.distance(p) <= Self::step_radius(&self.style) + outer,
+                shape => {
+                    let r = Self::step_radius(&self.style);
+                    let point = Self::step_drop(*center, r, *turn);
+                    center.distance(p) <= r + outer
+                        || shape == ShapeKind::Drop && polygon_distance(&point, p) <= outer
+                }
             },
             ObjectKind::Spotlight { rect, corners } if self.style.shape == ShapeKind::Polygon => {
                 // As drawn: the outline runs along the corners of a box that
@@ -702,7 +737,14 @@ impl Object {
                 v.push((HandleId::MoveBox, Object::move_box_handle(rect)));
                 v
             }
-            ObjectKind::Step { .. } => Vec::new(),
+            ObjectKind::Step { center, turn, .. } => {
+                if self.style.step_shape != ShapeKind::Drop {
+                    return Vec::new();
+                }
+                // Its point, dragged round the badge.
+                let [tip, ..] = Self::step_drop(*center, Self::step_radius(&self.style), *turn);
+                vec![(HandleId::Tail, tip)]
+            }
             ObjectKind::Magnify {
                 rect,
                 source: Some(part),
@@ -843,6 +885,14 @@ impl Object {
                     p
                 };
             }
+            (ObjectKind::Step { center, turn, .. }, HandleId::Tail) => {
+                let way = p - *center;
+                if way.length() > 0.0 {
+                    // In tenths, or 180 came back as 179.99999.
+                    let tenths = way.y.atan2(way.x).to_degrees() * 10.0;
+                    *turn = tenths.round().rem_euclid(3600.0) / 10.0;
+                }
+            }
             (ObjectKind::Callout { extra_tails, .. }, HandleId::TailN(i)) => {
                 if let Some(t) = extra_tails.get_mut(i as usize) {
                     *t = p;
@@ -968,7 +1018,7 @@ pub(crate) fn shape_distance(r: Rect, kind: ShapeKind, p: Pt) -> f32 {
     match kind {
         ShapeKind::Rectangle => rounded_box_distance(r, 0.0, p),
         ShapeKind::RoundedRectangle => rounded_box_distance(r, Object::rounded_corner_radius(r), p),
-        ShapeKind::Ellipse => {
+        ShapeKind::Ellipse | ShapeKind::Drop => {
             // The usual first-order estimate (the implicit function over its
             // gradient): exact on the outline and close within a few pixels
             // of it, which is all a hit test asks.

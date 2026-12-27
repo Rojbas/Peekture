@@ -82,6 +82,9 @@ pub enum ShapeKind {
     /// Corners anywhere, for a spotlight ([`crate::ObjectKind::Spotlight`]);
     /// without any, a hexagon.
     Polygon,
+    /// A raindrop, for a step ([`crate::ObjectKind::Step`]); a shape draws
+    /// it as an ellipse.
+    Drop,
 }
 
 /// How a callout pointer is drawn.
@@ -324,7 +327,8 @@ pub struct Style {
     pub lens_apart: bool,
     pub stamp: StampKind,
     /// Step badges: how the number shows, and the badge's shape (Ellipse:
-    /// a circle; Rectangle: a square; RoundedRectangle: a rounded square).
+    /// a circle; Rectangle: a square; RoundedRectangle: a rounded square; Drop:
+    /// a circle with a point).
     pub step_label: StepLabel,
     pub step_shape: ShapeKind,
     /// Eraser: a soft (anti-aliased) edge instead of a hard one.

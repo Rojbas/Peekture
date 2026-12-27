@@ -817,6 +817,7 @@ mod tests {
                 ObjectKind::Step {
                     center: Pt::new(80.0, 80.0),
                     number: 7,
+                    turn: peekture_doc::Object::STEP_TURN,
                 },
                 Style {
                     font_size: 6.0,
@@ -1157,6 +1158,7 @@ mod tests {
             ObjectKind::Step {
                 center: Pt::new(-3.0e9, -3.0e9),
                 number: 1,
+                turn: peekture_doc::Object::STEP_TURN,
             },
             Style::default(),
         );
@@ -1373,6 +1375,7 @@ mod tests {
             ObjectKind::Step {
                 center: from,
                 number: 1,
+                turn: peekture_doc::Object::STEP_TURN,
             },
             Style::default(),
         );

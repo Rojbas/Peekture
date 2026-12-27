@@ -558,7 +558,8 @@ pub fn numbers_into_range(doc: &mut Document) {
             }
         }
         // The next step's number is one more.
-        if let ObjectKind::Step { number, .. } = &mut o.kind {
+        if let ObjectKind::Step { number, turn, .. } = &mut o.kind {
+            bring(turn, -360.0, 360.0, peekture_doc::Object::STEP_TURN);
             *number = (*number).min(MAX_NUMBER as u32);
         }
     }
@@ -1029,6 +1030,12 @@ fn add_object(s: &mut Session, p: &Value) -> Result<Value> {
                 "“corners” must hold up to {MAX_POINTS} points, from 0 to 1 across the “rect”"
             )));
         }
+    }
+    if let ObjectKind::Step { turn, .. } = &kind
+        && !(-360.0..=360.0).contains(turn)
+    {
+        // As a file is read, too.
+        return Err(bad("“turn” must be from -360 to 360 degrees"));
     }
     s.room_for_first_object()?;
     let tool = crate::tools::tool_for_kind(&kind).unwrap_or(crate::Tool::Move);
@@ -2054,6 +2061,7 @@ mod tests {
                 let step = ObjectKind::Step {
                     center: Pt::new(5.0, 5.0),
                     number: 1,
+                    turn: peekture_doc::Object::STEP_TURN,
                 };
                 d.add(step, Style::default());
             }
@@ -2197,6 +2205,10 @@ mod tests {
                     "rect": { "min": { "x": 0, "y": 0 }, "max": { "x": 9, "y": 9 } },
                     "corners": vec![json!({ "x": 0, "y": 0 }); MAX_POINTS + 1],
                 } } }),
+            ),
+            (
+                "object.add",
+                json!({ "kind": { "Step": { "center": { "x": 5, "y": 5 }, "number": 1, "turn": 450 } } }),
             ),
             (
                 "object.add",

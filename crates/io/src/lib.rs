@@ -808,7 +808,14 @@ mod tests {
         let rect = Rect::from_xywh(0.0, 0.0, 1.0, 1.0);
         doc.add(ObjectKind::Image { rect, pixels }, Style::default());
         let (center, number) = (Pt::ZERO, u32::MAX);
-        doc.add(ObjectKind::Step { center, number }, Style::default());
+        doc.add(
+            ObjectKind::Step {
+                center,
+                number,
+                turn: peekture_doc::Object::STEP_TURN,
+            },
+            Style::default(),
+        );
         let ids = |d: &Document| d.objects.iter().map(|o| o.id).collect::<Vec<_>>();
         doc.objects[0].id = 77;
         let kept = from_bytes(&to_bytes(&doc).unwrap()).unwrap();
@@ -820,7 +827,14 @@ mod tests {
             ObjectKind::Image { pixels, .. } if pixels.get_pixel(0, 0).0 == [9, 8, 7, 255]));
         for _ in 0..2 {
             let number = doc.next_step_number();
-            doc.add(ObjectKind::Step { center, number }, Style::default());
+            doc.add(
+                ObjectKind::Step {
+                    center,
+                    number,
+                    turn: peekture_doc::Object::STEP_TURN,
+                },
+                Style::default(),
+            );
         }
         assert_eq!(ids(&doc), [1, 2, 3, 4]);
         let mut steps = doc.objects.iter().filter_map(|o| match o.kind {
@@ -933,7 +947,14 @@ mod tests {
         let points = vec![Pt::ZERO, Pt::new(2.0, 2.0)];
         doc.add(ObjectKind::Pen { points }, Style::default());
         let (center, number) = (Pt::new(2.0, 2.0), 1);
-        doc.add(ObjectKind::Step { center, number }, Style::default());
+        doc.add(
+            ObjectKind::Step {
+                center,
+                number,
+                turn: peekture_doc::Object::STEP_TURN,
+            },
+            Style::default(),
+        );
         let color = Color::BLACK;
         doc.effects.push(Effect::Border { width: 1.0, color });
         doc.effects.push(Effect::ColorAdjust {
@@ -968,6 +989,7 @@ mod tests {
             ("/objects/2/style/fold", 1e9),
             ("/objects/3/kind/Pen/points/1/x", 1e39),
             ("/objects/4/kind/Step/center/y", -1e39),
+            ("/objects/4/kind/Step/turn", 1e39),
             ("/effects/2/Shadow/blur", 1e39),
             ("/effects/2/Shadow/offset", -3e38),
             ("/original/min/y", 3e38),
@@ -998,6 +1020,10 @@ mod tests {
         assert_eq!(
             [s.width, s.font_size, s.end_size],
             [500.0, 0.72, defaults.end_size]
+        );
+        assert!(
+            matches!(opened.objects[4].kind, ObjectKind::Step { turn, .. }
+                if turn == peekture_doc::Object::STEP_TURN)
         );
         let far = MAX_COORDINATE;
         let ObjectKind::Blur { rect } = opened.objects[0].kind else {

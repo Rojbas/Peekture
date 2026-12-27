@@ -4673,6 +4673,7 @@ fn a_step_number_beyond_the_box_survives_being_shown() {
             ObjectKind::Step {
                 center: Pt::new(100.0, 100.0),
                 number: 5000,
+                turn: peekture_doc::Object::STEP_TURN,
             },
             Style::default(),
         );
@@ -5058,7 +5059,11 @@ fn a_thicker_outline_grows_inwards() {
             text: String::new(),
         },
         callout,
-        ObjectKind::Step { center, number: 1 },
+        ObjectKind::Step {
+            center,
+            number: 1,
+            turn: peekture_doc::Object::STEP_TURN,
+        },
     ] {
         for width in [1.0, 2.0, 3.0, 7.0, 12.0] {
             let white = image::Rgba([255, 255, 255, 255]);
@@ -6917,6 +6922,60 @@ fn a_colour_picked_after_drawing_is_for_the_next_object() {
     assert_eq!(undo_steps(&mut rig), before + 1);
     rig.harness.state_mut().editor_mut().undo();
     assert_eq!(object_boxes(&mut rig).len(), 2);
+}
+
+/// Its point dragged to the other side turns the raindrop round, in one undo
+/// step; the next step points the same way, and Shift keeps to 45°.
+#[test]
+fn a_raindrop_step_turns_round_by_its_point() {
+    use peekture_doc::{ObjectKind, Pt, Style};
+    let turns = |rig: &mut Rig| -> Vec<f32> {
+        let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+        doc.objects
+            .iter()
+            .filter_map(|o| match o.kind {
+                ObjectKind::Step { turn, .. } => Some(turn),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut rig = Rig::new("raindrop", false, 1.0);
+    let app = rig.harness.state_mut();
+    app.editor_mut().set_tool(Tool::Step);
+    let drop = Style {
+        step_shape: peekture_doc::ShapeKind::Drop,
+        ..Tool::Step.default_style()
+    };
+    app.settings_mut().tool_styles.insert(Tool::Step, drop);
+    rig.frames("tool");
+    click_doc(&mut rig, 100.0, 100.0);
+    assert_eq!(turns(&mut rig), [180.0]);
+    let [left, top, right, bottom] = object_boxes(&mut rig)[0];
+    let r = right - 100.0;
+    assert!(100.0 - left > 1.5 * r, "the point is on the left");
+    assert!((100.0 - top - r).abs() < 0.01 && (bottom - 100.0 - r).abs() < 0.01);
+    // The point itself is part of it, the corner above it is not.
+    let o = rig.harness.state_mut().editor_mut().doc().unwrap().objects[0].clone();
+    assert!(o.hit_test(Pt::new(left + 1.0, 100.0), 0.0));
+    assert!(!o.hit_test(Pt::new(left + 1.0, top + 1.0), 0.0));
+
+    select_last(&mut rig);
+    let steps = undo_steps(&mut rig);
+    drag_doc(&mut rig, (left, 100.0), (150.0, 100.0));
+    assert_eq!(turns(&mut rig), [0.0]);
+    assert_eq!(undo_steps(&mut rig), steps + 1);
+    let [_, _, tip, _] = object_boxes(&mut rig)[0];
+    assert!(tip - 100.0 > 1.5 * r, "the point is on the right");
+
+    drag_doc_holding(
+        &mut rig,
+        egui::Modifiers::SHIFT,
+        (tip, 100.0),
+        (103.0, 160.0),
+    );
+    assert_eq!(turns(&mut rig), [90.0]);
+    click_doc(&mut rig, 180.0, 60.0);
+    assert_eq!(turns(&mut rig), [90.0, 90.0]);
 }
 
 /// The pointer moved, let go and moved on within one frame: a fast stroke

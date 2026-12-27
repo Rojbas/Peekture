@@ -290,6 +290,7 @@ mod tests {
                 ObjectKind::Step {
                     center: Pt::new(50.0, 50.0),
                     number: 18,
+                    turn: peekture_doc::Object::STEP_TURN,
                 },
                 Style {
                     fill: Color::RED,
@@ -471,6 +472,7 @@ mod tests {
             ObjectKind::Step {
                 center: Pt::new(100.0, 100.0),
                 number: 88,
+                turn: peekture_doc::Object::STEP_TURN,
             },
             ObjectKind::Stamp { rect: r },
             ObjectKind::Pen {
@@ -512,7 +514,11 @@ mod tests {
             },
         ));
         for (kind, style) in kinds {
-            for (width, shape) in [(0.0, ShapeKind::Rectangle), (9.0, ShapeKind::Ellipse)] {
+            for (width, shape) in [
+                (0.0, ShapeKind::Rectangle),
+                (9.0, ShapeKind::Ellipse),
+                (9.0, ShapeKind::Drop),
+            ] {
                 for shadow_dir in [[1, 1], [-1, 0], [0, -1]] {
                     let mut doc = Document::new(base.clone());
                     let style = Style {
@@ -579,6 +585,7 @@ mod tests {
             ObjectKind::Step {
                 center: P::new(100.0, 100.0),
                 number: 3,
+                turn: peekture_doc::Object::STEP_TURN,
             },
             ObjectKind::Stamp { rect: r },
             ObjectKind::Pen {

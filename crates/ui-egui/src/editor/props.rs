@@ -480,6 +480,22 @@ fn paint_shape(p: &egui::Painter, r: Rect, kind: ShapeKind, stroke: Stroke) {
             let corners = corners.into_iter().map(|c| pos2(c.x, c.y));
             p.add(Shape::closed_line(corners.collect(), stroke));
         }
+        ShapeKind::Drop => {
+            // Point and circle together as wide as the tile.
+            let radius = r.width() / 2.6;
+            let center = peekture_doc::Pt::new(r.max.x - radius, r.center().y);
+            let [tip, from, to] =
+                peekture_doc::Object::step_drop(center, radius, peekture_doc::Object::STEP_TURN);
+            let start = (from - center).y.atan2((from - center).x);
+            let end = (to - center).y.atan2((to - center).x);
+            let part = (end - start).rem_euclid(std::f32::consts::TAU) / 24.0;
+            let round = (0..=24).map(|i| {
+                let angle = start + part * i as f32;
+                pos2(center.x, center.y) + radius * vec2(angle.cos(), angle.sin())
+            });
+            let line = std::iter::once(pos2(tip.x, tip.y)).chain(round);
+            p.add(Shape::closed_line(line.collect(), stroke));
+        }
     }
 }
 
@@ -496,6 +512,7 @@ fn shape_name(k: ShapeKind) -> &'static str {
         ShapeKind::Ellipse => "Ellipse",
         ShapeKind::Triangle => "Triangle",
         ShapeKind::Polygon => "Polygon",
+        ShapeKind::Drop => "Raindrop",
     }
 }
 

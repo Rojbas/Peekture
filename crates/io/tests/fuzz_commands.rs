@@ -53,7 +53,9 @@ fn kind(r: &mut Rng) -> Value {
         2 => json!({ "Shape": { "rect": rect(r) } }),
         3 => json!({ "Text": { "rect": rect(r), "text": "Grüße ✓" } }),
         4 => json!({ "Callout": { "rect": rect(r), "tail": pt(r), "text": "hi" } }),
-        5 => json!({ "Step": { "center": pt(r), "number": r.num(0, 99) } }),
+        5 => {
+            json!({ "Step": { "center": pt(r), "number": r.num(0, 99), "turn": r.num(-400, 400) } })
+        }
         6 => json!({ "Pen": { "points": [pt(r), pt(r), pt(r)] } }),
         7 => json!({ "Blur": { "rect": rect(r) } }),
         8 => {
@@ -158,7 +160,7 @@ fn params(r: &mut Rng, id: &str, doc: &Document) -> Value {
                 "callout": r.pick(&peekture_doc::CalloutShape::ALL), "callout_tails": r.num(1, 2),
                 "pointer": r.pick(&["Wedge", "Arrow"]), "fold": 0.3,
                 "step_label": r.pick(&["Numbers", "UpperLetters", "LowerLetters", "UpperRoman", "LowerRoman"]),
-                "step_shape": r.pick(&["Ellipse", "Rectangle", "RoundedRectangle", "Triangle"]),
+                "step_shape": r.pick(&["Ellipse", "Rectangle", "RoundedRectangle", "Triangle", "Drop"]),
             },
         }),
         "object.move" => {
@@ -355,6 +357,7 @@ fn a_file_with_huge_objects_opens_and_renders() {
         ObjectKind::Step {
             center: Pt::new(30.0, 20.0),
             number: 3,
+            turn: peekture_doc::Object::STEP_TURN,
         },
     ] {
         doc.add(kind, big.clone());

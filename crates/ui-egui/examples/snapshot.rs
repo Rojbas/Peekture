@@ -258,6 +258,7 @@ fn demo_document() -> Document {
             ObjectKind::Step {
                 center: Pt::new(x, 470.0),
                 number: i as u32 + 1,
+                turn: peekture_doc::Object::STEP_TURN,
             },
             Tool::Step.default_style(),
         );
