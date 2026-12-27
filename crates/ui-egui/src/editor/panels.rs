@@ -149,8 +149,8 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         qs.set_clip_rect(qs.clip_rect().intersect(area));
         qs.spacing_mut().item_spacing = spacing;
         qs.add_space(6.0);
-        // The eraser's styles are sizes: no theme changes them.
-        if tool != Tool::Eraser {
+        // Sizes of the eraser and how dark the rest is: no theme changes them.
+        if !matches!(tool, Tool::Eraser | Tool::Spotlight) {
             theme_row(&mut qs);
         }
         let grid = room - (qs.cursor().top() - top);
@@ -517,6 +517,7 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
         }
         Tool::Spotlight => ObjectKind::Spotlight {
             rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), w * 0.24, h * 0.26),
+            corners: Vec::new(),
         },
         Tool::Magnify => {
             let side = h * 0.42;
@@ -1481,17 +1482,22 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
         }
         Tool::Spotlight => {
             props::tile_row(ui, |ui| {
+                props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
                 props::shape_tile(
                     ui,
                     "Shape",
                     &mut s.shape,
-                    &[ShapeKind::Rectangle, ShapeKind::Ellipse],
+                    &[ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Polygon],
                 );
-                props::color_tile(ui, "Outline", &mut s.stroke, Outline, true);
             });
             props::group_separator(ui);
-            percent_row(ui, "Dim", &mut s.dim, 1.0, 0.0..=100.0);
+            // With less, it looks like an empty shape.
+            percent_row(ui, "Dim", &mut s.dim, 1.0, 5.0..=100.0);
             props::slider_row(ui, "Thickness", &mut s.width, 0.0..=outline_max, "", true);
+            if s.shape == ShapeKind::Polygon && ed.selected.is_none() {
+                props::group_separator(ui);
+                ui.label(selecting::POLYGON_HELP);
+            }
         }
         Tool::Magnify => {
             props::tile_row(ui, |ui| {

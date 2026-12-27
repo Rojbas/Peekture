@@ -478,7 +478,10 @@ mod tests {
             },
             ObjectKind::Highlight { points },
             ObjectKind::Blur { rect: r },
-            ObjectKind::Spotlight { rect: r },
+            ObjectKind::Spotlight {
+                rect: r,
+                corners: Vec::new(),
+            },
             ObjectKind::Magnify { rect: r },
         ]
         .into_iter()
@@ -523,7 +526,13 @@ mod tests {
         }
         // One that dims reaches everywhere.
         let mut doc = Document::new(base);
-        let id = doc.add(ObjectKind::Spotlight { rect: r }, Style::default());
+        let id = doc.add(
+            ObjectKind::Spotlight {
+                rect: r,
+                corners: Vec::new(),
+            },
+            Style::default(),
+        );
         let drawn = drawn_bounds(doc.get(id).unwrap(), (200, 200));
         assert_eq!((drawn.body, drawn.all), (doc.bounds(), doc.bounds()));
     }
@@ -565,7 +574,10 @@ mod tests {
                 points: vec![P::new(0.0, 100.0), P::new(150.0, 100.0)],
             },
             ObjectKind::Blur { rect: r },
-            ObjectKind::Spotlight { rect: r },
+            ObjectKind::Spotlight {
+                rect: r,
+                corners: Vec::new(),
+            },
             ObjectKind::Magnify { rect: r },
         ];
         for k in kinds {

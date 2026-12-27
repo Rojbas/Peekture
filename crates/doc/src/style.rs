@@ -79,6 +79,9 @@ pub enum ShapeKind {
     RoundedRectangle,
     Ellipse,
     Triangle,
+    /// Corners anywhere, for a spotlight ([`crate::ObjectKind::Spotlight`]);
+    /// without any, a hexagon.
+    Polygon,
 }
 
 /// How a callout pointer is drawn.

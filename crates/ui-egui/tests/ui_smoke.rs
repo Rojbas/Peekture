@@ -4998,7 +4998,13 @@ fn the_outer_side_of_the_outline_is_dragged() {
     };
     for (kind, outset) in [
         (ObjectKind::Shape { rect }, 0.0),
-        (ObjectKind::Spotlight { rect }, 0.0),
+        (
+            ObjectKind::Spotlight {
+                rect,
+                corners: Vec::new(),
+            },
+            0.0,
+        ),
         (callout, 20.0),
     ] {
         let ed = rig.harness.state_mut().editor_mut();
@@ -5040,7 +5046,10 @@ fn a_thicker_outline_grows_inwards() {
     let center = Pt::new(70.0, 60.0);
     for kind in [
         ObjectKind::Shape { rect },
-        ObjectKind::Spotlight { rect },
+        ObjectKind::Spotlight {
+            rect,
+            corners: Vec::new(),
+        },
         ObjectKind::Magnify { rect },
         ObjectKind::Text {
             rect,
@@ -8655,4 +8664,176 @@ fn the_effects_show_which_are_on() {
         panic!("{:?}", tiles(&rig));
     };
     assert!(row.contains_rect(tile), "{row:?} {tile:?}");
+}
+
+fn spotlight_style(rig: &mut Rig) -> peekture_doc::Style {
+    let settings = rig.harness.state_mut().settings_mut();
+    settings.style_for(Tool::Spotlight)
+}
+
+/// A tile of the side panel: the toolbar on its left has a Shape too.
+fn panel_tile(rig: &Rig, label: &str) -> egui::Rect {
+    let all = rig.harness.query_all_by_label(label).map(|n| n.rect());
+    all.max_by(|a, b| a.left().total_cmp(&b.left())).unwrap()
+}
+
+#[test]
+fn the_spotlight_panel_has_no_theme_and_dims_at_least_a_little() {
+    let (mut rig, _) = selection_rig("spotlight-panel");
+    rig.harness
+        .state_mut()
+        .editor_mut()
+        .set_tool(Tool::Spotlight);
+    rig.frames("spotlight");
+    assert!(rig.harness.query_by_label("Theme:").is_none());
+    assert!(panel_tile(&rig, "Outline").left() < panel_tile(&rig, "Shape").left());
+    let slider = |rig: &Rig| {
+        let role = egui::accesskit::Role::Slider;
+        rig.harness.get_by_role_and_label(role, "Dim").rect()
+    };
+    let at = slider(&rig).left_center() + egui::vec2(2.0, 0.0);
+    click_at(&mut rig, at);
+    rig.frames("least");
+    assert_eq!(spotlight_style(&mut rig).dim, 0.05);
+
+    // One saved without any stays as it is until it is changed.
+    let ed = rig.harness.state_mut().editor_mut();
+    let rect = json!({ "min": { "x": 50, "y": 50 }, "max": { "x": 150, "y": 150 } });
+    let add = json!({ "kind": { "Spotlight": { "rect": rect } }, "style": { "dim": 0.0 } });
+    ed.run("object.add", &add).unwrap();
+    let id = ed.doc().unwrap().objects[0].id;
+    ed.select_only(id);
+    rig.frames("selected");
+    assert_eq!(shown(&mut rig).objects[0].style.dim, 0.0);
+}
+
+/// Clicked corner by corner, as a selection is; beyond the image a corner
+/// comes back to its border, or the canvas would grow around it.
+#[test]
+fn a_spotlight_polygon_stays_on_the_image() {
+    use egui::Key;
+    use peekture_doc::{Object, ObjectKind, ShapeKind};
+    let (mut rig, was) = selection_rig("spotlight-polygon");
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.set_tool(Tool::Spotlight);
+    rig.frames("spotlight");
+    let at = panel_tile(&rig, "Shape").center();
+    click_at(&mut rig, at);
+    rig.frames("shapes");
+    rig.harness.get_by_label("Polygon").click();
+    rig.frames("polygon");
+    assert_eq!(spotlight_style(&mut rig).shape, ShapeKind::Polygon);
+
+    let corners = [(200.0, 100.0), (410.0, 100.0), (200.0, 200.0)];
+    let draw = |rig: &mut Rig| {
+        for (x, y) in corners {
+            click_doc(rig, x, y);
+        }
+        let ed = rig.harness.state_mut().editor_mut();
+        assert!(ed.selecting.polygon_open());
+        assert!(ed.doc().unwrap().same_as(&was));
+    };
+    draw(&mut rig);
+    click_doc(&mut rig, 200.0, 100.0);
+    rig.frames("closed");
+    let doc = shown(&mut rig);
+    assert_eq!((doc.width(), doc.height()), (400, 300));
+    let [o] = &doc.objects[..] else {
+        panic!("{:?}", doc.objects);
+    };
+    let ObjectKind::Spotlight { rect, corners } = &o.kind else {
+        panic!("{o:?}");
+    };
+    let drawn = Object::polygon_corners(*rect, corners);
+    for (c, (x, y)) in drawn
+        .iter()
+        .zip([(200.0, 100.0), (400.0, 100.0), (200.0, 200.0)])
+    {
+        assert!((c.x - x).abs() < 1.0 && (c.y - y).abs() < 1.0, "{drawn:?}");
+    }
+    assert_eq!(o.style.shape, ShapeKind::Polygon);
+    let ed = rig.harness.state_mut().editor_mut();
+    assert!(!ed.selecting.polygon_open() && ed.selection().is_empty());
+    // A click on its outline picks it.
+    let id = o.id;
+    click_doc(&mut rig, 250.0, 100.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    assert_eq!(
+        (ed.selected, ed.selecting.polygon_open()),
+        (Some(id), false)
+    );
+    ed.undo();
+    ed.clear_selection();
+    rig.frames("undone");
+    assert!(shown(&mut rig).same_as(&was));
+
+    // Three corners in a line hold nothing.
+    for x in [100.0, 200.0, 300.0] {
+        click_doc(&mut rig, x, 150.0);
+    }
+    rig.harness.key_press(Key::Enter);
+    rig.frames("flat");
+    assert!(shown(&mut rig).same_as(&was));
+
+    // Another shape chosen in the panel drops the corners.
+    draw(&mut rig);
+    let at = panel_tile(&rig, "Shape").center();
+    click_at(&mut rig, at);
+    rig.frames("shapes");
+    rig.harness.get_by_label("Ellipse").click();
+    rig.frames("ellipse");
+    let ed = rig.harness.state_mut().editor_mut();
+    assert!(!ed.selecting.polygon_open());
+    assert!(ed.doc().unwrap().same_as(&was));
+}
+
+/// Its first press closes the shape. The second began another polygon there,
+/// and beside the piece just lifted it dropped that too.
+#[test]
+fn a_double_click_on_the_first_corner_only_closes() {
+    use egui::Key;
+    let (mut rig, _) = selection_rig("polygon-double-click");
+    for tool in [Tool::Selection, Tool::Spotlight] {
+        let settings = rig.harness.state_mut().settings_mut();
+        settings.selection.shape = peekture_engine::lift::SelectShape::Polygon;
+        let mut style = settings.style_for(Tool::Spotlight);
+        style.shape = peekture_doc::ShapeKind::Polygon;
+        settings.tool_styles.insert(Tool::Spotlight, style);
+        rig.harness.state_mut().editor_mut().set_tool(tool);
+        rig.frames("tool");
+        for (x, y) in [(200.0, 100.0), (300.0, 100.0), (200.0, 200.0)] {
+            click_doc(&mut rig, x, y);
+        }
+        let at = screen_at(&mut rig, 200.0, 100.0) - egui::vec2(3.0, 3.0);
+        rig.harness.hover_at(at);
+        rig.harness.step();
+        for (i, pressed) in [true, false, true, false].into_iter().enumerate() {
+            rig.harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            // The release and the second press in one frame: a quick hand.
+            if i != 1 {
+                rig.harness.step();
+            }
+        }
+        let ed = rig.harness.state_mut().editor_mut();
+        assert!(!ed.selecting.polygon_open(), "{tool:?}");
+        assert_eq!(ed.selected.is_some(), tool == Tool::Selection);
+        assert_eq!(ed.doc().unwrap().objects.len(), 1);
+        // Later, a press there begins the next one.
+        rig.harness.key_press(Key::Escape);
+        for _ in 0..8 {
+            rig.harness.step();
+        }
+        click_doc(&mut rig, 190.0, 90.0);
+        let ed = rig.harness.state_mut().editor_mut();
+        assert!(ed.selecting.polygon_open(), "{tool:?}");
+        ed.selecting.drop_polygon();
+        ed.undo();
+        ed.clear_selection();
+        rig.frames("undone");
+    }
 }

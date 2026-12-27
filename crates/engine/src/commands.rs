@@ -550,6 +550,13 @@ pub fn numbers_into_range(doc: &mut Document) {
     for o in &mut doc.objects {
         saved_style_into_range(&mut o.style);
         o.for_each_point_mut(coordinate);
+        if let ObjectKind::Spotlight { corners, .. } = &mut o.kind {
+            corners.truncate(MAX_POINTS);
+            for c in corners {
+                bring(&mut c.x, 0.0, 1.0, 0.0);
+                bring(&mut c.y, 0.0, 1.0, 0.0);
+            }
+        }
         // The next step's number is one more.
         if let ObjectKind::Step { number, .. } = &mut o.kind {
             *number = (*number).min(MAX_NUMBER as u32);
@@ -1012,6 +1019,16 @@ fn add_object(s: &mut Session, p: &Value) -> Result<Value> {
         && (points.is_empty() || points.len() > 100_000)
     {
         return Err(bad("“points” must hold 1 to 100000 points"));
+    }
+    if let ObjectKind::Spotlight { corners, .. } = &kind {
+        // As a file is read: elsewhere, saving and opening it moved them.
+        let part = 0.0..=1.0;
+        let inside = |c: &Pt| part.contains(&c.x) && part.contains(&c.y);
+        if corners.len() > MAX_POINTS || !corners.iter().all(inside) {
+            return Err(bad(format!(
+                "“corners” must hold up to {MAX_POINTS} points, from 0 to 1 across the “rect”"
+            )));
+        }
     }
     s.room_for_first_object()?;
     let tool = crate::tools::tool_for_kind(&kind).unwrap_or(crate::Tool::Move);
@@ -2153,6 +2170,20 @@ mod tests {
             ("object.add", json!({ "kind": { "Pen": { "points": [] } } })),
             (
                 "object.add",
+                json!({ "kind": { "Spotlight": {
+                    "rect": { "min": { "x": 0, "y": 0 }, "max": { "x": 9, "y": 9 } },
+                    "corners": [{ "x": 0, "y": 0 }, { "x": 1, "y": 0 }, { "x": 0, "y": 1.5 }],
+                } } }),
+            ),
+            (
+                "object.add",
+                json!({ "kind": { "Spotlight": {
+                    "rect": { "min": { "x": 0, "y": 0 }, "max": { "x": 9, "y": 9 } },
+                    "corners": vec![json!({ "x": 0, "y": 0 }); MAX_POINTS + 1],
+                } } }),
+            ),
+            (
+                "object.add",
                 json!({ "kind": { "Step": { "center": { "x": 900000, "y": 900000 }, "number": 1 } } }),
             ),
             ("object.move", json!({ "ids": [42], "dx": 1 })),
@@ -2337,5 +2368,22 @@ mod tests {
         let p = json!({ "ids": [d.objects[0].id], "dx": 999_999 });
         assert!(run(&mut d, &mut h, "object.move", p).is_err());
         assert_eq!(d.objects[0].bounds(), before);
+    }
+
+    /// A number that is not finite is saved as `null`, and the file no longer
+    /// opened.
+    #[test]
+    fn the_corners_of_a_spotlight_are_brought_into_its_box() {
+        let mut doc = Document::new(image::RgbaImage::new(20, 20));
+        let kind = ObjectKind::Spotlight {
+            rect: Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+            corners: vec![Pt::new(f32::INFINITY, -3.0), Pt::new(0.5, 7.0)],
+        };
+        doc.add(kind, Default::default());
+        numbers_into_range(&mut doc);
+        let ObjectKind::Spotlight { corners, .. } = &doc.objects[0].kind else {
+            panic!("{:?}", doc.objects);
+        };
+        assert_eq!(corners, &[Pt::new(0.0, 0.0), Pt::new(0.5, 1.0)]);
     }
 }

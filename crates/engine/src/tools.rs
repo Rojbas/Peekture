@@ -626,6 +626,10 @@ impl Tool {
                     ..d.clone()
                 },
                 Style {
+                    shape: ShapeKind::Polygon,
+                    ..d.clone()
+                },
+                Style {
                     stroke: Color::RED,
                     width: 4.0,
                     ..d.clone()

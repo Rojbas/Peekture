@@ -609,6 +609,7 @@ fn demo_document() -> Document {
     d.add(
         K::Spotlight {
             rect: Rect::from_xywh(20.0, 20.0, 860.0, 560.0),
+            corners: Vec::new(),
         },
         Style {
             dim: 0.25,

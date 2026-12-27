@@ -1042,6 +1042,7 @@ mod tests {
         doc.add(
             ObjectKind::Spotlight {
                 rect: r(60.3, 8170.7, 150.0, 80.0),
+                corners: Vec::new(),
             },
             style(&|s| {
                 s.shape = peekture_doc::ShapeKind::Ellipse;
@@ -1079,8 +1080,12 @@ mod tests {
         doc.add(
             ObjectKind::Spotlight {
                 rect: r(5.0, 8300.0, 50.0, 40.0),
+                corners: vec![Pt::new(0.0, 0.1), Pt::new(1.0, 0.0), Pt::new(0.4, 1.0)],
             },
-            style(&|s| s.dim = 0.2),
+            style(&|s| {
+                s.shape = peekture_doc::ShapeKind::Polygon;
+                s.dim = 0.2;
+            }),
         );
         doc
     }
@@ -1322,6 +1327,7 @@ mod tests {
         doc.add(
             ObjectKind::Spotlight {
                 rect: Rect::from_xywh(10.3, 7000.6, 280.0, 1000.0),
+                corners: Vec::new(),
             },
             s.clone(),
         );

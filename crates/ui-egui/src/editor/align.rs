@@ -20,7 +20,7 @@ pub fn outline(o: &Object) -> Option<Rect> {
         ObjectKind::Shape { rect }
         | ObjectKind::Text { rect, .. }
         | ObjectKind::Callout { rect, .. }
-        | ObjectKind::Spotlight { rect }
+        | ObjectKind::Spotlight { rect, .. }
         | ObjectKind::Magnify { rect } => Some(rect.normalized().expand(o.outline_outset())),
         ObjectKind::Blur { rect } | ObjectKind::Stamp { rect } | ObjectKind::Image { rect, .. } => {
             Some(rect.normalized())

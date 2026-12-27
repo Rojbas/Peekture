@@ -1189,6 +1189,24 @@ impl Editor {
         true
     }
 
+    /// Add an object that is clicked, not dragged. A click on it picks it: it
+    /// is not one of `drawn`, which a press draws over. False, with the reason in the
+    /// status bar, when there is no room for it.
+    fn place(&mut self, kind: ObjectKind, style: Style) -> bool {
+        let label = format!("Add {}", kind.name());
+        let Some(t) = self.tab_mut() else {
+            return false;
+        };
+        let before = t.doc.clone();
+        t.doc.add(kind, style);
+        t.version += 1;
+        let added = self.commit_drag(&label, before);
+        if added {
+            self.clear_selection();
+        }
+        added
+    }
+
     /// Whether the canvas can grow around the objects of `now`, the active
     /// document to be, that was `before`; when not, the status bar says why.
     /// However far an object is moved, size and memory are the limit

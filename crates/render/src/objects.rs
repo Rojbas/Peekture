@@ -284,7 +284,7 @@ fn draw_raster(pm: &mut Pixmap, obj: &Object, at: (u32, u32), image: (u32, u32))
 fn draw_raster_kind(pm: &mut Pixmap, o: &Object) {
     match &o.kind {
         ObjectKind::Blur { rect } => draw_blur(pm, *rect, &o.style),
-        ObjectKind::Spotlight { rect } => draw_spotlight(pm, *rect, &o.style),
+        ObjectKind::Spotlight { rect, corners } => draw_spotlight(pm, *rect, corners, &o.style),
         ObjectKind::Magnify { rect } => draw_magnify(pm, *rect, &o.style),
         ObjectKind::Highlight { points } => draw_highlight(pm, points, &o.style),
         _ => {}
@@ -692,6 +692,7 @@ fn shape_path(r: Rect, kind: ShapeKind) -> Option<Path> {
             Pt::new(r.max.x, r.max.y),
             Pt::new(r.min.x, r.max.y),
         ]),
+        ShapeKind::Polygon => polygon(&Object::polygon_corners(r, &[])),
     }
 }
 
@@ -1325,7 +1326,7 @@ fn draw_blur_ellipse(pm: &mut Pixmap, rect: Rect, bounds: (u32, u32, u32, u32), 
     fill(pm, &p);
 }
 
-fn draw_spotlight(pm: &mut Pixmap, rect: Rect, s: &Style) {
+fn draw_spotlight(pm: &mut Pixmap, rect: Rect, corners: &[Pt], s: &Style) {
     // Dimmed up to the middle of the outline.
     let (r, stroke) = line_inside(rect.normalized(), s);
     let full = Rect::from_xywh(0.0, 0.0, pm.width() as f32, pm.height() as f32);
@@ -1333,11 +1334,13 @@ fn draw_spotlight(pm: &mut Pixmap, rect: Rect, s: &Style) {
     if let Some(fr) = sk_rect(full) {
         pb.push_rect(fr);
     }
-    if let Some(ir) = sk_rect(r) {
-        match s.shape {
-            ShapeKind::Ellipse => pb.push_oval(ir),
-            _ => pb.push_rect(ir),
-        }
+    let lit = match s.shape {
+        ShapeKind::Ellipse => ellipse_path(r),
+        ShapeKind::Polygon => polygon(&Object::polygon_corners(r, corners)),
+        _ => rect_path(r),
+    };
+    if let Some(lit) = &lit {
+        pb.push_path(lit);
     }
     if let Some(path) = pb.finish() {
         let dim = Color::rgba(0, 0, 0, (s.dim.clamp(0.0, 1.0) * 255.0) as u8);
@@ -1349,21 +1352,14 @@ fn draw_spotlight(pm: &mut Pixmap, rect: Rect, s: &Style) {
             None,
         );
     }
-    if let Some(stroke) = stroke {
-        let outline = if s.shape == ShapeKind::Ellipse {
-            ellipse_path(r)
-        } else {
-            rect_path(r)
-        };
-        if let Some(path) = outline {
-            pm.stroke_path(
-                &path,
-                &paint(s.stroke),
-                &stroke,
-                Transform::identity(),
-                None,
-            );
-        }
+    if let (Some(stroke), Some(path)) = (stroke, lit) {
+        pm.stroke_path(
+            &path,
+            &paint(s.stroke),
+            &stroke,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
@@ -1702,7 +1698,12 @@ mod tests {
             stroke: Color::rgb(255, 0, 0),
             ..Style::default()
         };
-        draw_spotlight(&mut pm, Rect::from_xywh(20.0, 20.0, 240.0, 200.0), &style);
+        draw_spotlight(
+            &mut pm,
+            Rect::from_xywh(20.0, 20.0, 240.0, 200.0),
+            &[],
+            &style,
+        );
         let corner = pm.pixel(21, 21).unwrap();
         assert!(corner.green() < 255, "{corner:?}");
         assert_eq!(pm.pixel(140, 120).unwrap().green(), 255);
@@ -1883,13 +1884,22 @@ mod tests {
                 }),
             ));
             kinds.push((
-                ObjectKind::Spotlight { rect },
+                ObjectKind::Spotlight {
+                    rect,
+                    corners: Vec::new(),
+                },
                 style(&|s| {
                     s.shape = ShapeKind::Ellipse;
                     s.dim = 0.4;
                 }),
             ));
-            kinds.push((ObjectKind::Spotlight { rect }, style(&|s| s.dim = 0.7)));
+            kinds.push((
+                ObjectKind::Spotlight {
+                    rect,
+                    corners: Vec::new(),
+                },
+                style(&|s| s.dim = 0.7),
+            ));
             kinds.push((ObjectKind::Magnify { rect }, style(&|s| s.zoom = 2.5)));
         }
         kinds.push((
@@ -1915,7 +1925,9 @@ mod tests {
             let mut old = canvas.clone();
             match &obj.kind {
                 ObjectKind::Blur { rect } => draw_blur(&mut old, *rect, &obj.style),
-                ObjectKind::Spotlight { rect } => draw_spotlight(&mut old, *rect, &obj.style),
+                ObjectKind::Spotlight { rect, corners } => {
+                    draw_spotlight(&mut old, *rect, corners, &obj.style)
+                }
                 ObjectKind::Magnify { rect } => draw_magnify(&mut old, *rect, &obj.style),
                 ObjectKind::Highlight { points } => draw_highlight(&mut old, points, &obj.style),
                 _ => {}
@@ -1937,6 +1949,51 @@ mod tests {
                 obj.kind
             );
         }
+    }
+
+    /// Lit within its corners only, and its outline lies inside its box.
+    #[test]
+    fn a_polygon_spotlight_lights_its_polygon() {
+        let corners = [
+            Pt::new(20.0, 20.0),
+            Pt::new(180.0, 20.0),
+            Pt::new(20.0, 180.0),
+        ];
+        let kind = Object::polygon_spotlight(&corners);
+        let ObjectKind::Spotlight { rect, corners } = &kind else {
+            panic!("{kind:?}");
+        };
+        let mut style = Style {
+            shape: ShapeKind::Polygon,
+            stroke: Color::TRANSPARENT,
+            dim: 0.5,
+            ..Default::default()
+        };
+        let draw = |style: &Style| {
+            let mut pm = Pixmap::new(200, 200).unwrap();
+            pm.fill(tiny_skia::Color::WHITE);
+            draw_spotlight(&mut pm, *rect, corners, style);
+            pm
+        };
+        let red = |pm: &Pixmap, x, y| pm.pixel(x, y).unwrap().red();
+        let pm = draw(&style);
+        assert_eq!(red(&pm, 50, 50), 255);
+        // In its box, but beside it, and outside its box.
+        assert_eq!(red(&pm, 150, 150), red(&pm, 5, 5));
+        assert!(red(&pm, 5, 5) < 140);
+
+        style.stroke = Color::rgb(0, 0, 255);
+        style.width = 8.0;
+        let outlined = draw(&style);
+        assert_eq!(red(&outlined, 60, 23), 0);
+        assert_eq!(red(&outlined, 60, 17), red(&pm, 60, 17));
+        // Without corners of its own it is a hexagon.
+        style.stroke = Color::TRANSPARENT;
+        let mut hexagon = Pixmap::new(200, 200).unwrap();
+        hexagon.fill(tiny_skia::Color::WHITE);
+        draw_spotlight(&mut hexagon, *rect, &[], &style);
+        assert_eq!(red(&hexagon, 100, 100), 255);
+        assert!(red(&hexagon, 25, 25) < 140);
     }
 }
 
@@ -2050,7 +2107,13 @@ mod large {
         };
         let blur = ObjectKind::Blur { rect };
         for (kind, shape) in [
-            (ObjectKind::Spotlight { rect }, ShapeKind::Ellipse),
+            (
+                ObjectKind::Spotlight {
+                    rect,
+                    corners: Vec::new(),
+                },
+                ShapeKind::Ellipse,
+            ),
             (blur.clone(), ShapeKind::Ellipse),
             (blur, ShapeKind::Rectangle),
         ] {

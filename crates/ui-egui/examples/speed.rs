@@ -123,7 +123,10 @@ fn changes() -> Vec<(&'static str, Change, Change)> {
     let blur = |mode| area(|rect| ObjectKind::Blur { rect }, Tool::Blur, mode);
     let gaussian = BlurMode::Gaussian;
     let spotlight = area(
-        |rect| ObjectKind::Spotlight { rect },
+        |rect| ObjectKind::Spotlight {
+            rect,
+            corners: Vec::new(),
+        },
         Tool::Spotlight,
         gaussian,
     );

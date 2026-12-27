@@ -19,7 +19,7 @@ pub use style::{
 };
 
 pub use image::RgbaImage;
-pub use peekture_geom::{Handle, Pt, Rect};
+pub use peekture_geom::{Handle, Pt, Rect, bounds_of};
 
 /// Longest image side Peekture makes or shows, in pixels: room for a
 /// scrolling capture of a very long page.

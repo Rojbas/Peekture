@@ -1399,7 +1399,13 @@ mod tests {
         let rect = Rect::from_xywh(10.0, 10.0, 20.0, 20.0);
         let blur = d.add(ObjectKind::Blur { rect }, style(6.0));
         let strong = d.add(ObjectKind::Blur { rect }, style(900.0));
-        let spot = d.add(ObjectKind::Spotlight { rect }, style(6.0));
+        let spot = d.add(
+            ObjectKind::Spotlight {
+                rect,
+                corners: Vec::new(),
+            },
+            style(6.0),
+        );
         let original = d.clone();
 
         resize(&mut d, 400, 320);
@@ -1952,6 +1958,7 @@ mod tests {
             (
                 ObjectKind::Spotlight {
                     rect: rect(30.0, 60.0, 100.0, 100.0),
+                    corners: Vec::new(),
                 },
                 Style::default(),
             ),
@@ -2029,7 +2036,10 @@ mod tests {
             zoom: 2.0,
             ..plain.clone()
         };
-        let spot = |r| ObjectKind::Spotlight { rect: r };
+        let spot = |r| ObjectKind::Spotlight {
+            rect: r,
+            corners: Vec::new(),
+        };
         let line = |a, b| ObjectKind::Arrow { a, b };
         // The box is 100, 100 to 300, 250.
         let mut cases = vec![
@@ -2596,7 +2606,10 @@ mod tests {
             ),
             (
                 "spotlight",
-                ObjectKind::Spotlight { rect: above(20.0) },
+                ObjectKind::Spotlight {
+                    rect: above(20.0),
+                    corners: Vec::new(),
+                },
                 plain,
             ),
         ]
@@ -2736,7 +2749,13 @@ mod tests {
             dim: 0.6,
             ..Style::default()
         };
-        spot.add(ObjectKind::Spotlight { rect }, dim);
+        spot.add(
+            ObjectKind::Spotlight {
+                rect,
+                corners: Vec::new(),
+            },
+            dim,
+        );
         spot.add(shape(70.0, 20.0, 20.0, 20.0), filled());
 
         // The last object of each: the picture's, then those kept.

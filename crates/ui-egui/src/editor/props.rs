@@ -474,6 +474,12 @@ fn paint_shape(p: &egui::Painter, r: Rect, kind: ShapeKind, stroke: Stroke) {
                 stroke,
             ));
         }
+        ShapeKind::Polygon => {
+            let area = peekture_doc::Rect::from_xywh(r.min.x, r.min.y, r.width(), r.height());
+            let corners = peekture_doc::Object::polygon_corners(area, &[]);
+            let corners = corners.into_iter().map(|c| pos2(c.x, c.y));
+            p.add(Shape::closed_line(corners.collect(), stroke));
+        }
     }
 }
 
@@ -489,6 +495,7 @@ fn shape_name(k: ShapeKind) -> &'static str {
         ShapeKind::RoundedRectangle => "Rounded Rectangle",
         ShapeKind::Ellipse => "Ellipse",
         ShapeKind::Triangle => "Triangle",
+        ShapeKind::Polygon => "Polygon",
     }
 }
 

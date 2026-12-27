@@ -56,7 +56,14 @@ fn kind(r: &mut Rng) -> Value {
         5 => json!({ "Step": { "center": pt(r), "number": r.num(0, 99) } }),
         6 => json!({ "Pen": { "points": [pt(r), pt(r), pt(r)] } }),
         7 => json!({ "Blur": { "rect": rect(r) } }),
-        8 => json!({ "Spotlight": { "rect": rect(r) } }),
+        8 => {
+            let corners: Vec<Value> = (0..r.below(6))
+                .map(
+                    |_| json!({ "x": r.num(0, 11) as f32 / 10.0, "y": r.num(0, 11) as f32 / 10.0 }),
+                )
+                .collect();
+            json!({ "Spotlight": { "rect": rect(r), "corners": corners } })
+        }
         _ => json!({ "Magnify": { "rect": rect(r) } }),
     }
 }

@@ -1224,7 +1224,13 @@ mod tests {
         // Up to the border of the image, which is known once it is decoded.
         doc.base = Arc::new(RgbaImage::new(70, 50));
         let all = doc.bounds();
-        doc.add(ObjectKind::Spotlight { rect: all }, style);
+        doc.add(
+            ObjectKind::Spotlight {
+                rect: all,
+                corners: Vec::new(),
+            },
+            style,
+        );
         let mut bytes = to_bytes(&doc).unwrap();
         assert_eq!(from_bytes(&bytes).unwrap().objects[0].bounds(), rect);
         // The same length, so the entry's stays right.

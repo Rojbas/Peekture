@@ -64,6 +64,10 @@ pub enum ObjectKind {
     },
     Spotlight {
         rect: Rect,
+        /// Those of a [`ShapeKind::Polygon`], in parts of the box: 0, 0 is its
+        /// top left and 1, 1 its bottom right.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        corners: Vec<Pt>,
     },
     Magnify {
         rect: Rect,
@@ -259,13 +263,50 @@ impl Object {
             .max(0.0)
     }
 
+    /// The corners of a polygon in the box `r`, given in parts of it.
+    pub fn polygon_corners(r: Rect, corners: &[Pt]) -> Vec<Pt> {
+        const HEXAGON: [Pt; 6] = [
+            Pt::new(0.25, 0.0),
+            Pt::new(0.75, 0.0),
+            Pt::new(1.0, 0.5),
+            Pt::new(0.75, 1.0),
+            Pt::new(0.25, 1.0),
+            Pt::new(0.0, 0.5),
+        ];
+        let r = r.normalized();
+        let corners = if corners.len() < 3 { &HEXAGON } else { corners };
+        // A file may hold any number: outside the box nothing is drawn.
+        let part = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let at = |c: &Pt| Pt::new(r.width() * part(c.x), r.height() * part(c.y)) + r.min;
+        corners.iter().map(at).collect()
+    }
+
+    /// A spotlight on the polygon with these corners, its box on whole pixels.
+    pub fn polygon_spotlight(points: &[Pt]) -> ObjectKind {
+        let b = bounds_of(points);
+        let rect = Rect::new(
+            Pt::new(b.min.x.floor(), b.min.y.floor()),
+            Pt::new(b.max.x.ceil(), b.max.y.ceil()),
+        );
+        let (w, h) = (rect.width().max(1.0), rect.height().max(1.0));
+        let part = |p: &Pt| Pt::new((p.x - rect.min.x) / w, (p.y - rect.min.y) / h);
+        let corners = points.iter().map(part).collect();
+        ObjectKind::Spotlight { rect, corners }
+    }
+
     /// Put a box-shaped object's edges on whole pixels. Shapes and the
     /// blur, spotlight and magnify boxes never sit between pixels: their
     /// straight edges would otherwise blend with the image below.
     pub fn align_to_pixels(&mut self) {
         if let ObjectKind::Shape { rect }
         | ObjectKind::Blur { rect }
-        | ObjectKind::Spotlight { rect }
+        | ObjectKind::Spotlight { rect, .. }
         | ObjectKind::Magnify { rect } = &mut self.kind
         {
             for p in [&mut rect.min, &mut rect.max] {
@@ -352,7 +393,7 @@ impl Object {
         );
         let (rect, by) = match &mut self.kind {
             ObjectKind::Shape { rect }
-            | ObjectKind::Spotlight { rect }
+            | ObjectKind::Spotlight { rect, .. }
             | ObjectKind::Magnify { rect } => (rect, half.floor()),
             ObjectKind::Text { rect, .. } => (rect, half),
             _ => return,
@@ -386,7 +427,7 @@ impl Object {
             | ObjectKind::Text { rect, .. }
             | ObjectKind::Stamp { rect }
             | ObjectKind::Blur { rect }
-            | ObjectKind::Spotlight { rect }
+            | ObjectKind::Spotlight { rect, .. }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => rect.normalized(),
             ObjectKind::Callout {
@@ -431,7 +472,20 @@ impl Object {
                 }
                 _ => center.distance(p) <= Self::step_radius(&self.style) + outer,
             },
-            ObjectKind::Spotlight { rect } => {
+            ObjectKind::Spotlight { rect, corners } if self.style.shape == ShapeKind::Polygon => {
+                // As drawn: the outline runs along the corners of a box that
+                // is smaller by half its width.
+                let r = rect.normalized();
+                let line = if self.style.stroke.a > 0 {
+                    self.style.width
+                } else {
+                    0.0
+                };
+                let half = line.min(r.width().min(r.height()) / 2.0) / 2.0;
+                let around = Self::polygon_corners(r.expand(-half), corners);
+                polygon_distance(&around, p).abs() <= half + tol
+            }
+            ObjectKind::Spotlight { rect, .. } => {
                 // Only the outline is grabbable, the inside stays clickable.
                 let r = rect.normalized();
                 let line = (self.style.width + tol).max(tol * 2.0);
@@ -468,7 +522,7 @@ impl Object {
             | ObjectKind::Text { rect, .. }
             | ObjectKind::Stamp { rect }
             | ObjectKind::Blur { rect }
-            | ObjectKind::Spotlight { rect }
+            | ObjectKind::Spotlight { rect, .. }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => {
                 f(&mut rect.min);
@@ -502,7 +556,7 @@ impl Object {
             | ObjectKind::Text { rect, .. }
             | ObjectKind::Stamp { rect }
             | ObjectKind::Blur { rect }
-            | ObjectKind::Spotlight { rect }
+            | ObjectKind::Spotlight { rect, .. }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => *rect = rect.translate(d),
             ObjectKind::Callout {
@@ -536,7 +590,7 @@ impl Object {
             | ObjectKind::Text { rect, .. }
             | ObjectKind::Stamp { rect }
             | ObjectKind::Blur { rect }
-            | ObjectKind::Spotlight { rect }
+            | ObjectKind::Spotlight { rect, .. }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => *rect = rect.scale(sx, sy),
             ObjectKind::Callout {
@@ -664,7 +718,7 @@ impl Object {
             | ObjectKind::Callout { rect, .. }
             | ObjectKind::Stamp { rect }
             | ObjectKind::Blur { rect }
-            | ObjectKind::Spotlight { rect }
+            | ObjectKind::Spotlight { rect, .. }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => Some(rect.normalized()),
             ObjectKind::Pen { .. } | ObjectKind::Highlight { .. } => Some(self.bounds()),
@@ -686,12 +740,22 @@ impl Object {
                 *rect = to;
                 *tail = callout_tip(to, way);
             }
+            ObjectKind::Spotlight { rect, corners } => {
+                for c in corners.iter_mut() {
+                    if to.max.x < to.min.x {
+                        c.x = 1.0 - c.x;
+                    }
+                    if to.max.y < to.min.y {
+                        c.y = 1.0 - c.y;
+                    }
+                }
+                *rect = to.normalized();
+            }
             ObjectKind::Shape { rect }
             | ObjectKind::Text { rect, .. }
             | ObjectKind::Callout { rect, .. }
             | ObjectKind::Stamp { rect }
             | ObjectKind::Blur { rect }
-            | ObjectKind::Spotlight { rect }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => *rect = to,
             ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
@@ -758,7 +822,7 @@ impl Object {
             | ObjectKind::Callout { rect, .. }
             | ObjectKind::Stamp { rect }
             | ObjectKind::Blur { rect }
-            | ObjectKind::Spotlight { rect }
+            | ObjectKind::Spotlight { rect, .. }
             | ObjectKind::Magnify { rect }
             | ObjectKind::Image { rect, .. } => *rect = rect.normalized(),
             _ => {}
@@ -870,11 +934,23 @@ pub(crate) fn shape_distance(r: Rect, kind: ShapeKind, p: Pt) -> f32 {
                 Pt::new(r.max.x, r.max.y),
                 Pt::new(r.min.x, r.max.y),
             ];
-            let edge = distance_to_segment(p, t[0], t[1])
-                .min(distance_to_segment(p, t[1], t[2]))
-                .min(distance_to_segment(p, t[2], t[0]));
-            if in_polygon(p, &t, 0.0) { -edge } else { edge }
+            polygon_distance(&t, p)
         }
+        ShapeKind::Polygon => polygon_distance(&Object::polygon_corners(r, &[]), p),
+    }
+}
+
+/// Signed distance from `p` to the edges of a polygon: negative inside.
+fn polygon_distance(points: &[Pt], p: Pt) -> f32 {
+    let ends = points.iter().skip(1).chain(points.first());
+    let edges = points.iter().zip(ends);
+    let edge = edges
+        .map(|(a, b)| distance_to_segment(p, *a, *b))
+        .fold(f32::INFINITY, f32::min);
+    if in_polygon(p, points, 0.0) {
+        -edge
+    } else {
+        edge
     }
 }
 
@@ -1091,7 +1167,13 @@ mod tests {
         let style = doc.objects[0].style.clone();
         doc.objects.clear();
         let past = Rect::new(Pt::new(-9.0, 1.0), size.max);
-        doc.add(ObjectKind::Spotlight { rect: size }, style.clone());
+        doc.add(
+            ObjectKind::Spotlight {
+                rect: size,
+                corners: Vec::new(),
+            },
+            style.clone(),
+        );
         doc.add(ObjectKind::Magnify { rect: past }, style);
         doc.outlines_inside = false;
         doc.take_outlines_inside();
@@ -1331,5 +1413,47 @@ mod tests {
             panic!("not a pen")
         };
         assert_eq!(points[1], Pt::new(20.0, 20.0));
+    }
+
+    #[test]
+    fn a_polygon_spotlight_is_picked_on_its_outline_and_turns_over() {
+        let corners = [
+            Pt::new(100.0, 100.0),
+            Pt::new(300.0, 100.0),
+            Pt::new(100.0, 300.0),
+        ];
+        let mut o = Object {
+            id: 1,
+            cut: false,
+            kind: Object::polygon_spotlight(&corners),
+            style: Style {
+                shape: ShapeKind::Polygon,
+                width: 0.0,
+                ..Default::default()
+            },
+        };
+        assert!(o.hit_test(Pt::new(200.0, 200.0), 4.0), "on the slope");
+        assert!(!o.hit_test(Pt::new(150.0, 150.0), 4.0), "inside");
+        assert!(
+            !o.hit_test(Pt::new(300.0, 300.0), 4.0),
+            "beside it, in its box"
+        );
+        // A thick outline is picked on all of it.
+        o.style.width = 40.0;
+        o.style.stroke = crate::style::Color::RED;
+        assert!(o.hit_test(Pt::new(208.0, 208.0), 1.0), "its outer side");
+        assert!(o.hit_test(Pt::new(130.0, 200.0), 1.0), "its inner side");
+        assert!(!o.hit_test(Pt::new(150.0, 170.0), 1.0), "inside it");
+        // The right side dragged past the left one.
+        o.set_frame(Rect::new(Pt::new(100.0, 100.0), Pt::new(0.0, 300.0)));
+        let ObjectKind::Spotlight { rect, corners } = &o.kind else {
+            panic!("{:?}", o.kind);
+        };
+        let turned = [
+            Pt::new(100.0, 100.0),
+            Pt::new(0.0, 100.0),
+            Pt::new(100.0, 300.0),
+        ];
+        assert_eq!(Object::polygon_corners(*rect, corners), turned);
     }
 }

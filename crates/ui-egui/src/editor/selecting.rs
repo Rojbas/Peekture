@@ -1,5 +1,6 @@
 //! The Selection tool on the canvas and in the side panel: its shapes, how
-//! each is drawn, and what it leaves behind.
+//! each is drawn, and what it leaves behind. A Spotlight's polygon is drawn
+//! the same way.
 
 use super::canvas::{Xf, square_from};
 use super::canvas_keys::CanvasKeys;
@@ -9,7 +10,7 @@ use crate::theme::{self, Palette};
 use egui::{
     Color32, Key, Modifiers, Painter, Pos2, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
-use peekture_doc::{ObjectKind, Pt, Rect, RgbaImage};
+use peekture_doc::{Object, ObjectKind, Pt, Rect, RgbaImage, ShapeKind, Style, bounds_of};
 use peekture_engine::Mark;
 use peekture_engine::edges::snap_box;
 use peekture_engine::lift::{self, LiftFill, LiftShape, MAX_POINTS, SelectShape, SelectionOptions};
@@ -19,6 +20,8 @@ use std::sync::{Arc, Weak};
 /// a polygon, and from the last one within which it is the same click again.
 const CLOSE: f32 = 8.0;
 const AGAIN: f32 = 4.0;
+/// Seconds within which a press is the second of a double-click.
+const DOUBLE: f64 = 0.5;
 
 #[derive(Default)]
 pub struct Selecting {
@@ -27,6 +30,10 @@ pub struct Selecting {
     /// The corners of the polygon being drawn. Undo takes back the last one;
     /// any other command, another tool or another capture drops them (`an_unfinished_polygon_is_dropped`).
     polygon: Vec<Pt>,
+    /// It becomes a spotlight of this style, not a selection.
+    spotlight: Option<Style>,
+    /// Where and when a press closed the last one.
+    closed: Option<(Pt, f64)>,
     /// The selection made last, to make it again with another fill.
     last: Option<Last>,
 }
@@ -51,18 +58,36 @@ impl Selecting {
 
     pub fn set_options(&mut self, options: SelectionOptions) {
         self.options = options;
-        if options.shape != SelectShape::Polygon {
+        if options.shape != SelectShape::Polygon && self.spotlight.is_none() {
+            self.drop_polygon();
+        }
+    }
+
+    /// The Spotlight tool's style, each frame: with another shape chosen, the
+    /// polygon being drawn is dropped.
+    pub fn set_spotlight(&mut self, style: Style) {
+        if self.spotlight.is_none() {
+            return;
+        }
+        if style.shape == ShapeKind::Polygon {
+            self.spotlight = Some(style);
+        } else {
             self.drop_polygon();
         }
     }
 
     pub fn drop_polygon(&mut self) {
         self.polygon.clear();
+        self.spotlight = None;
     }
 
     /// Take back the last corner; false when no polygon is open.
     pub fn take_back(&mut self) -> bool {
-        self.polygon.pop().is_some()
+        let open = self.polygon.pop().is_some();
+        if self.polygon.is_empty() {
+            self.drop_polygon();
+        }
+        open
     }
 
     pub fn polygon_open(&self) -> bool {
@@ -94,6 +119,23 @@ pub fn press(ed: &mut Editor, p: Pt) {
     }
 }
 
+/// The first corner of a spotlight's polygon.
+pub fn start_spotlight(ed: &mut Editor, p: Pt, style: Style) {
+    ed.clear_selection();
+    ed.selecting.polygon = vec![on_image(ed, p)];
+    ed.selecting.spotlight = Some(style);
+}
+
+/// A corner beyond the image comes back to its border: there is nothing to
+/// show there, and the canvas would grow around it
+/// (`a_spotlight_polygon_stays_on_the_image`).
+fn on_image(ed: &Editor, p: Pt) -> Pt {
+    ed.doc().map_or(p, |d| {
+        let r = d.bounds();
+        Pt::new(p.x.clamp(r.min.x, r.max.x), p.y.clamp(r.min.y, r.max.y))
+    })
+}
+
 /// The image as it shows: not an edge that a redaction hides. Drawn once, at
 /// the press; without memory for that, nothing snaps.
 fn seen(ed: &mut Editor) -> Option<Arc<RgbaImage>> {
@@ -104,8 +146,22 @@ fn seen(ed: &mut Editor) -> Option<Arc<RgbaImage>> {
 
 /// A press while a polygon is open is its next corner, whatever is under it;
 /// on the first one, or on the last one again (a double-click), it closes
-/// the shape. False when none is open.
-pub fn polygon_press(ed: &mut Editor, p: Pt, scale: f32) -> bool {
+/// the shape. False when none is open. The second press of a double-click
+/// that closed one with its first does nothing: it began another
+/// (`a_double_click_on_the_first_corner_only_closes`).
+pub fn polygon_press(ed: &mut Editor, p: Pt, scale: f32, now: f64) -> bool {
+    if let Some((at, when)) = ed.selecting.closed.take()
+        && now - when <= DOUBLE
+        && at.distance(p) * scale <= AGAIN
+    {
+        return true;
+    }
+    let pressed = p;
+    let p = if ed.selecting.spotlight.is_some() {
+        on_image(ed, p)
+    } else {
+        p
+    };
     let points = &mut ed.selecting.polygon;
     let (Some(first), Some(last)) = (points.first(), points.last()) else {
         return false;
@@ -114,6 +170,9 @@ pub fn polygon_press(ed: &mut Editor, p: Pt, scale: f32) -> bool {
     let closes = points.len() >= 3 && on(first, CLOSE);
     if closes || on(last, AGAIN) {
         close_polygon(ed);
+        if !ed.selecting.polygon_open() {
+            ed.selecting.closed = Some((pressed, now));
+        }
     } else if points.len() < MAX_POINTS {
         points.push(p);
     } else {
@@ -126,6 +185,17 @@ pub fn polygon_press(ed: &mut Editor, p: Pt, scale: f32) -> bool {
 /// So it does when memory is short.
 fn close_polygon(ed: &mut Editor) {
     if ed.selecting.polygon.len() < 3 {
+        return;
+    }
+    if let Some(style) = ed.selecting.spotlight.clone() {
+        let corners = ed.selecting.polygon.clone();
+        let size = bounds_of(&corners);
+        if size.width() < 2.0 || size.height() < 2.0 {
+            ed.set_status("The shape holds nothing of the image");
+            ed.selecting.drop_polygon();
+        } else if ed.place(Object::polygon_spotlight(&corners), style) {
+            ed.selecting.drop_polygon();
+        }
         return;
     }
     let shape = LiftShape::Polygon(ed.selecting.polygon.clone());
@@ -440,13 +510,15 @@ fn dashes(seen: egui::Rect, points: &[Pos2], by: f64) -> impl Iterator<Item = [P
 
 // ------------------------------------------------------------------- panel
 
+pub const POLYGON_HELP: &str = "Click the corners of an area, then double-click, press Enter or click the first corner to close it. Backspace takes back a corner, Esc drops the shape.";
+
 /// The tool's properties, with nothing selected.
 pub fn panel(ui: &mut Ui, ed: &mut Editor) {
     options_ui(ui, ed);
     // The other shapes are dragged, as everything is.
     if ed.selecting.options.shape == SelectShape::Polygon {
         props::group_separator(ui);
-        ui.label("Click the corners of an area, then double-click, press Enter or click the first corner to close it. Backspace takes back a corner, Esc drops the shape.");
+        ui.label(POLYGON_HELP);
     }
 }
 

@@ -596,6 +596,10 @@ const CHECK_DARK: Color32 = Color32::from_gray(228);
 
 pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     ed.selecting.set_options(settings.selection);
+    if ed.selecting.polygon_open() {
+        ed.selecting
+            .set_spotlight(settings.style_for(Tool::Spotlight));
+    }
     let pal = Palette::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Canvas"));
@@ -1134,7 +1138,8 @@ fn handle_pointer(
     if pressed && over_canvas {
         ed.guides.clear();
         if !border::press(ed, xf, resp.rect, pos) {
-            on_press(ed, settings, p, pos, xf, mods);
+            let now = ctx.input(|i| i.time);
+            on_press(ed, settings, p, pos, xf, mods, now);
         }
     } else if down && !matches!(ed.drag, Drag::None) {
         let snap = snap_tolerance(xf, mods);
@@ -1305,7 +1310,15 @@ fn hover_cursor(ed: &Editor, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
     }
 }
 
-fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, mods: Modifiers) {
+fn on_press(
+    ed: &mut Editor,
+    settings: &mut Settings,
+    p: Pt,
+    pos: Pos2,
+    xf: Xf,
+    mods: Modifiers,
+    now: f64,
+) {
     // Clicking outside the text being edited, or grabbing one of its handles
     // (resize, pointer, move), finishes editing; the press then continues
     // as a normal handle drag.
@@ -1318,7 +1331,7 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
         }
         ed.commit_text_edit();
     }
-    if selecting::polygon_press(ed, p, xf.scale) {
+    if selecting::polygon_press(ed, p, xf.scale, now) {
         return;
     }
     let Some(doc) = ed.doc() else { return };
@@ -1436,6 +1449,9 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             ed.drag = Drag::SelectBox { start: p, cur: p };
         }
         Tool::Selection => selecting::press(ed, p),
+        Tool::Spotlight if style.shape == peekture_doc::ShapeKind::Polygon => {
+            selecting::start_spotlight(ed, p, style);
+        }
         Tool::Arrow | Tool::Line => {
             let kind = if tool == Tool::Arrow {
                 ObjectKind::Arrow { a: p, b: p }
@@ -1449,7 +1465,10 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
             let kind = match tool {
                 Tool::Shape => ObjectKind::Shape { rect: r },
                 Tool::Blur => ObjectKind::Blur { rect: r },
-                Tool::Spotlight => ObjectKind::Spotlight { rect: r },
+                Tool::Spotlight => ObjectKind::Spotlight {
+                    rect: r,
+                    corners: Vec::new(),
+                },
                 Tool::Magnify => ObjectKind::Magnify { rect: r },
                 Tool::Stamp => ObjectKind::Stamp { rect: r },
                 _ => ObjectKind::Text {
@@ -1666,7 +1685,7 @@ fn snap_rect(o: &peekture_doc::Object) -> Option<Rect> {
     match &o.kind {
         ObjectKind::Shape { rect }
         | ObjectKind::Blur { rect }
-        | ObjectKind::Spotlight { rect }
+        | ObjectKind::Spotlight { rect, .. }
         | ObjectKind::Magnify { rect } => Some(rect.normalized()),
         _ => None,
     }
@@ -1947,7 +1966,7 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                     ObjectKind::Shape { rect }
                     | ObjectKind::Text { rect, .. }
                     | ObjectKind::Blur { rect }
-                    | ObjectKind::Spotlight { rect }
+                    | ObjectKind::Spotlight { rect, .. }
                     | ObjectKind::Magnify { rect } => {
                         // Whole pixels, and onto the image border or in line
                         // with another object when close to it. Shift keeps the
