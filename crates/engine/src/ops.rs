@@ -1011,6 +1011,17 @@ pub fn erase_segment(
     } else {
         1.0
     };
+    // A brush of one pixel goes from pixel to pixel, with a hard edge: between
+    // them it would miss them all, or half erase several
+    // (`a_brush_of_one_pixel_erases_that_pixel`).
+    let one = r < 0.75;
+    let (a, b) = if one {
+        let middle = |p: Pt| Pt::new(p.x.floor() + 0.5, p.y.floor() + 0.5);
+        (middle(a), middle(b))
+    } else {
+        (a, b)
+    };
+    let soft = brush.antialias && !one;
     let bb = Rect::from_points(a, b).expand(r + 1.0);
     let x0 = (bb.min.x.floor() as i32).max(0);
     let y0 = (bb.min.y.floor() as i32).max(0);
@@ -1025,7 +1036,7 @@ pub fn erase_segment(
             let p = Pt::new(x as f32 + 0.5, y as f32 + 0.5);
             let d = peekture_doc::Pt::distance(p, nearest(p, a, b));
             // Soft edge: a one-pixel ramp centred on the brush's rim.
-            let cover = if brush.antialias {
+            let cover = if soft {
                 (r + 0.5 - d).clamp(0.0, 1.0)
             } else if d <= r {
                 1.0
@@ -1446,6 +1457,32 @@ mod tests {
             erase_segment(&mut d, &original, &mut stroke, *a, *b, brush);
         }
         (*d.base).clone()
+    }
+
+    #[test]
+    fn a_brush_of_one_pixel_erases_that_pixel() {
+        for antialias in [false, true] {
+            let brush = EraserBrush {
+                radius: 0.5,
+                opacity: 1.0,
+                antialias,
+            };
+            let black = |segment| {
+                let img = erase(Color::BLACK, brush, &[segment]);
+                assert!(img.pixels().all(|p| p.0[0] == 0 || p.0[0] == 255));
+                let at = img.enumerate_pixels().filter(|(_, _, p)| p.0[0] == 0);
+                at.map(|(x, y, _)| (x, y)).collect::<Vec<_>>()
+            };
+            // Wherever in the pixel the click is.
+            for at in [(20.02, 20.02), (20.5, 20.5), (20.97, 20.03)] {
+                let p = Pt::new(at.0, at.1);
+                assert_eq!(black((p, p)), [(20, 20)], "{at:?} {antialias}");
+            }
+            let row = black((Pt::new(5.1, 7.9), Pt::new(8.9, 7.1)));
+            assert_eq!(row, [(5, 7), (6, 7), (7, 7), (8, 7)], "{antialias}");
+            let slope = black((Pt::new(5.5, 5.5), Pt::new(8.5, 8.5)));
+            assert_eq!(slope, [(5, 5), (6, 6), (7, 7), (8, 8)], "{antialias}");
+        }
     }
 
     #[test]

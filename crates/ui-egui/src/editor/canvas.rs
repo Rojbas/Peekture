@@ -774,7 +774,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     border::paint(&painter, ed, xf, rect, &pal);
     // Over the square at that corner.
     corner_handle(ui, ed, xf, rect);
-    draw_overlays(&painter, ed, xf, &pal, ui);
+    draw_overlays(&painter, ed, settings, xf, &pal, ui);
     // None while the crop box is dragged: the card stays where it is.
     let buttons = crop_button_rects(ed, xf, rect);
     if !buttons.is_empty() {
@@ -1541,18 +1541,13 @@ fn on_press(ed: &mut Editor, settings: &mut Settings, p: Pt, pos: Pos2, xf: Xf, 
                 // The first dab copies the pixels (undo keeps the old ones),
                 // so the display picks it up as a new image by itself.
                 let mut stroke = ops::EraseStroke::new(&t.doc);
-                ops::erase_segment(
-                    &mut t.doc,
-                    &before.base,
-                    &mut stroke,
-                    p,
-                    p,
-                    eraser_brush(&style),
-                );
+                let brush = eraser_brush(&style);
+                ops::erase_segment(&mut t.doc, &before.base, &mut stroke, p, p, brush);
                 t.version += 1;
                 ed.drag = Drag::Erase {
                     before,
                     last: p,
+                    brush,
                     stroke,
                 };
             }
@@ -2116,11 +2111,11 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
         Drag::Erase {
             before,
             last,
+            brush,
             stroke,
         } => {
-            let brush = ERASER.with(|c| c.get());
             if let Some(region) =
-                ops::erase_segment(&mut tab.doc, &before.base, stroke, *last, p, brush)
+                ops::erase_segment(&mut tab.doc, &before.base, stroke, *last, p, *brush)
             {
                 ed.cache.renderer.base_edited(&tab.doc.base, region);
                 // Its pixels changed: never patch over them in part.
@@ -2164,17 +2159,6 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
         .and_then(align::outline)
         .map(|r| align::guides(r, &others, image))
         .unwrap_or_default();
-}
-
-thread_local! {
-    /// The eraser's brush, set by the properties panel each frame.
-    pub static ERASER: std::cell::Cell<ops::EraserBrush> = const {
-        std::cell::Cell::new(ops::EraserBrush {
-            radius: 10.0,
-            opacity: 1.0,
-            antialias: true,
-        })
-    };
 }
 
 /// The eraser brush a style describes (its width is the brush's diameter).
@@ -2389,7 +2373,14 @@ fn outline_in_view(image: ERect, canvas: ERect, width: f32) -> Option<ERect> {
         .then(|| image.expand(width).intersect(canvas))
 }
 
-fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui: &Ui) {
+fn draw_overlays(
+    painter: &egui::Painter,
+    ed: &Editor,
+    settings: &Settings,
+    xf: Xf,
+    pal: &Palette,
+    ui: &Ui,
+) {
     let accent = pal.accent;
     let doc_rect = ed.doc().map(|d| xf.rect_to_screen(d.bounds()));
 
@@ -2604,7 +2595,7 @@ fn draw_overlays(painter: &egui::Painter, ed: &Editor, xf: Xf, pal: &Palette, ui
     if ed.tool == Tool::Eraser
         && let Some(hp) = ui.ctx().pointer_hover_pos()
     {
-        let brush = ERASER.with(|c| c.get());
+        let brush = eraser_brush(&settings.style_for(Tool::Eraser));
         let r = brush.radius * xf.scale;
         // The inside is shaded (more for a stronger brush), so the brush
         // reads as the area it erases, not as a ring.

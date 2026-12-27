@@ -321,7 +321,7 @@ impl Tool {
                 ..base
             },
             Tool::Eraser => Style {
-                width: 20.0,
+                width: 25.0,
                 ..base
             },
             _ => base,
@@ -653,8 +653,8 @@ impl Tool {
                     ..d.clone()
                 },
             ],
-            // Eight sizes, shown as circles of their size.
-            Tool::Eraser => [4.0, 8.0, 14.0, 20.0, 32.0, 48.0, 72.0, 100.0]
+            // Eight sizes, from one pixel to a broad wipe.
+            Tool::Eraser => [1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 150.0, 200.0]
                 .iter()
                 .map(|w| Style {
                     width: *w,

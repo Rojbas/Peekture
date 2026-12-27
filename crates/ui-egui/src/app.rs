@@ -5499,6 +5499,7 @@ mod tests {
         app.editor.drag = crate::editor::Drag::Erase {
             before,
             last: peekture_doc::Pt::new(1.0, 1.0),
+            brush: crate::editor::canvas::eraser_brush(&peekture_doc::Style::default()),
             stroke,
         };
         let dab = |app: &mut PeektureApp| {

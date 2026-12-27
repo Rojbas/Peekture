@@ -1157,6 +1157,62 @@ fn the_tool_properties_header_drags_all_the_way_up_and_down() {
 }
 
 #[test]
+fn the_eraser_offers_sizes_and_no_theme() {
+    let mut rig = Rig::new("eraser-panel", false, 1.0);
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Arrow);
+    rig.frames("arrow");
+    assert!(rig.harness.query_by_label("Theme:").is_some());
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Eraser);
+    rig.frames("eraser");
+    assert!(rig.harness.query_by_label("Theme:").is_none());
+    // It leaves no objects to select.
+    let all = "Select All (Eraser)";
+    assert!(rig.harness.query_by_label(all).is_none());
+    for size in [1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 150.0, 200.0] {
+        rig.harness.get_by_label(&format!("{size} px")).click();
+        rig.frames("a size");
+        let style = rig
+            .harness
+            .state_mut()
+            .settings_mut()
+            .style_for(Tool::Eraser);
+        assert_eq!(style.width, size);
+    }
+}
+
+/// The panel once told the canvas the brush: with the panel closed, a stroke
+/// began with the size chosen and went on with another.
+#[test]
+fn an_eraser_stroke_keeps_its_size_with_the_panel_closed() {
+    let mut rig = Rig::new("eraser-stroke", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let app = rig.harness.state_mut();
+    app.run(
+        &ctx,
+        "file.newImage",
+        &json!({ "width": 400, "height": 300 }),
+    )
+    .unwrap();
+    app.editor_mut().edit("Fill", |d| {
+        d.canvas_color = peekture_doc::Color::RED;
+    });
+    app.settings_mut().show_side_panel = false;
+    app.editor_mut().set_tool(Tool::Eraser);
+    rig.frames("eraser");
+    drag_doc(&mut rig, (100.0, 150.0), (300.0, 150.0));
+    let ed = rig.harness.state_mut().editor_mut();
+    let base = ed.doc().unwrap().base.clone();
+    let erased = |x: u32| {
+        (0..300)
+            .filter(|y| base.get_pixel(x, *y).0 == [232, 52, 44, 255])
+            .count()
+    };
+    let (first, later) = (erased(100), erased(200));
+    assert!(first >= 23, "{first}");
+    assert_eq!(first, later);
+}
+
+#[test]
 fn objects_copied_from_another_image_paste_in_the_middle_of_the_view() {
     let mut rig = Rig::new("paste", false, 1.0);
     let ctx = rig.harness.ctx.clone();

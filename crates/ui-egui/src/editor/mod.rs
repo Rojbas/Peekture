@@ -242,6 +242,7 @@ pub enum Drag {
     Erase {
         before: Document,
         last: Pt,
+        brush: peekture_engine::ops::EraserBrush,
         /// How strongly the stroke has erased each pixel so far.
         stroke: peekture_engine::ops::EraseStroke,
     },
@@ -2917,6 +2918,7 @@ mod tests {
         ed.drag = Drag::Erase {
             before: before.clone(),
             last,
+            brush: canvas::eraser_brush(&Style::default()),
             stroke,
         };
         assert_eq!(ed.half_done(), None);

@@ -1,6 +1,5 @@
 //! Right-hand panel: Quick Styles, Tool Properties and Effects.
 
-use super::canvas::{ERASER, eraser_brush};
 use super::{Editor, props, selecting, to_texture};
 use crate::dropdown::dropdown;
 use crate::icons::{self, EffectIcon, Icon};
@@ -150,7 +149,10 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         qs.set_clip_rect(qs.clip_rect().intersect(area));
         qs.spacing_mut().item_spacing = spacing;
         qs.add_space(6.0);
-        theme_row(&mut qs);
+        // The eraser's styles are sizes: no theme changes them.
+        if tool != Tool::Eraser {
+            theme_row(&mut qs);
+        }
         let grid = room - (qs.cursor().top() - top);
         // Whole rows until the splitter is dragged; then it shows as
         // much as it uncovers, part of a row included.
@@ -231,7 +233,7 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         ui.spacing_mut().item_spacing = spacing;
         if tool == Tool::Blur {
             blur_actions(&mut ui, ed);
-        } else {
+        } else if !paints_the_image(tool) {
             select_all_band(&mut ui, ed, tool, band);
         }
     }
@@ -284,11 +286,18 @@ const ACTIONS_GAP: f32 = 12.0;
 /// Room above them, and as much below.
 const ACTIONS_PADDING: f32 = 18.0;
 
+/// Whether the tool changes the image itself: it leaves no objects to select.
+fn paints_the_image(tool: Tool) -> bool {
+    matches!(tool, Tool::Eraser | Tool::Fill)
+}
+
 /// Height of the band at the panel's bottom: Select All, or the Blur tool's
-/// Actions (a header and two buttons).
+/// Actions (a header and two buttons); none where there is nothing to select.
 fn actions_height(tool: Tool) -> f32 {
     if tool == Tool::Blur {
         props::HEADER_HEIGHT + 2.0 * (ACTIONS_PADDING + SELECT_ALL_HEIGHT) + ACTIONS_GAP
+    } else if paints_the_image(tool) {
+        0.0
     } else {
         SELECT_ALL_BAND
     }
@@ -561,7 +570,7 @@ fn style_label(tool: Tool, s: &Style) -> String {
                 "○"
             }
         ),
-        Tool::Eraser => format!("{} px", s.width as i32),
+        Tool::Eraser => format!("{} px", s.width.round()),
         _ => String::new(),
     }
 }
@@ -790,16 +799,34 @@ fn quick_styles(
                                     );
                                 }
                                 None if tool == Tool::Eraser => {
-                                    // The brush itself: a filled circle,
-                                    // its area following the size (100 px
-                                    // and up fill the swatch).
-                                    let t = (s.width / 100.0).clamp(0.0, 1.0).sqrt();
-                                    let d = (inner * 0.9 * t).max(3.0);
-                                    let ink = pal.text.gamma_multiply(
-                                        s.opacity.clamp(0.1, 1.0)
-                                            * if is_pending { 0.5 } else { 1.0 },
+                                    // The brush over its size. The circle's
+                                    // area follows the size, up to 200 px.
+                                    let ink =
+                                        pal.text.gamma_multiply(if is_pending { 0.5 } else { 1.0 });
+                                    let t = (s.width / 200.0).clamp(0.0, 1.0).sqrt();
+                                    let r = (h * 0.3 * t).max(1.0);
+                                    let c = rect.center() - vec2(0.0, h * 0.13);
+                                    if r < 2.5 {
+                                        p.circle_filled(c, r, ink);
+                                    } else {
+                                        let fill =
+                                            ink.gamma_multiply(0.3 * s.opacity.clamp(0.0, 1.0));
+                                        p.circle(c, r, fill, egui::Stroke::new(1.5, ink));
+                                    }
+                                    p.text(
+                                        egui::pos2(c.x, rect.bottom() - 4.0),
+                                        egui::Align2::CENTER_BOTTOM,
+                                        style_label(tool, s),
+                                        egui::FontId::proportional(10.5),
+                                        ink,
                                     );
-                                    p.circle_filled(rect.center(), d / 2.0, ink);
+                                    resp.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Button,
+                                            true,
+                                            style_label(tool, s),
+                                        )
+                                    });
                                 }
                                 None => {
                                     p.text(
@@ -1492,7 +1519,7 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 ui,
                 "Size",
                 &mut s.width,
-                2.0..=width_max(200.0),
+                1.0..=width_max(200.0),
                 " px",
                 true,
             );
@@ -1505,9 +1532,6 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 ))
                 .on_hover_text("A soft edge instead of a hard, pixel-sharp one");
             });
-            ui.label(
-                RichText::new("Erased pixels take the canvas color (Effects > Canvas).").small(),
-            );
         }
         _ => {
             // Image layers (moved selections, pastes).
@@ -1521,9 +1545,6 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 selecting::options_ui(ui, ed);
             }
         }
-    }
-    if tool == Tool::Eraser {
-        ERASER.with(|c| c.set(eraser_brush(s)));
     }
 }
 
