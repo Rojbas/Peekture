@@ -269,6 +269,18 @@ impl CaptureController {
         };
     }
 
+    /// End the capture without a result, as Esc does.
+    pub fn cancel(&mut self, ctx: &Context) {
+        match &self.state {
+            State::Scrolling { job, .. } | State::Panoramic { job: Some(job), .. } => job.cancel(),
+            _ => {}
+        }
+        if self.picking {
+            crate::eyedropper::cancel_eyedropper(ctx);
+        }
+        self.finish(ctx);
+    }
+
     /// Put the root window back the way it was before the capture.
     fn finish(&mut self, ctx: &Context) {
         self.state = State::Idle;
@@ -613,10 +625,7 @@ impl CaptureController {
                         None
                     }
                     OverlayOutcome::Cancel => {
-                        if self.picking {
-                            crate::eyedropper::cancel_eyedropper(&ctx);
-                        }
-                        self.finish(&ctx);
+                        self.cancel(&ctx);
                         None
                     }
                 }
@@ -642,12 +651,7 @@ impl CaptureController {
                             *stopping = true;
                         }
                     }
-                    PanelAction::Cancel => {
-                        if let Some(j) = job {
-                            j.cancel();
-                        }
-                        self.finish(&ctx);
-                    }
+                    PanelAction::Cancel => self.cancel(&ctx),
                 }
                 None
             }
@@ -683,6 +687,9 @@ impl CaptureController {
             builder,
             |ui, _| {
                 egui::CentralPanel::no_frame().show(ui, |ui| outcome = ov.ui(ui));
+                if ui.input(|i| i.viewport().close_requested()) {
+                    outcome = Some(OverlayOutcome::Cancel);
+                }
             },
         );
         let Some(outcome) = outcome else {

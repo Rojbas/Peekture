@@ -260,7 +260,13 @@ impl eframe::App for CaptureApp {
         // Closing the Capture Window hides it; the program keeps running in
         // the tray until Exit.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            if self.capture.is_busy() || (self.tray_shown)() {
+            if self.capture.is_busy() {
+                // Alt+F4 on the region picker, the countdown or the panel.
+                // Only hidden, the capture went on unseen and no other could
+                // start (`closing_the_region_picker_ends_the_capture`).
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.capture.cancel(ctx);
+            } else if (self.tray_shown)() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.hide_window(ctx);
             } else {
@@ -554,6 +560,51 @@ mod tests {
             assert_eq!(app.capture.window_open, !tray, "only hidden");
             let saved = Settings::load(&app.paths).presets_version;
             assert_eq!(saved == 7, !tray, "an option changed just before");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Alt+F4 on the countdown or the region picker only hid it: the capture
+    /// went on unseen, and no other could start.
+    #[test]
+    fn closing_the_region_picker_ends_the_capture() {
+        let root =
+            std::env::temp_dir().join(format!("peekture-capture-app-alt-{}", std::process::id()));
+        for (was_open, tray) in [(true, true), (false, true), (false, false)] {
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let paths = Paths {
+                root: root.clone(),
+                portable: true,
+            };
+            let (_tx, rx) = std::sync::mpsc::channel();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(730.0, 350.0))
+                .build_eframe(move |cc| {
+                    let mut app =
+                        CaptureApp::new(cc, paths, Settings::default(), rx, was_open, None);
+                    app.tray_shown = Box::new(move || tray);
+                    Recorder {
+                        app,
+                        frames: Vec::new(),
+                    }
+                });
+            h.step();
+            let ctx = h.ctx.clone();
+            let waits = peekture_ui_common::settings::CaptureOptions {
+                delay_secs: 600,
+                ..Default::default()
+            };
+            h.state_mut().app.capture.start(&ctx, waits);
+            assert!(h.state().app.capture.overlay_active());
+            let input = h.input_mut();
+            let window = input.viewports.entry(input.viewport_id).or_default();
+            window.events.push(egui::ViewportEvent::Close);
+            h.step();
+            let app = &h.state().app;
+            assert!(!app.capture.is_busy(), "it goes on unseen");
+            assert!(!app.quitting, "only the capture ends");
+            assert_eq!(app.capture.window_open, was_open, "as before the capture");
         }
         let _ = std::fs::remove_dir_all(&root);
     }
