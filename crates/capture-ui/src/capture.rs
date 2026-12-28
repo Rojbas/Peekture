@@ -77,6 +77,7 @@ struct SavedWindow {
     outer: Option<egui::Rect>,
     inner: Option<egui::Rect>,
     maximized: bool,
+    minimized: bool,
 }
 
 pub struct CaptureController {
@@ -106,6 +107,9 @@ pub struct CaptureController {
     saved: Option<SavedWindow>,
     /// The root window was made borderless / moved / resized.
     reshaped: bool,
+    /// Where the root window was last on the screen: minimized, it has no
+    /// place and no size.
+    placed: Option<Pos2>,
     /// Cloaks the root window (true) or uncloaks it: on the Capture program,
     /// which sets it ([`Self::show_root`]). True when it was done.
     pub cloak: Option<Box<dyn FnMut(bool) -> bool>>,
@@ -153,6 +157,7 @@ impl Default for CaptureController {
             reopen_window: false,
             saved: None,
             reshaped: false,
+            placed: None,
             cloak: None,
             cloaked: None,
             hidden: None,
@@ -204,6 +209,7 @@ impl CaptureController {
                 outer: v.outer_rect,
                 inner: v.inner_rect,
                 maximized: v.maximized.unwrap_or(false),
+                minimized: v.minimized.unwrap_or(false),
             }
         }));
         if options.delay_secs > 0 {
@@ -286,11 +292,14 @@ impl CaptureController {
             ctx.send_viewport_cmd(ViewportCommand::Decorations(true));
             ctx.send_viewport_cmd(ViewportCommand::Resizable(true));
             if let Some(s) = self.saved {
-                if let Some(o) = s.outer {
-                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(o.min));
+                // It was minimized without them, and stayed as large as the
+                // picker (`a_minimized_window_comes_back_at_its_own_size`).
+                if let Some(at) = s.outer.map(|o| o.min).or(self.placed) {
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
                 }
-                if let Some(i) = s.inner {
-                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(i.size()));
+                let own = self.root_is_window.then(|| self.window_size());
+                if let Some(size) = s.inner.map(|i| i.size()).or(own) {
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
                 }
                 if s.maximized {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
@@ -359,6 +368,9 @@ impl CaptureController {
     fn reshape(&mut self, ctx: &Context, pos: (i32, i32), size: Vec2, scale: f32) {
         if self.saved.is_some_and(|s| s.maximized) {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+        }
+        if self.saved.is_some_and(|s| s.minimized) {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         }
         ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
         // A borderless window that stays resizable keeps an invisible resize
@@ -438,6 +450,11 @@ impl CaptureController {
     /// waiting on a worker (called from `eframe::App::logic`).
     pub fn logic(&mut self, ctx: &Context) -> Option<Captured> {
         self.reveal(ctx);
+        if matches!(self.state, State::Idle)
+            && let Some(outer) = ctx.input(|i| i.viewport().outer_rect)
+        {
+            self.placed = Some(outer.min);
+        }
         match &mut self.state {
             State::Countdown { until } => {
                 if Instant::now() >= *until {
@@ -2237,6 +2254,44 @@ mod tests {
         c.start(&ctx, CaptureOptions::default());
         c.finish(&ctx);
         assert!(!c.window_open);
+    }
+
+    #[test]
+    fn a_minimized_window_comes_back_at_its_own_size() {
+        use egui::ViewportCommand as Cmd;
+        let ctx = egui::Context::default();
+        let mut c = super::CaptureController {
+            window_open: true,
+            root_is_window: true,
+            ..super::CaptureController::default()
+        };
+        // One frame of the window as the system reports it.
+        let mut frame = |outer, minimized, run: &dyn Fn(&mut super::CaptureController, &_)| {
+            let mut raw = egui::RawInput::default();
+            let window = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+            window.outer_rect = outer;
+            window.inner_rect = outer;
+            window.minimized = Some(minimized);
+            let mut sent = Vec::new();
+            let mut out = ctx.run_ui(raw, |ui| {
+                run(&mut c, ui.ctx());
+                sent = ui.ctx().viewport(|v| v.commands.clone());
+            });
+            out.textures_delta.clear();
+            sent
+        };
+        let at = egui::pos2(300.0, 200.0);
+        let shown = egui::Rect::from_min_size(at, super::WINDOW_SIZE_NO_PRESETS);
+        frame(Some(shown), false, &|c, ctx| drop(c.logic(ctx)));
+        let sent = frame(None, true, &|c, ctx| {
+            c.start(ctx, super::CaptureOptions::default());
+            c.become_overlay(ctx, &two_screens(2));
+        });
+        assert!(sent.contains(&Cmd::Minimized(false)), "{sent:?}");
+        let sent = frame(None, false, &|c, ctx| c.finish(ctx));
+        assert!(sent.contains(&Cmd::OuterPosition(at)), "{sent:?}");
+        let own = Cmd::InnerSize(super::WINDOW_SIZE_NO_PRESETS);
+        assert!(sent.contains(&own), "{sent:?}");
     }
 
     /// With the Capture Window closed there is nothing to wait for but the

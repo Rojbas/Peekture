@@ -142,13 +142,8 @@ fn main() -> eframe::Result<()> {
     // the overlay. Hidden unless the Capture Window shows at start.
     let show = args.shows_window();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(app::TITLE)
-            .with_app_id("peekture-capture")
-            .with_inner_size(app::initial_size())
-            .with_min_inner_size([640.0, 200.0])
-            .with_visible(show)
-            .with_icon(Arc::new(window_icon)),
+        viewport: window(show).with_icon(Arc::new(window_icon)),
+        window_builder: Some(Box::new(own_size)),
         wgpu_options: wgpu_config(),
         event_loop_builder: event_loop_hook(),
         ..Default::default()
@@ -175,6 +170,28 @@ fn main() -> eframe::Result<()> {
             }))
         }),
     )
+}
+
+/// The Capture Window. It has nothing to show on a whole screen, so it cannot
+/// be maximized.
+fn window(show: bool) -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title(app::TITLE)
+        .with_app_id("peekture-capture")
+        .with_inner_size(app::initial_size())
+        .with_min_inner_size([640.0, 200.0])
+        .with_maximize_button(false)
+        .with_visible(show)
+}
+
+/// eframe opens the window as it was last: maximized, or as large as the
+/// desktop when it was the region picker then. Only the place is kept
+/// (`the_window_opens_at_its_own_size`).
+fn own_size(as_it_was: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    as_it_was
+        .with_inner_size(app::initial_size())
+        .with_maximized(false)
+        .with_fullscreen(false)
 }
 
 /// On a Wayland desktop, use its X11 layer when it has one: Wayland lets no
@@ -472,6 +489,21 @@ fn install_crash_log(paths: &Paths) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_opens_at_its_own_size() {
+        assert_eq!(window(true).maximize_button, Some(false));
+        let was = window(true)
+            .with_position([300.0, 200.0])
+            .with_inner_size([3840.0, 1081.0])
+            .with_maximized(true)
+            .with_fullscreen(true);
+        let opens = own_size(was);
+        assert_eq!(opens.inner_size, Some(app::initial_size()));
+        assert_eq!(opens.maximized, Some(false));
+        assert_eq!(opens.fullscreen, Some(false));
+        assert_eq!(opens.position, Some(egui::pos2(300.0, 200.0)));
+    }
 
     #[test]
     fn a_left_click_on_the_tray_icon_opens_the_window() {
