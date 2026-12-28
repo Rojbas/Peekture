@@ -5,6 +5,7 @@
 //! `peekture-render`.
 
 mod app;
+mod dates;
 pub mod editor;
 mod library_view;
 pub mod multi_select;

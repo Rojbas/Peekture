@@ -24,7 +24,7 @@ pub fn rfc3339(at: &Zoned) -> String {
     at.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string()
 }
 
-pub(crate) fn parse(text: &str) -> Option<Zoned> {
+pub fn parse(text: &str) -> Option<Zoned> {
     let at: Timestamp = text.parse().ok()?;
     Some(at.to_zoned(TimeZone::system()))
 }

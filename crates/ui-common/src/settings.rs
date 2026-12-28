@@ -180,6 +180,9 @@ pub struct Settings {
     pub selection: SelectionOptions,
     /// The colour popup's My Colors, in the order they were added.
     pub my_colors: Vec<Color>,
+    /// How the app shows dates and times.
+    pub date_format: DateFormat,
+    pub time_format: TimeFormat,
     /// Look for a new version of Peekture once a day.
     pub check_for_updates: bool,
     /// When the last look succeeded (seconds since 1970), and what it found.
@@ -249,6 +252,8 @@ impl Default for Settings {
             presets_version: PRESETS_VERSION,
             selection: SelectionOptions::default(),
             my_colors: Vec::new(),
+            date_format: DateFormat::System,
+            time_format: TimeFormat::System,
             check_for_updates: true,
             updates_checked: 0,
             newest_version: None,
@@ -570,6 +575,59 @@ mod tests {
         let old: Settings = serde_json::from_str("{}").expect("empty settings parse");
         assert_eq!(old.new_image_size, [1280, 720]);
         assert_eq!(old.new_image_color, [255, 255, 255, 255]);
+    }
+}
+
+/// How dates are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DateFormat {
+    /// As the computer's regional settings say.
+    #[default]
+    System,
+    DayDots,
+    DaySlashes,
+    MonthSlashes,
+    YearFirst,
+}
+
+impl DateFormat {
+    pub const ALL: [Self; 5] = [
+        Self::System,
+        Self::DayDots,
+        Self::DaySlashes,
+        Self::MonthSlashes,
+        Self::YearFirst,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::DayDots => "31.12.2026",
+            Self::DaySlashes => "31/12/2026",
+            Self::MonthSlashes => "12/31/2026",
+            Self::YearFirst => "2026-12-31",
+        }
+    }
+}
+
+/// How times are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TimeFormat {
+    #[default]
+    System,
+    Hours24,
+    Hours12,
+}
+
+impl TimeFormat {
+    pub const ALL: [Self; 3] = [Self::System, Self::Hours24, Self::Hours12];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Hours24 => "14:30",
+            Self::Hours12 => "2:30 PM",
+        }
     }
 }
 

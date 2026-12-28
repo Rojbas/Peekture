@@ -499,6 +499,15 @@ pub fn allow_set_foreground(pid: u32) {
     let _ = pid;
 }
 
+/// The user's short date and time formats in the notation of Windows
+/// ("dd.MM.yyyy", "HH:mm"); `None` on other systems.
+pub fn regional_formats() -> Option<(String, String)> {
+    #[cfg(windows)]
+    return os::regional_formats();
+    #[cfg(not(windows))]
+    None
+}
+
 /// Creates the file `path`, which must not exist, for writing. Only this user
 /// (and on Windows the system) may open it, from the start: it is for a secret
 /// (`a_private_file_is_for_its_user_only`). Where the file system keeps no
@@ -1054,6 +1063,24 @@ mod os {
         use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
         // SAFETY: plain Win32 call without pointers; an unknown pid fails harmlessly.
         let _ = unsafe { AllowSetForegroundWindow(pid) };
+    }
+
+    pub fn regional_formats() -> Option<(String, String)> {
+        use windows::Win32::Globalization::{
+            GetLocaleInfoEx, LOCALE_SSHORTDATE, LOCALE_SSHORTTIME,
+        };
+        use windows::core::PCWSTR;
+        let of = |what| {
+            // Windows' own limit for these is 80.
+            let mut text = [0u16; 128];
+            // SAFETY: the locale is the user's (null), and the buffer is ours
+            // and passed with its length.
+            let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), what, Some(&mut text)) };
+            // With the closing zero.
+            let n = usize::try_from(n).ok()?.checked_sub(1)?;
+            Some(String::from_utf16_lossy(text.get(..n)?))
+        };
+        Some((of(LOCALE_SSHORTDATE)?, of(LOCALE_SSHORTTIME)?))
     }
 
     /// Nothing else can open the file while it is open, and its permissions can

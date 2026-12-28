@@ -59,6 +59,15 @@ struct Meta {
     stamp: Option<Stamp>,
 }
 
+/// How [`Meta::saved`] is written to the file.
+const SAVED: &str = "%Y-%m-%d %H:%M";
+
+/// A [`Meta::saved`] for the user.
+pub fn saved_at(saved: &str, dates: &crate::dates::Dates) -> String {
+    let at = jiff::civil::DateTime::strptime(SAVED, saved);
+    at.map_or_else(|_| saved.to_owned(), |at| dates.date_and_time(at))
+}
+
 impl Meta {
     /// Of a copy of `t` as it is now. The file is not asked: on a network
     /// drive out of reach that takes many seconds, in every one of which the
@@ -68,9 +77,7 @@ impl Meta {
             title: t.title(),
             stamp: t.stamp,
             path: t.path.clone(),
-            saved: peekture_library::time::now()
-                .strftime("%Y-%m-%d %H:%M")
-                .to_string(),
+            saved: peekture_library::time::now().strftime(SAVED).to_string(),
         }
     }
 }

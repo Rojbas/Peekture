@@ -1,6 +1,7 @@
 //! Recent Captures tray: thumbnails of open captures along the bottom.
 
 use super::{Editor, to_texture};
+use crate::dates::Dates;
 use crate::settings::TraySize;
 use crate::theme::Palette;
 use crate::thumbs::{Key, Source};
@@ -109,13 +110,13 @@ fn type_badge(path: Option<&std::path::Path>) -> Option<String> {
 }
 
 /// Hover text: name, file size, date, dimensions.
-fn details(tab: &super::Tab) -> String {
+fn details(tab: &super::Tab, dates: &Dates) -> String {
     let mut s = format!("Name: {}", tab.title());
     if let Some(meta) = tab.path.as_ref().and_then(|p| std::fs::metadata(p).ok()) {
         s += &format!("\nSize: {:.2} KB", meta.len() as f64 / 1024.0);
         if let Ok(t) = meta.modified() {
             let t = peekture_library::time::local(t);
-            s += &format!("\nDate: {}", t.strftime("%m/%d/%y %H:%M:%S"));
+            s += &format!("\nDate: {}", dates.date_and_time(&t));
         }
     }
     s += &format!(
@@ -310,7 +311,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, size: TraySize) -> Option<TrayAction> 
                     // about the file.
                     let resp = resp.on_hover_ui(|ui| {
                         ui.set_max_width(ui.spacing().tooltip_width);
-                        ui.label(details(t));
+                        ui.label(details(t, &Dates::get(ui.ctx())));
                     });
                     if resp.clicked() && action.is_none() {
                         let m = crate::multi_select::click_modifiers(ui.ctx());

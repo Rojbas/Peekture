@@ -5,6 +5,7 @@ What changed for the people who use Peekture. A release shows the section of its
 ## Unreleased
 
 - Peekture tells you when a newer version is out. It asks GitHub once a day; you can switch that off in the Editor Settings
+- Dates and times look as the regional settings of your computer say, or as you choose in the Editor Settings
 
 ## 0.1.0
 

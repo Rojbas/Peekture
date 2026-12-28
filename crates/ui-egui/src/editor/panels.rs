@@ -1757,6 +1757,7 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
     ];
     let source = doc.meta.source.clone();
     let captured = doc.meta.captured_at.clone();
+    let dates = crate::dates::Dates::get(ui.ctx());
     // Switch an effect on (with its defaults) or off.
     let set = |fx: &mut Vec<Effect>, name: &str, on: bool| {
         let idx = fx.iter().position(|e| e.name() == name);
@@ -1767,15 +1768,15 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                 };
                 let mut e = make();
                 if let Effect::CaptureInfo { text } = &mut e {
-                    *text = [captured.clone(), source.clone()]
+                    let at = captured.as_deref().and_then(peekture_library::time::parse);
+                    let shown = at.map(|at| dates.date_and_time(&at)).or(captured.clone());
+                    *text = [shown, source.clone()]
                         .into_iter()
                         .flatten()
                         .collect::<Vec<_>>()
                         .join("  ·  ");
                     if text.is_empty() {
-                        *text = peekture_library::time::now()
-                            .strftime("%Y-%m-%d %H:%M")
-                            .to_string();
+                        *text = dates.date_and_time(&peekture_library::time::now());
                     }
                 }
                 fx.push(e);

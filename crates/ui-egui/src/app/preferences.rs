@@ -7,7 +7,7 @@
 use super::new_image::dialog_button;
 use crate::dropdown::dropdown;
 use crate::editor::props;
-use crate::settings::{Settings, TraySize};
+use crate::settings::{DateFormat, Settings, TimeFormat, TraySize};
 use crate::theme::{Palette, ThemeChoice};
 use egui::{Align2, FontId, Frame, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 
@@ -15,7 +15,7 @@ const WIDTH: f32 = 518.0;
 const TITLE_HEIGHT: f32 = 33.0;
 const TABS_HEIGHT: f32 = 29.0;
 /// Room for the longest tab, so switching tabs does not resize the dialog.
-const BODY_HEIGHT: f32 = 230.0;
+const BODY_HEIGHT: f32 = 286.0;
 const FOOTER_HEIGHT: f32 = 48.0;
 /// Left and right margin of the options.
 const MARGIN: f32 = 19.0;
@@ -57,6 +57,8 @@ pub struct Prefs {
     show_side_panel: bool,
     shrink_to_fit: bool,
     auto_save_to_library: bool,
+    date_format: DateFormat,
+    time_format: TimeFormat,
     check_for_updates: bool,
 }
 
@@ -71,6 +73,8 @@ impl Prefs {
             show_side_panel: s.show_side_panel,
             shrink_to_fit: s.shrink_to_fit,
             auto_save_to_library: s.auto_save_to_library,
+            date_format: s.date_format,
+            time_format: s.time_format,
             check_for_updates: s.check_for_updates,
         }
     }
@@ -83,6 +87,8 @@ impl Prefs {
         s.show_side_panel = self.show_side_panel;
         s.shrink_to_fit = self.shrink_to_fit;
         s.auto_save_to_library = self.auto_save_to_library;
+        s.date_format = self.date_format;
+        s.time_format = self.time_format;
         s.check_for_updates = self.check_for_updates;
     }
 }
@@ -238,6 +244,25 @@ fn general(ui: &mut Ui, prefs: &mut Prefs, facts: &Facts) {
         dropdown(ui, "prefs-language", "English", FIELD_WIDTH, |ui| {
             let _ = ui.selectable_label(true, "English");
         });
+    });
+    let system = "System follows the regional settings of the computer";
+    field_row(ui, "Date format:", |ui| {
+        let current = prefs.date_format.name();
+        dropdown(ui, "prefs-date", current, FIELD_WIDTH, |ui| {
+            for f in DateFormat::ALL {
+                ui.selectable_value(&mut prefs.date_format, f, f.name());
+            }
+        })
+        .on_hover_text(system);
+    });
+    field_row(ui, "Time format:", |ui| {
+        let current = prefs.time_format.name();
+        dropdown(ui, "prefs-time", current, FIELD_WIDTH, |ui| {
+            for f in TimeFormat::ALL {
+                ui.selectable_value(&mut prefs.time_format, f, f.name());
+            }
+        })
+        .on_hover_text(system);
     });
     ui.add_space(4.0);
     crate::theme::checkbox(
@@ -417,6 +442,8 @@ mod tests {
         p.tray_size = TraySize::Small;
         p.auto_save_to_library = !s.auto_save_to_library;
         p.check_for_updates = !s.check_for_updates;
+        p.date_format = DateFormat::DayDots;
+        p.time_format = TimeFormat::Hours12;
         let before = s.clone();
         p.apply(&mut s);
         assert_eq!(s.theme, ThemeChoice::Dark);
@@ -424,6 +451,8 @@ mod tests {
         assert_eq!(s.tray_size, TraySize::Small);
         assert_eq!(s.auto_save_to_library, !before.auto_save_to_library);
         assert_eq!(s.check_for_updates, !before.check_for_updates);
+        assert_eq!(s.date_format, DateFormat::DayDots);
+        assert_eq!(s.time_format, TimeFormat::Hours12);
         assert_eq!(s.capture_hotkey, "F9");
         assert_eq!(Prefs::of(&s).theme, ThemeChoice::Dark);
     }

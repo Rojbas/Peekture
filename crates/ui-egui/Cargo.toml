@@ -26,6 +26,8 @@ serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
 trash.workspace = true
+jiff.workspace = true
+sys-locale = "0.3"
 # The main window's handle, for the New Image dialog's owner (eframe's own version).
 raw-window-handle = "0.6"
 

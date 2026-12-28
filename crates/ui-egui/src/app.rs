@@ -2576,12 +2576,13 @@ impl PeektureApp {
                     egui::ScrollArea::vertical()
                         .max_height(220.0)
                         .show(ui, |ui| {
+                            let dates = crate::dates::Dates::get(ctx);
                             for r in &self.recovered {
                                 let from = r.path.as_ref().map_or_else(
                                     || "Not saved to a file".to_owned(),
                                     |p| p.display().to_string(),
                                 );
-                                file_line::show(ui, &r.title, &from, &format!(" · {}", r.saved));
+                                file_line::show(ui, &r.title, &from, &format!(" · {}", crate::recovery::saved_at(&r.saved, &dates)));
                                 if r.failed && !all_failed {
                                     ui.label("Could not be reopened last time");
                                 }
@@ -3026,6 +3027,7 @@ impl eframe::App for PeektureApp {
         }
         self.poll_events(ctx);
         self.poll_control(ctx);
+        crate::dates::Dates::of(&self.settings).put(ctx);
         self.updates.tick(ctx, &mut self.settings);
         if let Some(c) = self.capture.logic(ctx) {
             self.on_captured(ctx, c);
