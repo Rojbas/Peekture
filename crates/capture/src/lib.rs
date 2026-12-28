@@ -6,6 +6,8 @@
 
 use image::{RgbaImage, imageops};
 
+#[cfg(target_os = "linux")]
+mod linux_desktop;
 #[cfg(any(target_os = "linux", test))]
 mod linux_memory;
 
@@ -80,6 +82,9 @@ pub struct DesktopShot {
     pub windows: Vec<WindowInfo>,
     /// Cursor position at capture time (virtual-desktop pixels).
     pub cursor: Option<(i32, i32)>,
+    /// How many of the image's pixels one unit is in which windows are placed:
+    /// 1 but on a scaled Wayland desktop.
+    pub per_unit: f32,
 }
 
 impl DesktopShot {
@@ -214,6 +219,9 @@ fn monitor_info(m: &xcap::Monitor, by: f32) -> Result<MonitorInfo> {
     })
 }
 
+/// The monitors. On a scaled Wayland desktop their rectangles may be in
+/// larger units than pixels: those of the X11 layer, in which windows are
+/// placed. [`capture_desktop`] gives pixels.
 pub fn monitors() -> Result<Vec<MonitorInfo>> {
     let all = xcap::Monitor::all()?;
     let by = pixels_per_unit(&all);
@@ -271,6 +279,28 @@ pub fn capture_desktop(exclude_prefix: Option<&str>) -> Result<DesktopShot> {
     let mut shots = Vec::new();
     let all = xcap::Monitor::all()?;
     let by = pixels_per_unit(&all);
+    // In one piece: cut to each monitor by its size in units, a picture of a
+    // scaled desktop was its top left quarter.
+    #[cfg(target_os = "linux")]
+    if linux_desktop::is_wayland()
+        && let Some(image) = linux_desktop::picture()?
+    {
+        let monitors: Result<Vec<_>> = all.iter().map(|m| monitor_info(m, by)).collect();
+        let shot = DesktopShot {
+            bounds: PxRect {
+                x: 0,
+                y: 0,
+                width: image.width(),
+                height: image.height(),
+            },
+            image,
+            monitors: monitors?,
+            windows,
+            cursor,
+            per_unit: 1.0,
+        };
+        return Ok(in_its_pixels(shot));
+    }
     for m in &all {
         let info = monitor_info(m, by)?;
         match m.capture_image() {
@@ -288,24 +318,47 @@ pub fn capture_desktop(exclude_prefix: Option<&str>) -> Result<DesktopShot> {
         monitors: shots.into_iter().map(|(m, _)| m).collect(),
         windows,
         cursor,
+        per_unit: 1.0,
     })
+}
+
+/// `shot`, whose image is one picture of the whole desktop, with everything
+/// where it is in that: the monitors and windows are in the units of the X11
+/// layer, which on a scaled desktop may be larger than its pixels
+/// (`a_picture_of_a_scaled_desktop_is_whole`).
+#[cfg(any(target_os = "linux", test))]
+fn in_its_pixels(mut shot: DesktopShot) -> DesktopShot {
+    let area = area_of(shot.monitors.iter().map(|m| m.rect));
+    let by = shot.image.width() as f32 / area.width.max(1) as f32;
+    let monitors = shot.monitors.iter_mut().map(|m| &mut m.rect);
+    for r in monitors.chain(shot.windows.iter_mut().map(|w| &mut w.rect)) {
+        *r = to_pixels(*r, by);
+    }
+    let at = to_pixels(area, by);
+    (shot.bounds.x, shot.bounds.y) = (at.x, at.y);
+    shot.per_unit = by;
+    shot
+}
+
+/// The area that `rects` cover together.
+fn area_of(rects: impl Iterator<Item = PxRect> + Clone) -> PxRect {
+    let x0 = rects.clone().map(|r| r.x).min().unwrap_or(0);
+    let y0 = rects.clone().map(|r| r.y).min().unwrap_or(0);
+    let x1 = rects.clone().map(|r| r.x + r.width as i32).max();
+    let y1 = rects.map(|r| r.y + r.height as i32).max();
+    PxRect {
+        x: x0,
+        y: y0,
+        width: (x1.unwrap_or(1) - x0) as u32,
+        height: (y1.unwrap_or(1) - y0) as u32,
+    }
 }
 
 /// The pictures of all monitors, each at its place, and the area they cover.
 /// A picture of another size than its monitor's (a less sharp monitor next to
 /// a sharper one) is scaled to it; a pixel or two are only rounding.
 fn compose(shots: &[(MonitorInfo, RgbaImage)]) -> (RgbaImage, PxRect) {
-    let rects = || shots.iter().map(|(m, _)| m.rect);
-    let x0 = rects().map(|r| r.x).min().unwrap_or(0);
-    let y0 = rects().map(|r| r.y).min().unwrap_or(0);
-    let x1 = rects().map(|r| r.x + r.width as i32).max().unwrap_or(1);
-    let y1 = rects().map(|r| r.y + r.height as i32).max().unwrap_or(1);
-    let bounds = PxRect {
-        x: x0,
-        y: y0,
-        width: (x1 - x0) as u32,
-        height: (y1 - y0) as u32,
-    };
+    let bounds = area_of(shots.iter().map(|(m, _)| m.rect));
     let mut image = RgbaImage::from_pixel(bounds.width, bounds.height, image::Rgba([0, 0, 0, 255]));
     for (m, img) in shots {
         let (w, h) = (m.rect.width, m.rect.height);
@@ -314,8 +367,8 @@ fn compose(shots: &[(MonitorInfo, RgbaImage)]) -> (RgbaImage, PxRect) {
         imageops::replace(
             &mut image,
             scaled.as_ref().unwrap_or(img),
-            (m.rect.x - x0) as i64,
-            (m.rect.y - y0) as i64,
+            (m.rect.x - bounds.x) as i64,
+            (m.rect.y - bounds.y) as i64,
         );
     }
     (image, bounds)
@@ -328,8 +381,13 @@ pub fn capture_region(r: PxRect) -> Result<RgbaImage> {
     let mut hit = false;
     let all = xcap::Monitor::all()?;
     let by = pixels_per_unit(&all);
-    if by != 1.0 {
-        // xcap takes the region in other units than it gives the picture in.
+    #[cfg(target_os = "linux")]
+    let whole = linux_desktop::is_wayland();
+    #[cfg(not(target_os = "linux"))]
+    let whole = false;
+    if by != 1.0 || whole {
+        // xcap takes the region in other units than it gives the picture in,
+        // and on Wayland always from the first monitor.
         return capture_desktop(None)?
             .crop(r)
             .ok_or_else(|| CaptureError::Backend("region is outside every monitor".into()));
@@ -1202,6 +1260,48 @@ mod tests {
         assert_eq!(std::fs::read(&out).unwrap(), b"written");
         std::fs::remove_file(&out).ok();
         std::fs::remove_file(out.with_extension("ready")).ok();
+    }
+
+    /// Two monitors at 200 %, as GNOME's X11 layer tells of them: in units of
+    /// two pixels. Only the top left quarter was in the picture.
+    #[test]
+    fn a_picture_of_a_scaled_desktop_is_whole() {
+        let rect = |x, y, width, height| PxRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let monitor = |x| MonitorInfo {
+            name: String::new(),
+            rect: rect(x, 0, 960, 540),
+            scale: 2.0,
+            primary: x == 0,
+        };
+        let shot = |by: u32| {
+            in_its_pixels(DesktopShot {
+                image: RgbaImage::new(1920 * by, 540 * by),
+                bounds: rect(0, 0, 1920 * by, 540 * by),
+                monitors: vec![monitor(0), monitor(960)],
+                windows: vec![WindowInfo {
+                    title: String::new(),
+                    app: String::new(),
+                    rect: rect(1000, 10, 300, 200),
+                }],
+                cursor: None,
+                per_unit: 1.0,
+            })
+        };
+        let scaled = shot(2);
+        assert_eq!(scaled.monitors[1].rect, rect(1920, 0, 1920, 1080));
+        assert_eq!(scaled.windows[0].rect, rect(2000, 20, 600, 400));
+        assert_eq!((scaled.per_unit, shot(1).per_unit), (2.0, 1.0));
+        assert_eq!(scaled.bounds, rect(0, 0, 3840, 1080));
+        let second = scaled.crop(scaled.monitors[1].rect).unwrap();
+        assert_eq!(second.dimensions(), (1920, 1080));
+        // Where the units are pixels, all stays as it is.
+        assert_eq!(shot(1).monitors[1].rect, rect(960, 0, 960, 540));
+        assert_eq!(shot(1).windows[0].rect, rect(1000, 10, 300, 200));
     }
 
     /// Another user must not read it, not even while it is written.

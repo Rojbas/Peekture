@@ -3930,8 +3930,10 @@ dependencies = [
  "log",
  "signal-hook",
  "thiserror 2.0.21",
+ "url",
  "windows",
  "xcap",
+ "zbus",
 ]
 
 [[package]]

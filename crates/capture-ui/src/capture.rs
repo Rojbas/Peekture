@@ -390,7 +390,7 @@ impl CaptureController {
     /// Turn the (hidden) root window into a borderless overlay over the desktop.
     fn become_overlay(&mut self, ctx: &Context, shot: &DesktopShot) {
         let b = shot.bounds;
-        let scale = shot.primary_monitor().map_or(1.0, |m| m.scale).max(0.5);
+        let scale = window_scale(ctx, shot);
         self.reshape(
             ctx,
             (b.x, b.y),
@@ -413,7 +413,7 @@ impl CaptureController {
                 },
                 1.0,
             ),
-            |m| (m.rect, m.scale.max(0.5)),
+            |m| (m.rect, scale_of(ctx, m, 1.0)),
         );
         let (w, h) = (
             (COUNTDOWN_SIZE.x * scale) as i32,
@@ -429,7 +429,7 @@ impl CaptureController {
 
     /// Turn the overlay into the Panoramic control panel, next to `region`.
     fn become_panel(&mut self, ctx: &Context, shot: &DesktopShot, region: PxRect) {
-        let scale = shot.primary_monitor().map_or(1.0, |m| m.scale).max(0.5);
+        let scale = window_scale(ctx, shot);
         let (cx, cy) = (
             region.x + region.width as i32 / 2,
             region.y + region.height as i32 / 2,
@@ -658,7 +658,7 @@ impl CaptureController {
             return;
         };
         let b = ov.shot.bounds;
-        let scale = ov.shot.primary_monitor().map_or(1.0, |m| m.scale).max(0.5);
+        let scale = window_scale(ctx, &ov.shot);
         let builder = ViewportBuilder::default()
             .with_title(format!("{TITLE_PREFIX} Eyedropper"))
             .with_decorations(false)
@@ -2105,6 +2105,22 @@ fn paint_scroll_arrow(painter: &egui::Painter, c: Pos2, axis: ScrollAxis, hot: b
     }
 }
 
+/// How many of the image's pixels a point of our window is.
+fn window_scale(ctx: &Context, shot: &DesktopShot) -> f32 {
+    shot.primary_monitor()
+        .map_or(1.0, |m| scale_of(ctx, m, shot.per_unit))
+}
+
+/// How many pixels a point of our window is on `m`, with windows placed in
+/// units of `per_unit` pixels. On Linux the window knows better than the
+/// monitor, whose scale may be another or not to be had.
+fn scale_of(ctx: &Context, m: &peekture_capture::MonitorInfo, per_unit: f32) -> f32 {
+    let window = ctx
+        .native_pixels_per_point()
+        .filter(|_| cfg!(target_os = "linux"));
+    window.map_or(m.scale, |w| w * per_unit).max(0.5)
+}
+
 /// Clamp a virtual-desktop point onto `b`. With `past_end` the far edge may
 /// be one past the last pixel (the exclusive end of a selection); without it
 /// the point lands on a pixel of `b`, so lookups still find what is under the
@@ -2356,6 +2372,7 @@ mod tests {
                 rect: WINDOW,
             }],
             cursor: None,
+            per_unit: 1.0,
         };
         let rig = OverlayRig {
             shot: Some(shot),
@@ -2802,6 +2819,7 @@ mod tests {
                 monitors: vec![monitor("First", 0), monitor("Second", 40)],
                 windows: Vec::new(),
                 cursor: Some((5, 5)),
+                per_unit: 1.0,
             }))
             .unwrap();
             let now = std::time::Instant::now();
