@@ -19,6 +19,7 @@ signal-hook = "0.4"
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
 url = "2"
+x11rb = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

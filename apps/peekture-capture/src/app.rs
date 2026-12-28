@@ -31,15 +31,19 @@ pub fn initial_size() -> egui::Vec2 {
 
 /// A message box, off the UI thread so the tray and hotkeys keep working.
 pub fn message(text: &str) {
-    log::warn!("{text}");
     let text = text.to_owned();
-    std::thread::spawn(move || {
-        let _ = rfd::MessageDialog::new()
-            .set_title("Peekture Capture")
-            .set_description(text)
-            .set_level(rfd::MessageLevel::Warning)
-            .show();
-    });
+    std::thread::spawn(move || message_and_wait(&text));
+}
+
+/// A message box; returns once it is closed. For a program about to end, which
+/// would take one of [`message`] with it.
+pub fn message_and_wait(text: &str) {
+    log::warn!("{text}");
+    let _ = rfd::MessageDialog::new()
+        .set_title("Peekture Capture")
+        .set_description(text)
+        .set_level(rfd::MessageLevel::Warning)
+        .show();
 }
 
 pub struct CaptureApp {
@@ -50,6 +54,10 @@ pub struct CaptureApp {
     inbox: Inbox,
     applied_dark: Option<bool>,
     quitting: bool,
+    /// Whether the tray icon is to be seen. Without it closing the Capture
+    /// Window ends the program: hidden, it could not be ended
+    /// (`without_a_tray_icon_closing_the_window_ends_the_program`).
+    pub tray_shown: Box<dyn Fn() -> bool>,
     /// Our part of the settings as last written ([`Owner::Capture`]).
     saved: String,
     checked: Instant,
@@ -73,6 +81,7 @@ impl CaptureApp {
         settings: Settings,
         events: Receiver<Event>,
         show: bool,
+        notice: Option<String>,
     ) -> Self {
         theme::install_system_font(&cc.egui_ctx);
         let mut capture = CaptureController::default();
@@ -90,6 +99,7 @@ impl CaptureApp {
             }));
         }
         capture.window_open = show;
+        capture.notice = notice;
         Self {
             inbox: Inbox::new(paths.inbox_dir()),
             saved: owned_json(&settings),
@@ -100,6 +110,7 @@ impl CaptureApp {
             events,
             applied_dark: None,
             quitting: false,
+            tray_shown: Box::new(|| true),
             checked: Instant::now(),
             first_frame: true,
             tall_surface,
@@ -204,8 +215,9 @@ impl CaptureApp {
 
     /// Write our settings when they changed; take the Editor's (theme, …)
     /// when the file changed under us.
+    /// Once a second, and as the program ends.
     fn sync_settings(&mut self) {
-        if self.checked.elapsed() < Duration::from_secs(1) {
+        if !self.quitting && self.checked.elapsed() < Duration::from_secs(1) {
             return;
         }
         self.checked = Instant::now();
@@ -248,8 +260,12 @@ impl eframe::App for CaptureApp {
         // Closing the Capture Window hides it; the program keeps running in
         // the tray until Exit.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.hide_window(ctx);
+            if self.capture.is_busy() || (self.tray_shown)() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.hide_window(ctx);
+            } else {
+                self.quitting = true;
+            }
         }
         self.sync_settings();
         // Settings changes from the Editor, tray clicks while idle.
@@ -445,7 +461,7 @@ mod tests {
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(730.0, 350.0))
             .build_eframe(move |cc| Recorder {
-                app: CaptureApp::new(cc, paths, Settings::default(), rx, show),
+                app: CaptureApp::new(cc, paths, Settings::default(), rx, show, None),
                 frames: Vec::new(),
             });
         h.run();
@@ -476,7 +492,7 @@ mod tests {
                 .with_size(egui::vec2(730.0, 350.0))
                 .build_eframe(move |cc| {
                     let ctx = cc.egui_ctx.clone();
-                    let mut app = CaptureApp::new(cc, paths, Settings::default(), rx, show);
+                    let mut app = CaptureApp::new(cc, paths, Settings::default(), rx, show, None);
                     app.capture.cloak = Some(Box::new(move |cloaked| {
                         let frame = ctx.cumulative_pass_nr();
                         calls.lock().unwrap().push((cloaked, frame));
@@ -503,6 +519,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Some Linux desktops show no tray icons, and Exit is in its menu only.
+    #[test]
+    fn without_a_tray_icon_closing_the_window_ends_the_program() {
+        let root =
+            std::env::temp_dir().join(format!("peekture-capture-app-tray-{}", std::process::id()));
+        for tray in [true, false] {
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let paths = Paths {
+                root: root.clone(),
+                portable: true,
+            };
+            let (_tx, rx) = std::sync::mpsc::channel();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(730.0, 350.0))
+                .build_eframe(move |cc| {
+                    let mut app = CaptureApp::new(cc, paths, Settings::default(), rx, true, None);
+                    app.tray_shown = Box::new(move || tray);
+                    Recorder {
+                        app,
+                        frames: Vec::new(),
+                    }
+                });
+            h.step();
+            let input = h.input_mut();
+            let window = input.viewports.entry(input.viewport_id).or_default();
+            window.events.push(egui::ViewportEvent::Close);
+            h.state_mut().app.settings.presets_version = 7;
+            h.state_mut().app.checked = Instant::now() + Duration::from_secs(60);
+            h.step();
+            let app = &h.state().app;
+            assert_eq!(app.quitting, !tray);
+            assert_eq!(app.capture.window_open, !tray, "only hidden");
+            let saved = Settings::load(&app.paths).presets_version;
+            assert_eq!(saved == 7, !tray, "an option changed just before");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_capture_is_saved_before_it_is_copied() {
         let root =
@@ -517,7 +572,7 @@ mod tests {
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(730.0, 350.0))
             .build_eframe(move |cc| Recorder {
-                app: CaptureApp::new(cc, paths, Settings::default(), rx, false),
+                app: CaptureApp::new(cc, paths, Settings::default(), rx, false, None),
                 frames: Vec::new(),
             });
         let app = &mut h.state_mut().app;

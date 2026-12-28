@@ -219,6 +219,19 @@ fn monitor_info(m: &xcap::Monitor, by: f32) -> Result<MonitorInfo> {
     })
 }
 
+/// Whether the desktop has a place for tray icons: some Linux desktops have
+/// none.
+pub fn shows_tray_icons() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        linux_desktop::shows_tray_icons()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
 /// The monitors. On a scaled Wayland desktop their rectangles may be in
 /// larger units than pixels: those of the X11 layer, in which windows are
 /// placed. [`capture_desktop`] gives pixels.

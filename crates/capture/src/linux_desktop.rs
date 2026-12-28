@@ -1,4 +1,5 @@
-//! What a Linux desktop is asked over D-Bus: a picture of a Wayland desktop.
+//! What a Linux desktop is asked over D-Bus: a picture of a Wayland desktop,
+//! and whether anything shows tray icons.
 
 use crate::{CaptureError, Result};
 use image::RgbaImage;
@@ -75,4 +76,37 @@ fn ask_portal() -> zbus::Result<(u32, Option<std::path::PathBuf>)> {
         .and_then(|uri| url::Url::parse(&uri).ok())
         .and_then(|uri| uri.to_file_path().ok());
     Ok((code, file))
+}
+
+/// Whether the desktop shows tray icons: in a panel of today, or in the X11
+/// tray of an older one, where the icon goes when there is no other.
+pub fn shows_tray_icons() -> bool {
+    let (tx, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let shown = panel_shows_icons().unwrap_or_else(|e| {
+            log::info!("no tray in a panel: {e}");
+            false
+        });
+        let _ = tx.send(shown || x11_tray().unwrap_or(false));
+    });
+    // A panel that hangs is there, but must not hold up the program.
+    let long = std::time::Duration::from_secs(2);
+    answer.recv_timeout(long).unwrap_or(true)
+}
+
+fn panel_shows_icons() -> zbus::Result<bool> {
+    let watcher = "org.kde.StatusNotifierWatcher";
+    let bus = Connection::session()?;
+    Proxy::new(&bus, watcher, "/StatusNotifierWatcher", watcher)?
+        .get_property("IsStatusNotifierHostRegistered")
+}
+
+/// Whether a program holds the X11 tray; `None` without X11.
+fn x11_tray() -> Option<bool> {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    let (x11, screen) = x11rb::connect(None).ok()?;
+    let name = format!("_NET_SYSTEM_TRAY_S{screen}");
+    let tray = x11.intern_atom(false, name.as_bytes()).ok()?.reply().ok()?;
+    let owner = x11.get_selection_owner(tray.atom).ok()?.reply().ok()?;
+    Some(owner.owner != x11rb::NONE)
 }

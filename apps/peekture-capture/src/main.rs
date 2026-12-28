@@ -17,6 +17,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use peekture_ui_common::instance::{self, CAPTURE, Claim, Request};
 use peekture_ui_common::{CaptureMode, Paths, Settings};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -90,8 +91,9 @@ fn main() -> eframe::Result<()> {
         Ok(Claim::First(lock)) => Some(lock),
         Ok(Claim::Running) => {
             if let Err(e) = instance::hand_over(&paths.root, CAPTURE, &args.request()) {
-                app::message(&format!(
-                    "{e}\n\nExit it from its tray icon, then try again."
+                app::message_and_wait(&format!(
+                    "{e}\n\nExit it from its tray icon (without one, close its window), \
+                     then try again."
                 ));
             }
             return Ok(());
@@ -127,7 +129,7 @@ fn main() -> eframe::Result<()> {
     }
 
     let settings = Settings::load(&paths);
-    let hotkeys = register_hotkeys(&settings.capture_hotkey, &tx);
+    let (hotkeys, notice) = register_hotkeys(&settings.capture_hotkey, &tx);
 
     let (icon_rgba, iw, ih) =
         peekture_ui_common::app_icon_rgba(peekture_ui_common::AppIcon::Capture, 64);
@@ -160,7 +162,12 @@ fn main() -> eframe::Result<()> {
             let (rgba, w, h) =
                 peekture_ui_common::app_icon_rgba(peekture_ui_common::AppIcon::Capture, 24);
             let tray = start_tray(&tx, rgba, w, h);
-            let app = CaptureApp::new(cc, paths, settings, rx, show);
+            let mut app = CaptureApp::new(cc, paths, settings, rx, show, notice);
+            let has_icon = tray.is_some();
+            app.tray_shown = Box::new(move || {
+                (has_icon || TRAY_RUNS.load(Ordering::Relaxed))
+                    && peekture_capture::shows_tray_icons()
+            });
             Ok(Box::new(app::WithTray {
                 app,
                 _tray: tray,
@@ -175,13 +182,33 @@ fn main() -> eframe::Result<()> {
 /// Capture Window would stay in every picture).
 fn event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
     #[cfg(target_os = "linux")]
-    if std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) {
+    if std::env::var("DISPLAY").is_ok_and(|d| !d.is_empty() && x11_answers(&d)) {
         use winit::platform::x11::EventLoopBuilderExtX11;
         return Some(Box::new(|builder| {
             builder.with_x11();
         }));
     }
     None
+}
+
+/// Whether the X11 display `name` can be used. With one that is gone the
+/// program did not start, though it could do without on Wayland; where there
+/// is no Wayland it is tried in any case.
+#[cfg(target_os = "linux")]
+fn x11_answers(name: &str) -> bool {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixStream};
+    let on_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
+    let Some((host, screen)) = name.rsplit_once(':') else {
+        return true;
+    };
+    if !on_wayland || !matches!(host, "" | "unix") {
+        return true;
+    }
+    let number = screen.split('.').next().unwrap_or(screen);
+    let path = format!("/tmp/.X11-unix/X{number}");
+    UnixStream::connect(&path).is_ok()
+        || SocketAddr::from_abstract_name(&path).is_ok_and(|a| UnixStream::connect_addr(&a).is_ok())
 }
 
 /// Prefer DX12 (then OpenGL) on Windows: some Intel Vulkan drivers crash
@@ -223,11 +250,21 @@ pub(crate) fn dx12_presentation() -> eframe::egui_wgpu::wgpu::Dx12SwapchainKind 
 }
 
 /// The capture hotkey from the settings (Print Screen by default), Ctrl+Shift+C
-/// as an alternative, and Shift+Print Screen for the whole screen.
-fn register_hotkeys(key: &str, tx: &Sender<Event>) -> Option<GlobalHotKeyManager> {
-    let manager = GlobalHotKeyManager::new()
-        .map_err(|e| log::warn!("global hotkeys unavailable: {e}"))
-        .ok()?;
+/// as an alternative, and Shift+Print Screen for the whole screen. Also what
+/// the user is to be told once the program runs: on macOS no message box
+/// opens before.
+fn register_hotkeys(
+    key: &str,
+    tx: &Sender<Event>,
+) -> (Option<GlobalHotKeyManager>, Option<String>) {
+    let manager = match GlobalHotKeyManager::new() {
+        Ok(manager) => manager,
+        Err(e) => {
+            log::warn!("global hotkeys unavailable: {e}");
+            return (None, None);
+        }
+    };
+    let mut notice = None;
     let main = HotKey::from_str(key).unwrap_or_else(|e| {
         log::warn!("capture hotkey {key:?} not understood ({e}); using Print Screen");
         HotKey::new(None, Code::PrintScreen)
@@ -243,10 +280,10 @@ fn register_hotkeys(key: &str, tx: &Sender<Event>) -> Option<GlobalHotKeyManager
             // The main key failing leaves capturing without its key, silently
             // otherwise: usually another program (an older Peekture) has it.
             if k == &main {
-                app::message(&format!(
+                notice = Some(format!(
                     "The capture key {key} is taken by another program, so it does nothing \
                      here ({e}).\n\nIf an older Peekture is still running, exit it from its \
-                     tray icon, then start Peekture Capture again. The tray icon's New Capture \
+                     tray icon, then start Peekture Capture again. The Capture Window \
                      still works."
                 ));
             }
@@ -271,8 +308,11 @@ fn register_hotkeys(key: &str, tx: &Sender<Event>) -> Option<GlobalHotKeyManager
             wake();
         }
     }));
-    Some(manager)
+    (Some(manager), notice)
 }
+
+/// Whether the tray icon of its own thread was made (Linux).
+static TRAY_RUNS: AtomicBool = AtomicBool::new(false);
 
 /// The tray icon. On Windows and macOS it must be made on the event-loop
 /// thread, and lives as long as the returned value. On Linux it is a GTK
@@ -284,13 +324,14 @@ fn start_tray(tx: &Sender<Event>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tray_
     {
         let tx = tx.clone();
         let started = std::thread::Builder::new()
-            .name("tray".into())
+            .name(TRAY_THREAD.into())
             .spawn(move || {
                 if let Err(e) = gtk::init() {
                     log::warn!("tray icon unavailable: {e}");
                     return;
                 }
-                let _tray = build_tray(&tx, rgba, w, h);
+                let tray = build_tray(&tx, rgba, w, h);
+                TRAY_RUNS.store(tray.is_some(), Ordering::Relaxed);
                 gtk::main();
             });
         if let Err(e) = started {
@@ -384,12 +425,21 @@ fn build_tray(tx: &Sender<Event>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tray_
     }
 }
 
+/// A panic there before there is an icon is no crash: it is how a missing
+/// indicator library is told, at every start.
+const TRAY_THREAD: &str = "tray";
+
 /// Write panics (message, location, backtrace) to `crash-capture.log` in the
 /// data folder, so crashes can be diagnosed even without a console.
 fn install_crash_log(paths: &Paths) {
     let path = paths.root.join("crash-capture.log");
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().name() == Some(TRAY_THREAD) && !TRAY_RUNS.load(Ordering::Relaxed)
+        {
+            log::warn!("tray icon unavailable: {info}");
+            return;
+        }
         let bt = std::backtrace::Backtrace::force_capture();
         let report = format!(
             "Peekture Capture {} crashed at {:?}\n{info}\n\n{bt}\n\n",
