@@ -14,8 +14,9 @@ use crate::icons::Icon;
 use crate::settings::{CaptureMode, CaptureOptions, Preset, Settings, ShareTarget};
 use crate::theme::Palette;
 use egui::{
-    Align2, Color32, Context, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind,
-    TextureHandle, TextureOptions, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
+    Align2, Color32, Context, CursorIcon, FontId, Key, PointerButton, Pos2, Rect, Sense, Stroke,
+    StrokeKind, TextureHandle, TextureOptions, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+    pos2, vec2,
 };
 use image::RgbaImage;
 use peekture_capture::{DesktopShot, PxRect};
@@ -102,12 +103,6 @@ pub struct CaptureController {
     preset_count: usize,
     /// The Capture Window was open when the capture started.
     reopen_window: bool,
-    /// Where the pointer was when the capture started.
-    started_at: Option<(i32, i32)>,
-    /// The countdown was skipped: a full-screen capture is of the monitor of
-    /// `started_at`, not of the one with the Skip button
-    /// (`skip_captures_the_monitor_it_started_on`).
-    skipped: bool,
     saved: Option<SavedWindow>,
     /// The root window was made borderless / moved / resized.
     reshaped: bool,
@@ -156,8 +151,6 @@ impl Default for CaptureController {
             sent_height: WINDOW_SIZE_NO_PRESETS.y,
             preset_count: 0,
             reopen_window: false,
-            started_at: None,
-            skipped: false,
             saved: None,
             reshaped: false,
             cloak: None,
@@ -203,8 +196,6 @@ impl CaptureController {
             return;
         }
         self.options = options;
-        self.started_at = peekture_capture::cursor_position();
-        self.skipped = false;
         self.reopen_window = self.window_open;
         self.window_open = false;
         self.saved = Some(ctx.input(|i| {
@@ -389,7 +380,7 @@ impl CaptureController {
 
     /// Turn the (hidden) root window into a borderless overlay over the desktop.
     fn become_overlay(&mut self, ctx: &Context, shot: &DesktopShot) {
-        let b = shot.bounds;
+        let b = window_over(shot.bounds);
         let scale = window_scale(ctx, shot);
         self.reshape(
             ctx,
@@ -535,11 +526,14 @@ impl CaptureController {
                     ctx.request_repaint();
                     return None;
                 }
-                if self.options.mode == CaptureMode::Fullscreen {
-                    let first = self.started_at.filter(|_| self.skipped);
-                    let monitor = first
-                        .and_then(|(x, y)| shot.monitor_at(x, y))
-                        .or_else(|| shot.active_monitor());
+                // Of several screens the user picks one
+                // (`a_fullscreen_capture_asks_which_of_two_screens`).
+                // Mirrored ones are one to the user.
+                let fullscreen = self.options.mode == CaptureMode::Fullscreen;
+                let mut screens = shot.monitors.iter().map(|m| m.rect);
+                let first = screens.next();
+                if fullscreen && screens.all(|r| Some(r) == first) {
+                    let monitor = shot.active_monitor();
                     let img = monitor.and_then(|m| shot.crop(m.rect));
                     let source = monitor.map(|m| m.name.clone());
                     self.finish(ctx);
@@ -558,6 +552,7 @@ impl CaptureController {
                 );
                 let mut ov = Overlay::new(ctx, shot, self.options.magnifier, pick_windows);
                 ov.scroll_arrows = offers_scroll_arrows(self.options.mode);
+                ov.pick_screens = fullscreen;
                 self.state = State::Selecting(Box::new(ov));
             }
             Some(Err(e)) => {
@@ -581,10 +576,7 @@ impl CaptureController {
                 let left = until.saturating_duration_since(Instant::now());
                 match countdown_ui(ui, left.as_secs_f32().ceil() as u32) {
                     Some(Waited::Cancel) => self.finish(&ctx),
-                    Some(Waited::Skip) => {
-                        self.skipped = true;
-                        self.hide_and_wait(&ctx, true);
-                    }
+                    Some(Waited::Skip) => self.hide_and_wait(&ctx, true),
                     None => {}
                 }
                 None
@@ -657,7 +649,7 @@ impl CaptureController {
         let State::Picking(ov) = &mut self.state else {
             return;
         };
-        let b = ov.shot.bounds;
+        let b = window_over(ov.shot.bounds);
         let scale = window_scale(ctx, &ov.shot);
         let builder = ViewportBuilder::default()
             .with_title(format!("{TITLE_PREFIX} Eyedropper"))
@@ -1693,6 +1685,8 @@ struct Overlay {
     magnifier: bool,
     /// Highlight the window under the cursor and take it on a click.
     pick_windows: bool,
+    /// Highlight the screen under the cursor and take it on a click.
+    pick_screens: bool,
     drag_start: Option<(i32, i32)>,
     /// The eyedropper: no selection, a click picks the pixel's colour.
     pick_color: bool,
@@ -1713,6 +1707,7 @@ impl Overlay {
             tex,
             magnifier,
             pick_windows,
+            pick_screens: false,
             drag_start: None,
             pick_color: false,
             scroll_arrows: false,
@@ -1725,7 +1720,7 @@ impl Overlay {
     /// a plain click.
     fn ui(&mut self, ui: &mut egui::Ui) -> Option<OverlayOutcome> {
         let ctx = ui.ctx().clone();
-        let full = ui.max_rect();
+        let full = on_screen(ui.max_rect(), ctx.pixels_per_point());
         let resp = ui.interact(full, ui.id().with("overlay"), Sense::click_and_drag());
         let painter = ui.painter();
         let b = self.shot.bounds;
@@ -1776,30 +1771,33 @@ impl Overlay {
             return self.pick_ui(&ctx, painter, &resp, full, hover.zip(hover_pixel));
         }
 
-        let current: Option<(PxRect, Option<String>)> =
-            if let (Some(start), Some(h)) = (self.drag_start, hover_px) {
-                let (x0, y0) = (start.0.min(h.0), start.1.min(h.1));
-                let (x1, y1) = (start.0.max(h.0), start.1.max(h.1));
-                Some((
-                    PxRect {
-                        x: x0,
-                        y: y0,
-                        width: (x1 - x0).max(1) as u32,
-                        height: (y1 - y0).max(1) as u32,
-                    },
-                    None,
-                ))
-            } else if let Some((x, y)) = hover_pixel.filter(|_| self.pick_windows) {
-                match self.shot.window_at(x, y) {
-                    Some(w) => w.rect.intersect(&b).map(|r| (r, Some(w.title.clone()))),
-                    None => self
-                        .shot
-                        .monitor_at(x, y)
-                        .map(|m| (m.rect, Some(m.name.clone()))),
-                }
-            } else {
-                None
-            };
+        let current: Option<(PxRect, Option<String>)> = if self.pick_screens {
+            hover_pixel
+                .and_then(|(x, y)| self.shot.monitor_at(x, y))
+                .map(|m| (m.rect, Some(m.name.clone())))
+        } else if let (Some(start), Some(h)) = (self.drag_start, hover_px) {
+            let (x0, y0) = (start.0.min(h.0), start.1.min(h.1));
+            let (x1, y1) = (start.0.max(h.0), start.1.max(h.1));
+            Some((
+                PxRect {
+                    x: x0,
+                    y: y0,
+                    width: (x1 - x0).max(1) as u32,
+                    height: (y1 - y0).max(1) as u32,
+                },
+                None,
+            ))
+        } else if let Some((x, y)) = hover_pixel.filter(|_| self.pick_windows) {
+            match self.shot.window_at(x, y) {
+                Some(w) => w.rect.intersect(&b).map(|r| (r, Some(w.title.clone()))),
+                None => self
+                    .shot
+                    .monitor_at(x, y)
+                    .map(|m| (m.rect, Some(m.name.clone()))),
+            }
+        } else {
+            None
+        };
 
         // The scroll arrows of the window under the pointer; while the
         // pointer is on one, that window is what gets captured.
@@ -1845,7 +1843,7 @@ impl Overlay {
                     sr.left_top() - vec2(0.0, g.size().y + 8.0),
                     g.size() + vec2(10.0, 6.0),
                 );
-                let lr = if lr.min.y < full.min.y {
+                let lr = if lr.min.y < full.min.y || self.pick_screens {
                     lr.translate(vec2(0.0, g.size().y + 12.0))
                 } else {
                     lr
@@ -1866,7 +1864,7 @@ impl Overlay {
         }
 
         // Crosshair + magnifier while choosing (a hand on a scroll arrow).
-        if on_arrow.is_some() {
+        if on_arrow.is_some() || self.pick_screens {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         } else if let (Some(h), Some((px, py))) = (hover, hover_pixel) {
             let cross = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 160, 0, 200));
@@ -1881,18 +1879,19 @@ impl Overlay {
         // Pointer handling: capture right away on release / click.
         let on_arrow_now = on_arrow.is_some();
         if let Some((axis, rect, source)) = on_arrow
-            && (resp.clicked() || resp.drag_stopped())
+            && (resp.clicked() || resp.drag_stopped_by(PointerButton::Primary))
         {
             self.drag_start = None;
             return Some(OverlayOutcome::Scroll { rect, source, axis });
         }
-        if resp.drag_started()
+        if resp.drag_started_by(PointerButton::Primary)
             && !on_arrow_now
+            && !self.pick_screens
             && let Some(pp) = ctx.input(|i| i.pointer.press_origin())
         {
             self.drag_start = Some(to_px(pp));
         }
-        if resp.drag_stopped() {
+        if resp.drag_stopped_by(PointerButton::Primary) {
             self.drag_start = None;
             return current
                 .filter(|(r, _)| r.width > 3 && r.height > 3)
@@ -1905,6 +1904,9 @@ impl Overlay {
         // whole screen when pointing at the taskbar / desktop.
         if resp.secondary_clicked() && ctx.input(|i| i.modifiers.shift) {
             self.drag_start = None;
+            if self.pick_screens {
+                return current.map(|(rect, source)| OverlayOutcome::Done { rect, source });
+            }
             if let Some((x, y)) = hover_pixel {
                 return self
                     .window_or_screen(x, y)
@@ -2103,6 +2105,29 @@ fn paint_scroll_arrow(painter: &egui::Painter, c: Pos2, axis: ScrollAxis, hot: b
         painter.rect_filled(r, 4, Color32::from_black_alpha(210));
         painter.galley(r.min + vec2(7.0, 4.0), g, Color32::WHITE);
     }
+}
+
+/// Windows moves the content of a window without a title bar one pixel down
+/// (winit makes room for its shadow), over the window's own lower edge. The
+/// row above is still a title bar: a press there moved the window.
+const SHIFTED: bool = cfg!(windows);
+
+/// The window whose content covers `b`, from its first row to its last
+/// (`the_picker_covers_the_first_and_the_last_row`): where, and how large. The
+/// last row of its content is below the screen, see [`on_screen`].
+fn window_over(b: PxRect) -> PxRect {
+    PxRect {
+        y: b.y.saturating_sub(i32::from(SHIFTED)),
+        height: b.height.saturating_add(u32::from(SHIFTED)),
+        ..b
+    }
+}
+
+/// The part of the content `all` (points) of a [`window_over`] the desktop
+/// that is on the screen.
+fn on_screen(all: Rect, pixels_per_point: f32) -> Rect {
+    let below = if SHIFTED { 1.0 / pixels_per_point } else { 0.0 };
+    Rect::from_min_max(all.min, pos2(all.max.x, all.max.y - below))
 }
 
 /// How many of the image's pixels a point of our window is.
@@ -2792,36 +2817,39 @@ mod tests {
         }
     }
 
-    /// The Skip button is on the primary monitor, and so is the pointer then.
+    /// Two screens beside each other, as they are captured.
+    fn two_screens(count: i32) -> peekture_capture::DesktopShot {
+        let rect = |x, width| PxRect {
+            x,
+            y: 0,
+            width,
+            height: 300,
+        };
+        let monitor = |x: i32| peekture_capture::MonitorInfo {
+            name: format!("Screen {}", x / 400 + 1),
+            rect: rect(x, 400),
+            scale: 1.0,
+            primary: x == 0,
+        };
+        let all = rect(0, 400 * count as u32);
+        peekture_capture::DesktopShot {
+            image: image::RgbaImage::new(all.width, all.height),
+            bounds: all,
+            monitors: (0..count).map(|n| monitor(400 * n)).collect(),
+            windows: Vec::new(),
+            cursor: Some((5, 5)),
+            per_unit: 1.0,
+        }
+    }
+
+    /// It took the one with the pointer, which is where the Capture Window
+    /// is. A drag takes the screen too, not a part of it.
     #[test]
-    fn skip_captures_the_monitor_it_started_on() {
-        use peekture_capture::{DesktopShot, MonitorInfo};
-        for (skipped, wanted) in [(true, "Second"), (false, "First")] {
-            let rect = |x| PxRect {
-                x,
-                y: 0,
-                width: 40,
-                height: 30,
-            };
-            let monitor = |name: &str, x| MonitorInfo {
-                name: name.into(),
-                rect: rect(x),
-                scale: 1.0,
-                primary: x == 0,
-            };
+    fn a_fullscreen_capture_asks_which_of_two_screens() {
+        type Rig = (super::CaptureController, Option<super::Captured>);
+        let rig = |count| {
             let (tx, rx) = std::sync::mpsc::channel();
-            tx.send(Ok(DesktopShot {
-                image: image::RgbaImage::new(80, 30),
-                bounds: PxRect {
-                    width: 80,
-                    ..rect(0)
-                },
-                monitors: vec![monitor("First", 0), monitor("Second", 40)],
-                windows: Vec::new(),
-                cursor: Some((5, 5)),
-                per_unit: 1.0,
-            }))
-            .unwrap();
+            tx.send(Ok(two_screens(count))).unwrap();
             let now = std::time::Instant::now();
             let mut c = super::CaptureController {
                 state: super::State::Waiting {
@@ -2829,13 +2857,89 @@ mod tests {
                     started: now,
                     rx: Some(rx),
                 },
-                started_at: Some((50, 5)),
-                skipped,
                 ..super::CaptureController::default()
             };
-            c.options.mode = crate::settings::CaptureMode::Fullscreen;
-            let taken = c.logic_grab(&egui::Context::default()).unwrap();
-            assert_eq!(taken.source.as_deref(), Some(wanted));
+            c.options.mode = super::CaptureMode::Fullscreen;
+            egui_kittest::Harness::builder()
+                .with_size(egui::vec2(800.0, 300.0))
+                .build_ui_state(
+                    |ui, (c, taken): &mut Rig| {
+                        let ctx = ui.ctx().clone();
+                        let now = c.logic_grab(&ctx);
+                        *taken = taken.take().or(now).or_else(|| c.overlay_ui(ui));
+                    },
+                    (c, None),
+                )
+        };
+        let source = |h: &egui_kittest::Harness<'_, Rig>| {
+            let taken = h.state().1.as_ref()?;
+            assert_eq!(taken.image.dimensions(), (400, 300));
+            taken.source.clone()
+        };
+        let mut one = rig(1);
+        one.step();
+        assert_eq!(source(&one).as_deref(), Some("Screen 1"));
+
+        // The left button only.
+        let (left, right) = (egui::PointerButton::Primary, egui::PointerButton::Secondary);
+        for (with, from, to) in [
+            (left, 600.0, 600.0),
+            (left, 500.0, 700.0),
+            (right, 500.0, 700.0),
+        ] {
+            let mut two = rig(2);
+            two.step();
+            assert_eq!(source(&two), None);
+            let button = |x, pressed| egui::Event::PointerButton {
+                pos: egui::pos2(x, 100.0),
+                button: with,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            two.hover_at(egui::pos2(from, 100.0));
+            two.step();
+            two.event(button(from, true));
+            two.step();
+            two.hover_at(egui::pos2(to, 100.0));
+            two.step();
+            two.event(button(to, false));
+            two.step();
+            let wanted = (with == left).then_some("Screen 2");
+            assert_eq!(source(&two).as_deref(), wanted);
+        }
+    }
+
+    /// Windows took a press on the top row for one on a title bar: it moved
+    /// the picker instead of selecting.
+    #[test]
+    fn the_picker_covers_the_first_and_the_last_row() {
+        let ctx = egui::Context::default();
+        let (mut at, mut size) = (None, None);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            super::CaptureController::default().become_overlay(ui.ctx(), &two_screens(2));
+            ui.ctx().viewport(|v| {
+                for c in &v.commands {
+                    match c {
+                        egui::ViewportCommand::OuterPosition(p) => at = Some(*p),
+                        egui::ViewportCommand::InnerSize(s) => size = Some(*s),
+                        _ => {}
+                    }
+                }
+            });
+        });
+        out.textures_delta.clear();
+        // A row more at the top, for Windows to take, and the content one down.
+        let row = if cfg!(windows) { 1.0 } else { 0.0 };
+        assert_eq!(at, Some(egui::pos2(0.0, -row)));
+        assert_eq!(size, Some(egui::vec2(800.0, 300.0 + row)));
+        // The picture has its own size in it, at any scale.
+        for scale in [1.0, 1.25, 1.5] {
+            let content = egui::Rect::from_min_size(egui::Pos2::ZERO, size.unwrap() / scale);
+            let shown = super::on_screen(content, scale).size() * scale;
+            assert!(
+                (shown - egui::vec2(800.0, 300.0)).length() < 0.01,
+                "{shown}"
+            );
         }
     }
 
