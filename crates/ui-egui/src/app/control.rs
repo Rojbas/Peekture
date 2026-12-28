@@ -260,6 +260,7 @@ impl PeektureApp {
             Dialog::Resize { .. } => "resize",
             Dialog::Canvas { .. } => "canvasSize",
             Dialog::About => "about",
+            Dialog::Updates => "updates",
             Dialog::Shortcuts => "shortcuts",
             Dialog::CustomizeToolbar => "customizeToolbar",
             Dialog::Preferences(_) => "preferences",

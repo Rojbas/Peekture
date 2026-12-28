@@ -180,6 +180,13 @@ pub struct Settings {
     pub selection: SelectionOptions,
     /// The colour popup's My Colors, in the order they were added.
     pub my_colors: Vec<Color>,
+    /// Look for a new version of Peekture once a day.
+    pub check_for_updates: bool,
+    /// When the last look succeeded (seconds since 1970), and what it found.
+    pub updates_checked: u64,
+    pub newest_version: Option<String>,
+    /// The version the user does not want to hear about.
+    pub skipped_version: Option<String>,
 }
 
 /// Every start begins with the aspect ratio locked.
@@ -242,6 +249,10 @@ impl Default for Settings {
             presets_version: PRESETS_VERSION,
             selection: SelectionOptions::default(),
             my_colors: Vec::new(),
+            check_for_updates: true,
+            updates_checked: 0,
+            newest_version: None,
+            skipped_version: None,
         }
     }
 }

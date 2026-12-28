@@ -13,6 +13,7 @@ pub mod ocr_ui;
 mod recovery;
 mod redact_panel;
 pub mod thumbs;
+mod updates;
 
 pub use app::{
     AppEvent, Caller, CaptureLink, CommandEntry, ControlReply, ControlRequest, PeektureApp,

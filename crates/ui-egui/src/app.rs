@@ -20,6 +20,7 @@ use crate::recovery::{Recovered, Recovery, Stamp};
 use crate::roadmap;
 use crate::settings::{CaptureMode, Owner, Paths, Settings, ShareTarget};
 use crate::theme::{self, Palette, ThemeChoice};
+use crate::updates::{self, Updates, Version};
 pub use commands::{Caller, Entry as CommandEntry, catalogue};
 pub use control::{ControlReply, ControlRequest};
 use egui::{Context, Key, RichText, ViewportCommand, vec2};
@@ -70,6 +71,8 @@ enum Dialog {
         b: i32,
     },
     About,
+    /// Whether there is a newer version (Help ▸ Check for Updates…).
+    Updates,
     Shortcuts,
     CustomizeToolbar,
     Preferences(preferences::Prefs),
@@ -189,6 +192,7 @@ pub struct PeektureApp {
     start_cloak: Option<(isize, u64, std::time::Instant)>,
     /// How New Capture reaches the Capture program (`None`: capture here).
     capture_link: Option<CaptureLink>,
+    updates: Updates,
     /// A capture was asked for: the tab to save to the Library, once two
     /// frames after this one have begun.
     save_next: Option<(u64, u64)>,
@@ -342,6 +346,7 @@ impl PeektureApp {
             maximize_at_start: false,
             start_cloak: None,
             capture_link: None,
+            updates: Updates::default(),
             save_next: None,
         };
         let recovery = Recovery::start(app.paths.root.join("recovery"), locked);
@@ -1684,7 +1689,9 @@ impl PeektureApp {
     /// [`Self::new_from_image`] with objects on it.
     fn new_from_document(&mut self, mut doc: Document, source: Option<String>) -> Option<String> {
         doc.meta = peekture_doc::CaptureMeta {
-            captured_at: Some(peekture_library::time::rfc3339(&peekture_library::time::now())),
+            captured_at: Some(peekture_library::time::rfc3339(
+                &peekture_library::time::now(),
+            )),
             source,
             ..Default::default()
         };
@@ -2166,6 +2173,7 @@ impl PeektureApp {
             }));
             bar.push(menu_button(ui, "Help", |ui| {
                 self.menu_command(ui, "help.shortcuts", None);
+                self.menu_command(ui, "help.checkForUpdates", None);
                 self.menu_command(ui, "help.about", None);
             }));
             // Native menu-bar behaviour: while one menu is open, hovering
@@ -2178,6 +2186,15 @@ impl PeektureApp {
                     .find(|(r, id)| r.hovered() && !egui::Popup::is_id_open(ctx, **id))
             {
                 egui::Popup::open_id(ctx, *id);
+            }
+            if let Some(v) = updates::notice(&self.settings) {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let text = RichText::new(format!("Peekture {v} is available"));
+                    let link = egui::Button::new(text.color(Palette::get(ctx).accent));
+                    if ui.add(link.frame(false)).clicked() {
+                        self.dialog = Some(Dialog::Updates);
+                    }
+                });
             }
         });
     }
@@ -2393,6 +2410,43 @@ impl PeektureApp {
                     ui.add_space(6.0);
                     if ui.button("Close").clicked() {
                         close = true;
+                    }
+                }
+                Dialog::Updates => {
+                    let current = Version::current();
+                    if let Some(v) = updates::newer(&self.settings) {
+                        ui.heading(format!("Peekture {v} is available"));
+                        ui.label(format!("This is version {current}."));
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Download…").on_hover_text(v.page()).clicked() {
+                                apply = Some(Box::new(move |app| {
+                                    app.reveal_folder(Path::new(&v.page()));
+                                }));
+                                close = true;
+                            }
+                            if ui.button("Skip This Version").clicked() {
+                                apply = Some(Box::new(move |app| {
+                                    app.settings.skipped_version = Some(v.to_string());
+                                }));
+                                close = true;
+                            }
+                            close |= ui.button("Later").clicked();
+                        });
+                    } else {
+                        ui.heading("Check for Updates");
+                        if self.updates.waiting.is_some() {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Looking for a new version…");
+                            });
+                        } else if let Some(e) = &self.updates.failed {
+                            ui.label(format!("Could not look for a new version: {e}"));
+                        } else {
+                            ui.label(format!("Peekture {current} is the newest version."));
+                        }
+                        ui.add_space(6.0);
+                        close |= ui.button("Close").clicked();
                     }
                 }
                 Dialog::Shortcuts => {
@@ -2972,6 +3026,7 @@ impl eframe::App for PeektureApp {
         }
         self.poll_events(ctx);
         self.poll_control(ctx);
+        self.updates.tick(ctx, &mut self.settings);
         if let Some(c) = self.capture.logic(ctx) {
             self.on_captured(ctx, c);
         }
@@ -3273,8 +3328,13 @@ impl eframe::App for PeektureApp {
 }
 
 impl PeektureApp {
-    /// Open a folder in the platform's file manager; refused like a native
-    /// dialog (control channel, tests).
+    /// Look for a new version once a day (only the program itself does).
+    pub fn look_for_updates_daily(&mut self) {
+        self.updates.daily = true;
+    }
+
+    /// Open a folder in the platform's file manager, or a web page in the
+    /// browser; refused like a native dialog (control channel, tests).
     pub(crate) fn reveal_folder(&mut self, path: &Path) {
         if self.native_dialog_allowed() {
             open_in_file_manager(path);
@@ -3407,6 +3467,55 @@ mod tests {
                 .is_some_and(|m| m.contains("Toolbar failed (boom)")),
             "{status:?}"
         );
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// The notice in the menu bar opens the dialog, and goes once skipped.
+    #[test]
+    fn a_new_version_is_told_until_it_is_skipped() {
+        use egui_kittest::kittest::Queryable as _;
+        let data = std::env::temp_dir().join(format!("peekture-newer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let paths = Paths {
+            root: data.clone(),
+            portable: true,
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths));
+        let app = harness.state_mut();
+        app.disable_native_ui();
+        assert!(!app.updates.daily, "tests never ask");
+        app.settings.newest_version = Some("999.1.0".into());
+        harness.run_steps(3);
+        harness
+            .get_by_label("Peekture 999.1.0 is available")
+            .click();
+        harness.run_steps(3);
+        harness.get_by_label("Skip This Version").click();
+        harness.run_steps(3);
+        assert!(harness.state().dialog.is_none());
+        assert!(
+            harness
+                .query_by_label("Peekture 999.1.0 is available")
+                .is_none()
+        );
+
+        // Asked for, it is shown all the same; without a network, why not.
+        let ctx = harness.ctx.clone();
+        for (newest, text) in [
+            (Some("999.1.0"), "Peekture 999.1.0 is available"),
+            (None, "Could not look for a new version: switched off"),
+        ] {
+            let app = harness.state_mut();
+            app.settings.newest_version = newest.map(str::to_owned);
+            app.run(&ctx, "help.checkForUpdates", &serde_json::json!({}))
+                .unwrap();
+            assert!(app.updates.waiting.is_none(), "asked GitHub");
+            harness.run_steps(3);
+            harness.get_by_label(text);
+        }
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

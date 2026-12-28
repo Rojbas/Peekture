@@ -2,6 +2,10 @@
 
 What changed for the people who use Peekture. A release shows the section of its version.
 
+## Unreleased
+
+- Peekture tells you when a newer version is out. It asks GitHub once a day; you can switch that off in the Editor Settings
+
 ## 0.1.0
 
 The first release, for Windows, macOS and Linux.

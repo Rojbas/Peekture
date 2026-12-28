@@ -73,6 +73,10 @@ Your captures stay on your computer. There is no account, no cloud and no tracki
 Text recognition runs locally too; if its models (about 31 MB) are missing, they are
 downloaded once, the first time you use it.
 
+Once a day, Peekture asks GitHub whether there is a newer version. The request says
+nothing about you or your captures, and nothing is installed by itself. You can switch it
+off under Edit ▸ Editor Settings.
+
 ## What is next
 
 Printing and PDF, templates, more smart tools, and tags in the Library. These entries

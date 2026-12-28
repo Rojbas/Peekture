@@ -14,6 +14,7 @@
 //!   (repeat it to open several; the last one opened is the newest)
 //! * `--empty`             start without a document
 //! * `--crashed`           pretend the last session crashed (shows the Recover dialog)
+//! * `--newer VERSION`     pretend that this version is out (shows the notice)
 //! * `--capture-window`    open the Capture Window (drawn inside the main window)
 //!
 //! Interactions run in the order given, with a few frames in between:
@@ -82,6 +83,7 @@ struct Args {
     open: Vec<PathBuf>,
     empty: bool,
     crashed: bool,
+    newer: Option<String>,
     capture_window: bool,
     steps: Vec<Step>,
     rects: Option<String>,
@@ -119,6 +121,7 @@ fn parse_args() -> Result<Args> {
         open: Vec::new(),
         empty: false,
         crashed: false,
+        newer: None,
         capture_window: false,
         steps: Vec::new(),
         rects: None,
@@ -166,6 +169,7 @@ fn parse_args() -> Result<Args> {
                 a.size = Vec2::new(w, h);
             }
             "--scale" => a.scale = value.parse()?,
+            "--newer" => a.newer = Some(value),
             "--theme" => {
                 a.theme = match value.as_str() {
                     "light" => ThemeChoice::Light,
@@ -438,6 +442,7 @@ fn run(args: &Args) -> Result<()> {
         app.disable_native_ui();
         let settings = app.settings_mut();
         settings.theme = args.theme;
+        settings.newest_version = args.newer.clone();
         if args.capture_window {
             app.show_capture_window();
         }

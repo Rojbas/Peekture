@@ -148,6 +148,10 @@ fn main() -> eframe::Result<()> {
             if maximize.load(Ordering::SeqCst) {
                 app.maximize_at_start();
             }
+            // A test script drives this one: no requests of our own.
+            if !control_on {
+                app.look_for_updates_daily();
+            }
             if take_captures {
                 app.take_captures_at_start();
             }

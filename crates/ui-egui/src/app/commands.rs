@@ -890,6 +890,16 @@ fn about(app: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     ok()
 }
 
+fn check_for_updates(app: &mut PeektureApp, ctx: &Context, _: &Value) -> Result<Value> {
+    if app.native_ui {
+        app.updates.ask(ctx);
+    } else {
+        app.updates.failed = Some("switched off".into());
+    }
+    app.dialog = Some(Dialog::Updates);
+    ok()
+}
+
 /// The commands, with what they list.
 fn list(_: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     let all: Vec<Value> = catalogue()
@@ -1301,6 +1311,16 @@ const APP: &[AppCommand] = &[
         params: "{}",
         enabled: always,
         run: shortcuts,
+        dialog: None,
+    },
+    AppCommand {
+        id: "help.checkForUpdates",
+        label: "Check for Updates…",
+        menu: "Help",
+        keys: &[],
+        params: "{}",
+        enabled: always,
+        run: check_for_updates,
         dialog: None,
     },
     AppCommand {

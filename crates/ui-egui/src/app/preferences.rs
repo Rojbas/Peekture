@@ -57,6 +57,7 @@ pub struct Prefs {
     show_side_panel: bool,
     shrink_to_fit: bool,
     auto_save_to_library: bool,
+    check_for_updates: bool,
 }
 
 impl Prefs {
@@ -70,6 +71,7 @@ impl Prefs {
             show_side_panel: s.show_side_panel,
             shrink_to_fit: s.shrink_to_fit,
             auto_save_to_library: s.auto_save_to_library,
+            check_for_updates: s.check_for_updates,
         }
     }
 
@@ -81,6 +83,7 @@ impl Prefs {
         s.show_side_panel = self.show_side_panel;
         s.shrink_to_fit = self.shrink_to_fit;
         s.auto_save_to_library = self.auto_save_to_library;
+        s.check_for_updates = self.check_for_updates;
     }
 }
 
@@ -249,6 +252,13 @@ fn general(ui: &mut Ui, prefs: &mut Prefs, facts: &Facts) {
             "Starts a capture from anywhere, also when Peekture is in the background",
         );
     });
+
+    section(ui, "Updates");
+    crate::theme::checkbox(
+        ui,
+        &mut prefs.check_for_updates,
+        "Look for a new version of Peekture once a day",
+    );
 }
 
 fn editor(ui: &mut Ui, prefs: &mut Prefs) {
@@ -406,12 +416,14 @@ mod tests {
         p.show_tray = !s.show_tray;
         p.tray_size = TraySize::Small;
         p.auto_save_to_library = !s.auto_save_to_library;
+        p.check_for_updates = !s.check_for_updates;
         let before = s.clone();
         p.apply(&mut s);
         assert_eq!(s.theme, ThemeChoice::Dark);
         assert_eq!(s.show_tray, !before.show_tray);
         assert_eq!(s.tray_size, TraySize::Small);
         assert_eq!(s.auto_save_to_library, !before.auto_save_to_library);
+        assert_eq!(s.check_for_updates, !before.check_for_updates);
         assert_eq!(s.capture_hotkey, "F9");
         assert_eq!(Prefs::of(&s).theme, ThemeChoice::Dark);
     }

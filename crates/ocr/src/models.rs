@@ -178,7 +178,8 @@ pub fn ensure_models(models_dir: &Path, watch: &mut Watch) -> Result<()> {
     Ok(())
 }
 
-fn http_agent() -> ureq::Agent {
+/// What every request of ours goes through.
+pub fn http_agent() -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig};
     // Use the OS certificate store so corporate TLS proxies work too.
     let tls = TlsConfig::builder()

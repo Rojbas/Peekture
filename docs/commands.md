@@ -36,6 +36,7 @@ Run them with `peekture-cli run` (document commands) or over the control channel
 | File/New | New Capture | `file.newCapture` |  | `{"mode":"AllInOne\|Region\|Window\|Fullscreen\|Scrolling\|Panoramic\|GrabText"=settings}` |
 | File/New | New from Clipboard | `file.newFromClipboard` | Ctrl+Shift+N | `{}` |
 | Help | Keyboard Shortcuts… | `help.shortcuts` |  | `{}` |
+| Help | Check for Updates… | `help.checkForUpdates` |  | `{}` |
 | Help | About Peekture | `help.about` |  | `{}` |
 | Image | Smart Redact | `image.smartRedact` |  | `{}` |
 | Image | Flatten | `image.flatten` | Ctrl+T | `{"ids":[id]=selection}` |
