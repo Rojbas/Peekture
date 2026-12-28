@@ -9,6 +9,7 @@ pub mod eyedropper;
 pub mod icons;
 pub mod inbox;
 pub mod instance;
+pub mod logs;
 pub mod roadmap;
 pub mod settings;
 pub mod theme;

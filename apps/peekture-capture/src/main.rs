@@ -15,6 +15,7 @@ use app::{CaptureApp, Event};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use peekture_ui_common::instance::{self, CAPTURE, Claim, Request};
+use peekture_ui_common::logs;
 use peekture_ui_common::{CaptureMode, Paths, Settings};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -82,10 +83,15 @@ impl Args {
 }
 
 fn main() -> eframe::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let args = Args::parse(std::env::args().skip(1));
     let paths = Paths::detect();
-    install_crash_log(&paths);
+    logs::start(&paths.root, "capture");
+    logs::keep_crashes(
+        &paths.root,
+        "Peekture Capture",
+        "crash-capture.log",
+        no_tray,
+    );
+    let args = Args::parse(std::env::args().skip(1));
 
     let lock = match instance::claim(&paths.root, CAPTURE) {
         Ok(Claim::First(lock)) => Some(lock),
@@ -457,33 +463,14 @@ fn build_tray(tx: &Sender<Event>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tray_
 /// indicator library is told, at every start.
 const TRAY_THREAD: &str = "tray";
 
-/// Write panics (message, location, backtrace) to `crash-capture.log` in the
-/// data folder, so crashes can be diagnosed even without a console.
-fn install_crash_log(paths: &Paths) {
-    let path = paths.root.join("crash-capture.log");
-    let default = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if std::thread::current().name() == Some(TRAY_THREAD) && !TRAY_RUNS.load(Ordering::Relaxed)
-        {
-            log::warn!("tray icon unavailable: {info}");
-            return;
-        }
-        let bt = std::backtrace::Backtrace::force_capture();
-        let report = format!(
-            "Peekture Capture {} crashed at {:?}\n{info}\n\n{bt}\n\n",
-            env!("CARGO_PKG_VERSION"),
-            std::time::SystemTime::now()
-        );
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .and_then(|mut f| std::io::Write::write_all(&mut f, report.as_bytes()));
-        default(info);
-    }));
+/// Whether a panic only says that there is no tray icon.
+fn no_tray(info: &std::panic::PanicHookInfo<'_>) -> bool {
+    let no_tray =
+        std::thread::current().name() == Some(TRAY_THREAD) && !TRAY_RUNS.load(Ordering::Relaxed);
+    if no_tray {
+        log::warn!("tray icon unavailable: {info}");
+    }
+    no_tray
 }
 
 #[cfg(test)]

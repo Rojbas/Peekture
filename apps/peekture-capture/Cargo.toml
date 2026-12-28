@@ -26,7 +26,6 @@ rfd.workspace = true
 serde_json.workspace = true
 log.workspace = true
 raw-window-handle = "0.6"
-env_logger.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The tray icon is a GTK menu there (tray-icon's own version).

@@ -15,7 +15,6 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 |---|---|---|
 | 26 | A hostile `.peekture` file can break ids, allocate without limit, or save a file that never opens again | 5 |
 | 27 | Every command deep-clones the undo history for its panic guard | 2 |
-| 28 | Log messages are lost in release builds; `crash.log` grows without limit | 2 |
 
 ## Parity with the reference app
 
@@ -103,27 +102,6 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   - Optional: a flag on `CommandSpec` for commands that never touch the history, so the
     guard can skip the clone.
 - **Test.** Cloning a history of 200 steps with 1000 objects each copies no object.
-
-### 28 Log messages lost in release builds
-
-- **Where.** `apps/peekture/src/main.rs`:
-  - `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`;
-  - `env_logger` initialised to stderr in `main`;
-  - `install_crash_log` appends panics to `<data>/crash.log` and never trims it.
-  
-  There are 15 `log::warn!` / `log::error!` calls in `crates/ui-egui`, for example the
-  autosave failure in `app.rs`, recovery and the library.
-- **What goes wrong.** Release builds have no console, so nothing is recorded, and a
-  report like "autosave didn't work" can't be diagnosed. `crash.log` grows forever.
-- **Fix.** Log to `<data>/logs/peekture.log`, and to stderr in debug builds:
-  - rotate to `.1` and `.2` at a few MB;
-  - buffer records logged before the data folder is known;
-  - route caught panics (the guards) through the same log;
-  - trim or rotate `crash.log` too.
-  
-  Either write a small `log::Log` implementation in the app crate, or use `tracing` with
-  `tracing-appender` (check them with `cargo deny`).
-- **Test.** Rotation with a tiny cap in a temporary folder.
 
 ### 34 UI handlers only through commands
 

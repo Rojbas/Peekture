@@ -3911,7 +3911,6 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
- "env_logger",
  "log",
  "peekture-capture",
  "peekture-ui",
@@ -3945,7 +3944,6 @@ dependencies = [
  "eframe",
  "egui",
  "egui_kittest",
- "env_logger",
  "global-hotkey",
  "gtk",
  "image",
@@ -4114,6 +4112,7 @@ version = "0.1.0"
 dependencies = [
  "directories",
  "egui",
+ "env_logger",
  "getrandom 0.3.4",
  "image",
  "log",
