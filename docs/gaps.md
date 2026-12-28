@@ -17,7 +17,6 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 | 27 | Every command deep-clones the undo history for its panic guard | 2 |
 | 28 | Log messages are lost in release builds; `crash.log` grows without limit | 2 |
 | 29 | Unknown parameter keys are ignored | 1 |
-| 30 | `write_atomic`: fixed temporary name, no retry when Windows holds the file | 1 |
 | 31 | `control.json` (the control token) is not atomic and, in portable mode, may be readable by other users | 1 |
 | 32 | Wrong undo label for Remove All Effects; a failed image conversion renders blank without an error | 1 |
 
@@ -141,28 +140,6 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   parse the `"key"` names from the doc string, and skip docs that can't be parsed. 38 is
   the thorough version.
 - **Test.** An unknown key is an error: add the typo case to `hostile_params_are_errors`.
-
-### 30 `write_atomic`
-
-- **Where.** `crates/io/src/lib.rs` `write_atomic`:
-  1. write `<name>.tmp` next to the target and flush it;
-  2. `rename` it over the target;
-  3. flush the folder.
-  
-  On an error it removes the temporary file.
-- **What goes wrong.**
-  - Two writers of one file share the temporary file: the 20 s recovery copy and a manual
-    save, or two app instances. One rename can move the other's half-written bytes, or
-    fail.
-  - On Windows, `rename` fails with access denied or a sharing violation while an antivirus
-    scanner or the search indexer briefly holds the target. A retry a few milliseconds
-    later would succeed.
-- **Fix.**
-  - A unique temporary name (`<name>.<pid>.<n>.tmp`, opened with `create_new`).
-  - Retry the rename on `PermissionDenied` and OS errors 5 and 32 with backoff
-    (about 5 tries, 10 → 160 ms).
-- **Test.** Two threads saving one path 100 times each leave one complete version every
-  time. Adapt the existing test that checks no `.tmp` is left behind.
 
 ### 31 `control.json`
 

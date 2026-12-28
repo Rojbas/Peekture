@@ -13,6 +13,7 @@ use peekture_doc::{CaptureMeta, Document, ObjectKind};
 use std::io::{Cursor, Read, Seek, Write};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAGIC: &[u8; 8] = b"PEEKTURE";
 const VERSION: u32 = 1;
@@ -412,23 +413,50 @@ pub fn name_taken(from: &Path, to: &Path) -> bool {
 }
 
 /// Write `bytes` to `path` so that a crash or power cut leaves either the old
-/// file or the complete new one: write a temporary file next to it, flush it
-/// to disk, rename it over `path`, then flush the folder so the rename sticks.
+/// file or the complete new one: write a temporary file next to it
+/// ([`create_temporary`]), flush it to disk, rename it over `path`, then flush
+/// the folder so the rename sticks.
 /// On Windows it may wait up to [`HELD_FOR_AT_MOST`] for a file another
 /// program holds ([`rename_when_free`]).
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_waiting(path, bytes, &mut pauses())
+    write_atomic_with(path, bytes, &|tmp| std::fs::File::create_new(tmp))
 }
 
-fn write_waiting(path: &Path, bytes: &[u8], wait: Wait) -> Result<()> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| IoError::Io(std::io::ErrorKind::InvalidInput.into()))?;
-    let mut tmp_name = name.to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = path.with_file_name(tmp_name);
+/// [`write_atomic`] with the temporary file made by `create`, which must fail
+/// where a file exists: `path` gets the permissions it gives that file.
+pub fn write_atomic_with(path: &Path, bytes: &[u8], create: Create) -> Result<()> {
+    write_waiting(path, bytes, create, &mut pauses())
+}
+
+pub type Create<'a> = &'a dyn Fn(&Path) -> std::io::Result<std::fs::File>;
+
+/// Create a temporary file next to `path`, under a name no other writer has:
+/// two of one file wrote into each other's, and a file of the user's could be
+/// hit (`writers_of_one_file_keep_apart`). The name is not made from that of
+/// `path`, which can be as long as the file system allows.
+fn create_temporary(
+    path: &Path,
+    count: &AtomicU64,
+    create: Create,
+) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
+    loop {
+        let n = count.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".peekture-{}-{n}.tmp", std::process::id()));
+        match create(&tmp) {
+            // Left by a crash of a process with the same id.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            created => return created.map(|f| (tmp, f)),
+        }
+    }
+}
+
+fn write_waiting(path: &Path, bytes: &[u8], create: Create, wait: Wait) -> Result<()> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    if path.file_name().is_none() {
+        return Err(IoError::Io(std::io::ErrorKind::InvalidInput.into()));
+    }
+    let (tmp, mut f) = create_temporary(path, &COUNT, create)?;
     let written = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -1119,6 +1147,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.png");
         std::fs::write(&path, b"old").unwrap();
+        let create = |tmp: &Path| std::fs::File::create_new(tmp);
+        let files = || std::fs::read_dir(&dir).unwrap().count();
         // Shared for reading only, as a sync client opens it.
         let hold = || {
             std::fs::OpenOptions::new()
@@ -1131,7 +1161,7 @@ mod tests {
         // of waiting, however long a busy machine takes over them.
         let mut held = Some(hold());
         let (mut tries, mut waited) = (0, Duration::ZERO);
-        write_waiting(&path, b"new", &mut |pause| {
+        write_waiting(&path, b"new", &create, &mut |pause| {
             tries += 1;
             waited += pause;
             if waited >= Duration::from_millis(300) {
@@ -1142,12 +1172,12 @@ mod tests {
         .unwrap();
         assert!(tries > 1 && held.is_none(), "never held?");
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
-        assert!(!dir.join("a.png.tmp").exists());
+        assert_eq!(files(), 1);
 
         // Held for good: it gives up after the time set, and not much later.
         let held = hold();
         let mut waited = Duration::ZERO;
-        let done = write_waiting(&path, b"newer", &mut |pause| {
+        let done = write_waiting(&path, b"newer", &create, &mut |pause| {
             assert!(waited < HELD_FOR_AT_MOST, "it goes on");
             waited += pause;
             waited
@@ -1159,7 +1189,7 @@ mod tests {
         assert!(start.elapsed() >= HELD_FOR_AT_MOST);
         drop(held);
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
-        assert!(!dir.join("a.png.tmp").exists());
+        assert_eq!(files(), 1);
 
         // A read-only file or a folder never frees up: the error comes at once.
         let mut perms = std::fs::metadata(&path).unwrap().permissions();
@@ -1167,12 +1197,49 @@ mod tests {
         std::fs::set_permissions(&path, perms.clone()).unwrap();
         std::fs::create_dir_all(dir.join("folder.png")).unwrap();
         for target in [path.clone(), dir.join("folder.png")] {
-            let done = write_waiting(&target, b"x", &mut |_| panic!("{target:?} waited"));
+            let done = write_waiting(&target, b"x", &create, &mut |_| panic!("{target:?} waited"));
             assert!(done.is_err());
         }
         #[allow(clippy::permissions_set_readonly_false)]
         perms.set_readonly(false);
         std::fs::set_permissions(&path, perms).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Two writers of one file (a second program, the recovery copy) shared
+    /// the temporary `<name>.tmp`, and a file of the user's of that name was lost.
+    #[test]
+    fn writers_of_one_file_keep_apart() {
+        let dir = std::env::temp_dir().join(format!("peekture-writers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.png");
+        let users = dir.join("a.png.tmp");
+        std::fs::write(&users, b"mine").unwrap();
+        std::thread::scope(|s| {
+            for byte in 0..4u8 {
+                let path = &path;
+                s.spawn(move || {
+                    for n in 1..=25 {
+                        write_atomic(path, &vec![byte; n * 1000]).unwrap();
+                    }
+                });
+            }
+        });
+        let end = std::fs::read(&path).unwrap();
+        assert_eq!(end.len(), 25_000);
+        assert!(end.iter().all(|b| Some(b) == end.first()), "mixed");
+        assert_eq!(std::fs::read(&users).unwrap(), b"mine");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+
+        // A temporary file left by a crash is passed over.
+        let new = |tmp: &Path| std::fs::File::create_new(tmp);
+        let made = || create_temporary(&path, &AtomicU64::new(0), &new).unwrap().0;
+        assert_ne!(made(), made());
+
+        // As long a name as the file system takes.
+        let long = dir.join(format!("{}.png", "n".repeat(251)));
+        write_atomic(&long, b"long").unwrap();
+        assert_eq!(std::fs::read(&long).unwrap(), b"long");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1184,7 +1251,6 @@ mod tests {
         write_atomic(&path, b"old").unwrap();
         write_atomic(&path, b"new").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
-        assert!(!dir.join("a.png.tmp").exists());
         sync_dir(&dir).unwrap();
         // A failed write leaves no temporary file either.
         assert!(write_atomic(&dir.join("missing").join("b.png"), b"x").is_err());
