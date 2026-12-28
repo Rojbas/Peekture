@@ -24,3 +24,4 @@ pub use peekture_capture_ui::capture;
 pub use peekture_ui_common::{
     AppIcon, CaptureMode, Paths, Settings, app_icon_rgba, dropdown, icons, roadmap, settings, theme,
 };
+pub use updates::install::finish as finish_update;

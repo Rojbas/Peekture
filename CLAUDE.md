@@ -47,6 +47,8 @@ engine first, thin egui UI.
   a second one on the same data folder. Captures reach the Editor only through the inbox
   (`inbox.rs`); only the Editor writes the Library. Each program saves only its own
   settings keys (`Settings::save_as`, `Owner`; the Capture program owns `CAPTURE_KEYS`).
+  An update (`crates/ui-egui/src/updates/install.rs`) is put in place by a copy of the Editor that holds
+  `<data>/update.lock`: meanwhile neither program starts. Only release builds update themselves.
 - Every document mutation in the UI goes through `Editor::edit` / `Editor::commit`
   so it lands in undo history. History is snapshot-based (`Document` clones are
   cheap: pixels are `Arc`ed).

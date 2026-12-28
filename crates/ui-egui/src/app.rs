@@ -20,7 +20,7 @@ use crate::recovery::{Recovered, Recovery, Stamp};
 use crate::roadmap;
 use crate::settings::{CaptureMode, Owner, Paths, Settings, ShareTarget};
 use crate::theme::{self, Palette, ThemeChoice};
-use crate::updates::{self, Updates, Version};
+use crate::updates::{self, Install, Updates, Version};
 pub use commands::{Caller, Entry as CommandEntry, catalogue};
 pub use control::{ControlReply, ControlRequest};
 use egui::{Context, Key, RichText, ViewportCommand, vec2};
@@ -1286,10 +1286,56 @@ impl PeektureApp {
             self.dialog = Some(Dialog::ConfirmExit);
             return;
         }
+        if self.updates.restarting.take().is_some()
+            && let Install::Ready(plan) = &self.updates.install
+            && let Err(e) = updates::install::start(plan)
+        {
+            // Still open: closed, it would not come back.
+            log::error!("the update did not start: {e}");
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            // "Don't Save" was for this exit, not for a later one.
+            self.exit_confirmed = false;
+            self.updates.install = Install::Failed(e);
+            self.dialog = Some(Dialog::Updates);
+            return;
+        }
         self.settings.save_as(&self.paths, Owner::Editor);
         // A clean exit: nothing to recover next time.
         if let Some(r) = self.recovery.take() {
             r.finish();
+        }
+    }
+
+    /// Close for the downloaded update, which starts Peekture again.
+    fn restart_for_update(&mut self, ctx: &Context) {
+        self.updates.restarting = Some(RESTART_FRAMES);
+        self.dialog = None;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
+    /// Every frame, after [`Self::close_requested`]: ask about a new version,
+    /// close when it is downloaded, and notice when the user stays after all
+    /// (`staying_open_keeps_the_update_for_later`).
+    fn poll_update(&mut self, ctx: &Context) {
+        if self.updates.fetched() {
+            self.restart_for_update(ctx);
+        } else if let Some(left) = self.updates.restarting {
+            if self.dialog.is_some() {
+                self.updates.restarting = Some(RESTART_FRAMES);
+            } else {
+                self.updates.restarting = left.checked_sub(1);
+                ctx.request_repaint();
+            }
+        }
+        // Not over anything else, nor in the middle of an edit or of typing.
+        let free = !self.editor_covered(ctx)
+            && !ctx.text_edit_focused()
+            && self.editor.text_edit.is_none()
+            && self.editor.half_done().is_none()
+            && !ctx.input(|i| i.pointer.any_down());
+        let failed = matches!(self.updates.install, Install::Failed(_));
+        if free && (failed || self.updates.asks(&mut self.settings)) {
+            self.dialog = Some(Dialog::Updates);
         }
     }
 
@@ -2413,40 +2459,25 @@ impl PeektureApp {
                     }
                 }
                 Dialog::Updates => {
-                    let current = Version::current();
-                    if let Some(v) = updates::newer(&self.settings) {
-                        ui.heading(format!("Peekture {v} is available"));
-                        ui.label(format!("This is version {current}."));
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Download…").on_hover_text(v.page()).clicked() {
-                                apply = Some(Box::new(move |app| {
-                                    app.reveal_folder(Path::new(&v.page()));
-                                }));
-                                close = true;
-                            }
-                            if ui.button("Skip This Version").clicked() {
-                                apply = Some(Box::new(move |app| {
-                                    app.settings.skipped_version = Some(v.to_string());
-                                }));
-                                close = true;
-                            }
-                            close |= ui.button("Later").clicked();
-                        });
-                    } else {
-                        ui.heading("Check for Updates");
-                        if self.updates.waiting.is_some() {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label("Looking for a new version…");
-                            });
-                        } else if let Some(e) = &self.updates.failed {
-                            ui.label(format!("Could not look for a new version: {e}"));
-                        } else {
-                            ui.label(format!("Peekture {current} is the newest version."));
+                    let ctx = ctx.clone();
+                    let update = move |app: &mut Self| {
+                        app.run_reporting(&ctx, "help.installUpdate", &serde_json::json!({}));
+                    };
+                    match updates_dialog(ui, &self.updates, updates::newer(&self.settings)) {
+                        Some(UpdateAnswer::Update) => apply = Some(Box::new(update)),
+                        Some(UpdateAnswer::Page(v)) => {
+                            apply = Some(Box::new(move |app| {
+                                app.reveal_folder(Path::new(&v.page()));
+                            }));
                         }
-                        ui.add_space(6.0);
-                        close |= ui.button("Close").clicked();
+                        Some(UpdateAnswer::Skip(v)) => {
+                            apply = Some(Box::new(move |app| {
+                                app.settings.skipped_version = Some(v.to_string());
+                            }));
+                            close = true;
+                        }
+                        Some(UpdateAnswer::Close) => close = true,
+                        None => {}
                     }
                 }
                 Dialog::Shortcuts => {
@@ -2697,6 +2728,10 @@ impl PeektureApp {
             self.settings.keep_aspect_ratio = k;
         }
         if close {
+            // Closing it cancels a download; what failed was read.
+            if matches!(self.dialog, Some(Dialog::Updates)) {
+                self.updates.answered(&mut self.settings);
+            }
             // Cancel in "Ask for Each": back to what was shown.
             if let Some(Dialog::AskEach(ask)) = self.dialog.take() {
                 self.view = ask.shown.0;
@@ -3042,6 +3077,7 @@ impl eframe::App for PeektureApp {
             ctx.request_repaint_after(wait);
         }
         self.close_requested(ctx);
+        self.poll_update(ctx);
         // Files its index did not list, a few at a time
         // (`captures_the_index_lacks_are_listed_after_the_start`).
         if let Some(lib) = &mut self.library
@@ -3329,10 +3365,125 @@ impl eframe::App for PeektureApp {
     }
 }
 
+/// Until closing for an update that did not come about is forgotten.
+const RESTART_FRAMES: u8 = 10;
+
+/// What the user chose in the updates dialog.
+enum UpdateAnswer {
+    Update,
+    Page(Version),
+    Skip(Version),
+    Close,
+}
+
+fn updates_dialog(
+    ui: &mut egui::Ui,
+    updates: &Updates,
+    newer: Option<Version>,
+) -> Option<UpdateAnswer> {
+    let current = Version::current();
+    let mut answer = None;
+    let mut button = |ui: &mut egui::Ui, text: &str, a: UpdateAnswer| {
+        if ui.button(text).clicked() {
+            answer = Some(a);
+        }
+    };
+    match (&updates.install, newer) {
+        (Install::Fetching(f), _) => {
+            let (done, total) = f.progress();
+            ui.heading("Downloading the update");
+            ui.add_space(6.0);
+            let part = if total == 0 {
+                0.0
+            } else {
+                done as f32 / total as f32
+            };
+            let mb = |bytes: u64| bytes / 1_000_000;
+            let text = format!("{} of {} MB", mb(done), mb(total));
+            ui.add(egui::ProgressBar::new(part).text(if total == 0 {
+                String::new()
+            } else {
+                text
+            }));
+            ui.label("Peekture then closes, updates itself and starts again.");
+            ui.add_space(6.0);
+            button(ui, "Cancel", UpdateAnswer::Close);
+        }
+        (Install::Ready(_), _) => {
+            ui.heading("The update is ready");
+            ui.label("Peekture closes, updates itself and starts again.");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                button(ui, "Restart Now", UpdateAnswer::Update);
+                button(ui, "Later", UpdateAnswer::Close);
+            });
+        }
+        (Install::Failed(e), _) => {
+            ui.heading("Peekture could not be updated");
+            ui.add(egui::Label::new(format!("{e}.")).wrap());
+            ui.label(format!("This is still version {current}."));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if updates.way.is_some() {
+                    button(ui, "Try Again", UpdateAnswer::Update);
+                }
+                if let Some(v) = newer {
+                    button(ui, "Download Page…", UpdateAnswer::Page(v));
+                }
+                button(ui, "Close", UpdateAnswer::Close);
+            });
+        }
+        (Install::Idle, Some(v)) => {
+            ui.heading(format!("Peekture {v} is available"));
+            ui.label(format!("This is version {current}."));
+            if updates.way.is_some() {
+                ui.label("Update now? Peekture closes, updates itself and starts again.");
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if updates.way.is_some() {
+                    button(ui, "Update Now", UpdateAnswer::Update);
+                    button(ui, "What's New…", UpdateAnswer::Page(v));
+                } else {
+                    button(ui, "Download…", UpdateAnswer::Page(v));
+                }
+                button(ui, "Skip This Version", UpdateAnswer::Skip(v));
+                button(ui, "Later", UpdateAnswer::Close);
+            });
+        }
+        (Install::Idle, None) => {
+            ui.heading("Check for Updates");
+            if updates.waiting.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Looking for a new version…");
+                });
+            } else if let Some(e) = &updates.failed {
+                ui.label(format!("Could not look for a new version: {e}"));
+            } else {
+                ui.label(format!("Peekture {current} is the newest version."));
+            }
+            ui.add_space(6.0);
+            button(ui, "Close", UpdateAnswer::Close);
+        }
+    }
+    answer
+}
+
 impl PeektureApp {
-    /// Look for a new version once a day (only the program itself does).
+    /// For pictures of the app: as if it could update itself.
+    pub fn show_as_updatable(&mut self) {
+        self.updates.way = Some(updates::install::Way::Files);
+    }
+
+    /// Look for a new version once a day and offer to install it (only the
+    /// program itself does).
     pub fn look_for_updates_daily(&mut self) {
         self.updates.daily = true;
+        self.updates.way = updates::install::Way::here();
+        if let Some(e) = updates::install::left_over(&self.paths.root) {
+            self.updates.install = Install::Failed(e);
+        }
     }
 
     /// Open a folder in the platform's file manager, or a web page in the
@@ -3518,6 +3669,150 @@ mod tests {
             harness.run_steps(3);
             harness.get_by_label(text);
         }
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// The app with version 999.1.0 out and able to update itself, though no
+    /// test reaches the network or installs anything.
+    fn updatable(tag: &str) -> (PathBuf, egui_kittest::Harness<'static, PeektureApp>) {
+        let data = std::env::temp_dir().join(format!("peekture-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let paths = Paths {
+            root: data.clone(),
+            portable: true,
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_eframe(|cc| PeektureApp::with_paths(cc, None, Vec::new(), paths));
+        let app = harness.state_mut();
+        app.disable_native_ui();
+        app.updates.way = Some(updates::install::Way::Files);
+        app.settings.newest_version = Some("999.1.0".into());
+        // Looked a moment ago: not again.
+        let now = std::time::SystemTime::now();
+        let now = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        app.settings.updates_checked = now;
+        app.updates.daily = true;
+        (data, harness)
+    }
+
+    #[test]
+    fn the_user_is_asked_once_a_day_whether_to_update() {
+        use egui_kittest::kittest::Queryable;
+        let (data, mut harness) = updatable("ask-update");
+        // Not in the middle of something.
+        harness.state_mut().dialog = Some(Dialog::About);
+        harness.run_steps(3);
+        assert!(matches!(harness.state().dialog, Some(Dialog::About)));
+        let app = harness.state_mut();
+        app.dialog = None;
+        app.new_from_image(RgbaImage::new(400, 300), None);
+        let d = &mut app.editor.tab_mut().unwrap().doc;
+        let rect = peekture_doc::Rect::from_xywh(10.0, 10.0, 100.0, 40.0);
+        let kind = peekture_doc::ObjectKind::Text {
+            rect,
+            text: "x".into(),
+        };
+        let id = d.add(kind, Default::default());
+        app.editor.begin_text_edit(id);
+        harness.run_steps(3);
+        assert!(harness.state().editor.text_edit.is_some());
+        assert!(harness.state().dialog.is_none(), "asked while typing");
+        harness.state_mut().editor.text_edit = None;
+        harness.run_steps(3);
+        harness.get_by_label("Update Now");
+        harness.get_by_label("Later").click();
+        harness.run_steps(5);
+        assert!(harness.state().dialog.is_none(), "asked again at once");
+        let app = harness.state_mut();
+        app.settings.update_asked -= 25 * 60 * 60;
+        app.settings.skipped_version = Some("999.1.0".into());
+        harness.run_steps(3);
+        assert!(harness.state().dialog.is_none(), "a version skipped");
+        harness.state_mut().settings.skipped_version = None;
+        harness.run_steps(3);
+        harness.get_by_label("Update Now");
+        assert!(harness.state().updates.waiting.is_none(), "asked GitHub");
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn a_download_can_be_cancelled_and_a_failed_one_is_told() {
+        use egui_kittest::kittest::Queryable;
+        let (data, mut harness) = updatable("cancel-update");
+        let (fetching, _tx) = updates::Fetching::fake();
+        let stopped = fetching.stopped();
+        harness.state_mut().updates.install = Install::Fetching(fetching);
+        harness.state_mut().dialog = Some(Dialog::Updates);
+        harness.run_steps(3);
+        harness.get_by_label("Downloading the update");
+        assert!(!stopped());
+        harness.get_by_label("Cancel").click();
+        harness.run_steps(3);
+        assert!(stopped() && harness.state().dialog.is_none());
+        assert!(harness.state().updates.restarting.is_none());
+
+        let (fetching, tx) = updates::Fetching::fake();
+        harness.state_mut().updates.install = Install::Fetching(fetching);
+        harness.state_mut().dialog = Some(Dialog::Updates);
+        tx.send(Err("no connection".into())).unwrap();
+        harness.run_steps(3);
+        harness.get_by_label("no connection.");
+        harness.get_by_label("Try Again");
+        harness.get_by_label("Close").click();
+        harness.run_steps(3);
+        assert!(matches!(harness.state().updates.install, Install::Idle));
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// Cancel at "Save changes?": closing the program hours later does not
+    /// install the update and start it again.
+    #[test]
+    fn staying_open_keeps_the_update_for_later() {
+        use egui_kittest::kittest::Queryable;
+        let (data, mut harness) = updatable("stay-update");
+        let app = harness.state_mut();
+        app.settings.auto_save_to_library = false;
+        app.new_from_image(RgbaImage::new(40, 30), None);
+        assert!(!app.unsaved_files().is_empty());
+        let (fetching, tx) = updates::Fetching::fake();
+        app.updates.install = Install::Fetching(fetching);
+        tx.send(Ok(updates::install::Plan::broken(&data))).unwrap();
+        let close = |harness: &mut egui_kittest::Harness<'static, PeektureApp>| {
+            let root = harness.input_mut().viewports.entry(egui::ViewportId::ROOT);
+            root.or_default().events.push(egui::ViewportEvent::Close);
+            harness.step();
+        };
+        harness.step();
+        assert!(harness.state().updates.restarting.is_some());
+        close(&mut harness);
+        assert!(matches!(harness.state().dialog, Some(Dialog::ConfirmExit)));
+        harness.run_steps(30);
+        assert!(harness.state().updates.restarting.is_some(), "still asked");
+        harness.state_mut().dialog = None;
+        harness.run_steps(15);
+        assert!(harness.state().updates.restarting.is_none());
+        assert!(matches!(harness.state().updates.install, Install::Ready(_)));
+
+        // Now for the update. It cannot start, so the program stays, and with
+        // it the recovery copies.
+        harness.state_mut().dialog = Some(Dialog::Updates);
+        harness.run_steps(3);
+        harness.get_by_label("Restart Now").click();
+        harness.step();
+        harness.state_mut().exit_confirmed = true;
+        close(&mut harness);
+        assert!(matches!(
+            harness.state().updates.install,
+            Install::Failed(_)
+        ));
+        assert!(harness.state().recovery.is_some());
+        assert!(!harness.state().exit_confirmed, "the next exit asks");
+        harness.run_steps(3);
+        harness.get_by_label("Peekture could not be updated");
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

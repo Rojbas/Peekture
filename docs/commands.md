@@ -66,6 +66,7 @@ Run them with `peekture-cli run` (document commands) or over the control channel
 | (scripts only) | Redact | `image.redact` |  | `{"emails":bool,"phones":bool,"cards":bool,"ips":bool,"urls":bool,"addresses":bool,"text":"custom text"}` |
 | (scripts only) | Switch to Editor | `view.editor` |  | `{}` |
 | (scripts only) | Customize Toolbar… | `toolbar.customize` |  | `{}` |
+| (scripts only) | Update Now | `help.installUpdate` |  | `{}` |
 | (scripts only) | List Commands | `app.commands` |  | `{}` |
 | (scripts only) | Select | `edit.select` |  | `{"ids":[id]}` |
 | (scripts only) | Cut Out | `image.cutOut` |  | `{"vertical":bool=false,"from":px,"to":px,"seam":"straight\|fade\|tear\|sharktooth\|wave\|saw"=straight,"seed":int?}` |

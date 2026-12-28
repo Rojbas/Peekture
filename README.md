@@ -74,8 +74,8 @@ Text recognition runs locally too; if its models (about 31 MB) are missing, they
 downloaded once, the first time you use it.
 
 Once a day, Peekture asks GitHub whether there is a newer version. The request says
-nothing about you or your captures, and nothing is installed by itself. You can switch it
-off under Edit ▸ Editor Settings.
+nothing about you or your captures, and an update is installed only when you say yes. You
+can switch it off under Edit ▸ Editor Settings.
 
 ## What is next
 

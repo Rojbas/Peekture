@@ -14,6 +14,7 @@ use crate::editor::panels::RightTab;
 use crate::editor::toolbar::MainView;
 use crate::settings::CaptureMode;
 use crate::theme::ThemeChoice;
+use crate::updates::Install;
 use egui::{Context, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use peekture_engine::{CommandError, Tool, commands as doc_commands};
 use serde_json::{Value, json};
@@ -900,6 +901,24 @@ fn check_for_updates(app: &mut PeektureApp, ctx: &Context, _: &Value) -> Result<
     ok()
 }
 
+/// Yes to "Update now?". Peekture closes when the download is done, and asks
+/// about unsaved files as always.
+fn install_update(app: &mut PeektureApp, ctx: &Context, _: &Value) -> Result<Value> {
+    // It ends the program and replaces it: the user's own click only.
+    if app.remote() || app.updates.way.is_none() {
+        return Err(bad("this copy of Peekture cannot update itself from here"));
+    }
+    if matches!(app.updates.install, Install::Ready(_)) {
+        app.restart_for_update(ctx);
+    } else if !app.native_ui {
+        app.updates.failed = Some("switched off".into());
+    } else {
+        app.updates.fetch(ctx, &app.paths.root);
+        app.dialog = Some(Dialog::Updates);
+    }
+    ok()
+}
+
 /// The commands, with what they list.
 fn list(_: &mut PeektureApp, _: &Context, _: &Value) -> Result<Value> {
     let all: Vec<Value> = catalogue()
@@ -1321,6 +1340,16 @@ const APP: &[AppCommand] = &[
         params: "{}",
         enabled: always,
         run: check_for_updates,
+        dialog: None,
+    },
+    AppCommand {
+        id: "help.installUpdate",
+        label: "Update Now",
+        menu: "",
+        keys: &[],
+        params: "{}",
+        enabled: always,
+        run: install_update,
         dialog: None,
     },
     AppCommand {

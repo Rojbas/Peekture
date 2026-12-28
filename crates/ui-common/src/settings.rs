@@ -188,6 +188,8 @@ pub struct Settings {
     /// When the last look succeeded (seconds since 1970), and what it found.
     pub updates_checked: u64,
     pub newest_version: Option<String>,
+    /// When the user was last asked whether to update (seconds since 1970).
+    pub update_asked: u64,
     /// The version the user does not want to hear about.
     pub skipped_version: Option<String>,
 }
@@ -257,6 +259,7 @@ impl Default for Settings {
             check_for_updates: true,
             updates_checked: 0,
             newest_version: None,
+            update_asked: 0,
             skipped_version: None,
         }
     }

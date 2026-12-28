@@ -91,6 +91,21 @@ jobs:
 
       - run: cargo xtask dist
 
+      # As Peekture runs it to update itself, over the first version.
+      - name: The setup program installs without questions
+        if: runner.os == 'Windows'
+        run: |
+          $first = Join-Path $env:RUNNER_TEMP first-setup.exe
+          $url = 'https://github.com/Rojbas/Peekture/releases/download/v0.1.0/Peekture-0.1.0-windows-x64-setup.exe'
+          Invoke-WebRequest $url -OutFile $first
+          foreach ($setup in $first, (Get-Item target/dist/*-setup.exe).FullName) {
+            $p = Start-Process $setup '/passive', '/norestart' -PassThru -Wait
+            if ($p.ExitCode -ne 0) { throw "${setup}: exit code $($p.ExitCode)" }
+          }
+          $folder = (Get-ItemProperty HKCU:\Software\Peekture).InstallDir
+          $there = (Get-FileHash (Join-Path $folder peekture.exe)).Hash
+          if ($there -ne (Get-FileHash target/release/peekture.exe).Hash) { throw "not the new one in $folder" }
+
       - uses: actions/upload-artifact@v6
         with:
           name: ${{ runner.os }}-portable

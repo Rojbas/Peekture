@@ -26,10 +26,27 @@ fn wake() {
 }
 
 fn main() -> eframe::Result<()> {
+    // A copy of this program, which puts a newer version in place. The plan
+    // lies beside the copy, in `<data>/update/<number>/`.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "--finish-update")
+        && let Some(plan) = args.next().map(PathBuf::from)
+    {
+        if let Some(data) = plan.ancestors().nth(3) {
+            logs::start(data, "update");
+            logs::keep_crashes(data, "Peekture's update", "crash.log", |_| false);
+        }
+        peekture_ui::finish_update(&plan);
+        return Ok(());
+    }
     let data = peekture_ui::Paths::detect().root;
     logs::start(&data, "peekture");
     logs::keep_crashes(&data, "Peekture", "crash.log", |_| false);
     let args = Args::parse(std::env::args().skip(1));
+    if instance::updating(&data) {
+        log::info!("an update is being put in place; it starts Peekture");
+        return Ok(());
+    }
 
     // One Editor per data folder: a later launch hands its files (or news
     // from the Capture program) to the running one and exits (`instance.rs`).
@@ -51,7 +68,7 @@ fn main() -> eframe::Result<()> {
             let ev = match req {
                 Request::Open(paths) => AppEvent::Open(paths),
                 Request::Captured => AppEvent::Captured,
-                Request::Capture(_) | Request::ShowWindow => {
+                Request::Capture(_) | Request::ShowWindow | Request::Quit | Request::Stay => {
                     return Err("this is the Editor, not the Capture program".into());
                 }
             };

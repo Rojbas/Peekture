@@ -44,6 +44,8 @@ struct Args {
     /// `--mode MODE`: with `--capture`, this mode instead of the Capture
     /// Window's (`Region`, `Fullscreen`, …).
     mode: Option<CaptureMode>,
+    /// `--in-tray`: started again after an update; no window.
+    in_tray: bool,
 }
 
 impl Args {
@@ -53,6 +55,7 @@ impl Args {
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--capture" => out.capture = true,
+                "--in-tray" => out.in_tray = true,
                 "--mode" => match it.next().map(|m| serde_json::from_value(m.into())) {
                     Some(Ok(m)) => out.mode = Some(m),
                     _ => log::error!("--mode expects a capture mode (Region, Fullscreen, …)"),
@@ -67,6 +70,8 @@ impl Args {
     fn request(&self) -> Request {
         if self.capture {
             Request::Capture(self.mode)
+        } else if self.in_tray {
+            Request::Stay
         } else {
             Request::ShowWindow
         }
@@ -74,11 +79,11 @@ impl Args {
 
     /// Whether the Capture Window shows at start: started by hand (Start Menu,
     /// Explorer), as for a later launch ([`Request::ShowWindow`]); not when
-    /// the Editor's New Capture starts it for a capture (`--capture`).
-    /// Nothing else starts the program
+    /// the Editor's New Capture starts it for a capture (`--capture`), or an
+    /// update starts it again (`--in-tray`). Nothing else starts the program
     /// (`a_start_by_hand_shows_the_capture_window`).
     fn shows_window(&self) -> bool {
-        !self.capture
+        !self.capture && !self.in_tray
     }
 }
 
@@ -92,6 +97,10 @@ fn main() -> eframe::Result<()> {
         no_tray,
     );
     let args = Args::parse(std::env::args().skip(1));
+    if instance::updating(&paths.root) {
+        log::info!("an update is being put in place; it starts Peekture");
+        return Ok(());
+    }
 
     let lock = match instance::claim(&paths.root, CAPTURE) {
         Ok(Claim::First(lock)) => Some(lock),
@@ -117,6 +126,8 @@ fn main() -> eframe::Result<()> {
             let ev = match req {
                 Request::Capture(mode) => Event::Capture(mode),
                 Request::ShowWindow => Event::ShowWindow,
+                Request::Quit => Event::QuitWhenIdle(true),
+                Request::Stay => Event::QuitWhenIdle(false),
                 Request::Open(_) | Request::Captured => {
                     return Err("this is the Capture program, not the Editor".into());
                 }
@@ -576,5 +587,9 @@ mod tests {
         assert!(Args::parse(Vec::new()).shows_window());
         // The Editor's New Capture starts it for a capture: no window.
         assert!(!Args::parse(["--capture"].map(String::from)).shows_window());
+        // Nor after an update.
+        let again = Args::parse(["--in-tray"].map(String::from));
+        assert!(!again.shows_window());
+        assert_eq!(again.request(), Request::Stay, "one that never ended");
     }
 }

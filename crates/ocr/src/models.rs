@@ -178,6 +178,45 @@ pub fn ensure_models(models_dir: &Path, watch: &mut Watch) -> Result<()> {
     Ok(())
 }
 
+/// Download `url` to `dest`, a file of `size` bytes with this checksum;
+/// another one is deleted. `got` is told the bytes so far, and ends it with an
+/// error.
+pub fn fetch(
+    url: &str,
+    dest: &Path,
+    size: u64,
+    sha256: &str,
+    got: &mut dyn FnMut(u64) -> Result<()>,
+) -> Result<()> {
+    let limits = Limits {
+        most: size,
+        window: WATCH_WINDOW,
+    };
+    let done = download(&http_agent(), url, dest, &limits, got).and_then(|()| {
+        let mut file = std::fs::File::open(dest)?;
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut file, &mut hasher)?;
+        if hex(&hasher.finalize()) == sha256 {
+            Ok(())
+        } else {
+            Err("the file is damaged".to_owned().into())
+        }
+    });
+    done.map_err(|stop| {
+        let _ = std::fs::remove_file(dest);
+        match stop {
+            Stop::Told(e) => e,
+            Stop::Failed(msg) => OcrError::Download {
+                file: dest
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                msg,
+            },
+        }
+    })
+}
+
 /// What every request of ours goes through.
 pub fn http_agent() -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig};
@@ -611,6 +650,25 @@ mod tests {
         let file = std::fs::read_to_string(&dest).unwrap();
         std::fs::remove_file(&dest).ok();
         (end.map(|()| file), requests.try_iter().collect())
+    }
+
+    /// A download is kept only when it is the file that was announced: an
+    /// update is run.
+    #[test]
+    fn a_file_with_another_checksum_is_not_kept() {
+        let dest = std::env::temp_dir().join(format!("peekture-fetch-{}", std::process::id()));
+        // Of "abcdefghij".
+        let right = "72399361da6a7754fec986dca5b7cbaf1c810a28ded4abaf56b2106d06cb78b0";
+        for (size, sum, kept) in [
+            (10, right, true),
+            (10, ABC.sha256, false),
+            (9, right, false),
+        ] {
+            let (url, _requests) = server(vec![(WHOLE, Stay)]);
+            let end = fetch(&url, &dest, size, sum, &mut |_| Ok(()));
+            assert_eq!((end.is_ok(), dest.exists()), (kept, kept), "{size} {sum}");
+        }
+        std::fs::remove_file(&dest).ok();
     }
 
     /// A connection that is slow or breaks off costs nothing that has come.

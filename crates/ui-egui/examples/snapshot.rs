@@ -440,6 +440,9 @@ fn run(args: &Args) -> Result<()> {
     {
         let app = harness.state_mut();
         app.disable_native_ui();
+        if args.newer.is_some() {
+            app.show_as_updatable();
+        }
         let settings = app.settings_mut();
         settings.theme = args.theme;
         settings.newest_version = args.newer.clone();

@@ -508,6 +508,14 @@ pub fn regional_formats() -> Option<(String, String)> {
     None
 }
 
+/// The folder that the installer put Peekture in, on Windows.
+pub fn installed_in() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    return os::installed_in();
+    #[cfg(not(windows))]
+    None
+}
+
 /// Creates the file `path`, which must not exist, for writing. Only this user
 /// (and on Windows the system) may open it, from the start: it is for a secret
 /// (`a_private_file_is_for_its_user_only`). Where the file system keeps no
@@ -1081,6 +1089,30 @@ mod os {
             Some(String::from_utf16_lossy(text.get(..n)?))
         };
         Some((of(LOCALE_SSHORTDATE)?, of(LOCALE_SSHORTTIME)?))
+    }
+
+    pub fn installed_in() -> Option<std::path::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+        use windows::core::w;
+        let mut text = [0u16; 1024];
+        let mut bytes = std::mem::size_of_val(&text) as u32;
+        // SAFETY: the names are constants, and the buffer is ours and passed
+        // with its length in bytes. The value read ends in a zero.
+        let read = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Peekture"),
+                w!("InstallDir"),
+                RRF_RT_REG_SZ,
+                None,
+                Some(text.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
+        };
+        read.ok().ok()?;
+        let path = text.split(|c| *c == 0).next()?;
+        (!path.is_empty()).then(|| std::ffi::OsString::from_wide(path).into())
     }
 
     /// Nothing else can open the file while it is open, and its permissions can

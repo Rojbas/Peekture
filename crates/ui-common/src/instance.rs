@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 pub const EDITOR: &str = "editor";
 /// The Capture program's.
 pub const CAPTURE: &str = "capture";
+/// The lock of the copy of the Editor that installs an update.
+pub const UPDATE: &str = "update";
 /// The executables, without extension.
 pub const EDITOR_EXE: &str = "peekture";
 pub const CAPTURE_EXE: &str = "peekture-capture";
@@ -58,6 +60,10 @@ pub enum Request {
     Capture(Option<CaptureMode>),
     /// Capture program: show the Capture Window.
     ShowWindow,
+    /// Capture program: end, once no capture is going on (for an update).
+    Quit,
+    /// Capture program: do not end after all, the update did not happen.
+    Stay,
 }
 
 impl Request {
@@ -73,6 +79,8 @@ impl Request {
             Request::Captured => json!({ "method": "captured" }),
             Request::Capture(mode) => json!({ "method": "capture", "params": { "mode": mode } }),
             Request::ShowWindow => json!({ "method": "show_window" }),
+            Request::Quit => json!({ "method": "quit" }),
+            Request::Stay => json!({ "method": "stay" }),
         }
     }
 
@@ -83,6 +91,8 @@ impl Request {
             Some("open") => parse_paths(params.and_then(|p| p.get("paths"))).map(Request::Open),
             Some("captured") => Ok(Request::Captured),
             Some("show_window") => Ok(Request::ShowWindow),
+            Some("quit") => Ok(Request::Quit),
+            Some("stay") => Ok(Request::Stay),
             Some("capture") => match params.and_then(|p| p.get("mode")) {
                 None | Some(Value::Null) => Ok(Request::Capture(None)),
                 Some(m) => serde_json::from_value(m.clone())
@@ -169,6 +179,20 @@ pub fn claim(dir: &Path, name: &str) -> std::io::Result<Claim> {
 /// Whether a process holds `<dir>/<name>.lock` right now.
 pub fn is_running(dir: &Path, name: &str) -> bool {
     matches!(claim(dir, name), Ok(Claim::Running))
+}
+
+/// Whether an update is being put in place. A program started now would run
+/// old files, or half of the new ones, and be in the way of the installer: it
+/// ends without a word, as the update starts Peekture in a moment.
+pub fn updating(dir: &Path) -> bool {
+    // Another program that starts asks at the same moment, and holds the lock
+    // for that moment (`two_starts_at_once_are_no_update`).
+    (0..6).all(|i| {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        is_running(dir, UPDATE)
+    })
 }
 
 impl Lock {
@@ -454,6 +478,23 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// The Editor and the Capture program, started together after an update:
+    /// one of them took the other's question for an update, and ended.
+    #[test]
+    fn two_starts_at_once_are_no_update() {
+        let dir = temp("update");
+        let asked = claim(&dir, UPDATE).unwrap();
+        let soon = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(asked);
+        });
+        assert!(!updating(&dir));
+        soon.join().unwrap();
+        let _update = claim(&dir, UPDATE).unwrap();
+        assert!(updating(&dir));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// Written over the old file, a launch at that moment read half of it.
     #[test]
     fn the_info_file_is_replaced_at_once() {
@@ -519,6 +560,8 @@ mod tests {
             Request::Capture(None),
             Request::Capture(Some(CaptureMode::Fullscreen)),
             Request::ShowWindow,
+            Request::Quit,
+            Request::Stay,
         ] {
             assert_eq!(Request::parse(&r.to_json()), Ok(r.clone()), "{r:?}");
         }

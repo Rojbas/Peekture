@@ -22,6 +22,8 @@ pub enum Event {
     ShowWindow,
     OpenEditor,
     Quit,
+    /// For an update, so not in the middle of a capture; or not after all.
+    QuitWhenIdle(bool),
 }
 
 /// The Capture Window's size on first show.
@@ -54,6 +56,8 @@ pub struct CaptureApp {
     inbox: Inbox,
     applied_dark: Option<bool>,
     quitting: bool,
+    /// End as soon as no capture is going on.
+    quit_when_idle: bool,
     /// Whether the tray icon is to be seen. Without it closing the Capture
     /// Window ends the program: hidden, it could not be ended
     /// (`without_a_tray_icon_closing_the_window_ends_the_program`).
@@ -110,6 +114,7 @@ impl CaptureApp {
             events,
             applied_dark: None,
             quitting: false,
+            quit_when_idle: false,
             tray_shown: Box::new(|| true),
             checked: Instant::now(),
             first_frame: true,
@@ -205,12 +210,15 @@ impl CaptureApp {
                         }
                     });
                 }
-                Event::Quit => {
-                    self.quitting = true;
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
+                Event::Quit => self.quit(ctx),
+                Event::QuitWhenIdle(quit) => self.quit_when_idle = quit,
             }
         }
+    }
+
+    fn quit(&mut self, ctx: &Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 
     /// Write our settings when they changed; take the Editor's (theme, …)
@@ -256,6 +264,10 @@ impl eframe::App for CaptureApp {
         }
         if let Some(n) = self.capture.notice.take() {
             message(&n);
+        }
+        if self.quit_when_idle && !self.capture.is_busy() {
+            self.quit_when_idle = false;
+            self.quit(ctx);
         }
         // Closing the Capture Window hides it; the program keeps running in
         // the tray until Exit.
@@ -606,6 +618,48 @@ mod tests {
             assert!(!app.quitting, "only the capture ends");
             assert_eq!(app.capture.window_open, was_open, "as before the capture");
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Another program asks for it, for an update.
+    #[test]
+    fn an_update_waits_for_the_capture_to_end() {
+        let root =
+            std::env::temp_dir().join(format!("peekture-capture-app-quit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = Paths {
+            root: root.clone(),
+            portable: true,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut h = egui_kittest::Harness::builder().build_eframe(move |cc| {
+            let app = CaptureApp::new(cc, paths, Settings::default(), rx, false, None);
+            Recorder {
+                app,
+                frames: Vec::new(),
+            }
+        });
+        h.step();
+        let ctx = h.ctx.clone();
+        let waits = peekture_ui_common::settings::CaptureOptions {
+            delay_secs: 600,
+            ..Default::default()
+        };
+        h.state_mut().app.capture.start(&ctx, waits);
+        tx.send(Event::QuitWhenIdle(true)).unwrap();
+        h.step();
+        h.step();
+        assert!(h.state().app.capture.is_busy() && !h.state().app.quitting);
+        // The update gave up waiting: the hotkeys go on working.
+        tx.send(Event::QuitWhenIdle(false)).unwrap();
+        h.step();
+        h.state_mut().app.capture.cancel(&ctx);
+        h.step();
+        assert!(!h.state().app.capture.is_busy() && !h.state().app.quitting);
+        tx.send(Event::QuitWhenIdle(true)).unwrap();
+        h.step();
+        assert!(h.state().app.quitting);
         let _ = std::fs::remove_dir_all(&root);
     }
 
