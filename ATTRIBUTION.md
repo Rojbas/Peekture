@@ -22,6 +22,7 @@ code, icons, images or text of the reference vendor's.
 | `docs/images/smart-redact.png` | Picture of Peekture itself, with an invented sample page | MIT OR Apache-2.0 (ours) |
 | `docs/images/magnifier.png` | Picture of Peekture itself, with an invented sample page | MIT OR Apache-2.0 (ours) |
 | `docs/images/grab-text.png` | Picture of Peekture itself, with an invented sample page | MIT OR Apache-2.0 (ours) |
+| `crates/io/tests/files/v1.peekture` | Sample for a test, drawn and saved with Peekture | MIT OR Apache-2.0 (ours) |
 
 The toolbar and menu icons are drawn in code
 (`crates/ui-common/src/icons.rs`); Quick Styles and stamps are built in code too.

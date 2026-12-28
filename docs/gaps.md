@@ -27,7 +27,6 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 
 | # | Gap | Hours |
 |---|---|---|
-| 33 | `.peekture` format versioning and migrations; keep keys from newer versions | 3 |
 | 34 | A `ci` check that UI handlers change the document only through commands | 12 |
 | 12 | Kittest tests for canvas drawing (create, move, resize, text editing per tool) | 8 |
 | 13 | Fuzz canvas interactions (random drags and keys), not only commands | 4 |
@@ -125,27 +124,6 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   Either write a small `log::Log` implementation in the app crate, or use `tracing` with
   `tracing-appender` (check them with `cargo deny`).
 - **Test.** Rotation with a tiny cap in a temporary folder.
-
-### 33 `.peekture` format versioning
-
-- **Where.** `crates/io/src/lib.rs`: `VERSION = 1` is the container's version, and newer
-  ones are refused. `doc.json` is serde of `Document` (`crates/doc/src/lib.rs`), with no
-  version of its own. serde ignores unknown keys, so they vanish on the next save.
-- **What goes wrong.**
-  - The first change to an object's fields breaks old files, or silently changes them.
-  - A file saved by a newer Peekture and re-saved by an older one loses the new data.
-- **Fix.**
-  - Add `"format_version"` to `doc.json`.
-  - Add `migrate(&mut serde_json::Value, from)`, which runs `STEPS[i]` (version i+1 →
-    i+2) on the raw JSON before deserialising.
-  - Add `#[serde(flatten)] extra: serde_json::Map<String, Value>` on `Document` and
-    `Object`, so unknown keys survive. Check that it works with the enum tagging.
-  - Refuse a newer `format_version` with a clear message.
-- **Test.**
-  - Commit a small version-1 file (e.g. `crates/io/tests/files/v1.peekture`, written by a
-    test helper) and load it in a test. Check `cargo xtask assets` about whether it needs
-    an `ATTRIBUTION.md` row.
-  - Unknown keys survive load → save.
 
 ### 34 UI handlers only through commands
 

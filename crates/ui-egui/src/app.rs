@@ -372,8 +372,11 @@ impl PeektureApp {
                     continue;
                 }
                 let stamp = Stamp::of(&p);
-                if let Ok(doc) = peekture_io::load(&p) {
-                    app.open_tab(doc, Some(p), stamp);
+                match peekture_io::load(&p) {
+                    Ok(doc) => {
+                        app.open_tab(doc, Some(p), stamp);
+                    }
+                    Err(e) => log::warn!("{} is not shown: {e}", p.display()),
                 }
             }
         }

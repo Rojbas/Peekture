@@ -11,8 +11,10 @@ peekture-doc.workspace=true
 peekture-engine.workspace=true
 peekture-render.workspace=true
 image.workspace=true
+log.workspace = true
 serde.workspace=true
 serde_json.workspace=true
+serde_ignored.workspace=true
 thiserror.workspace=true
 
 [lints]

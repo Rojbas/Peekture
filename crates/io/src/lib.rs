@@ -9,13 +9,22 @@
 //! ```
 
 use image::{ImageFormat, RgbaImage};
-use peekture_doc::{CaptureMeta, Document, ObjectKind};
+use peekture_doc::{CaptureMeta, Document, ObjectKind, Unknown};
+use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{Cursor, Read, Seek, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAGIC: &[u8; 8] = b"PEEKTURE";
+/// The version of the format. Raise it with a change that this version cannot
+/// read, or reads wrongly: a new name in a list (a kind of object or effect, a
+/// stamp, a shape) or a new meaning of a value. No file saved after that opens
+/// in an older Peekture. A new value of an object, a style, an effect or the
+/// document that may be missing needs none: an older Peekture keeps it
+/// ([`peekture_doc::Unknown`]), though not in a copy of the object. Files of
+/// every version stay readable (`a_file_of_version_1_opens_as_it_was`).
 const VERSION: u32 = 1;
 pub const EXTENSION: &str = "peekture";
 
@@ -29,8 +38,8 @@ pub enum IoError {
     Json(#[from] serde_json::Error),
     #[error("not a Peekture file")]
     BadMagic,
-    #[error("unsupported Peekture file version {0}")]
-    Version(u32),
+    #[error("it was made with a newer version of Peekture; update Peekture to open it")]
+    Newer,
     #[error("missing entry {0}")]
     Missing(String),
     #[error("unsupported export format: {0}")]
@@ -260,7 +269,12 @@ pub fn to_bytes(doc: &Document) -> Result<Vec<u8>> {
         out.write_all(&data)?;
         Ok(())
     };
-    entry("doc.json", serde_json::to_vec_pretty(doc)?)?;
+    let json = if doc.unknown.is_empty() {
+        serde_json::to_vec_pretty(doc)?
+    } else {
+        serde_json::to_vec_pretty(&with_unknown(doc)?)?
+    };
+    entry("doc.json", json)?;
     entry("base.png", png_bytes(&doc.base)?)?;
     for (name, pixels) in &images {
         entry(name, png_bytes(pixels)?)?;
@@ -277,9 +291,8 @@ fn read_header(r: &mut impl Read) -> Result<u32> {
     }
     let mut number = [0u8; 4];
     r.read_exact(&mut number)?;
-    let version = u32::from_le_bytes(number);
-    if version > VERSION {
-        return Err(IoError::Version(version));
+    if u32::from_le_bytes(number) > VERSION {
+        return Err(IoError::Newer);
     }
     r.read_exact(&mut number)?;
     Ok(u32::from_le_bytes(number))
@@ -287,12 +300,12 @@ fn read_header(r: &mut impl Read) -> Result<u32> {
 
 /// Parse `.peekture` bytes.
 /// The entries of `.peekture` bytes by name, as views of the bytes.
-fn entries(bytes: &[u8]) -> Result<std::collections::HashMap<String, &[u8]>> {
+fn entries(bytes: &[u8]) -> Result<HashMap<String, &[u8]>> {
     let mut r = Cursor::new(bytes);
     let mut u32b = [0u8; 4];
     let mut u64b = [0u8; 8];
     let count = read_header(&mut r)?;
-    let mut entries = std::collections::HashMap::new();
+    let mut entries = HashMap::new();
     for _ in 0..count {
         r.read_exact(&mut u32b)?;
         let name_len = u32::from_le_bytes(u32b) as usize;
@@ -335,6 +348,130 @@ pub fn load_checked(path: &Path, allow: impl Fn(u64) -> bool) -> Result<Document
     from_bytes_checked(&read_at_most(path, MAX_FILE_BYTES)?, allow)
 }
 
+/// The document in `json`, with what this version does not know of it.
+fn read_document(json: &[u8]) -> Result<Document> {
+    /// More only a crafted file has.
+    const MOST: usize = 10_000;
+    // To read a file again as plain values takes many times its memory: not
+    // one of absurd size.
+    let small = json.len() as u64 <= MAX_SUMMARY;
+    // Each place once: a name repeated in a file was as many copies of its
+    // value (`a_repeated_unknown_name_is_kept_once`).
+    let mut places = BTreeSet::new();
+    let mut from = serde_json::Deserializer::from_slice(json);
+    let mut doc: Document = serde_ignored::deserialize(&mut from, |p| {
+        if small && places.len() < MOST {
+            let mut keys = Vec::new();
+            keys_to(&p, &mut keys);
+            places.insert(keys);
+        }
+    })?;
+    from.end()?;
+    if !places.is_empty() {
+        match serde_json::from_slice(json) {
+            Ok(all) => {
+                let unknown = places.iter().filter_map(|p| unknown_at(&all, p));
+                doc.unknown = Arc::new(unknown.collect());
+            }
+            Err(e) => log::warn!("what a newer version added is not kept: {e}"),
+        }
+    }
+    Ok(doc)
+}
+
+/// The keys and positions that lead to `place`.
+fn keys_to(place: &serde_ignored::Path, keys: &mut Vec<String>) {
+    use serde_ignored::Path;
+    match place {
+        Path::Root => {}
+        Path::Seq { parent, index } => {
+            keys_to(parent, keys);
+            keys.push(index.to_string());
+        }
+        Path::Map { parent, key } => {
+            keys_to(parent, keys);
+            keys.push(key.clone());
+        }
+        Path::Some { parent }
+        | Path::NewtypeStruct { parent }
+        | Path::NewtypeVariant { parent } => keys_to(parent, keys),
+    }
+}
+
+/// The value that `keys` lead to in the document `all`. An object is noted by
+/// its id, and an effect by its kind and how many of that are before it, as
+/// either may move in its list; other lists hold only points.
+fn unknown_at(all: &Value, keys: &[String]) -> Option<Unknown> {
+    let (mut at, mut object, mut path) = (all, None, Vec::<String>::new());
+    for key in keys {
+        if let Value::Array(list) = at {
+            let i = key.parse::<usize>().ok()?;
+            at = list.get(i)?;
+            match path.as_slice() {
+                [list] if list == "objects" => {
+                    object = Some(at.get("id")?.as_u64()?);
+                    path.clear();
+                }
+                [name] if name == "effects" => {
+                    let kind = at.as_object()?.keys().next()?;
+                    let before = list.iter().take(i).filter(|e| e.get(kind).is_some());
+                    path.push(before.count().to_string());
+                }
+                _ => return None,
+            }
+            continue;
+        }
+        let mut map = at.as_object()?;
+        if !map.contains_key(key) {
+            // The kind of an object or effect, which `keys` leave out.
+            let (kind, of_kind) = map.iter().next().filter(|_| map.len() == 1)?;
+            path.push(kind.clone());
+            map = of_kind.as_object()?;
+        }
+        at = map.get(key)?;
+        path.push(key.clone());
+    }
+    Some(Unknown {
+        object,
+        path,
+        json: at.to_string(),
+    })
+}
+
+/// `doc` as it is saved, with the values its file had beyond what this version
+/// knows, as far as what they belong to is still there.
+fn with_unknown(doc: &Document) -> Result<Value> {
+    let mut all = serde_json::to_value(doc)?;
+    let index: HashMap<u64, usize> = doc.objects.iter().map(|o| o.id).zip(0..).collect();
+    for u in doc.unknown.iter() {
+        let mut at = match u.object {
+            None => Some(&mut all),
+            Some(id) => index
+                .get(&id)
+                .and_then(|i| all.get_mut("objects")?.get_mut(*i)),
+        };
+        let Some((key, way)) = u.path.split_last() else {
+            continue;
+        };
+        let mut way = way.iter();
+        while let Some(step) = way.next() {
+            at = at.and_then(|v| match v {
+                Value::Array(list) => {
+                    let (nth, kind) = (step.parse().ok()?, way.next()?);
+                    list.iter_mut().filter_map(|v| v.get_mut(kind)).nth(nth)
+                }
+                v => v.get_mut(step),
+            });
+        }
+        if let Some(Value::Object(map)) = at
+            && !map.contains_key(key)
+        {
+            map.insert(key.clone(), serde_json::from_str(&u.json)?);
+        }
+    }
+    Ok(all)
+}
+
 fn from_bytes_checked(bytes: &[u8], allow: impl Fn(u64) -> bool) -> Result<Document> {
     let entries = entries(bytes)?;
     let get = |n: &str| {
@@ -362,7 +499,7 @@ fn from_bytes_checked(bytes: &[u8], allow: impl Fn(u64) -> bool) -> Result<Docum
             )));
         }
     }
-    let mut doc: Document = serde_json::from_slice(json)?;
+    let mut doc = read_document(json)?;
     // Numbers too big for f32 read as infinity, which saves as `null`.
     peekture_engine::commands::numbers_into_range(&mut doc);
     // All its images together, from their headers before any is decoded:
@@ -1358,6 +1495,132 @@ mod tests {
         let opened = from_bytes(&bytes).unwrap();
         assert_eq!(opened.objects[0].bounds(), rect.expand(4.0));
         assert_eq!(opened.objects[1].bounds(), all);
+    }
+
+    /// Saved by an older Peekture, a file lost what a newer one had added to it.
+    #[test]
+    fn what_a_file_has_beyond_this_version_is_kept() {
+        let mut doc = Document::new(RgbaImage::new(40, 30));
+        let rect = Rect::from_xywh(5.0, 5.0, 10.0, 10.0);
+        let (gone, kept) = (
+            doc.add(ObjectKind::Shape { rect }, Style::default()),
+            doc.add(ObjectKind::Blur { rect }, Style::default()),
+        );
+        let border = Effect::Border {
+            width: 2.0,
+            color: peekture_doc::Color::BLACK,
+        };
+        doc.effects = vec![Effect::Grayscale, border.clone(), border];
+        let mut json = serde_json::to_value(&doc).unwrap();
+        let glow = serde_json::json!({ "size": [1, 2.5], "on": true });
+        let places = [
+            "",
+            "/meta",
+            "/objects/0/style",
+            "/objects/1",
+            "/objects/1/style",
+            "/objects/1/kind/Blur",
+            "/effects/2/Border",
+        ];
+        for at in places {
+            json.pointer_mut(at).unwrap()["glow"] = glow.clone();
+        }
+        let file = container(&[
+            ("doc.json".to_owned(), serde_json::to_vec(&json).unwrap()),
+            ("base.png".to_owned(), png_bytes(&doc.base).unwrap()),
+        ]);
+        let mut opened = from_bytes(&file).unwrap();
+        assert_eq!(opened.unknown.len(), places.len());
+        // It stays with what it belongs to, wherever that is now.
+        opened.remove(gone);
+        opened.effects.remove(0);
+        opened.add(ObjectKind::Shape { rect }, Style::default());
+        let bytes = to_bytes(&opened).unwrap();
+        let saved: Value = serde_json::from_slice(entries(&bytes).unwrap()["doc.json"]).unwrap();
+        for at in [
+            "/glow",
+            "/meta/glow",
+            "/objects/0/glow",
+            "/objects/0/style/glow",
+            "/objects/0/kind/Blur/glow",
+            "/effects/1/Border/glow",
+        ] {
+            assert_eq!(saved.pointer(at), Some(&glow), "{at}");
+        }
+        assert_eq!(saved["objects"][0]["id"], kept);
+        assert_eq!(saved.to_string().matches("glow").count(), 6);
+        assert_eq!(from_bytes(&bytes).unwrap().objects, opened.objects);
+    }
+
+    /// Each time it was there it took another copy of its value, which may be
+    /// most of the file.
+    #[test]
+    fn a_repeated_unknown_name_is_kept_once() {
+        let mut doc = Document::default();
+        doc.add(
+            ObjectKind::Shape {
+                rect: Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
+            },
+            Style::default(),
+        );
+        let json = serde_json::to_string(&doc).unwrap();
+        let more = r#"{"glow":0,"glow":1,"glow":2,"#;
+        let read = read_document(json.replacen('{', more, 1).as_bytes()).unwrap();
+        assert_eq!(read.unknown.len(), 1);
+        assert_eq!(with_unknown(&read).unwrap()["glow"], 2);
+        let many: String = (0..20_000).map(|i| format!(r#""glow{i}":0,"#)).collect();
+        let many = json.replacen('{', &format!("{{{many}"), 1);
+        assert_eq!(
+            read_document(many.as_bytes()).unwrap().unknown.len(),
+            10_000
+        );
+
+        // Given another id, an object could be taken for the one it was of.
+        let far = json.replacen(r#""id":1"#, &format!(r#""id":{},"glow":1"#, u64::MAX), 1);
+        let mut read = read_document(far.as_bytes()).unwrap();
+        assert_eq!(read.unknown.len(), 1);
+        read.ids_into_range();
+        assert_eq!(read.unknown.len(), 0);
+    }
+
+    #[test]
+    fn a_file_of_a_newer_version_says_so() {
+        let mut bytes = to_bytes(&Document::default()).unwrap();
+        bytes[MAGIC.len()] = VERSION as u8 + 1;
+        let said = from_bytes(&bytes).unwrap_err().to_string();
+        assert!(said.contains("newer version of Peekture"), "{said}");
+    }
+
+    /// `files/v1.peekture` has one of each kind of object and effect, and every
+    /// name a style can have. It is never made anew: such files are out there.
+    #[test]
+    fn a_file_of_version_1_opens_as_it_was() {
+        /// Whether all of `old` is in `new`, which may have more.
+        fn holds(new: &Value, old: &Value) -> bool {
+            match (new, old) {
+                (Value::Object(new), Value::Object(old)) => old
+                    .iter()
+                    .all(|(k, v)| new.get(k).is_some_and(|n| holds(n, v))),
+                (Value::Array(new), Value::Array(old)) => {
+                    new.len() == old.len() && new.iter().zip(old).all(|(n, o)| holds(n, o))
+                }
+                _ => new == old,
+            }
+        }
+        let file = include_bytes!("../tests/files/v1.peekture");
+        let doc = from_bytes(file).unwrap();
+        assert_eq!((doc.objects.len(), doc.effects.len()), (37, 9));
+        assert_eq!(doc.unknown, Arc::default());
+        let bytes = to_bytes(&doc).unwrap();
+        let (old, new) = (entries(file).unwrap(), entries(&bytes).unwrap());
+        let json = |e: &HashMap<String, &[u8]>| -> Value {
+            serde_json::from_slice(e["doc.json"]).unwrap()
+        };
+        let (old_doc, new_doc) = (json(&old), json(&new));
+        assert!(holds(&new_doc, &old_doc), "{old_doc:#}\n{new_doc:#}");
+        for image in ["base.png", "img/14.png"] {
+            assert_eq!(decode(old[image]).unwrap(), decode(new[image]).unwrap());
+        }
     }
 
     #[test]

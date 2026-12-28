@@ -140,6 +140,19 @@ pub struct CaptureMeta {
     pub tags: Vec<String>,
 }
 
+/// A value in an opened file that this version of Peekture does not know. It
+/// is written back when the document is saved, so a newer version's additions
+/// are not lost (`what_a_file_has_beyond_this_version_is_kept` in
+/// `peekture-io`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unknown {
+    /// The object it belongs to; `None` for the document.
+    pub object: Option<u64>,
+    /// The keys that lead to it from there.
+    pub path: Vec<String>,
+    pub json: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Document {
     /// The capture pixels (straight / non-premultiplied RGBA). The canvas size
@@ -162,6 +175,8 @@ pub struct Document {
     #[serde(default)]
     outlines_inside: bool,
     next_id: u64,
+    #[serde(skip)]
+    pub unknown: Arc<Vec<Unknown>>,
 }
 
 fn empty_image() -> Arc<RgbaImage> {
@@ -190,6 +205,7 @@ impl Document {
             original: None,
             outlines_inside: true,
             next_id: 1,
+            unknown: Arc::default(),
         }
     }
 
@@ -303,6 +319,8 @@ impl Document {
                 o.id = id;
             }
             self.next_id = self.objects.len() as u64 + 1;
+            // It names objects by the ids they had.
+            self.unknown = Arc::default();
         }
     }
 
