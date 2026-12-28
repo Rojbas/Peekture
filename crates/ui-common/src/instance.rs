@@ -18,7 +18,7 @@
 //! to the installed one.
 
 use crate::settings::CaptureMode;
-use crate::wire::{new_token, read_line, same_token, send};
+use crate::wire::{new_token, read_line, same_token, send, write_info};
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::BufReader;
@@ -189,7 +189,7 @@ impl Lock {
             "pid": std::process::id(),
             "exe": exe.to_string_lossy(),
         });
-        std::fs::write(&info, body.to_string())?;
+        write_info(&info, &body)?;
         serve_listener(listener, token, Arc::new(handle));
         Ok(Instance {
             info,
@@ -451,6 +451,28 @@ mod tests {
         drop(inst);
         assert!(!dir.join("editor.json").exists());
         assert!(!is_running(&dir, EDITOR));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Written over the old file, a launch at that moment read half of it.
+    #[test]
+    fn the_info_file_is_replaced_at_once() {
+        let dir = temp("info");
+        std::fs::create_dir_all(&dir).unwrap();
+        let info = dir.join("editor.json");
+        std::fs::write(&info, "old").unwrap();
+        let mut reader = File::open(&info).unwrap();
+        let (_inst, _rx) = first(&dir);
+        let mut read = String::new();
+        std::io::Read::read_to_string(&mut reader, &mut read).unwrap();
+        assert_eq!(read, "old");
+        assert_ne!(port_of(&dir), 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&info).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

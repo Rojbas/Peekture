@@ -428,6 +428,34 @@ pub fn allow_set_foreground(pid: u32) {
     let _ = pid;
 }
 
+/// Creates the file `path`, which must not exist, for writing. Only this user
+/// (and on Windows the system) may open it, from the start: it is for a secret
+/// (`a_private_file_is_for_its_user_only`). Where the file system keeps no
+/// permissions (a USB stick) it is a plain file.
+pub fn create_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    #[cfg(windows)]
+    os::unshared(&mut options);
+    let file = options.open(path);
+    // A network share may let nobody set permissions.
+    #[cfg(windows)]
+    let file = match file {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            std::fs::File::create_new(path)
+        }
+        file => file,
+    };
+    let file = file?;
+    #[cfg(windows)]
+    if let Err(e) = os::restrict_to_user(&file) {
+        log::warn!("{} may be readable by other users: {e}", path.display());
+    }
+    Ok(file)
+}
+
 /// Keeps the swap chain of this process's window `hwnd` (a raw `HWND`) at
 /// least `min_height` pixels tall. The window's size messages report its
 /// client area as at least that tall, and the renderer sizes its swap chain
@@ -957,6 +985,92 @@ mod os {
         let _ = unsafe { AllowSetForegroundWindow(pid) };
     }
 
+    /// Nothing else can open the file while it is open, and its permissions can
+    /// be set.
+    pub fn unshared(options: &mut std::fs::OpenOptions) {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Foundation::GENERIC_WRITE;
+        use windows::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC};
+        let access = GENERIC_WRITE.0 | READ_CONTROL.0 | WRITE_DAC.0;
+        options.access_mode(access).share_mode(0);
+    }
+
+    /// Full access to `file` for this user and the system, whatever its folder
+    /// hands down. Others may only delete it: a file left behind on a shared
+    /// drive is replaced by the next user's.
+    pub fn restrict_to_user(file: &std::fs::File) -> windows::core::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+        use windows::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows::Win32::Security::{
+            DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+            SetKernelObjectSecurity,
+        };
+        let sddl = format!("D:P(A;;FA;;;SY)(A;;FA;;;{})(A;;SD;;;AU)", user_sid()?);
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: the string outlives the call, and `sd` is a valid place for
+        // the pointer it returns.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                &windows::core::HSTRING::from(sddl),
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )?;
+        }
+        let what = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+        // SAFETY: the handle is open for as long as `file` is borrowed, and `sd`
+        // was made by the call above.
+        let set = unsafe { SetKernelObjectSecurity(HANDLE(file.as_raw_handle()), what, sd) };
+        // SAFETY: `sd` was allocated for us with `LocalAlloc` and is not used again.
+        unsafe { LocalFree(Some(HLOCAL(sd.0))) };
+        set
+    }
+
+    /// The security id of the user this process runs as ("S-1-5-21-…").
+    pub fn user_sid() -> windows::core::Result<String> {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+        use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+        use windows::Win32::Security::{
+            GetTokenInformation, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        };
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        /// The user, and room behind it for the id it points to.
+        #[repr(C)]
+        struct Buffer {
+            user: TOKEN_USER,
+            sid: [u8; SECURITY_MAX_SID_SIZE as usize],
+        }
+        let mut token = HANDLE::default();
+        // SAFETY: `token` is a valid place for the handle.
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)? };
+        let mut buffer = Buffer {
+            user: TOKEN_USER::default(),
+            sid: [0; SECURITY_MAX_SID_SIZE as usize],
+        };
+        let size = size_of::<Buffer>() as u32;
+        // SAFETY: `buffer` is writable, `size` bytes long and aligned for a
+        // `TOKEN_USER`.
+        let read = unsafe {
+            let at = std::ptr::from_mut(&mut buffer).cast();
+            GetTokenInformation(token, TokenUser, Some(at), size, &mut 0)
+        };
+        // SAFETY: `token` was opened above and is not used again.
+        let _ = unsafe { CloseHandle(token) };
+        read?;
+        let mut text = windows::core::PWSTR::null();
+        // SAFETY: the id lies in `buffer`, and `text` is a valid place for the
+        // pointer to the string.
+        unsafe { ConvertSidToStringSidW(buffer.user.User.Sid, &mut text)? };
+        // SAFETY: `text` is the zero-terminated string made above.
+        let sid = unsafe { text.to_string() };
+        // SAFETY: allocated for us with `LocalAlloc`, not used again.
+        unsafe { LocalFree(Some(HLOCAL(text.0.cast()))) };
+        Ok(sid?)
+    }
+
     pub fn end_modal(owner: isize) {
         use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
         let owner = HWND(owner as *mut std::ffi::c_void);
@@ -1088,6 +1202,75 @@ mod tests {
         assert_eq!(std::fs::read(&out).unwrap(), b"written");
         std::fs::remove_file(&out).ok();
         std::fs::remove_file(out.with_extension("ready")).ok();
+    }
+
+    /// Another user must not read it, not even while it is written.
+    #[test]
+    fn a_private_file_is_for_its_user_only() {
+        let path = std::env::temp_dir().join(format!("peekture-private-{}", std::process::id()));
+        std::fs::remove_file(&path).ok();
+        let mut file = create_private(&path).unwrap();
+        #[cfg(windows)]
+        assert!(std::fs::File::open(&path).is_err(), "open to others");
+        std::io::Write::write_all(&mut file, b"secret").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        drop(file);
+        assert_eq!(std::fs::read(&path).unwrap(), b"secret");
+        #[cfg(windows)]
+        {
+            let sid = os::user_sid().unwrap();
+            let expected = format!("D:P(A;;FA;;;SY)(A;;FA;;;{sid})(A;;SD;;;AU)");
+            assert_eq!(permissions(&path), expected);
+        }
+        let kind = create_private(&path).unwrap_err().kind();
+        assert_eq!(kind, std::io::ErrorKind::AlreadyExists);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Who may do what with the file, as Windows writes it.
+    #[cfg(windows)]
+    fn permissions(path: &std::path::Path) -> String {
+        use windows::Win32::Foundation::{HLOCAL, LocalFree};
+        use windows::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+            SDDL_REVISION_1, SE_FILE_OBJECT,
+        };
+        use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+        use windows::core::{HSTRING, PWSTR};
+        let (mut sd, mut text) = (PSECURITY_DESCRIPTOR::default(), PWSTR::null());
+        let what = DACL_SECURITY_INFORMATION;
+        // SAFETY: every pointer is to a local, and what the calls allocate is
+        // read before it is freed.
+        unsafe {
+            GetNamedSecurityInfoW(
+                &HSTRING::from(path),
+                SE_FILE_OBJECT,
+                what,
+                None,
+                None,
+                None,
+                None,
+                &mut sd,
+            )
+            .ok()
+            .unwrap();
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                sd,
+                SDDL_REVISION_1,
+                what,
+                &mut text,
+                None,
+            )
+            .unwrap();
+            let out = text.to_string().unwrap();
+            LocalFree(Some(HLOCAL(text.0.cast())));
+            LocalFree(Some(HLOCAL(sd.0)));
+            out
+        }
     }
 
     #[cfg(any(windows, target_os = "linux"))]

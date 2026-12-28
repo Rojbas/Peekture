@@ -17,7 +17,6 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 | 27 | Every command deep-clones the undo history for its panic guard | 2 |
 | 28 | Log messages are lost in release builds; `crash.log` grows without limit | 2 |
 | 29 | Unknown parameter keys are ignored | 1 |
-| 31 | `control.json` (the control token) is not atomic and, in portable mode, may be readable by other users | 1 |
 | 32 | Wrong undo label for Remove All Effects; a failed image conversion renders blank without an error | 1 |
 
 ## Parity with the reference app
@@ -140,25 +139,6 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   parse the `"key"` names from the doc string, and skip docs that can't be parsed. 38 is
   the thorough version.
 - **Test.** An unknown key is an error: add the typo case to `hostile_params_are_errors`.
-
-### 31 `control.json`
-
-- **Where.** `apps/peekture/src/control_server.rs`, `start`:
-  `std::fs::write(<data>/control.json, {"port","token","pid"})`. Read by
-  `peekture-cli control` (`apps/peekture-cli/src/main.rs`) and deleted at exit.
-- **What goes wrong.**
-  - The token is the only thing standing between another local user and control of the
-    app: open and save files within the allowed folders, take screenshots.
-  - Installed mode keeps data in the user's profile, which is private by default.
-    Portable mode keeps it next to the exe, where other users may be able to read it.
-  - The write is not atomic, so the CLI can read half a file.
-- **Fix.**
-  - Write it with `write_atomic`.
-  - On Windows, restrict it to the user and SYSTEM without `unsafe`, e.g. run
-    `icacls <file> /inheritance:r /grant:r <user>:F` through `std::process::Command`.
-  - The CLI checks the file's ACL before trusting it.
-  - Never log the token.
-- **Test.** On Windows, after the server starts, `icacls` lists only the user and SYSTEM.
 
 ### 32 Small: undo label, blank image
 

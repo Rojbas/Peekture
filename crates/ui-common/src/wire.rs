@@ -5,6 +5,7 @@
 use serde_json::Value;
 use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
+use std::path::Path;
 
 /// Longest request line.
 pub const MAX_LINE: u64 = 1024 * 1024;
@@ -14,6 +15,15 @@ pub fn new_token() -> std::io::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Write `info` with its token to `path`: at once, so that nobody reads half of
+/// it, and for this user only. In a portable copy's folder other users may read
+/// what they can there, and the token lets them control the program.
+pub fn write_info(path: &Path, info: &Value) -> std::io::Result<()> {
+    let create = &peekture_capture::create_private;
+    peekture_io::write_atomic_with(path, info.to_string().as_bytes(), create)
+        .map_err(std::io::Error::other)
 }
 
 /// Compare without stopping at the first difference.

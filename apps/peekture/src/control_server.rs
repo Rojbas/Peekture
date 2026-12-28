@@ -2,7 +2,7 @@
 //!
 //! Off unless Peekture starts with `--control PORT`. Each launch makes a
 //! fresh 256-bit token and writes `{port, token, pid}` to
-//! `<data>/control.json` (inside the user's profile); the file is removed on
+//! `<data>/control.json`, which only the user may read; the file is removed on
 //! exit. The first line of every connection must be
 //! `{"method":"auth","params":{"token":"…"}}`, within a few seconds; anything
 //! else closes the connection. Then each line is a request
@@ -11,7 +11,7 @@
 //! `peekture-cli control` is a client.
 
 use peekture_ui::{ControlReply, ControlRequest};
-use peekture_ui_common::wire::{new_token, read_line, same_token, send};
+use peekture_ui_common::wire::{new_token, read_line, same_token, send, write_info};
 use serde_json::{Value, json};
 use std::io::BufReader;
 use std::net::{TcpListener, TcpStream};
@@ -53,7 +53,7 @@ pub fn start(
     std::fs::create_dir_all(data_dir)?;
     let info_file = data_dir.join("control.json");
     let info = json!({ "port": port, "token": token, "pid": std::process::id() });
-    std::fs::write(&info_file, info.to_string())?;
+    write_info(&info_file, &info)?;
     serve_listener(listener, token, tx, wake, AUTH_DEADLINE);
     Ok(ControlServer { port, info_file })
 }
@@ -199,6 +199,25 @@ mod tests {
             Ok(0) | Err(_) => None,
             Ok(_) => serde_json::from_str(&line).ok(),
         }
+    }
+
+    /// Written over the old file, a client at that moment read half of it.
+    #[test]
+    fn the_token_file_is_replaced_at_once() {
+        let dir = std::env::temp_dir().join(format!("peekture-control-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let info = dir.join("control.json");
+        std::fs::write(&info, "old").unwrap();
+        let mut reader = std::fs::File::open(&info).unwrap();
+        let server = start(0, &dir, channel().0, nothing).unwrap();
+        let mut read = String::new();
+        std::io::Read::read_to_string(&mut reader, &mut read).unwrap();
+        assert_eq!(read, "old");
+        let v: Value = serde_json::from_slice(&std::fs::read(&info).unwrap()).unwrap();
+        assert_eq!(v["port"], server.port);
+        drop(server);
+        assert!(!info.exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
