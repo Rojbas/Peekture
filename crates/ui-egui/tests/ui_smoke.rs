@@ -7088,6 +7088,74 @@ fn undo_steps(rig: &mut Rig) -> usize {
     n
 }
 
+/// It stayed in the document, not to be seen. So did a drawing that a command
+/// ended before it had a size.
+#[test]
+fn a_box_resized_to_nothing_stays_as_it_was() {
+    let mut rig = Rig::new("to-nothing", false, 1.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.set_tool(Tool::Blur);
+    rig.frames("blur");
+    drag_doc(&mut rig, (100.0, 100.0), (200.0, 160.0));
+    select_last(&mut rig);
+    let (boxes, steps) = (object_boxes(&mut rig), undo_steps(&mut rig));
+    drag_doc(&mut rig, (200.0, 130.0), (100.0, 130.0));
+    assert_eq!(object_boxes(&mut rig), boxes);
+    assert_eq!(undo_steps(&mut rig), steps);
+
+    let from = screen_at(&mut rig, 250.0, 220.0);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let settings = rig.harness.state_mut().settings_mut();
+    let mut beside = settings.style_for(Tool::Magnify);
+    beside.lens_apart = true;
+    settings.tool_styles.insert(Tool::Magnify, beside);
+    for tool in [Tool::Blur, Tool::Magnify] {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.clear_selection();
+        ed.set_tool(tool);
+        rig.harness.hover_at(from);
+        rig.frames("a tool");
+        rig.harness.event(button(true));
+        rig.harness.step();
+        rig.harness.hover_at(from + egui::vec2(40.0, 1.0));
+        rig.harness.step();
+        let ed = rig.harness.state_mut().editor_mut();
+        assert_eq!(ed.doc().unwrap().objects.len(), 2, "{tool:?} being drawn");
+        ed.finish_interactions();
+        assert_eq!(object_boxes(&mut rig), boxes, "{tool:?}");
+        assert_eq!(undo_steps(&mut rig), steps, "{tool:?}");
+        rig.harness.event(button(false));
+        rig.frames("released");
+    }
+}
+
+/// A box lines up with the lens of a magnifier, not only with its source.
+#[test]
+fn a_box_lines_up_with_a_lens() {
+    use peekture_doc::{ObjectKind, Rect};
+    let mut rig = Rig::new("lens-edges", false, 1.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.set_tool(Tool::Blur);
+    let mut style = Tool::Magnify.default_style();
+    (style.lens_apart, style.zoom) = (true, 2.0);
+    let lens = ObjectKind::Magnify {
+        rect: Rect::from_xywh(200.0, 150.0, 80.0, 60.0),
+        source: Some(Rect::from_xywh(20.0, 20.0, 40.0, 30.0)),
+    };
+    ed.edit("Lens", |d| {
+        d.add(lens, style);
+    });
+    ed.clear_selection();
+    rig.frames("a lens");
+    drag_doc(&mut rig, (300.0, 230.0), (282.0, 260.0));
+    assert_eq!(object_boxes(&mut rig)[1][0], 280.0);
+}
+
 /// An object just drawn, or a stamp or step just placed, is not selected, so
 /// Delete leaves it alone and the colour picked next is for the next object:
 /// it changed the one just drawn. What was selected before is not any more.

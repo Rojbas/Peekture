@@ -34,6 +34,12 @@ pub fn outline(o: &Object) -> Option<Rect> {
     }
 }
 
+/// The boxes others line up with: [`outline`], and a magnifier's lens where
+/// that is apart.
+pub fn outlines(o: &Object) -> impl Iterator<Item = Rect> {
+    outline(o).into_iter().chain(o.lens_apart())
+}
+
 /// The left and right (or top and bottom) edges of `rects`, on whole pixels.
 pub fn edges(rects: &[Rect], vertical: bool) -> impl Iterator<Item = f32> {
     rects.iter().flat_map(move |r| {

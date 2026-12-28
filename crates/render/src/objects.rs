@@ -1516,13 +1516,16 @@ fn draw_magnify(pm: &mut Pixmap, rect: Rect, o: &Object) {
             // that was copied.
             let around =
                 Rect::from_center(c, line.width() / zoom / 2.0, line.height() / zoom / 2.0);
-            draw_line(pm, path(around));
-            if let Some((a, b)) = lens_link(around, line, o.lens_shape()) {
-                let mut link = PathBuilder::new();
-                link.move_to(a.x, a.y);
-                link.line_to(b.x, b.y);
-                draw_line(pm, link.finish());
+            // As one: see-through, it was darker where the two met.
+            let mut joined = PathBuilder::new();
+            if let Some(around) = path(around) {
+                joined.push_path(&around);
             }
+            if let Some((a, b)) = lens_link(around, line, o.lens_shape()) {
+                joined.move_to(a.x, a.y);
+                joined.line_to(b.x, b.y);
+            }
+            draw_line(pm, joined.finish());
             // What lies under the lens would show where the source is
             // transparent.
             let mut clear = paint(Color::BLACK);
@@ -1856,6 +1859,42 @@ mod tests {
             };
             let mut pm = Pixmap::new(100, 100).unwrap();
             draw_object(&mut pm, &obj);
+        }
+    }
+
+    #[test]
+    fn a_see_through_outline_is_even_where_the_line_meets_it() {
+        for shape in [ShapeKind::Ellipse, ShapeKind::Rectangle] {
+            for way in [Pt::new(1.0, 1.0), Pt::new(-1.0, 0.4), Pt::new(0.1, -1.0)] {
+                let mut pm = Pixmap::new(400, 400).unwrap();
+                pm.fill(tiny_skia::Color::WHITE);
+                let part = Rect::from_center(Pt::new(200.0, 200.0), 25.0, 20.0);
+                let lens = Rect::from_center(part.center() + way * 120.0, 50.0, 40.0);
+                let o = Object {
+                    id: 1,
+                    cut: false,
+                    kind: ObjectKind::Magnify {
+                        rect: lens,
+                        source: Some(part),
+                    },
+                    style: Style {
+                        stroke: Color::rgba(0, 0, 0, 128),
+                        width: 9.0,
+                        zoom: 2.0,
+                        shape,
+                        lens_apart: true,
+                        ..Style::default()
+                    },
+                };
+                draw_raster(&mut pm, &o, (0, 0), (400, 400));
+                let darkest = pm.pixels().iter().map(|p| p.red()).min();
+                // Drawn twice it was 63; 126 but for the soft edge pixels.
+                assert!(darkest >= Some(100), "{shape:?} {way:?}: {darkest:?}");
+                // And it has no gap there.
+                let line = lens_link(part, lens, shape).unwrap().0;
+                let at = pm.pixel(line.x as u32, line.y as u32).unwrap();
+                assert!(at.red() < 130, "{shape:?} {way:?}: {at:?}");
+            }
         }
     }
 

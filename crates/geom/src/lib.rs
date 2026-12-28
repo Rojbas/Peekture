@@ -117,6 +117,11 @@ impl Rect {
         self.width() <= 0.0 || self.height() <= 0.0
     }
 
+    /// Whether a drawing of this size is taken for a click.
+    pub fn is_tiny(&self) -> bool {
+        self.width().abs() < 3.0 || self.height().abs() < 3.0
+    }
+
     pub fn contains(&self, p: Pt) -> bool {
         p.x >= self.min.x && p.x <= self.max.x && p.y >= self.min.y && p.y <= self.max.y
     }

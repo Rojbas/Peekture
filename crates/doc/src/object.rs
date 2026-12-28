@@ -924,10 +924,12 @@ impl Object {
             ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => a.distance(*b) < 3.0,
             ObjectKind::Pen { points } | ObjectKind::Highlight { points } => points.len() < 2,
             ObjectKind::Step { .. } | ObjectKind::Text { .. } | ObjectKind::Callout { .. } => false,
-            _ => {
-                let b = self.bounds();
-                b.width() < 3.0 || b.height() < 3.0
-            }
+            // Each of the two: between them they always have a size.
+            ObjectKind::Magnify {
+                rect,
+                source: Some(part),
+            } => rect.is_tiny() || part.is_tiny(),
+            _ => self.bounds().is_tiny(),
         }
     }
 }

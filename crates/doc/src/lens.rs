@@ -131,7 +131,12 @@ impl Object {
                 *source = None;
             }
             Some(part) if old != zoom || old_shape != shape => {
-                *rect = follow((part, r, old_shape), (part, zoom, shape));
+                *rect = moved_into(
+                    area,
+                    part,
+                    follow((part, r, old_shape), (part, zoom, shape)),
+                    shape,
+                );
                 *source = Some(part);
                 // Whole pixels when the edit ends: rounded at each step of a
                 // slider, the lens drifted
@@ -213,6 +218,23 @@ fn follow(
         return enlarged(now, zoom, now.center() + d);
     }
     placed(now, zoom, shape, way, gap)
+}
+
+/// `lens` moved onto `area`, when it fits there without touching `part`:
+/// pushed over the edge by a higher zoom, it made the image grow.
+fn moved_into(area: Rect, part: Rect, lens: Rect, shape: ShapeKind) -> Rect {
+    let axis = |lo: f32, hi: f32, from: f32, to: f32| (from - lo).max(0.0) - (hi - to).max(0.0);
+    let by = Pt::new(
+        axis(lens.min.x, lens.max.x, area.min.x, area.max.x),
+        axis(lens.min.y, lens.max.y, area.min.y, area.max.y),
+    );
+    let moved = lens.translate(by);
+    let fits = lens.width() <= area.width() && lens.height() <= area.height();
+    if fits && lens_link(part, moved, shape).is_some() {
+        moved
+    } else {
+        lens
+    }
 }
 
 /// A lens for `part` at 45° to its bottom right, or where that has no room in
@@ -404,6 +426,40 @@ mod tests {
             }
             assert_eq!(slow.lens_source(), Some(part));
         }
+    }
+
+    /// Its bounds cover both, so without a size it counted as something.
+    #[test]
+    fn a_magnifier_of_no_size_is_nothing() {
+        let part = Rect::from_xywh(100.0, 100.0, 60.0, 60.0);
+        let mut o = drawn(part, 2.0, ShapeKind::Ellipse);
+        assert!(!o.is_degenerate());
+        if let ObjectKind::Magnify { source, .. } = &mut o.kind {
+            *source = Some(Rect::from_xywh(100.0, 100.0, 0.0, 60.0));
+        }
+        assert!(o.is_degenerate());
+    }
+
+    /// Its far edge went over the image's, and the image grew.
+    #[test]
+    fn a_higher_zoom_keeps_the_lens_on_the_image() {
+        let part = Rect::from_xywh(AREA.max.x - 400.0, 300.0, 60.0, 60.0);
+        let mut o = drawn(part, 2.0, ShapeKind::Ellipse);
+        restyle(&mut o, |s| s.zoom = 5.0);
+        let lens = o.lens_apart().unwrap();
+        assert_eq!((o.lens_source(), lens.width()), (Some(part), 300.0));
+        assert!(
+            AREA.contains(lens.min) && AREA.contains(lens.max),
+            "{lens:?}"
+        );
+        assert!(lens_link(part, lens, ShapeKind::Ellipse).is_some());
+        // Where it would lie over its source instead, it keeps its place.
+        restyle(&mut o, |s| s.zoom = 8.0);
+        let lens = o.lens_apart().unwrap();
+        assert!(
+            lens_link(part, lens, ShapeKind::Ellipse).is_some(),
+            "{lens:?}"
+        );
     }
 
     /// A Quick Style changes both at once.

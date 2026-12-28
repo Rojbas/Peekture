@@ -1996,7 +1996,7 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
     let others: Vec<Rect> = match dragged {
         Some(id) if snap > 0.0 => (tab.doc.objects.iter())
             .filter(|o| o.id != id)
-            .filter_map(align::outline)
+            .flat_map(align::outlines)
             .collect(),
         _ => Vec::new(),
     };
@@ -2427,6 +2427,13 @@ fn on_release(ed: &mut Editor, settings: &mut Settings) {
                 o.drop_pointer_if_inside(handle);
                 o.normalize();
                 grow_text_box(o);
+                // Resized to nothing it was still there, not to be seen
+                // (`a_box_resized_to_nothing_stays_as_it_was`).
+                if o.is_degenerate()
+                    && let Some(was) = before.get(id)
+                {
+                    o.kind = was.kind.clone();
+                }
             }
             mirror_unmoved_pointers(ed, &before, id);
             ed.commit_drag(label, before);

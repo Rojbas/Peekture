@@ -1367,7 +1367,7 @@ impl Editor {
         self.commit_text_edit();
         self.selecting.drop_polygon();
         let drawn = match self.drag {
-            Drag::Create { id, .. } => Some(id),
+            Drag::Create { id, .. } | Drag::Stroke { id, .. } => Some(id),
             _ => None,
         };
         if let Drag::Create { before, .. }
@@ -1377,11 +1377,22 @@ impl Editor {
         | Drag::Erase { before, .. }
         | Drag::BoxMove { before, .. } = std::mem::replace(&mut self.drag, Drag::None)
         {
-            if let Some(o) = drawn.and_then(|id| self.tab_mut()?.doc.get_mut(id)) {
+            let mut nothing = false;
+            if let Some(id) = drawn
+                && let Some(t) = self.tab_mut()
+                && let Some(o) = t.doc.get_mut(id)
+            {
                 o.normalize();
+                nothing = o.is_degenerate();
                 o.settle_lens(None, before.bounds());
+                if nothing {
+                    t.doc.remove(id);
+                    t.version += 1;
+                }
             }
-            self.commit_drag("Edit", before);
+            if !nothing {
+                self.commit_drag("Edit", before);
+            }
             if drawn.is_some() {
                 self.clear_selection();
             }

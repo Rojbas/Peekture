@@ -231,7 +231,7 @@ pub fn drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32, scale: f32) {
     let snaps = ed.selecting.options.snap && !mods.shift && !mods.command;
     let mut others = Vec::new();
     if snaps && let Some(d) = ed.doc() {
-        others.extend(d.objects.iter().filter_map(align::outline));
+        others.extend(d.objects.iter().flat_map(align::outlines));
     }
     match &mut ed.drag {
         Drag::Select {
