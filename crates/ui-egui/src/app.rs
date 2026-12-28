@@ -1527,6 +1527,10 @@ impl PeektureApp {
     }
 
     fn copy_document(&mut self, doc: Document) -> bool {
+        if let Some(why) = peekture_render::undrawable(&doc) {
+            self.editor.set_status(format!("Not copied: {why}"));
+            return false;
+        }
         if !self.editor.room_for(3 * rendered_bytes(&doc)) {
             return false;
         }
@@ -4166,6 +4170,22 @@ mod tests {
         app.library_action(LibraryAction::Copy(file));
         assert!(app.clipboard.image().is_none());
         assert!(matches!(&app.dialog, Some(Dialog::Message(m)) if !m.is_empty()));
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    /// What would come out blank is neither copied nor shown without a word.
+    #[test]
+    fn an_image_that_cannot_be_drawn_is_reported() {
+        let (data, mut harness) = copy_rig("copy-undrawable");
+        let app = harness.state_mut();
+        app.editor.open(Document::new(RgbaImage::new(0, 0)), None);
+        let said = |app: &PeektureApp| app.editor.status.clone().unwrap().0;
+        assert!(said(app).contains("cannot be drawn"), "{}", said(app));
+        app.editor.status = None;
+        assert!(!app.copy_all());
+        assert!(said(app).contains("Not copied"), "{}", said(app));
+        assert!(app.clipboard.image().is_none());
         drop(harness);
         std::fs::remove_dir_all(&data).ok();
     }

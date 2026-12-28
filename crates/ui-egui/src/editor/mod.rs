@@ -666,6 +666,10 @@ impl Editor {
     pub fn open(&mut self, mut doc: Document, path: Option<PathBuf>) -> usize {
         self.finish_interactions();
         doc.align_to_pixels();
+        // It shows blank, which looks like an empty capture.
+        if let Some(why) = peekture_render::undrawable(&doc) {
+            self.set_status(format!("Not shown in full: {why}"));
+        }
         self.tabs.push(Tab::new(doc, path));
         let i = self.tabs.len() - 1;
         self.active = Some(i);

@@ -37,6 +37,9 @@ pub enum IoError {
     Format(String),
     #[error("too large: {0}")]
     TooLarge(String),
+    /// Exported all the same, it would be blank.
+    #[error("{0}")]
+    Undrawable(String),
 }
 
 pub type Result<T> = std::result::Result<T, IoError>;
@@ -640,6 +643,9 @@ pub fn export_path(path: &Path) -> std::path::PathBuf {
 
 /// Flatten with effects and write a raster image; format from the extension.
 pub fn export(doc: &Document, path: &Path) -> Result<()> {
+    if let Some(why) = peekture_render::undrawable(doc) {
+        return Err(IoError::Undrawable(why));
+    }
     let img = peekture_render::render(doc, &Default::default()).image;
     write_image(&img, path)
 }
@@ -1204,6 +1210,23 @@ mod tests {
         perms.set_readonly(false);
         std::fs::set_permissions(&path, perms).unwrap();
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// It was written blank, one pixel wide and high, without a word.
+    #[test]
+    fn an_image_that_cannot_be_drawn_is_not_exported() {
+        let path = std::env::temp_dir().join(format!("peekture-blank-{}.png", std::process::id()));
+        let layer = ObjectKind::Image {
+            rect: peekture_doc::Rect::from_xywh(0.0, 0.0, 9.0, 9.0),
+            pixels: Arc::new(RgbaImage::new(0, 9)),
+        };
+        let mut with_layer = Document::new(RgbaImage::new(20, 10));
+        with_layer.add(layer, Default::default());
+        for doc in [Document::new(RgbaImage::new(0, 0)), with_layer] {
+            let error = export(&doc, &path).unwrap_err().to_string();
+            assert!(error.contains("cannot be drawn"), "{error}");
+            assert!(!path.exists());
+        }
     }
 
     /// Two writers of one file (a second program, the recovery copy) shared

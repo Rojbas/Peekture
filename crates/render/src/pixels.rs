@@ -27,7 +27,15 @@ pub(crate) fn pixmap_of(data: &[u8], w: u32, h: u32) -> Pixmap {
     pm
 }
 
-/// Straight RGBA image → premultiplied tiny-skia pixmap.
+/// Whether [`image_to_pixmap`] can draw `img`: it has pixels, and no more in a
+/// row than tiny-skia takes.
+pub(crate) fn drawable(img: &RgbaImage) -> bool {
+    let (w, h) = img.dimensions();
+    h > 0 && (1..=i32::MAX as u32 / 4).contains(&w)
+}
+
+/// Straight RGBA image → premultiplied tiny-skia pixmap; a blank one for an
+/// image that cannot be drawn ([`crate::undrawable`] tells).
 pub fn image_to_pixmap(img: &RgbaImage) -> Pixmap {
     image_into_pixmap(img.clone())
 }
@@ -36,6 +44,10 @@ pub fn image_to_pixmap(img: &RgbaImage) -> Pixmap {
 pub(crate) fn image_into_pixmap(img: RgbaImage) -> Pixmap {
     let (w, h) = img.dimensions();
     let mut data = img.into_raw();
+    // An image may hold more bytes than its size takes (one from the clipboard
+    // is made of what is there); a pixmap may not, and it came out blank
+    // (`an_image_with_bytes_to_spare_is_drawn`).
+    data.truncate(w as usize * h as usize * 4);
     in_shares(&mut data, |share| {
         for p in share {
             let [r, g, b, a] = *p;

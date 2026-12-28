@@ -17,7 +17,6 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 | 27 | Every command deep-clones the undo history for its panic guard | 2 |
 | 28 | Log messages are lost in release builds; `crash.log` grows without limit | 2 |
 | 29 | Unknown parameter keys are ignored | 1 |
-| 32 | Wrong undo label for Remove All Effects; a failed image conversion renders blank without an error | 1 |
 
 ## Parity with the reference app
 
@@ -139,20 +138,6 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   parse the `"key"` names from the doc string, and skip docs that can't be parsed. 38 is
   the thorough version.
 - **Test.** An unknown key is an error: add the typo case to `hostile_params_are_errors`.
-
-### 32 Small: undo label, blank image
-
-- **(a) The undo label.** In `crates/engine/src/commands.rs`, `remove_effects` calls
-  `s.edit("Remove Effects", …)`, but its spec label is "Remove All Effects".
-  - Cause: 17 `s.edit("…")` literals repeat the labels by hand.
-  - Fix: `execute` stores the running command's label in `Session`, and `edit` uses it.
-    Alternatively, a test that checks every command's undo label against its spec.
-- **(b) The blank image.** In `crates/render/src/pixels.rs`, `image_to_pixmap` returns a
-  1 × 1 pixmap when `IntSize::from_wh` fails, and a blank `w × h` one when
-  `Pixmap::from_vec` fails.
-  - Effect: the image silently goes missing from the canvas and from exports.
-  - Fix: return a `Result`; exports report the error and the canvas logs it.
-  - Test: a zero-size image is an error, not blank.
 
 ### 33 `.peekture` format versioning
 

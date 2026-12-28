@@ -1164,7 +1164,7 @@ fn clear_effects(s: &mut Session, _: &Value) -> Result<Value> {
     if s.doc.effects.is_empty() {
         return Ok(Value::Null);
     }
-    s.edit("Remove Effects", |d| {
+    s.edit("Remove All Effects", |d| {
         d.effects.clear();
         Ok(())
     })?;
@@ -1569,6 +1569,59 @@ mod tests {
         assert!(!h.can_undo());
         assert_eq!((d.width(), d.height()), (100, 80));
         assert_eq!(d.original, Some(area));
+    }
+
+    /// Undo and Redo name what the user picked. What a command adds, or which
+    /// way it turns, is said instead of the command's own name.
+    #[test]
+    fn an_undo_step_is_named_after_its_command() {
+        let effect = json!({ "effect": "Grayscale" });
+        for (id, p) in [
+            ("edit.duplicate", json!({ "ids": [1] })),
+            ("edit.delete", json!({ "ids": [1] })),
+            ("image.flatten", json!({ "ids": [1] })),
+            ("image.flattenAll", json!({})),
+            ("object.bringToFront", json!({ "ids": [1] })),
+            ("object.sendToBack", json!({ "ids": [2] })),
+            ("image.trim", json!({})),
+            (
+                "image.crop",
+                json!({ "x": 0, "y": 0, "width": 9, "height": 9 }),
+            ),
+            ("image.resize", json!({ "width": 50 })),
+            ("image.canvasSize", json!({ "left": 9 })),
+            ("image.rotate", json!({})),
+            ("image.flipHorizontal", json!({})),
+            ("image.flipVertical", json!({})),
+            ("image.cutOut", json!({ "from": 3, "to": 9 })),
+            ("object.add", arrow()),
+            (
+                "object.setStyle",
+                json!({ "ids": [1], "style": { "width": 12 } }),
+            ),
+            ("object.move", json!({ "ids": [1], "dx": 5 })),
+            ("effects.add", effect.clone()),
+            ("effects.remove", json!({ "index": 0 })),
+            ("effects.clear", json!({})),
+        ] {
+            let (mut d, mut h) = (doc(), History::default());
+            // Something to trim, flip and turn.
+            for x in 30..40 {
+                d.base_mut().put_pixel(x, 20, image::Rgba([9, 0, 0, 255]));
+            }
+            run(&mut d, &mut h, "object.add", arrow()).unwrap();
+            run(&mut d, &mut h, "object.add", arrow()).unwrap();
+            run(&mut d, &mut h, "effects.add", effect.clone()).unwrap();
+            let mut s = Session::new(&mut d, &mut h, vec![1]);
+            execute_id(&mut s, id, &p).unwrap();
+            let label = h.undo_label().unwrap();
+            match id {
+                "object.add" => assert_eq!(label, "Add Arrow"),
+                "effects.add" => assert_eq!(label, "Add Grayscale"),
+                "image.rotate" => assert_eq!(label, "Rotate Right"),
+                _ => assert_eq!(label, find(id).unwrap().label, "{id}"),
+            }
+        }
     }
 
     /// An edit that leaves the document as it was is no step: it does not

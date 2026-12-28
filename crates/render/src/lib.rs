@@ -18,7 +18,7 @@ pub use objects::{Drawn, SHADOW_REACH, drawn_bounds, is_layered, shows_in};
 pub use pixels::{box_blur_rgba, image_to_pixmap, pixmap_into_image, pixmap_to_image};
 pub use text::{LINE_HEIGHT, TextEngine, font_data, measure_text};
 
-use peekture_doc::{Document, Pt, RgbaImage};
+use peekture_doc::{Document, ObjectKind, Pt, RgbaImage};
 use tiny_skia::Pixmap;
 
 /// Options for a render pass.
@@ -48,6 +48,21 @@ pub fn render_canvas(doc: &Document, opts: &RenderOptions) -> Pixmap {
         objects::draw_object(&mut pm, obj);
     }
     pm
+}
+
+/// Why `doc` cannot be drawn, if it cannot: an image in it without pixels, say.
+/// It is blank in a render, so what is exported, copied or shown is asked about
+/// first (`an_image_that_cannot_be_drawn_is_not_exported` in `peekture-io`).
+pub fn undrawable(doc: &Document) -> Option<String> {
+    let layers = doc.objects.iter().filter_map(|o| match &o.kind {
+        ObjectKind::Image { pixels, .. } => Some(pixels),
+        _ => None,
+    });
+    let bad = std::iter::once(&doc.base)
+        .chain(layers)
+        .find(|img| !pixels::drawable(img))?;
+    let (w, h) = bad.dimensions();
+    Some(format!("an image of {w} × {h} pixels cannot be drawn"))
 }
 
 /// Render the document as it would be exported.
@@ -93,7 +108,7 @@ pub fn render_style_swatch(obj: &peekture_doc::Object, w: u32, h: u32) -> RgbaIm
 #[cfg(test)]
 mod tests {
     use super::*;
-    use peekture_doc::{Color, Effect, ObjectKind, Rect, Style};
+    use peekture_doc::{Color, Effect, Rect, Style};
 
     fn white(w: u32, h: u32) -> Document {
         Document::new(RgbaImage::from_pixel(
@@ -101,6 +116,16 @@ mod tests {
             h,
             image::Rgba([255, 255, 255, 255]),
         ))
+    }
+
+    #[test]
+    fn an_image_with_bytes_to_spare_is_drawn() {
+        let image = RgbaImage::from_raw(3, 2, vec![200; 3 * 2 * 4 + 5]).unwrap();
+        let doc = Document::new(image);
+        assert_eq!(undrawable(&doc), None);
+        let out = render(&doc, &RenderOptions::default()).image;
+        assert_eq!(out.dimensions(), (3, 2));
+        assert_eq!(out.get_pixel(2, 1).0, [200; 4]);
     }
 
     /// Every pixel is either untouched white or exactly one of `colors`.
