@@ -5,8 +5,8 @@ use crate::pixels::{
 };
 use crate::text::{TextAlign, draw_text, draw_text_color};
 use peekture_doc::{
-    ArrowCap, BlurMode, CalloutPart, CalloutShape, Color, Object, ObjectKind, Pt, Rect, ShapeKind,
-    StampKind, Style, callout_fold, callout_parts, callout_text_rect, lens_link,
+    ArrowCap, Badge, BlurMode, CalloutPart, CalloutShape, Color, Object, ObjectKind, Pt, Rect,
+    ShapeKind, StampKind, Style, callout_fold, callout_parts, callout_text_rect, lens_link,
 };
 use tiny_skia::{
     BlendMode, FillRule, FilterQuality, IntSize, LineCap, LineJoin, Mask, Paint, Path, PathBuilder,
@@ -521,11 +521,11 @@ fn draw_vector(pm: &mut Pixmap, obj: &Object, ts: Transform) {
             s,
             ts,
         ),
-        ObjectKind::Step {
-            center,
-            number,
-            turn,
-        } => draw_step(pm, *center, *number, *turn, s, ts),
+        ObjectKind::Step { number, .. } => {
+            if let Some(badge) = obj.badge() {
+                draw_step(pm, &badge, *number, s, ts);
+            }
+        }
         ObjectKind::Stamp { rect } => draw_stamp(pm, rect.normalized(), s, ts),
         ObjectKind::Pen { points } => {
             if let Some(path) = smooth_polyline(points) {
@@ -974,48 +974,59 @@ fn draw_callout(pm: &mut Pixmap, rect: Rect, tails: &[Pt], text: &str, s: &Style
 // ---------------------------------------------------------------- step
 
 /// A raindrop: the badge's circle with a point.
-fn drop_path(center: Pt, r: f32, turn: f32) -> Option<Path> {
-    let [tip, from, to] = Object::step_drop(center, r, turn);
+fn drop_path(b: &Badge) -> Option<Path> {
+    let (tip, from, span) = b.drop();
     let mut pb = PathBuilder::new();
     pb.move_to(tip.x, tip.y);
-    pb.line_to(from.x, from.y);
+    let start = b.round(from);
+    pb.line_to(start.x, start.y);
     // Round the far side in four curves, each a part of the circle.
-    let start = (from - center).y.atan2((from - center).x);
-    let end = (to - center).y.atan2((to - center).x);
-    let part = (end - start).rem_euclid(std::f32::consts::TAU) / 4.0;
-    let pull = r * 4.0 / 3.0 * (part / 4.0).tan();
+    let part = span / 4.0;
+    let pull = 4.0 / 3.0 * (part / 4.0).tan();
     let on = |angle: f32| {
-        let way = Pt::new(angle.cos(), angle.sin());
-        (center + way * r, Pt::new(-way.y, way.x) * pull)
+        let way = Pt::new(-angle.sin() * b.half.x, angle.cos() * b.half.y);
+        (b.round(angle), way * pull)
     };
     for i in 0..4 {
-        let (a, a_way) = on(start + part * i as f32);
-        let (b, b_way) = on(start + part * (i + 1) as f32);
-        let (c1, c2) = (a + a_way, b - b_way);
-        pb.cubic_to(c1.x, c1.y, c2.x, c2.y, b.x, b.y);
+        let (a, a_way) = on(from + part * i as f32);
+        let (z, z_way) = on(from + part * (i + 1) as f32);
+        let (c1, c2) = (a + a_way, z - z_way);
+        pb.cubic_to(c1.x, c1.y, c2.x, c2.y, z.x, z.y);
     }
     pb.close();
     pb.finish()
 }
 
-fn draw_step(pm: &mut Pixmap, center: Pt, number: u32, turn: f32, s: &Style, ts: Transform) {
-    let r = Object::step_radius(s);
+fn draw_step(pm: &mut Pixmap, b: &Badge, number: u32, s: &Style, ts: Transform) {
     let bg = if s.fill.a > 0 { s.fill } else { s.stroke };
-    let half = Object::step_half_side(s);
-    let square = Rect::from_center(center, half, half);
-    let (path, room) = match s.step_shape {
-        ShapeKind::Rectangle => (rect_path(square), 1.7 * half),
-        ShapeKind::RoundedRectangle => (rounded_rect_path(square, half * 0.35), 1.6 * half),
-        ShapeKind::Drop => (drop_path(center, r, turn), 1.5 * r),
-        _ => (circle(center, r), 1.5 * r),
+    // `room`: how much of the badge the label may take.
+    let (path, room) = match b.shape {
+        ShapeKind::Rectangle => (rect_path(b.frame()), 1.53),
+        ShapeKind::RoundedRectangle => {
+            let r = b.frame();
+            let corner = r.width().min(r.height()) * 0.175;
+            (rounded_rect_path(r, corner), 1.44)
+        }
+        ShapeKind::Drop => (drop_path(b), 1.5),
+        _ => (
+            ellipse_path(Rect::from_center(b.center, b.half.x, b.half.y)),
+            1.5,
+        ),
+    };
+    let path = if b.angle == 0.0 {
+        path
+    } else {
+        let turn = Transform::from_rotate_at(b.angle.to_degrees(), b.center.x, b.center.y);
+        path.and_then(|p| p.transform(turn))
     };
     if let Some(path) = path {
         pm.fill_path(&path, &paint(bg), FillRule::Winding, ts, None);
         if s.stroke.a > 0 && s.fill.a > 0 && s.width > 0.0 {
             let st = Stroke {
                 width: (s.width * 0.5).max(1.0),
-                line_join: if s.step_shape == ShapeKind::Drop {
-                    // A sharp point stuck out of the bounds.
+                line_join: if b.shape == ShapeKind::Drop || (2.0 * b.angle).sin().abs() > 1e-3 {
+                    // A sharp point, or the corner of a slanted square, stuck
+                    // out of the bounds.
                     LineJoin::Round
                 } else {
                     LineJoin::Miter
@@ -1031,11 +1042,21 @@ fn draw_step(pm: &mut Pixmap, center: Pt, number: u32, turn: f32, s: &Style, ts:
         opacity: 1.0,
         ..s.clone()
     };
-    // Long labels ("XVIII", "AB", "100") shrink to fit across the badge.
+    // Long labels ("XVIII", "AB", "100") shrink to fit across the badge, and
+    // all of them in a flat one. Capitals and digits are 0.72 of the size.
     let (w, _) = crate::text::measure_text(&label, &label_style, None);
-    if w > room && w > 0.0 {
-        label_style.font_size *= room / w;
-    }
+    let fits = b.chord() * room;
+    let k = (fits.x / w.max(1.0)).min(fits.y / (label_style.font_size * 0.72));
+    label_style.font_size *= k.min(1.0);
+    let r = b.half.x.max(b.half.y);
+    // In a narrow raindrop, a little towards its point: it fills the width.
+    let center = if b.shape == ShapeKind::Drop {
+        let ahead = 0.25 * b.half.x * (1.0 - b.half.x / r);
+        let way = if b.left { -ahead } else { ahead };
+        b.turned(b.center + Pt::new(way, 0.0))
+    } else {
+        b.center
+    };
     draw_text(
         pm,
         &label,
@@ -1796,6 +1817,7 @@ mod tests {
                 center: Pt::new(50.0, 50.0),
                 number: 7,
                 turn: peekture_doc::Object::STEP_TURN,
+                stretch: None,
             },
             ObjectKind::Stamp {
                 rect: Rect::from_xywh(-5e5, -5e5, 1e6, 1e6),

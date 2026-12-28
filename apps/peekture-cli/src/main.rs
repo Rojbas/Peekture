@@ -318,6 +318,7 @@ fn main() -> Result<()> {
                             center: Pt::new(x + cw / 2.0, y + ch / 2.0),
                             number: i as u32 + 1,
                             turn: peekture_doc::Object::STEP_TURN,
+                            stretch: None,
                         },
                         _ => K::Text {
                             rect: r,
@@ -560,6 +561,7 @@ fn demo_document() -> Document {
                 center: Pt::new(*x, 230.0),
                 number: i as u32 + 1,
                 turn: peekture_doc::Object::STEP_TURN,
+                stretch: None,
             },
             tool(&T::Step),
         );

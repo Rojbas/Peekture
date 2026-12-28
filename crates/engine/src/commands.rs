@@ -558,8 +558,18 @@ pub fn numbers_into_range(doc: &mut Document) {
             }
         }
         // The next step's number is one more.
-        if let ObjectKind::Step { number, turn, .. } = &mut o.kind {
+        if let ObjectKind::Step {
+            number,
+            turn,
+            stretch,
+            ..
+        } = &mut o.kind
+        {
             bring(turn, -360.0, 360.0, peekture_doc::Object::STEP_TURN);
+            if let Some(s) = stretch {
+                bring(&mut s.x, -1.0, 1.0, 1.0);
+                bring(&mut s.y, peekture_doc::Object::STEP_STRETCH, 1.0, 1.0);
+            }
             *number = (*number).min(MAX_NUMBER as u32);
         }
     }
@@ -1031,11 +1041,18 @@ fn add_object(s: &mut Session, p: &Value) -> Result<Value> {
             )));
         }
     }
-    if let ObjectKind::Step { turn, .. } = &kind
-        && !(-360.0..=360.0).contains(turn)
-    {
+    if let ObjectKind::Step { turn, stretch, .. } = &kind {
         // As a file is read, too.
-        return Err(bad("“turn” must be from -360 to 360 degrees"));
+        if !(-360.0..=360.0).contains(turn) {
+            return Err(bad("“turn” must be from -360 to 360 degrees"));
+        }
+        let least = peekture_doc::Object::STEP_STRETCH;
+        let part = |v: f32| (least..=1.0).contains(&v);
+        if stretch.is_some_and(|s| !part(s.x.abs()) || !part(s.y)) {
+            return Err(bad(format!(
+                "“stretch” must be from {least} to 1 (“x” negative: the point is on the left)"
+            )));
+        }
     }
     s.room_for_first_object()?;
     let tool = crate::tools::tool_for_kind(&kind).unwrap_or(crate::Tool::Move);
@@ -2062,6 +2079,7 @@ mod tests {
                     center: Pt::new(5.0, 5.0),
                     number: 1,
                     turn: peekture_doc::Object::STEP_TURN,
+                    stretch: None,
                 };
                 d.add(step, Style::default());
             }
@@ -2209,6 +2227,14 @@ mod tests {
             (
                 "object.add",
                 json!({ "kind": { "Step": { "center": { "x": 5, "y": 5 }, "number": 1, "turn": 450 } } }),
+            ),
+            (
+                "object.add",
+                json!({ "kind": { "Step": { "center": { "x": 5, "y": 5 }, "number": 1, "stretch": { "x": 0, "y": 1 } } } }),
+            ),
+            (
+                "object.add",
+                json!({ "kind": { "Step": { "center": { "x": 5, "y": 5 }, "number": 1, "stretch": { "x": 1, "y": -1 } } } }),
             ),
             (
                 "object.add",

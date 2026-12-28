@@ -106,13 +106,11 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         Some(o) => o.style.clone(),
         None => settings.style_for(tool),
     };
+    without_size(tool, &mut style);
     let orig = style.clone();
 
-    let saved = tool.quick_styles().contains(&style)
-        || settings
-            .custom_quick_styles
-            .get(&tool)
-            .is_some_and(|l| l.contains(&style));
+    let saved =
+        tool.quick_styles().contains(&style) || custom_styles(settings, tool).contains(&style);
     // The headers, the splitter room and the bands below it stack without
     // gaps (the headers touch all the way up); the content inside keeps the
     // normal spacing.
@@ -246,6 +244,9 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         // resized object's 500 px width must not become every new arrow's.
         let mut for_tool = style.clone();
         peekture_engine::commands::style_into_range(&mut for_tool);
+        if tool == Tool::Step {
+            for_tool.font_size = settings.style_for(tool).font_size;
+        }
         settings.tool_styles.insert(tool, for_tool);
         if ed.selected.is_some() {
             ed.begin_style_edit();
@@ -268,7 +269,10 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
                         && (oid == id || super::tool_for_kind(&o.kind) == Some(tool))
                     {
                         let own = quick.unwrap_or(&o.style);
-                        let new = own.with_changes(&before_props, &style);
+                        let mut new = own.with_changes(&before_props, &style);
+                        if tool == Tool::Step {
+                            new.font_size = o.style.font_size;
+                        }
                         let was = o.style.clone();
                         o.set_style(new);
                         o.settle_lens(Some(&was), image);
@@ -278,6 +282,25 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
             }
         }
     }
+}
+
+/// A step's size is set on the image, not here: a Quick Style neither has one
+/// nor changes it (`a_quick_style_leaves_the_size_of_a_step`).
+fn without_size(tool: Tool, style: &mut Style) {
+    if tool == Tool::Step {
+        style.font_size = tool.default_style().font_size;
+    }
+}
+
+/// The Quick Styles the user added.
+fn custom_styles(settings: &Settings, tool: Tool) -> Vec<Style> {
+    let mut all = settings
+        .custom_quick_styles
+        .get(&tool)
+        .cloned()
+        .unwrap_or_default();
+    all.iter_mut().for_each(|s| without_size(tool, s));
+    all
 }
 
 /// Height of the Select All band at the panel's bottom: a line along its
@@ -483,6 +506,7 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
                 center: Pt::new(w * 0.5, h * 0.5),
                 number: 1,
                 turn: peekture_doc::Object::STEP_TURN,
+                stretch: None,
             }
         }
         Tool::Stamp => {
@@ -648,11 +672,7 @@ fn quick_styles(
     whole_rows: bool,
 ) {
     let builtin = tool.quick_styles();
-    let custom = settings
-        .custom_quick_styles
-        .get(&tool)
-        .cloned()
-        .unwrap_or_default();
+    let custom = custom_styles(settings, tool);
     let mut all: Vec<Style> = builtin.iter().chain(custom.iter()).cloned().collect();
     // A style that is not in the list yet is shown as a faded, temporary
     // swatch; its small "+" adds it permanently. So is a selected object's
@@ -934,6 +954,13 @@ fn quick_styles(
                                     egui::Stroke::new(2.0, pal.accent),
                                     egui::StrokeKind::Inside,
                                 );
+                            }
+                            // The others say what they are where they are drawn.
+                            if !matches!(tool, Tool::Eraser | Tool::Spotlight) {
+                                resp.widget_info(|| {
+                                    let kind = egui::WidgetType::Button;
+                                    egui::WidgetInfo::selected(kind, true, selected, "Quick Style")
+                                });
                             }
                             // Inside the outline of the selected one.
                             crate::dropdown::focus_mark(ui, rect.shrink(3.0), &resp);
@@ -1432,8 +1459,6 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 });
                 props::color_button(ui, "step-text-color", &mut s.text_color, false);
             });
-            let max = size_max(scale, 96.0, MAX_FONT_SIZE);
-            props::slider_row(ui, "Size", &mut s.font_size, 8.0..=max, "", true);
             opacity_row(ui, s);
             step_number(ui, ed);
         }

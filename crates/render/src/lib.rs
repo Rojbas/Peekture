@@ -291,6 +291,7 @@ mod tests {
                     center: Pt::new(50.0, 50.0),
                     number: 18,
                     turn: peekture_doc::Object::STEP_TURN,
+                    stretch: None,
                 },
                 Style {
                     fill: Color::RED,
@@ -327,6 +328,83 @@ mod tests {
         assert!(far_roman < 22.0, "XVIII reaches {far_roman}");
         let (n_letters, _) = label(&badge(ShapeKind::Ellipse, StepLabel::UpperLetters));
         assert!(n_letters > 20, "R shows");
+    }
+
+    /// The number of a stretched or turned step is not: it is upright, and as
+    /// large as fits.
+    #[test]
+    fn a_stretched_step_keeps_its_number_in_shape() {
+        use peekture_doc::{Pt, ShapeKind};
+        let number = |shape, turn, stretch| {
+            let black = image::Rgba([0, 0, 0, 255]);
+            let mut doc = Document::new(RgbaImage::from_pixel(200, 200, black));
+            let step = ObjectKind::Step {
+                center: Pt::new(100.0, 100.0),
+                number: 3,
+                turn,
+                stretch: Some(stretch),
+            };
+            let style = Style {
+                fill: Color::RED,
+                stroke: Color::TRANSPARENT,
+                text_color: Color::WHITE,
+                font_size: 60.0,
+                shadow: false,
+                step_shape: shape,
+                ..Style::default()
+            };
+            doc.add(step, style);
+            let img = flatten(&doc);
+            // The box of the pixels lighter than a level of green or red.
+            let side = |channel: usize| {
+                let lit = |p: &image::Rgba<u8>| p.0[channel] > 150;
+                let on: Vec<_> = img.enumerate_pixels().filter(|(.., p)| lit(p)).collect();
+                let span = |v: Vec<u32>| v.iter().max().unwrap() - v.iter().min().unwrap() + 1;
+                let across = span(on.iter().map(|(x, ..)| *x).collect());
+                let down = span(on.iter().map(|(_, y, _)| *y).collect());
+                (across as f32, down as f32)
+            };
+            (side(1), side(0))
+        };
+        for shape in [ShapeKind::Ellipse, ShapeKind::Rectangle, ShapeKind::Drop] {
+            let ((w, h), _) = number(shape, 0.0, Pt::new(1.0, 1.0));
+            // Half as wide: the same digit. Turned to its side: lower.
+            let ((w2, h2), (bw, bh)) = number(shape, 0.0, Pt::new(0.5, 1.0));
+            assert!(bh > 1.5 * bw, "{shape:?} is narrow");
+            assert_eq!((w, h), (w2, h2), "{shape:?}");
+            let ((w3, h3), (bw, bh)) = number(shape, 90.0, Pt::new(0.3, 1.0));
+            assert!(bw > bh, "{shape:?} lies down");
+            assert!(h3 < 0.8 * h && h3 > w3, "{shape:?}: {w3} x {h3}");
+            assert!((w3 / h3 - w / h).abs() < 0.1, "{shape:?}: not squeezed");
+        }
+    }
+
+    /// Its corners stuck out of its bounds, and were cut off at the edge of
+    /// the image.
+    #[test]
+    fn the_outline_of_a_turned_square_step_is_within_its_bounds() {
+        let white = image::Rgba([255, 255, 255, 255]);
+        let mut doc = Document::new(RgbaImage::from_pixel(200, 200, white));
+        let step = ObjectKind::Step {
+            center: peekture_doc::Pt::new(100.0, 100.0),
+            number: 1,
+            turn: 225.0,
+            stretch: None,
+        };
+        let style = Style {
+            fill: Color::RED,
+            stroke: Color::BLUE,
+            width: 40.0,
+            shadow: false,
+            step_shape: peekture_doc::ShapeKind::Rectangle,
+            ..Style::default()
+        };
+        let id = doc.add(step, style);
+        let within = doc.get(id).unwrap().outer_bounds().expand(1.0);
+        for (x, y, p) in flatten(&doc).enumerate_pixels() {
+            let at = peekture_doc::Pt::new(x as f32 + 0.5, y as f32 + 0.5);
+            assert!(within.contains(at) || *p == white, "{x}, {y}: {within:?}");
+        }
     }
 
     #[test]
@@ -473,6 +551,7 @@ mod tests {
                 center: Pt::new(100.0, 100.0),
                 number: 88,
                 turn: peekture_doc::Object::STEP_TURN,
+                stretch: None,
             },
             ObjectKind::Stamp { rect: r },
             ObjectKind::Pen {
@@ -513,6 +592,17 @@ mod tests {
                 ..Style::default()
             },
         ));
+        for turn in [90.0, 135.0, 200.0] {
+            for stretch in [Pt::new(-0.4, 1.0), Pt::new(1.0, 0.5)] {
+                let step = ObjectKind::Step {
+                    center: Pt::new(100.0, 100.0),
+                    number: 88,
+                    turn,
+                    stretch: Some(stretch),
+                };
+                kinds.push((step, Style::default()));
+            }
+        }
         for (kind, style) in kinds {
             for (width, shape) in [
                 (0.0, ShapeKind::Rectangle),
@@ -586,6 +676,7 @@ mod tests {
                 center: P::new(100.0, 100.0),
                 number: 3,
                 turn: peekture_doc::Object::STEP_TURN,
+                stretch: None,
             },
             ObjectKind::Stamp { rect: r },
             ObjectKind::Pen {

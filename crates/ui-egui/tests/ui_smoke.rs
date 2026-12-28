@@ -4756,6 +4756,7 @@ fn a_step_number_beyond_the_box_survives_being_shown() {
                 center: Pt::new(100.0, 100.0),
                 number: 5000,
                 turn: peekture_doc::Object::STEP_TURN,
+                stretch: None,
             },
             Style::default(),
         );
@@ -5145,6 +5146,7 @@ fn a_thicker_outline_grows_inwards() {
             center,
             number: 1,
             turn: peekture_doc::Object::STEP_TURN,
+            stretch: None,
         },
     ] {
         for width in [1.0, 2.0, 3.0, 7.0, 12.0] {
@@ -6697,12 +6699,9 @@ fn the_size_sliders_go_further_on_a_large_image() {
     let mut rig = Rig::new("large-sliders", false, 1.0);
     let ctx = rig.harness.ctx.clone();
     for (size, ends) in [
-        ((960, 540), [40.0, 8.0, 160.0, 20.0, 96.0, 200.0, 60.0]),
-        ((100, 7680), [160.0, 8.0, 640.0, 80.0, 384.0, 400.0, 240.0]),
-        (
-            (40_000, 100),
-            [400.0, 8.0, 1000.0, 400.0, 1000.0, 400.0, 1000.0],
-        ),
+        ((960, 540), [40.0, 8.0, 160.0, 20.0, 200.0, 60.0]),
+        ((100, 7680), [160.0, 8.0, 640.0, 80.0, 400.0, 240.0]),
+        ((40_000, 100), [400.0, 8.0, 1000.0, 400.0, 400.0, 1000.0]),
     ] {
         let image = json!({ "width": size.0, "height": size.1 });
         let app = rig.harness.state_mut();
@@ -6712,7 +6711,6 @@ fn the_size_sliders_go_further_on_a_large_image() {
             (Tool::Magnify, "Zoom"),
             (Tool::Text, "Font Size"),
             (Tool::Text, "Outline Width"),
-            (Tool::Step, "Size"),
             (Tool::Eraser, "Size"),
             (Tool::Blur, "Intensity"),
         ];
@@ -6725,7 +6723,6 @@ fn the_size_sliders_go_further_on_a_large_image() {
                 "Zoom" => s.zoom,
                 "Font Size" => s.font_size,
                 "Intensity" => s.intensity,
-                "Size" if tool == Tool::Step => s.font_size,
                 _ => s.width,
             };
             assert_eq!(v, end, "{size:?} {tool:?} {label}");
@@ -7006,58 +7003,177 @@ fn a_colour_picked_after_drawing_is_for_the_next_object() {
     assert_eq!(object_boxes(&mut rig).len(), 2);
 }
 
-/// Its point dragged to the other side turns the raindrop round, in one undo
-/// step; the next step points the same way, and Shift keeps to 45°.
-#[test]
-fn a_raindrop_step_turns_round_by_its_point() {
-    use peekture_doc::{ObjectKind, Pt, Style};
-    let turns = |rig: &mut Rig| -> Vec<f32> {
-        let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
-        doc.objects
-            .iter()
-            .filter_map(|o| match o.kind {
-                ObjectKind::Step { turn, .. } => Some(turn),
-                _ => None,
-            })
-            .collect()
-    };
-    let mut rig = Rig::new("raindrop", false, 1.0);
+fn step_badges(rig: &mut Rig) -> Vec<peekture_doc::Badge> {
+    let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+    doc.objects.iter().filter_map(|o| o.badge()).collect()
+}
+
+/// A raindrop, 20 px in radius with its point 32 px to the left of 100, 100,
+/// without an outline and selected.
+fn placed_raindrop(name: &str) -> Rig {
+    let mut rig = Rig::new(name, false, 1.0);
     let app = rig.harness.state_mut();
     app.editor_mut().set_tool(Tool::Step);
-    let drop = Style {
+    let drop = peekture_doc::Style {
         step_shape: peekture_doc::ShapeKind::Drop,
+        stroke: peekture_doc::Color::TRANSPARENT,
+        font_size: 20.0 / 0.9,
         ..Tool::Step.default_style()
     };
     app.settings_mut().tool_styles.insert(Tool::Step, drop);
     rig.frames("tool");
     click_doc(&mut rig, 100.0, 100.0);
-    assert_eq!(turns(&mut rig), [180.0]);
-    let [left, top, right, bottom] = object_boxes(&mut rig)[0];
-    let r = right - 100.0;
-    assert!(100.0 - left > 1.5 * r, "the point is on the left");
-    assert!((100.0 - top - r).abs() < 0.01 && (bottom - 100.0 - r).abs() < 0.01);
-    // The point itself is part of it, the corner above it is not.
-    let o = rig.harness.state_mut().editor_mut().doc().unwrap().objects[0].clone();
-    assert!(o.hit_test(Pt::new(left + 1.0, 100.0), 0.0));
-    assert!(!o.hit_test(Pt::new(left + 1.0, top + 1.0), 0.0));
-
     select_last(&mut rig);
-    let steps = undo_steps(&mut rig);
-    drag_doc(&mut rig, (left, 100.0), (150.0, 100.0));
-    assert_eq!(turns(&mut rig), [0.0]);
-    assert_eq!(undo_steps(&mut rig), steps + 1);
-    let [_, _, tip, _] = object_boxes(&mut rig)[0];
-    assert!(tip - 100.0 > 1.5 * r, "the point is on the right");
+    rig
+}
 
-    drag_doc_holding(
-        &mut rig,
-        egui::Modifiers::SHIFT,
-        (tip, 100.0),
-        (103.0, 160.0),
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.6
+}
+
+/// The boxes on its sides stretch a step, and its side dragged past the other
+/// turns it round, each in one undo step. The next step looks the same.
+#[test]
+fn a_step_is_resized_and_turned_round_by_its_sides() {
+    let mut rig = placed_raindrop("step-sides");
+    let steps = undo_steps(&mut rig);
+    drag_doc(&mut rig, (94.0, 120.0), (94.0, 160.0));
+    let b = step_badges(&mut rig)[0];
+    assert!(near(b.half.x, 20.0) && near(b.half.y, 40.0), "{b:?}");
+    assert_eq!(undo_steps(&mut rig), steps + 1);
+
+    drag_doc(&mut rig, (68.0, 120.0), (172.0, 120.0));
+    let b = step_badges(&mut rig)[0];
+    assert!(!b.left && b.angle == 0.0, "{b:?}");
+    let [left, top, right, bottom] = object_boxes(&mut rig)[0];
+    assert!(near(left, 120.0) && near(right, 172.0), "{left} {right}");
+    assert!(near(top, 80.0) && near(bottom, 160.0), "{top} {bottom}");
+    assert_eq!(undo_steps(&mut rig), steps + 2);
+
+    // Shift on a corner keeps the proportions.
+    let shift = egui::Modifiers::SHIFT;
+    drag_doc_holding(&mut rig, shift, (172.0, 160.0), (224.0, 170.0));
+    let [_, _, right, bottom] = object_boxes(&mut rig)[0];
+    assert!(
+        near(right, 224.0) && near(bottom, 240.0),
+        "{right} {bottom}"
     );
-    assert_eq!(turns(&mut rig), [90.0]);
-    click_doc(&mut rig, 180.0, 60.0);
-    assert_eq!(turns(&mut rig), [90.0, 90.0]);
+
+    click_doc(&mut rig, 60.0, 60.0);
+    let all = step_badges(&mut rig);
+    assert_eq!(all.len(), 2);
+    assert!(all[0].half.distance(all[1].half) < 0.01 && !all[1].left);
+}
+
+/// Whichever was resized last: its size with the stretch of another made a
+/// third shape. A new image starts with a round one that covers as much.
+#[test]
+fn the_next_step_looks_like_the_last_one() {
+    let mut rig = placed_raindrop("step-next");
+    click_doc(&mut rig, 100.0, 180.0);
+    click_doc(&mut rig, 100.0, 100.0);
+    drag_doc(&mut rig, (94.0, 120.0), (94.0, 140.0));
+    assert!(near(step_badges(&mut rig)[0].half.y, 30.0));
+    click_doc(&mut rig, 200.0, 180.0);
+    let next = step_badges(&mut rig)[2];
+    assert!(
+        near(next.half.x, 20.0) && near(next.half.y, 20.0),
+        "{next:?}"
+    );
+    let tool = rig.harness.state_mut().settings_mut().style_for(Tool::Step);
+    let even = (20.0f32 * 30.0).sqrt() / 0.9;
+    assert!((tool.font_size - even).abs() < 0.5, "{}", tool.font_size);
+}
+
+/// It was put on whole pixels, which made a circle an ellipse.
+#[test]
+fn shift_keeps_a_circle_between_pixels_round() {
+    let mut rig = placed_raindrop("step-round");
+    let ed = rig.harness.state_mut().editor_mut();
+    let o = &mut ed.tab_mut().unwrap().doc.objects[0];
+    o.style.step_shape = peekture_doc::ShapeKind::Ellipse;
+    o.translate(peekture_doc::Pt::new(0.3, 0.7));
+    rig.frames("moved");
+    let shift = egui::Modifiers::SHIFT;
+    drag_doc_holding(&mut rig, shift, (120.3, 120.7), (131.0, 127.0));
+    let b = step_badges(&mut rig)[0];
+    assert!(
+        b.half.x > 22.0 && (b.half.x - b.half.y).abs() < 0.01,
+        "{b:?}"
+    );
+}
+
+/// Dragged smaller than it may be, over several frames.
+#[test]
+fn a_step_at_its_smallest_stays_at_the_corner_across() {
+    let mut rig = placed_raindrop("step-smallest");
+    drag_doc(&mut rig, (120.0, 120.0), (70.0, 81.0));
+    let [left, top, right, bottom] = object_boxes(&mut rig)[0];
+    assert!(near(left, 68.0) && near(top, 80.0), "{left} {top}");
+    assert!(near(right, 78.4) && near(bottom, 88.0), "{right} {bottom}");
+}
+
+/// The green point turns a step about the middle of its box, with Shift in
+/// steps of 45°.
+#[test]
+fn the_point_above_a_step_turns_it() {
+    let mut rig = placed_raindrop("step-turn");
+    let scale = (screen_at(&mut rig, 100.0, 0.0) - screen_at(&mut rig, 0.0, 0.0)).x / 100.0;
+    let steps = undo_steps(&mut rig);
+    let above = 80.0 - 24.0 / scale;
+    drag_doc(&mut rig, (94.0, above), (134.0, 100.0));
+    let b = step_badges(&mut rig)[0];
+    assert!((b.angle.to_degrees() - 90.0).abs() < 0.01, "{b:?}");
+    let [left, top, right, bottom] = object_boxes(&mut rig)[0];
+    assert!(near(left, 74.0) && near(right, 114.0), "{left} {right}");
+    assert!(near(top, 74.0) && near(bottom, 126.0), "{top} {bottom}");
+    assert_eq!(undo_steps(&mut rig), steps + 1);
+
+    let shift = egui::Modifiers::SHIFT;
+    let right = 114.0 + 24.0 / scale;
+    drag_doc_holding(&mut rig, shift, (right, 100.0), (97.0, 150.0));
+    let b = step_badges(&mut rig)[0];
+    assert!((b.angle.to_degrees() - 180.0).abs() < 0.01, "{b:?}");
+}
+
+/// Its handles are close together at a low zoom, and lay over its middle.
+#[test]
+fn a_small_step_can_be_moved() {
+    let mut rig = placed_raindrop("step-small");
+    let ed = rig.harness.state_mut().editor_mut();
+    let tab = ed.tab_mut().unwrap();
+    tab.view.zoom = 0.3;
+    tab.view.fit_pending = false;
+    rig.frames("zoomed");
+    let half = step_badges(&mut rig)[0].half;
+    drag_doc(&mut rig, (95.0, 101.0), (155.0, 101.0));
+    let b = step_badges(&mut rig)[0];
+    assert_eq!(b.half, half);
+    assert!((b.center.x - 160.0).abs() < 4.0, "{b:?}");
+}
+
+/// Picking a colour made a step that was resized small again.
+#[test]
+fn a_quick_style_leaves_the_size_of_a_step() {
+    let mut rig = placed_raindrop("step-quick");
+    drag_doc(&mut rig, (94.0, 120.0), (94.0, 160.0));
+    let size = |rig: &mut Rig| {
+        let app = rig.harness.state_mut();
+        let tool = app.settings_mut().style_for(Tool::Step);
+        let o = &app.editor_mut().doc().unwrap().objects[0];
+        (o.style.fill, o.style.font_size, tool.font_size)
+    };
+    let (red, was, next) = size(&mut rig);
+    assert!(was > 40.0 && next > 28.0, "{was} {next}");
+    let tile = rig.harness.query_all_by_label("Quick Style").nth(1);
+    match tile {
+        Some(t) => t.click(),
+        None => panic!("no Quick Styles"),
+    }
+    rig.frames("picked");
+    let (fill, now, then) = size(&mut rig);
+    assert_ne!(fill, red);
+    assert_eq!((now, then), (was, next));
 }
 
 /// The pointer moved, let go and moved on within one frame: a fast stroke

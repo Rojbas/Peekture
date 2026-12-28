@@ -259,6 +259,7 @@ fn demo_document() -> Document {
                 center: Pt::new(x, 470.0),
                 number: i as u32 + 1,
                 turn: peekture_doc::Object::STEP_TURN,
+                stretch: None,
             },
             Tool::Step.default_style(),
         );

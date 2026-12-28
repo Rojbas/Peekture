@@ -48,6 +48,8 @@ impl Xf {
 }
 
 const HANDLE_RADIUS: f32 = 5.0;
+/// How far above a step the point that turns it is, on screen.
+const TURN_AHEAD: f32 = 24.0;
 /// The square round a crop handle in which nothing else may lie.
 const CROP_HANDLE: f32 = 28.0;
 
@@ -1176,7 +1178,7 @@ fn handle_pointer(
             border::release(ed, &b, resp.rect);
             return;
         }
-        on_release(ed);
+        on_release(ed, settings);
     }
 }
 
@@ -1216,6 +1218,10 @@ fn handle_screen_pos(obj: &peekture_doc::Object, h: HandleId, hp: Pt, xf: Xf) ->
             let edge = hp - way * (TIP_AHEAD - obj.outline_outset());
             xf.to_screen(edge) + vec2(way.x, way.y) * TIP_AHEAD
         }
+        (_, HandleId::Turn) => {
+            let up = obj.badge().map_or(0.0, |b| b.angle);
+            xf.to_screen(hp) + vec2(up.sin(), -up.cos()) * TURN_AHEAD
+        }
         _ => xf.to_screen(hp),
     }
 }
@@ -1230,6 +1236,11 @@ pub(super) fn near_handle(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(f32, u64, H
     if selecting::is_in_place(ed) {
         return None;
     }
+    // The middle of a step stays free to move it: at a low zoom the handles
+    // of its sides reach over it (`a_small_step_can_be_moved`).
+    let middle = obj
+        .badge()
+        .map(|b| xf.to_screen(b.turned(b.frame().center())).distance(pos));
     obj.handles()
         .into_iter()
         .filter_map(|(h, hp)| {
@@ -1239,7 +1250,7 @@ pub(super) fn near_handle(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(f32, u64, H
                 HANDLE_RADIUS + 3.0
             };
             let d = handle_screen_pos(obj, h, hp, xf).distance(pos);
-            (d <= r).then_some((d, h))
+            (d <= r && middle.is_none_or(|m| d <= m)).then_some((d, h))
         })
         // The nearest: a small fold's diamond is close to the corner's handle
         // (`a_page_callout_is_drawn_like_a_box_and_its_fold_is_dragged`).
@@ -1262,8 +1273,32 @@ fn crop_handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<Handle> {
         .map(|(h, _)| h)
 }
 
+/// The cursor over handle `h` of `obj`, which may be turned.
+fn handle_cursor(obj: &peekture_doc::Object, h: HandleId) -> CursorIcon {
+    let HandleId::Rect(mut side) = h else {
+        return resize_cursor(h);
+    };
+    let eighths = obj
+        .badge()
+        .map_or(0.0, |b| (b.angle / std::f32::consts::FRAC_PI_4).round());
+    for _ in 0..(eighths as u8 % 8) {
+        side = match side {
+            Handle::TopLeft => Handle::Top,
+            Handle::Top => Handle::TopRight,
+            Handle::TopRight => Handle::Right,
+            Handle::Right => Handle::BottomRight,
+            Handle::BottomRight => Handle::Bottom,
+            Handle::Bottom => Handle::BottomLeft,
+            Handle::BottomLeft => Handle::Left,
+            Handle::Left => Handle::TopLeft,
+        };
+    }
+    resize_cursor(HandleId::Rect(side))
+}
+
 fn resize_cursor(h: HandleId) -> CursorIcon {
     match h {
+        HandleId::Turn => CursorIcon::Grab,
         HandleId::MoveBox => CursorIcon::Move,
         HandleId::AddTail => CursorIcon::PointingHand,
         HandleId::Fold => CursorIcon::ResizeNwSe,
@@ -1294,8 +1329,10 @@ fn hover_cursor(ed: &Editor, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
     if ed.selecting.polygon_open() {
         return CursorIcon::Crosshair;
     }
-    if let Some((_, h)) = handle_at(ed, pos, xf) {
-        return resize_cursor(h);
+    if let Some((_, h)) = handle_at(ed, pos, xf)
+        && let Some(o) = ed.selected_object()
+    {
+        return handle_cursor(o, h);
     }
     if ed.tool == Tool::Crop {
         if let Some(h) = crop_handle_at(ed, pos, xf) {
@@ -1539,7 +1576,14 @@ fn on_press(
                 return;
             }
             let number = ed.tab().map_or(1, |t| t.next_step_number());
-            let turn = before.next_step_turn();
+            let (size, turn, stretch) =
+                before
+                    .last_step_pose()
+                    .unwrap_or((style.font_size, Object::STEP_TURN, None));
+            let style = Style {
+                font_size: size,
+                ..style
+            };
             let mut new_id = 0;
             if let Some(t) = ed.tab_mut() {
                 new_id = t.doc.add(
@@ -1547,6 +1591,7 @@ fn on_press(
                         center: p,
                         number,
                         turn,
+                        stretch,
                     },
                     style,
                 );
@@ -1844,8 +1889,7 @@ fn in_proportion(fixed: Pt, p: Pt, r: Rect) -> Pt {
     let d = p - fixed;
     let (w, h) = (r.width().max(1.0), r.height().max(1.0));
     let k = (d.x.abs() / w).max(d.y.abs() / h);
-    let q = fixed + Pt::new(k * w * d.x.signum(), k * h * d.y.signum());
-    Pt::new(q.x.round(), q.y.round())
+    fixed + Pt::new(k * w * d.x.signum(), k * h * d.y.signum())
 }
 
 /// `r` with the side or corner `h` at `p` and the one across mirrored, so
@@ -2095,8 +2139,9 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
             if let Some(o) = tab.doc.get_mut(*id) {
                 let rect_handle = matches!(handle, HandleId::Rect(_));
                 let was = before.get(*id).and_then(|o| o.frame());
-                let mut around = None;
+                let mut to = None;
                 let p = if let (HandleId::Rect(h), Some(r)) = (*handle, was) {
+                    let p = before.get(*id).map_or(p, |o| o.on_frame(p));
                     // The corner across from the handle.
                     let left = matches!(h, Handle::Left | Handle::TopLeft | Handle::BottomLeft);
                     let top = matches!(h, Handle::Top | Handle::TopLeft | Handle::TopRight);
@@ -2123,20 +2168,30 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                     };
                     let p = without_outline(p, fixed, outset);
                     let p = if mods.shift && !side {
-                        in_proportion(fixed, p, r)
+                        let q = in_proportion(fixed, p, r);
+                        // The sides of a step lie between pixels.
+                        if o.badge().is_some() {
+                            q
+                        } else {
+                            Pt::new(q.x.round(), q.y.round())
+                        }
                     } else {
                         p
                     };
-                    if mods.command {
-                        around = Some(resized_around_center(r, h, p));
-                    }
+                    to = Some(if mods.command {
+                        resized_around_center(r, h, p)
+                    } else {
+                        r.drag_handle(h, p)
+                    });
                     p
                 } else {
                     match &o.kind {
                         ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } if mods.shift => {
                             snap45(if *handle == HandleId::Start { *b } else { *a }, p)
                         }
-                        ObjectKind::Step { center, .. } if mods.shift => snap45(*center, p),
+                        ObjectKind::Step { .. } if mods.shift => o
+                            .badge()
+                            .map_or(p, |b| snap45(b.turned(b.frame().center()), p)),
                         _ => p,
                     }
                 };
@@ -2147,8 +2202,10 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                 // (`a_box_resized_past_its_other_edge_turns_over`).
                 if rect_handle && let Some(start) = before.get(*id) {
                     o.kind = start.kind.clone();
+                    // The size of a step is kept there.
+                    o.style.font_size = start.style.font_size;
                 }
-                if let Some(r) = around {
+                if let Some(r) = to {
                     o.set_frame(r);
                 } else {
                     o.drag_handle(*handle, p);
@@ -2244,7 +2301,7 @@ fn mirror_unmoved_pointers(ed: &mut Editor, before: &peekture_doc::Document, id:
     }
 }
 
-fn on_release(ed: &mut Editor) {
+fn on_release(ed: &mut Editor, settings: &mut Settings) {
     match std::mem::replace(&mut ed.drag, Drag::None) {
         Drag::Create { before, id, start } => {
             let tool = ed.tool;
@@ -2341,8 +2398,15 @@ fn on_release(ed: &mut Editor) {
         Drag::Handle { before, id, handle } => {
             let mut label = "Resize";
             if let Some(o) = ed.tab_mut().and_then(|t| t.doc.get_mut(id)) {
-                if matches!(o.kind, ObjectKind::Step { .. }) {
+                if handle == HandleId::Turn {
                     label = "Turn Step";
+                } else if let Some(b) = o.badge() {
+                    // The first one on another image covers as much.
+                    let round = (b.half.x * b.half.y).sqrt() / b.half.x.max(b.half.y);
+                    let tool = &mut settings.tool_styles;
+                    tool.entry(Tool::Step)
+                        .or_insert_with(|| Tool::Step.default_style())
+                        .font_size = o.style.font_size * round;
                 }
                 o.drop_pointer_if_inside(handle);
                 o.normalize();
@@ -2629,6 +2693,12 @@ fn draw_overlays(
                     Color32::from_rgb(255, 200, 0),
                     Stroke::new(1.0, Color32::BLACK),
                 );
+            } else if h == HandleId::Turn {
+                let from = xf.to_screen(hp);
+                let way = (sp - from).normalized() * HANDLE_RADIUS;
+                painter.line_segment([from + way, sp], Stroke::new(1.0, accent));
+                let green = Color32::from_rgb(60, 190, 80);
+                painter.circle(sp, HANDLE_RADIUS, green, Stroke::new(1.0, Color32::WHITE));
             } else if h == HandleId::Fold {
                 let d = HANDLE_RADIUS + 1.0;
                 painter.add(egui::Shape::convex_polygon(
@@ -2697,6 +2767,13 @@ fn draw_overlays(
 /// The dashed box around a selected object: one around each shape of a
 /// magnifier with its lens apart.
 fn selection_boxes(painter: &egui::Painter, o: &peekture_doc::Object, xf: Xf, accent: Color32) {
+    if let Some(b) = o.badge() {
+        // Turned with it.
+        let outset = o.outline_outset() + 0.5 / xf.scale;
+        let [a, b, c, d] = b.box_corners(outset).map(|p| xf.to_screen(p));
+        dashed_line(painter, &[a, b, c, d, a], 1.0, accent, Color32::WHITE);
+        return;
+    }
     let boxes = match o.lens_apart() {
         Some(lens) => [o.frame(), Some(lens)],
         None => [Some(o.outer_bounds()), None],
@@ -2854,6 +2931,10 @@ fn dashed_rect(painter: &egui::Painter, r: ERect, px: f32, a: Color32, b: Color3
         r.left_bottom(),
         r.left_top(),
     ];
+    dashed_line(painter, &pts, px, a, b);
+}
+
+fn dashed_line(painter: &egui::Painter, pts: &[Pos2], px: f32, a: Color32, b: Color32) {
     painter.add(Shape::line(pts.to_vec(), Stroke::new(px, b)));
     let (dash, gap) = (5.0 * px, 4.0 * px);
     let seen = painter.clip_rect().expand(dash + gap);
@@ -2866,10 +2947,23 @@ fn dashed_rect(painter: &egui::Painter, r: ERect, px: f32, a: Color32, b: Color3
         }
         let along = (*q - *p) / long;
         let at = |c: Pos2| (c - *p).dot(along);
-        let (a0, a1) = (at(seen.min), at(seen.max));
+        // All four corners: the line may be slanted
+        // (`a_turned_box_has_dashes_along_its_sides`).
+        let ends = [
+            seen.left_top(),
+            seen.right_top(),
+            seen.right_bottom(),
+            seen.left_bottom(),
+        ]
+        .map(at);
+        let first = ends.into_iter().fold(f32::INFINITY, f32::min);
+        let last = ends.into_iter().fold(f32::NEG_INFINITY, f32::max);
         // From a whole number of dashes, so they stay where they are.
-        let from = (a0.min(a1).max(0.0) / (dash + gap)).floor() * (dash + gap);
-        let to = a0.max(a1).min(long);
+        let from = (first.max(0.0) / (dash + gap)).floor() * (dash + gap);
+        let to = last.min(long);
+        if from >= to {
+            continue;
+        }
         painter.extend(Shape::dashed_line(
             &[*p + along * from, *p + along * to],
             Stroke::new(px, a),
@@ -3334,6 +3428,41 @@ mod tests {
         let shapes = ctx.graphics(|g| g.get(layer).map_or(0, |l| l.all_entries().len()));
         // Its right and bottom edges cross the screen: a dash every 9 points.
         assert!((70..100).contains(&shapes), "{shapes}");
+    }
+
+    /// Those of a step turned by 45° ran past its corners, or were missing.
+    #[test]
+    fn a_turned_box_has_dashes_along_its_sides() {
+        let ctx = egui::Context::default();
+        let layer = egui::LayerId::background();
+        let screen = ERect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let painter = egui::Painter::new(ctx.clone(), layer, screen);
+        let corners = [
+            (700.0, 200.0),
+            (790.0, 290.0),
+            (700.0, 380.0),
+            (610.0, 290.0),
+        ];
+        let [a, b, c, d] = corners.map(|(x, y)| pos2(x, y));
+        dashed_line(
+            &painter,
+            &[a, b, c, d, a],
+            1.0,
+            Color32::WHITE,
+            Color32::BLACK,
+        );
+        let dashes: Vec<[Pos2; 2]> = ctx.graphics(|g| {
+            let all = g.get(layer).unwrap().all_entries();
+            all.filter_map(|s| match s.shape {
+                Shape::LineSegment { points, .. } => Some(points),
+                _ => None,
+            })
+            .collect()
+        });
+        // 127 points a side, a dash every 9.
+        assert!((56..=60).contains(&dashes.len()), "{}", dashes.len());
+        let box_ = ERect::from_min_max(pos2(609.0, 199.0), pos2(791.0, 381.0));
+        assert!(dashes.iter().flatten().all(|p| box_.contains(*p)));
     }
 
     #[test]

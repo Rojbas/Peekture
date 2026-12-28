@@ -8,6 +8,7 @@
 mod callout;
 mod lens;
 mod object;
+mod step;
 mod style;
 
 pub use callout::{
@@ -16,6 +17,7 @@ pub use callout::{
 };
 pub use lens::lens_link;
 pub use object::{HandleId, Object, ObjectKind, resize_factor};
+pub use step::Badge;
 pub use style::{
     ArrowCap, BlurMode, CalloutShape, Color, PointerStyle, ShapeKind, StampKind, StepLabel, Style,
 };
@@ -348,16 +350,13 @@ impl Document {
             .map_or(1, |n: u32| n.saturating_add(1))
     }
 
-    /// Where the point of the next step is: as the last one was turned.
-    pub fn next_step_turn(&self) -> f32 {
-        self.objects
-            .iter()
-            .rev()
-            .find_map(|o| match o.kind {
-                ObjectKind::Step { turn, .. } => Some(turn),
-                _ => None,
-            })
-            .unwrap_or(Object::STEP_TURN)
+    /// The font size, turn and stretch of the last step: the next one looks
+    /// the same.
+    pub fn last_step_pose(&self) -> Option<(f32, f32, Option<Pt>)> {
+        self.objects.iter().rev().find_map(|o| match o.kind {
+            ObjectKind::Step { turn, stretch, .. } => Some((o.style.font_size, turn, stretch)),
+            _ => None,
+        })
     }
 
     pub fn bring_to_front(&mut self, id: u64) {
@@ -419,6 +418,7 @@ mod tests {
                 center: Pt::ZERO,
                 number: 1,
                 turn: Object::STEP_TURN,
+                stretch: None,
             },
             Style::default(),
         );
@@ -427,6 +427,7 @@ mod tests {
                 center: Pt::ZERO,
                 number: 2,
                 turn: Object::STEP_TURN,
+                stretch: None,
             },
             Style::default(),
         );

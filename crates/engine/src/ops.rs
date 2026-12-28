@@ -1945,6 +1945,7 @@ mod tests {
                 center: Pt::new(50.0, 50.0),
                 number: 1,
                 turn: peekture_doc::Object::STEP_TURN,
+                stretch: None,
             },
             Style::default(),
         );
@@ -2832,6 +2833,7 @@ mod tests {
             center: Pt::new(85.0, 60.0),
             number: 7,
             turn: peekture_doc::Object::STEP_TURN,
+            stretch: None,
         };
         let small = Style {
             font_size: 8.0,

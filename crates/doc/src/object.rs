@@ -53,6 +53,11 @@ pub enum ObjectKind {
         /// from the right.
         #[serde(default = "step_turn")]
         turn: f32,
+        /// The width and height, as parts of the size its style gives; the
+        /// width is negative while the point is on the left of its box (read
+        /// it with [`Object::badge`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stretch: Option<Pt>,
     },
     Stamp {
         rect: Rect,
@@ -105,6 +110,8 @@ pub enum HandleId {
     MoveBox,
     /// Sets how large the folded corner of a page callout is.
     Fold,
+    /// Turns a step.
+    Turn,
 }
 
 fn step_turn() -> f32 {
@@ -252,31 +259,6 @@ impl Object {
     pub fn move_box_handle(rect: &Rect) -> Pt {
         let r = rect.normalized();
         Pt::new(r.center().x, r.min.y - 16.0)
-    }
-
-    /// Radius of a Step badge for a given style.
-    pub fn step_radius(style: &Style) -> f32 {
-        (style.font_size * 0.9).max(8.0)
-    }
-
-    /// Half the side of a square Step badge: a little inside the circle's
-    /// box, so a square and a circle look the same size.
-    pub fn step_half_side(style: &Style) -> f32 {
-        Self::step_radius(style) * 0.9
-    }
-
-    /// Where a step's point is when it was never turned: on the left.
-    pub const STEP_TURN: f32 = 180.0;
-
-    /// The point of a raindrop Step badge, and where its straight sides meet
-    /// the circle, clockwise from the point.
-    pub fn step_drop(center: Pt, r: f32, turn: f32) -> [Pt; 3] {
-        // How far out the point is, in radii.
-        const REACH: f32 = 1.6;
-        let turn = turn.to_radians();
-        let side = REACH.recip().acos();
-        let at = |angle: f32, r: f32| center + Pt::new(angle.cos(), angle.sin()) * r;
-        [at(turn, r * REACH), at(turn + side, r), at(turn - side, r)]
     }
 
     /// Corner radius of a rounded-rectangle shape drawn in `r`: shared by
@@ -472,23 +454,9 @@ impl Object {
                 let tails = Object::callout_tails(rect, *tail, extra_tails, &self.style);
                 callout_bounds(*rect, &tails, &self.style)
             }
-            ObjectKind::Step { center, turn, .. } => {
-                let r = match self.style.step_shape {
-                    ShapeKind::Rectangle | ShapeKind::RoundedRectangle => {
-                        Self::step_half_side(&self.style)
-                    }
-                    _ => Self::step_radius(&self.style),
-                };
-                let badge = Rect::from_center(*center, r, r);
-                if self.style.step_shape == ShapeKind::Drop {
-                    let [tip, ..] = Self::step_drop(*center, r, *turn);
-                    return Rect::new(
-                        Pt::new(badge.min.x.min(tip.x), badge.min.y.min(tip.y)),
-                        Pt::new(badge.max.x.max(tip.x), badge.max.y.max(tip.y)),
-                    );
-                }
-                badge
-            }
+            ObjectKind::Step { center, .. } => self
+                .badge()
+                .map_or(Rect::new(*center, *center), |b| b.bounds()),
             ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
                 bounds_of(points).expand(half)
             }
@@ -506,18 +474,7 @@ impl Object {
             ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
                 distance_to_polyline(p, points) <= half
             }
-            ObjectKind::Step { center, turn, .. } => match self.style.step_shape {
-                ShapeKind::Rectangle | ShapeKind::RoundedRectangle => {
-                    let h = Self::step_half_side(&self.style) + outer;
-                    Rect::from_center(*center, h, h).contains(p)
-                }
-                shape => {
-                    let r = Self::step_radius(&self.style);
-                    let point = Self::step_drop(*center, r, *turn);
-                    center.distance(p) <= r + outer
-                        || shape == ShapeKind::Drop && polygon_distance(&point, p) <= outer
-                }
-            },
+            ObjectKind::Step { .. } => self.badge().is_some_and(|b| b.hit(p, outer)),
             ObjectKind::Spotlight { rect, corners } if self.style.shape == ShapeKind::Polygon => {
                 // As drawn: the outline runs along the corners of a box that
                 // is smaller by half its width.
@@ -737,13 +694,19 @@ impl Object {
                 v.push((HandleId::MoveBox, Object::move_box_handle(rect)));
                 v
             }
-            ObjectKind::Step { center, turn, .. } => {
-                if self.style.step_shape != ShapeKind::Drop {
+            ObjectKind::Step { .. } => {
+                let Some(b) = self.badge() else {
                     return Vec::new();
-                }
-                // Its point, dragged round the badge.
-                let [tip, ..] = Self::step_drop(*center, Self::step_radius(&self.style), *turn);
-                vec![(HandleId::Tail, tip)]
+                };
+                let r = b.frame().expand(self.outline_outset());
+                let mut v: Vec<_> = r
+                    .handles()
+                    .iter()
+                    .map(|(h, p)| (HandleId::Rect(*h), b.turned(*p)))
+                    .collect();
+                // The canvas places this one further out.
+                v.push((HandleId::Turn, b.turned(Pt::new(r.center().x, r.min.y))));
+                v
             }
             ObjectKind::Magnify {
                 rect,
@@ -795,7 +758,8 @@ impl Object {
 
     /// The box that is resized: a callout's without its pointers, and of a
     /// magnifier with its lens apart what it enlarges. The handles are on the
-    /// outer side of the outline around it.
+    /// outer side of the outline around it. A step's is not turned with it
+    /// ([`Object::on_frame`]).
     pub fn frame(&self) -> Option<Rect> {
         if let Some(source) = self.lens_source() {
             return Some(source);
@@ -810,7 +774,8 @@ impl Object {
             | ObjectKind::Magnify { rect, .. }
             | ObjectKind::Image { rect, .. } => Some(rect.normalized()),
             ObjectKind::Pen { .. } | ObjectKind::Highlight { .. } => Some(self.bounds()),
-            ObjectKind::Arrow { .. } | ObjectKind::Line { .. } | ObjectKind::Step { .. } => None,
+            ObjectKind::Step { .. } => self.badge().map(|b| b.frame()),
+            ObjectKind::Arrow { .. } | ObjectKind::Line { .. } => None,
         }
     }
 
@@ -858,7 +823,8 @@ impl Object {
                     *q = Pt::new(to.min.x + tx * to.width(), to.min.y + ty * to.height());
                 }
             }
-            ObjectKind::Arrow { .. } | ObjectKind::Line { .. } | ObjectKind::Step { .. } => {}
+            ObjectKind::Step { .. } => self.resize_step(to),
+            ObjectKind::Arrow { .. } | ObjectKind::Line { .. } => {}
         }
     }
 
@@ -867,7 +833,7 @@ impl Object {
     pub fn drag_handle(&mut self, id: HandleId, p: Pt) {
         if let HandleId::Rect(h) = id {
             if let Some(r) = self.frame() {
-                self.set_frame(r.drag_handle(h, p));
+                self.set_frame(r.drag_handle(h, self.on_frame(p)));
             }
             return;
         }
@@ -885,14 +851,7 @@ impl Object {
                     p
                 };
             }
-            (ObjectKind::Step { center, turn, .. }, HandleId::Tail) => {
-                let way = p - *center;
-                if way.length() > 0.0 {
-                    // In tenths, or 180 came back as 179.99999.
-                    let tenths = way.y.atan2(way.x).to_degrees() * 10.0;
-                    *turn = tenths.round().rem_euclid(3600.0) / 10.0;
-                }
-            }
+            (ObjectKind::Step { .. }, HandleId::Turn) => self.turn_step(p),
             (ObjectKind::Callout { extra_tails, .. }, HandleId::TailN(i)) => {
                 if let Some(t) = extra_tails.get_mut(i as usize) {
                     *t = p;
@@ -1044,7 +1003,7 @@ pub(crate) fn shape_distance(r: Rect, kind: ShapeKind, p: Pt) -> f32 {
 }
 
 /// Signed distance from `p` to the edges of a polygon: negative inside.
-fn polygon_distance(points: &[Pt], p: Pt) -> f32 {
+pub(crate) fn polygon_distance(points: &[Pt], p: Pt) -> f32 {
     let ends = points.iter().skip(1).chain(points.first());
     let edges = points.iter().zip(ends);
     let edge = edges

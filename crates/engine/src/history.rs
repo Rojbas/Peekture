@@ -738,6 +738,7 @@ mod tests {
                     center: Pt::ZERO,
                     number: i,
                     turn: peekture_doc::Object::STEP_TURN,
+                    stretch: None,
                 },
                 Style::default(),
             );
@@ -766,6 +767,7 @@ mod tests {
                     center: Pt::ZERO,
                     number: i,
                     turn: peekture_doc::Object::STEP_TURN,
+                    stretch: None,
                 },
                 Style::default(),
             );
@@ -803,6 +805,7 @@ mod tests {
                 center: Pt::ZERO,
                 number: 99,
                 turn: peekture_doc::Object::STEP_TURN,
+                stretch: None,
             },
             Style::default(),
         );
@@ -984,6 +987,7 @@ mod tests {
                 center: Pt::ZERO,
                 number: 1,
                 turn: peekture_doc::Object::STEP_TURN,
+                stretch: None,
             },
             Style::default(),
         );

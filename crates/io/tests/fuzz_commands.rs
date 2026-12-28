@@ -54,7 +54,8 @@ fn kind(r: &mut Rng) -> Value {
         3 => json!({ "Text": { "rect": rect(r), "text": "Grüße ✓" } }),
         4 => json!({ "Callout": { "rect": rect(r), "tail": pt(r), "text": "hi" } }),
         5 => {
-            json!({ "Step": { "center": pt(r), "number": r.num(0, 99), "turn": r.num(-400, 400) } })
+            json!({ "Step": { "center": pt(r), "number": r.num(0, 99), "turn": r.num(-400, 400),
+                "stretch": { "x": r.num(-11, 11) as f32 / 10.0, "y": r.num(0, 11) as f32 / 10.0 } } })
         }
         6 => json!({ "Pen": { "points": [pt(r), pt(r), pt(r)] } }),
         7 => json!({ "Blur": { "rect": rect(r) } }),
@@ -358,6 +359,7 @@ fn a_file_with_huge_objects_opens_and_renders() {
             center: Pt::new(30.0, 20.0),
             number: 3,
             turn: peekture_doc::Object::STEP_TURN,
+            stretch: None,
         },
     ] {
         doc.add(kind, big.clone());
