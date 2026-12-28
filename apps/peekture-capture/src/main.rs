@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{MouseButton, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 /// Lets OS callbacks (hotkey, tray, the instance link) wake the UI.
 static EGUI_CTX: OnceLock<egui::Context> = OnceLock::new();
@@ -343,6 +343,20 @@ fn start_tray(tx: &Sender<Event>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tray_
     build_tray(tx, rgba, w, h)
 }
 
+/// Whether `e` is a left click on the tray icon, which opens the Capture
+/// Window; the menu is for the right button. On Linux the desktop decides, and
+/// tells of no clicks.
+fn opens_window(e: &TrayIconEvent) -> bool {
+    matches!(
+        e,
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        }
+    )
+}
+
 fn build_tray(tx: &Sender<Event>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tray_icon::TrayIcon> {
     let menu = Menu::new();
     let capture = MenuItem::new("New Capture", true, None);
@@ -399,13 +413,9 @@ fn build_tray(tx: &Sender<Event>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tray_
     }));
     let click_tx = Mutex::new(tx.clone());
     TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-        if let TrayIconEvent::DoubleClick {
-            button: MouseButton::Left,
-            ..
-        } = e
-        {
+        if opens_window(&e) {
             if let Ok(tx) = click_tx.lock() {
-                let _ = tx.send(Event::OpenEditor);
+                let _ = tx.send(Event::ShowWindow);
             }
             wake();
         }
@@ -413,6 +423,7 @@ fn build_tray(tx: &Sender<Event>, rgba: Vec<u8>, w: u32, h: u32) -> Option<tray_
     let icon = tray_icon::Icon::from_rgba(rgba, w, h).ok()?;
     match TrayIconBuilder::new()
         .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
         .with_tooltip("Peekture Capture — Print Screen to capture")
         .with_icon(icon)
         .build()
@@ -461,6 +472,30 @@ fn install_crash_log(paths: &Paths) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_left_click_on_the_tray_icon_opens_the_window() {
+        let click = |button, button_state| TrayIconEvent::Click {
+            id: tray_icon::TrayIconId::new("1"),
+            position: Default::default(),
+            rect: Default::default(),
+            button,
+            button_state,
+        };
+        // Once, as the button goes up.
+        assert!(opens_window(&click(
+            MouseButton::Left,
+            MouseButtonState::Up
+        )));
+        assert!(!opens_window(&click(
+            MouseButton::Left,
+            MouseButtonState::Down
+        )));
+        assert!(!opens_window(&click(
+            MouseButton::Right,
+            MouseButtonState::Up
+        )));
+    }
 
     /// The Capture Window's tall swap chain (`peekture_capture::keep_surface_tall`)
     /// relies on how these libraries read the window's size: winit hands
