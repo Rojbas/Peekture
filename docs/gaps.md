@@ -7,15 +7,6 @@ row and its details when it is done. Gaps with a **Details** entry below say
 where the code is, what goes wrong, the fix and the test; paths and function
 names are as of 2026-11-13.
 
-## Known problems
-
-Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
-
-| # | Problem | Hours |
-|---|---|---|
-| 26 | A hostile `.peekture` file can break ids, allocate without limit, or save a file that never opens again | 5 |
-| 27 | Every command deep-clones the undo history for its panic guard | 2 |
-
 ## Parity with the reference app
 
 | # | Gap | Hours |
@@ -42,65 +33,6 @@ Milestones 2–7 (see [ROADMAP.md](../ROADMAP.md)) are not estimated yet; each i
 several days of work. Their menu entries and toolbar buttons are already in place.
 
 ## Details
-
-### 26 Hostile `.peekture` files
-
-- **Where.** `crates/io/src/lib.rs`: `load` → `from_bytes`. The container is
-  `"PEEKTURE" u32le(version) u32le(count) { u32le(name_len) name u64le(len) bytes }*`
-  with entries `doc.json`, `base.png` and `img/<id>.png`. `crates/doc/src/lib.rs`:
-  `Document::alloc_id`, and the field `next_id` (`#[serde(default)]`). Plain images go
-  through `io::open` → `image::open`.
-- **What goes wrong.**
-  - `alloc_id` computes `max + 1` over all object ids. A file with an object id of
-    `18446744073709551615` panics there in debug builds (the guard catches it) and wraps
-    to 0 in release, after which `next_id += 1` hands out ids that are already in use.
-    Selection, undo and the `img/<id>.png` lookup then hit the wrong object.
-  - Duplicate ids inside a file are accepted as they are.
-  - `load` reads the whole file with `std::fs::read`, with no size limit. Entry lengths
-    are already capped by the file's size, so the file itself is the only uncapped
-    allocation.
-  - Done: `base.png`, `img/*.png`, `io::open` and the capture inbox decode through
-    `io::decode` / `decode_file`, whose memory bound (`MAX_DECODE`) is sized to the largest
-    image commands allow (`engine::commands::MAX_PIXELS`, 400 megapixels; sides up to
-    `MAX_SIDE`, 1 000 000 px). An image above `MAX_PIXELS` but within the decoder's headroom
-    still opens, and the first command then fails `check_extent`.
-  - serde_json writes NaN and ±∞ in an `f32` as `null`, and `null` does not read back
-    into an `f32`. Such a save "succeeds" and the file never opens again. Command
-    parameters are checked (`check_params`), but UI edits (`Editor::edit` / `commit`)
-    and `ops` are not.
-- **Fix.**
-  - `Document::repair()` at the end of `from_bytes`: renumber duplicate ids, set
-    `next_id` past the largest id with `checked_add` (refuse the file if none fits),
-    replace non-finite numbers, clamp coordinates to a sane range.
-  - `alloc_id` with checked arithmetic.
-  - `load` refuses files above a size cap before reading.
-  - Refuse, at open, an image above `MAX_PIXELS` (decoded size known from the header).
-  - `to_bytes` walks the document and refuses non-finite numbers, naming the field.
-- **Test.**
-  - One unit test in `io` per case, built by hand-writing a container (`to_bytes` of a
-    document, then edit `doc.json`).
-  - `corrupt_files_are_errors` in `crates/io/tests/fuzz_commands.rs` corrupts random
-    bytes only, which almost never produces these values. Give it a mutator that splices
-    `18446744073709551615`, `-1`, `1e39`, `-0`, `null` and a duplicated object into
-    `doc.json`.
-  - Its filter `size_allowed(d.width(), d.height())` becomes an assertion.
-
-### 27 Every command deep-clones the undo history
-
-- **Closed part.** The history has a pixel budget (`PIXEL_BUDGET`, 1 GB, oldest steps
-  dropped first) and keeps the old pixels of states not shown packed with lz4
-  (`crates/engine/src/history.rs`): a screenshot's pixel step costs about a thirtieth
-  of a copy (`pixel_steps_on_a_screenshot_stay_undoable_far_past_the_budget`).
-- **Where.** `crates/engine/src/commands.rs`: `guarded()` clones `s.history` before every
-  command, read-only ones like `doc.info` included, so it can restore after a panic.
-- **What goes wrong.** The pixels are shared (`Arc`), but every command copies up to 200
-  documents' object vectors and pen point lists just for the panic guard.
-- **Fix.**
-  - Keep entries behind `Arc` (`Vec<Arc<Entry>>`), so cloning the history copies
-    pointers.
-  - Optional: a flag on `CommandSpec` for commands that never touch the history, so the
-    guard can skip the clone.
-- **Test.** Cloning a history of 200 steps with 1000 objects each copies no object.
 
 ### 34 UI handlers only through commands
 
@@ -139,8 +71,9 @@ several days of work. Their menu entries and toolbar buttons are already in plac
     temporary file, reload, compare.
   - `cargo xtask fuzz [--time S] [--seed N] [--timeout S]`:
     - seeds: generated `.peekture` files and small PNG/JPEG;
-    - mutations: flip, insert and delete bytes; splice the extreme tokens from 26 into
-      `doc.json`; change entry lengths;
+    - mutations: flip, insert and delete bytes; splice extreme values into
+      `doc.json` (as `extreme_values_in_a_file_are_refused_or_repaired` does); change
+      entry lengths;
     - run the CLI as a child process with a timeout: death by signal or abort is a crash,
       a timeout is a hang;
     - minimise by removing chunks while it still fails the same way;

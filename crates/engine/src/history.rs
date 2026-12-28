@@ -83,7 +83,10 @@ impl Kept {
 #[derive(Clone)]
 struct Entry {
     label: String,
-    doc: Document,
+    /// Shared: every command copies the history first, to go back to should
+    /// it panic, and copied the objects of all the steps with it
+    /// (`a_copy_of_the_history_copies_no_object`).
+    doc: Arc<Document>,
     kept: Kept,
     /// The id of the state `doc` is (see [`History::state`]).
     state: u64,
@@ -94,7 +97,7 @@ impl Entry {
         let base = std::mem::replace(&mut doc.base, placeholder());
         Self {
             label,
-            doc,
+            doc: Arc::new(doc),
             kept: Kept::Live(base),
             state,
         }
@@ -103,7 +106,7 @@ impl Entry {
     /// The label and document, with `base`: the entry's own pixels,
     /// unpacked (see [`live_base`]).
     fn into_doc(self, base: Arc<RgbaImage>) -> (String, Document) {
-        let mut doc = self.doc;
+        let mut doc = Arc::unwrap_or_clone(self.doc);
         doc.base = base;
         (self.label, doc)
     }
@@ -751,6 +754,54 @@ mod tests {
         assert!(h.push("fill 99", before, &doc));
         assert!(h.can_undo());
         assert_eq!(h.undo(&mut doc).unwrap().as_deref(), Some("fill 99"));
+    }
+
+    /// The copy taken before every command shares the document of each step,
+    /// also once the history packs, records and undoes steps beside it, and
+    /// still holds them all.
+    #[test]
+    fn a_copy_of_the_history_copies_no_object() {
+        let mut h = History::with_budgets(200, PIXEL_BUDGET, 0);
+        let mut doc = Document::new(RgbaImage::new(64, 64));
+        let center = Pt::ZERO;
+        for number in 0..1000 {
+            let (turn, stretch) = (peekture_doc::Object::STEP_TURN, None);
+            let kind = ObjectKind::Step {
+                center,
+                number,
+                turn,
+                stretch,
+            };
+            doc.add(kind, Style::default());
+        }
+        for i in 0..200 {
+            let before = doc.clone();
+            doc.translate_objects(Pt::new(1.0, 0.0));
+            assert!(h.push(format!("move {i}"), before, &doc));
+        }
+        let copy = h.clone();
+        assert_eq!(copy.undo.len(), 200);
+        let shared = |h: &History| {
+            let pairs = h.undo.iter().zip(&copy.undo);
+            pairs.filter(|(a, b)| Arc::ptr_eq(&a.doc, &b.doc)).count()
+        };
+        assert_eq!(shared(&h), 200);
+
+        // Other pixels: the ones of all the steps are packed now.
+        h.limit = 201;
+        let before = doc.clone();
+        doc.base_mut().put_pixel(0, 0, image::Rgba([1, 2, 3, 4]));
+        assert!(h.push("fill", before, &doc));
+        assert!(h.undo.iter().all(|e| e.kept.live().is_none()));
+        assert_eq!(shared(&h), 200);
+        h.undo(&mut doc).unwrap();
+        h.undo(&mut doc).unwrap();
+        assert_eq!(shared(&h), 199);
+
+        let mut copy = copy;
+        copy.undo(&mut doc).unwrap();
+        assert_eq!(doc.objects.len(), 1000);
+        assert_eq!(copy.undo_label(), Some("move 198"));
     }
 
     /// One fill, many object steps sharing its pixels, another fill: the
