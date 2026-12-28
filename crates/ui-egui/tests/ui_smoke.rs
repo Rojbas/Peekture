@@ -4739,6 +4739,114 @@ fn the_number_box_stays_and_sets_the_next_step() {
     assert_eq!(ed_next(&mut rig), 20);
 }
 
+/// Each digit and each tick of a drag was an undo step.
+#[test]
+fn a_number_typed_or_dragged_is_one_undo_step() {
+    use peekture_doc::{ObjectKind, Pt};
+    let mut rig = Rig::new("step-number-undo", false, 1.0);
+    rig.harness.set_size(egui::vec2(1360.0, 960.0));
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.set_tool(Tool::Step);
+    let mut ids = Vec::new();
+    ed.edit("Steps", |d| {
+        for (x, number) in [(60.0, 5), (160.0, 6)] {
+            let kind = ObjectKind::Step {
+                center: Pt::new(x, 60.0),
+                number,
+                turn: peekture_doc::Object::STEP_TURN,
+                stretch: None,
+            };
+            ids.push(d.add(kind, Tool::Step.default_style()));
+        }
+    });
+    ed.tab_mut().unwrap().mark_saved();
+    ed.select_only(ids[0]);
+    rig.frames("selected");
+    let label = rig.harness.get_by_label("Number").rect();
+    let at = label.right_center() + egui::vec2(20.0, 0.0);
+    let number = |rig: &mut Rig, i: usize| {
+        let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+        match doc.objects[i].kind {
+            ObjectKind::Step { number, .. } => number,
+            _ => panic!("no step"),
+        }
+    };
+    let start = undo_steps(&mut rig);
+    let type_in = |rig: &mut Rig, digits: &str| {
+        click_at(rig, at);
+        for c in digits.chars() {
+            rig.harness.event(egui::Event::Text(c.into()));
+            rig.frames("typed");
+        }
+    };
+    let enter = |rig: &mut Rig| {
+        rig.harness.key_press(egui::Key::Enter);
+        rig.frames("enter");
+    };
+
+    // Its old number typed again is no step, and the capture stays saved.
+    type_in(&mut rig, "52");
+    press(&mut rig, egui::Key::Backspace);
+    assert_eq!(number(&mut rig, 0), 5);
+    enter(&mut rig);
+    assert_eq!(undo_steps(&mut rig), start);
+    type_in(&mut rig, "12");
+    assert_eq!(number(&mut rig, 0), 12, "while typing");
+    assert_eq!(undo_steps(&mut rig), start + 1);
+    enter(&mut rig);
+    // Typed once more: a step of its own.
+    type_in(&mut rig, "34");
+    // Not lost by a press that selects the other one.
+    click_doc(&mut rig, 160.0, 60.0);
+    assert_eq!((number(&mut rig, 0), number(&mut rig, 1)), (34, 6));
+    assert_eq!(undo_steps(&mut rig), start + 2);
+    type_in(&mut rig, "78");
+    enter(&mut rig);
+    assert_eq!(number(&mut rig, 1), 78);
+    assert_eq!(undo_steps(&mut rig), start + 3);
+    for want in [(34, 6), (12, 6), (5, 6)] {
+        rig.harness.state_mut().editor_mut().undo();
+        assert_eq!((number(&mut rig, 0), number(&mut rig, 1)), want);
+    }
+    let unsaved = |rig: &mut Rig| {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.tab().unwrap().unsaved()
+    };
+    assert!(!unsaved(&mut rig));
+
+    // Dragged there, and dragged there and back.
+    rig.harness.state_mut().editor_mut().select_only(ids[0]);
+    rig.frames("selected again");
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let drag = |rig: &mut Rig, way: &[f32]| {
+        rig.harness.event(egui::Event::PointerMoved(at));
+        rig.harness.event(button(at, true));
+        rig.frames("pressed");
+        for dx in way {
+            let to = at + egui::vec2(*dx, 0.0);
+            rig.harness.event(egui::Event::PointerMoved(to));
+            rig.frames("dragged");
+        }
+        let end = at + egui::vec2(way[way.len() - 1], 0.0);
+        rig.harness.event(button(end, false));
+        rig.frames("released");
+    };
+    drag(&mut rig, &[20.0, 40.0, 60.0, 80.0]);
+    assert!(number(&mut rig, 0) > 10, "{}", number(&mut rig, 0));
+    assert_eq!(undo_steps(&mut rig), start + 1);
+    rig.harness.state_mut().editor_mut().undo();
+    assert_eq!(number(&mut rig, 0), 5);
+    drag(&mut rig, &[20.0, 40.0, 20.0, 0.0]);
+    assert_eq!(number(&mut rig, 0), 5);
+    assert_eq!(undo_steps(&mut rig), start);
+    assert!(!unsaved(&mut rig));
+}
+
 /// The number the next step gets.
 fn ed_next(rig: &mut Rig) -> u32 {
     let ed = rig.harness.state_mut().editor_mut();

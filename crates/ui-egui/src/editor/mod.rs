@@ -449,6 +449,17 @@ pub struct CanvasCache {
     pub renderer: peekture_render::RenderCache,
 }
 
+/// See [`Editor::set_step_number`].
+struct NumberEdit {
+    tab: u64,
+    id: u64,
+    /// The history and the document before the first change.
+    from: peekture_engine::history::Mark,
+    before: Document,
+    /// The history after the last one.
+    now: peekture_engine::history::Mark,
+}
+
 pub struct Editor {
     pub tabs: Vec<Tab>,
     /// Commands stop to ask before work that may slow the computer down
@@ -522,6 +533,8 @@ pub struct Editor {
     /// it moved. A nudge that follows with nothing in between joins its undo
     /// step (see [`Editor::nudge`]).
     pub last_nudge: Option<(u64, peekture_engine::history::Mark, Vec<u64>)>,
+    /// The Number box while it is typed in or dragged.
+    number_edit: Option<NumberEdit>,
     /// Makes the tray's and the Library's thumbnails, started on first use
     /// ([`Editor::thumbnailer`]).
     thumbnailer: Option<crate::thumbs::Thumbnailer>,
@@ -613,6 +626,7 @@ impl Default for Editor {
             pressed: None,
             covered: false,
             last_nudge: None,
+            number_edit: None,
             thumbnailer: None,
             thumbnailer_tried: false,
         }
@@ -1064,6 +1078,43 @@ impl Editor {
         self.last_nudge = self.tab().map(|t| (t.id, t.history.mark(), ids.clone()));
     }
 
+    /// Give the step `id` the number `n`. Until [`Self::end_number_edit`] the
+    /// changes of one step are one undo step, and none when it has its old
+    /// number again: each digit and each tick of a drag was its own
+    /// (`a_number_typed_or_dragged_is_one_undo_step`).
+    fn set_step_number(&mut self, id: u64, n: u32) {
+        let last = self.number_edit.take();
+        let Some(t) = self.tab_mut() else { return };
+        let (from, before) = match last {
+            Some(e) if (e.tab, e.id, e.now) == (t.id, id, t.history.mark()) => {
+                t.history.roll_back_to(e.from);
+                t.doc = e.before.clone();
+                // Also when it ends here, with no step to say so.
+                t.version += 1;
+                (e.from, e.before)
+            }
+            _ => (t.history.mark(), t.doc.clone()),
+        };
+        let tab = t.id;
+        self.edit("Step Number", |d| {
+            if let Some(ObjectKind::Step { number, .. }) = d.get_mut(id).map(|o| &mut o.kind) {
+                *number = n;
+            }
+        });
+        self.number_edit = self.tab().map(|t| NumberEdit {
+            tab,
+            id,
+            from,
+            before,
+            now: t.history.mark(),
+        });
+    }
+
+    /// The Number box was left: its next change is a new undo step.
+    fn end_number_edit(&mut self) {
+        self.number_edit = None;
+    }
+
     /// The first nudge of the whole image, with the Selection tool only,
     /// lifts it, as a drag does; the next ones move what it lifted.
     fn nudge_everything(&mut self, d: Pt) {
@@ -1364,6 +1415,7 @@ impl Editor {
     /// as its step goes beneath an open text box), typing, a drag.
     pub fn finish_interactions(&mut self) {
         self.end_style_edit();
+        self.end_number_edit();
         self.commit_text_edit();
         self.selecting.drop_polygon();
         let drawn = match self.drag {
@@ -2656,6 +2708,28 @@ mod tests {
             d.width(),
             d.height()
         );
+    }
+
+    /// The state before it holds the picture: with no capture left, nothing
+    /// drew the Number box, and it was kept for good.
+    #[test]
+    fn a_number_edit_ends_with_its_capture() {
+        let mut ed = Editor::default();
+        ed.open(Document::new(image::RgbaImage::new(100, 100)), None);
+        let mut id = 0;
+        ed.edit("Step", |d| {
+            let kind = ObjectKind::Step {
+                center: Pt::new(50.0, 50.0),
+                number: 1,
+                turn: peekture_doc::Object::STEP_TURN,
+                stretch: None,
+            };
+            id = d.add(kind, Style::default());
+        });
+        ed.set_step_number(id, 2);
+        assert!(ed.number_edit.is_some());
+        ed.close(0);
+        assert!(ed.number_edit.is_none());
     }
 
     /// Arrow presses in a row are one undo step; another edit, an undo or

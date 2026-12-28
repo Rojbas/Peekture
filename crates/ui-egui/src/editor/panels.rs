@@ -1667,20 +1667,18 @@ fn step_number(ui: &mut Ui, ed: &mut Editor) {
             ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Number"));
             // Roman numerals go to 3999; a step numbered beyond the box (the
             // next after 999, or from a file) keeps its number until changed.
-            if ui.add(crate::theme::drag_value(&mut n, 0..=3999)).changed() && n != number {
-                let Some(id) = selected else {
-                    if let Some(t) = ed.tab_mut() {
-                        t.set_next_step_number(n);
-                    }
-                    return;
-                };
-                ed.edit("Step Number", |d| {
-                    if let Some(ObjectKind::Step { number, .. }) =
-                        d.get_mut(id).map(|o| &mut o.kind)
-                    {
-                        *number = n;
-                    }
-                });
+            // Set while typing, not on Enter: a press that selects another
+            // step takes this box away, and what was typed with it.
+            let r = ui.add(crate::theme::drag_value(&mut n, 0..=3999));
+            if r.changed() && n != number {
+                if let Some(id) = selected {
+                    ed.set_step_number(id, n);
+                } else if let Some(t) = ed.tab_mut() {
+                    t.set_next_step_number(n);
+                }
+            }
+            if !r.has_focus() && !r.dragged() {
+                ed.end_number_edit();
             }
         });
     });
