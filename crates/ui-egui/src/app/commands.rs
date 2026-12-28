@@ -97,6 +97,7 @@ pub struct AppCommand {
     pub label: &'static str,
     pub menu: &'static str,
     pub keys: &'static [&'static str],
+    /// The only names it takes, as for a document command.
     pub params: &'static str,
     pub enabled: Enabled,
     /// Run with parameters; never opens a native dialog.
@@ -105,7 +106,7 @@ pub struct AppCommand {
     pub dialog: Option<fn(&mut PeektureApp, &Context)>,
 }
 
-fn find(id: &str) -> Option<&'static AppCommand> {
+pub(super) fn find(id: &str) -> Option<&'static AppCommand> {
     APP.iter().find(|c| c.id == id)
 }
 
@@ -267,6 +268,7 @@ impl PeektureApp {
             return out;
         };
         doc_commands::check_params(params)?;
+        doc_commands::check_names(params, c.params)?;
         (c.enabled)(self).map_err(CommandError::new)?;
         let outer = std::mem::replace(&mut self.caller, caller);
         // A panic is a bug: report it and keep the app (and every other
@@ -450,6 +452,16 @@ fn path_param(p: &Value) -> Result<PathBuf> {
         .ok_or_else(|| bad("missing “path”"))
 }
 
+fn discard_param(p: &Value) -> Result<Option<bool>> {
+    match p.get("discard").filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => v
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| bad("“discard” must be true or false")),
+    }
+}
+
 fn enum_param<T: serde::de::DeserializeOwned>(p: &Value, key: &str) -> Result<Option<T>> {
     match p.get(key).filter(|v| !v.is_null()) {
         None => Ok(None),
@@ -568,12 +580,7 @@ fn open(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
 }
 
 fn recover(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
-    let discard = match p.get("discard").filter(|v| !v.is_null()) {
-        None => false,
-        Some(v) => v
-            .as_bool()
-            .ok_or_else(|| bad("“discard” must be true or false"))?,
-    };
+    let discard = discard_param(p)?.unwrap_or(false);
     let (done, failed) = app.recover(discard).map_err(bad)?;
     Ok(json!({ "recovered": done, "failed": failed }))
 }
@@ -646,7 +653,7 @@ fn close(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
             .filter(|n| *n < app.editor.tabs.len())
             .ok_or_else(|| bad("“index” must be the number of an open capture"))?,
     };
-    let discard = p.get("discard").and_then(Value::as_bool).unwrap_or(false);
+    let discard = discard_param(p)?.unwrap_or(false);
     app.autosave(i);
     if app.has_unsaved_file(i) && !discard {
         return Err(bad(
@@ -672,10 +679,7 @@ fn switch_to(app: &mut PeektureApp, _: &Context, p: &Value) -> Result<Value> {
 fn exit(app: &mut PeektureApp, ctx: &Context, p: &Value) -> Result<Value> {
     // With changes no file holds the window asks first, unless
     // the caller already chose to throw those changes away.
-    if let Some(v) = p.get("discard").filter(|v| !v.is_null()) {
-        let discard = v
-            .as_bool()
-            .ok_or_else(|| bad("“discard” must be true or false"))?;
+    if let Some(discard) = discard_param(p)? {
         app.exit_confirmed = discard;
     }
     ctx.send_viewport_cmd(ViewportCommand::Close);

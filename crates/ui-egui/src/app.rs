@@ -4174,6 +4174,37 @@ mod tests {
         std::fs::remove_dir_all(&data).ok();
     }
 
+    /// Each is refused by its name with a wrong value; one that is not
+    /// documented is refused before the command runs.
+    #[test]
+    fn every_documented_parameter_is_read() {
+        use peekture_engine::commands::param_names;
+        let (data, mut harness) = copy_rig("documented-parameters");
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let mut read = 0;
+        for entry in commands::catalogue() {
+            // The document commands have a test of their own.
+            let Some(c) = commands::find(entry.id) else {
+                continue;
+            };
+            for name in param_names(c.params) {
+                let spoilt = serde_json::json!({ name: [{}] });
+                let error = (c.run)(app, &ctx, &spoilt).unwrap_err().to_string();
+                assert!(error.contains(&format!("“{name}”")), "{}: {error}", c.id);
+                read += 1;
+            }
+        }
+        assert!(read > 20, "{read}");
+        let typo = serde_json::json!({ "Show": true });
+        let shown = app.settings.show_side_panel;
+        let error = app.run(&ctx, "view.sideBar", &typo).unwrap_err();
+        assert!(error.to_string().contains("“Show”"), "{error}");
+        assert_eq!(app.settings.show_side_panel, shown);
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
     /// What would come out blank is neither copied nor shown without a word.
     #[test]
     fn an_image_that_cannot_be_drawn_is_reported() {

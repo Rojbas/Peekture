@@ -185,7 +185,8 @@ pub struct CommandSpec {
     pub menu: &'static str,
     /// Keyboard shortcuts, the first one shown in menus ("Ctrl+Shift+T").
     pub keys: &'static [&'static str],
-    /// The parameters, `{"name":type=default}`; what agents read.
+    /// The parameters, `{"name":type=default}`; what agents read, and the
+    /// only names the command takes ([`check_names`]).
     pub params: &'static str,
     pub enabled: Enabled,
     pub run: fn(&mut Session, &Value) -> Result<Value>,
@@ -216,6 +217,7 @@ pub fn find(id: &str) -> Option<&'static CommandSpec> {
 /// Check `params`, the command's enabled state, then run it.
 pub fn execute(s: &mut Session, c: &CommandSpec, params: &Value) -> Result<Value> {
     check_params(params)?;
+    check_names(params, c.params)?;
     (c.enabled)(s).map_err(CommandError::new)?;
     guarded(s, c.label, |s| (c.run)(s, params))
 }
@@ -275,6 +277,48 @@ pub fn check_params(params: &Value) -> Result<()> {
     match params {
         Value::Null | Value::Object(_) => walk(params, 0),
         _ => Err(CommandError::new("parameters must be a JSON object")),
+    }
+}
+
+/// The parameters that `doc`, a command's [`CommandSpec::params`], names: each
+/// `"name":` in the outermost braces.
+pub fn param_names(doc: &str) -> Vec<&str> {
+    let (mut names, mut braces, mut brackets) = (Vec::new(), 0, 0);
+    let mut parts = doc.split('"');
+    let mut plain = parts.next().unwrap_or_default();
+    while let (Some(quoted), Some(next)) = (parts.next(), parts.next()) {
+        for c in plain.chars() {
+            match c {
+                '{' => braces += 1,
+                '}' => braces -= 1,
+                '[' => brackets += 1,
+                ']' => brackets -= 1,
+                _ => {}
+            }
+        }
+        if (braces, brackets) == (1, 0) && next.starts_with(':') {
+            names.push(quoted);
+        }
+        plain = next;
+    }
+    names
+}
+
+/// Refuse a parameter that `doc` does not name: skipped, a typo in a script
+/// did something else than asked, without a word (`object.move {"dX":5}`).
+/// `every_documented_parameter_is_read` keeps `doc` and the commands in step.
+pub fn check_names(params: &Value, doc: &str) -> Result<()> {
+    let names = param_names(doc);
+    let mut given = params.as_object().into_iter().flat_map(|o| o.keys());
+    match given.find(|k| !names.contains(&k.as_str())) {
+        None => Ok(()),
+        Some(k) if names.is_empty() => Err(bad(format!(
+            "unknown parameter “{k}”: this command takes none"
+        ))),
+        Some(k) => Err(bad(format!(
+            "unknown parameter “{k}”: this command takes {}",
+            names.join(", ")
+        ))),
     }
 }
 
@@ -413,7 +457,8 @@ fn target_ids(s: &Session, p: &Value) -> Result<Vec<u64>> {
     Ok(ids)
 }
 
-/// Deserialize `v` into `T`, starting from `base`'s fields.
+/// Deserialize `v` into `T`, starting from `base`'s fields. `T` must write all
+/// of its fields: one that is not there is refused.
 fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(
     base: &T,
     v: &Value,
@@ -423,7 +468,10 @@ fn merged<T: serde::Serialize + serde::de::DeserializeOwned>(
     match (out.as_object_mut(), v.as_object()) {
         (Some(o), Some(patch)) => {
             for (k, x) in patch {
-                o.insert(k.clone(), x.clone());
+                match o.get_mut(k) {
+                    Some(field) => *field = x.clone(),
+                    None => return Err(bad(format!("“{what}” has no “{k}”"))),
+                }
             }
         }
         _ => return Err(bad(format!("“{what}” must be a JSON object"))),
@@ -1624,6 +1672,89 @@ mod tests {
         }
     }
 
+    #[test]
+    fn param_names_are_those_of_the_outermost_braces() {
+        let names = |id| param_names(find(id).unwrap().params);
+        assert!(names("doc.info").is_empty());
+        assert_eq!(names("object.add"), ["kind", "style"]);
+        assert_eq!(names("object.setStyle"), ["ids", "style"]);
+        assert_eq!(names("effects.add"), ["effect"]);
+        assert_eq!(
+            names("image.liftSelection"),
+            ["shape", "x", "y", "width", "height", "points", "fill"]
+        );
+    }
+
+    /// The other way round, one that is read but not documented is refused
+    /// before the command runs. Each command here takes `good`, and refuses it
+    /// by name with any of its parameters spoilt.
+    #[test]
+    fn every_documented_parameter_is_read() {
+        let rect = json!({ "x": 0, "y": 0, "width": 9, "height": 9 });
+        let polygon = json!({ "shape": "polygon", "points": [[1, 1], [30, 1], [9, 30]] });
+        let mut style = arrow();
+        style["style"] = json!({ "width": 5 });
+        for (id, good) in [
+            ("edit.select", json!({ "ids": [1] })),
+            ("edit.delete", json!({ "ids": [1] })),
+            ("edit.duplicate", json!({ "ids": [1] })),
+            ("image.flatten", json!({ "ids": [1] })),
+            ("object.bringToFront", json!({ "ids": [1] })),
+            ("object.sendToBack", json!({ "ids": [1] })),
+            ("image.crop", rect.clone()),
+            ("image.resize", json!({ "width": 9, "height": 9 })),
+            (
+                "image.canvasSize",
+                json!({ "left": 1, "top": 1, "right": 1, "bottom": 1 }),
+            ),
+            ("image.rotate", json!({ "direction": "left" })),
+            (
+                "image.cutOut",
+                json!({ "vertical": true, "from": 3, "to": 9, "seam": "wave", "seed": 1 }),
+            ),
+            ("image.liftSelection", rect),
+            ("image.liftSelection", polygon),
+            ("object.add", style),
+            (
+                "object.setStyle",
+                json!({ "ids": [1], "style": { "width": 5 } }),
+            ),
+            ("object.move", json!({ "ids": [1], "dx": 1, "dy": 1 })),
+            ("effects.add", json!({ "effect": "Grayscale" })),
+            ("effects.remove", json!({ "index": 0 })),
+        ] {
+            let (mut d, mut h) = (doc(), History::default());
+            run(&mut d, &mut h, "object.add", arrow()).unwrap();
+            run(
+                &mut d,
+                &mut h,
+                "effects.add",
+                json!({ "effect": "Grayscale" }),
+            )
+            .unwrap();
+            let with = |p: &Value| {
+                let (mut d, mut h) = (d.clone(), h.clone());
+                execute_id(&mut Session::new(&mut d, &mut h, vec![1]), id, p)
+            };
+            with(&good).unwrap_or_else(|e| panic!("{id}: {e}"));
+            for name in param_names(find(id).unwrap().params) {
+                // Not read with this `shape`.
+                let other = if good["shape"] == "polygon" {
+                    ["x", "y", "width", "height"].contains(&name)
+                } else {
+                    name == "points"
+                };
+                if other {
+                    continue;
+                }
+                let mut spoilt = good.clone();
+                spoilt[name] = json!([{}]);
+                let error = with(&spoilt).unwrap_err().0;
+                assert!(error.contains(&format!("“{name}”")), "{id} {name}: {error}");
+            }
+        }
+    }
+
     /// An edit that leaves the document as it was is no step: it does not
     /// mark the capture changed, the redo steps survive it, and the area a
     /// grown canvas keeps stays. Canvas Size with every side 0, a crop of the
@@ -2294,6 +2425,17 @@ mod tests {
                 json!({ "kind": { "Step": { "center": { "x": 900000, "y": 900000 }, "number": 1 } } }),
             ),
             ("object.move", json!({ "ids": [42], "dx": 1 })),
+            // Typing errors: each did nothing, or something else, in silence.
+            ("object.move", json!({ "dX": 5 })),
+            ("doc.info", json!({ "size": true })),
+            (
+                "image.crop",
+                json!({ "x": 1, "y": 1, "width": 9, "height": 9, "w": 5 }),
+            ),
+            (
+                "object.add",
+                json!({ "kind": arrow()["kind"], "style": { "widht": 5 } }),
+            ),
             ("object.setStyle", json!({ "style": { "width": 5 } })),
             ("effects.add", json!({ "effect": "Sparkle" })),
             // Larger than any image may be: it ended the program on render.

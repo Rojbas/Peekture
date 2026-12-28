@@ -175,7 +175,13 @@ fn every_command_survives_junk() {
         if skip.contains(&id) {
             continue;
         }
-        for p in &junk {
+        // Those of other commands are refused unread: its own, with junk in them.
+        let names = peekture_engine::commands::param_names(c["params"].as_str().unwrap());
+        let values = [json!(-1), json!(""), json!([{}]), json!(1e6)];
+        let own = names
+            .iter()
+            .flat_map(|name| values.iter().map(move |v| json!({ *name: v })));
+        for p in junk.iter().cloned().chain(own) {
             // With and without an image open: some commands just closed it.
             if rig.call("ui.inspect", Value::Null).unwrap()["tabs"]
                 .as_array()

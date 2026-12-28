@@ -16,7 +16,6 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 | 26 | A hostile `.peekture` file can break ids, allocate without limit, or save a file that never opens again | 5 |
 | 27 | Every command deep-clones the undo history for its panic guard | 2 |
 | 28 | Log messages are lost in release builds; `crash.log` grows without limit | 2 |
-| 29 | Unknown parameter keys are ignored | 1 |
 
 ## Parity with the reference app
 
@@ -36,7 +35,7 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 | 35 | Fuzz files and commands in a child process with a timeout | 6 |
 | 36 | Test depth: shared test crate, property tests, golden render images, render-cache counters | 16 |
 | 37 | Canvas gestures end in document commands, so they can be replayed and fuzzed | 24 |
-| 38 | Typed command parameters (serde structs, unknown keys rejected, docs generated) | 8 |
+| 38 | Typed command parameters (serde structs, docs generated) | 8 |
 | 39 | The render cache hashes a `Debug` string of every object every frame | 2 |
 | 40 | A docs test: ui-parity statuses valid, its open rows listed here, gap numbers unique | 1 |
 | 43 | Replace `chrono` (unmaintained, RUSTSEC-2026-0543, ignored in `deny.toml`) with `time` or `jiff` in `library` and `ui-egui` | 3 |
@@ -127,17 +126,6 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   Either write a small `log::Log` implementation in the app crate, or use `tracing` with
   `tracing-appender` (check them with `cargo deny`).
 - **Test.** Rotation with a tiny cap in a temporary folder.
-
-### 29 Unknown parameter keys
-
-- **Where.** `crates/engine/src/commands.rs`: `check_params` checks only numbers and
-  nesting, never key names. `move_objects` reads `num(p, "dx")?.unwrap_or(0.0)`.
-- **What goes wrong.** `object.move {"dX":5}` succeeds and moves by 0, so a typo in a
-  script fails silently.
-- **Fix.** In `execute`, reject top-level keys the command's `params` doc does not name:
-  parse the `"key"` names from the doc string, and skip docs that can't be parsed. 38 is
-  the thorough version.
-- **Test.** An unknown key is an error: add the typo case to `hostile_params_are_errors`.
 
 ### 33 `.peekture` format versioning
 
@@ -268,7 +256,7 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   - serde then rejects wrong types and unknown keys with a message that names the key.
     `check_params` (depth, number size) stays in front.
   - `hostile_params_are_errors` and the fuzz generators keep working.
-  - Replaces 29 (a).
+  - Replaces `check_names`, which takes the names from the params doc.
 
 ### 39 Render-cache hashing
 
