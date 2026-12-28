@@ -1326,11 +1326,12 @@ fn grabbed_at(ed: &Editor, settings: &Settings, p: Pt, tol: f32) -> Option<u64> 
     let doc = ed.doc()?;
     doc.hit_test(p, tol)
         .filter(|id| !(ed.is_selected(*id) && selecting::beside_piece(ed, p)))
-        // A text or a pasted picture is there to be highlighted
-        // (`the_highlighter_marks_a_text_box`).
+        // What these cover, a text or a pasted picture, is beneath them
+        // (`the_highlighter_and_the_blur_cover_a_text_box`).
         .filter(|id| {
             let tool = || doc.get(*id).and_then(|o| super::tool_for_kind(&o.kind));
-            ed.tool != Tool::Highlight || ed.is_selected(*id) || tool() == Some(Tool::Highlight)
+            let covers = matches!(ed.tool, Tool::Highlight | Tool::Blur);
+            !covers || ed.is_selected(*id) || tool() == Some(ed.tool)
         })
 }
 

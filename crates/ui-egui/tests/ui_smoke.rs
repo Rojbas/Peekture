@@ -4883,11 +4883,16 @@ fn the_highlighter_draws_a_rectangle() {
 
 /// It took hold of the text, moved it and changed to the Text tool.
 #[test]
-fn the_highlighter_marks_a_text_box() {
+fn the_highlighter_and_the_blur_cover_a_text_box() {
+    covers_a_text_box(Tool::Highlight, "highlight-text");
+    covers_a_text_box(Tool::Blur, "blur-text");
+}
+
+fn covers_a_text_box(tool: Tool, name: &str) {
     use peekture_doc::{ObjectKind, Rect};
-    let mut rig = Rig::new("highlight-text", false, 1.0);
+    let mut rig = Rig::new(name, false, 1.0);
     let ed = rig.harness.state_mut().editor_mut();
-    ed.set_tool(Tool::Highlight);
+    ed.set_tool(tool);
     let text = ObjectKind::Text {
         rect: Rect::from_xywh(100.0, 100.0, 120.0, 60.0),
         text: "Hello".into(),
@@ -4899,11 +4904,21 @@ fn the_highlighter_marks_a_text_box() {
     rig.frames("a text");
     drag_doc(&mut rig, (110.0, 110.0), (180.0, 140.0));
     let ed = rig.harness.state_mut().editor_mut();
-    assert_eq!(ed.tool, Tool::Highlight);
-    assert_eq!(
-        object_boxes(&mut rig),
-        [[100.0, 100.0, 220.0, 160.0], [110.0, 110.0, 180.0, 140.0]]
-    );
+    assert_eq!(ed.tool, tool);
+    let text = [100.0, 100.0, 220.0, 160.0];
+    assert_eq!(object_boxes(&mut rig), [text, [110.0, 110.0, 180.0, 140.0]]);
+    // One of its own is taken hold of, and so is a text that is selected.
+    rig.harness.state_mut().editor_mut().clear_selection();
+    rig.frames("nothing selected");
+    drag_doc(&mut rig, (145.0, 125.0), (155.0, 125.0));
+    assert_eq!(object_boxes(&mut rig), [text, [120.0, 110.0, 190.0, 140.0]]);
+    let ed = rig.harness.state_mut().editor_mut();
+    let id = ed.doc().unwrap().objects.first().unwrap().id;
+    ed.select_only(id);
+    rig.frames("the text selected");
+    drag_doc(&mut rig, (206.0, 150.0), (216.0, 150.0));
+    let moved = [110.0, 100.0, 230.0, 160.0];
+    assert_eq!(object_boxes(&mut rig).first(), Some(&moved));
 }
 
 /// Freehand is a switch of the highlighter's panel. Its colours keep it, and a
@@ -9364,7 +9379,7 @@ fn the_spotlight_panel_has_no_theme_and_dims_at_least_a_little() {
     let rect = json!({ "min": { "x": 50, "y": 50 }, "max": { "x": 150, "y": 150 } });
     let add = json!({ "kind": { "Spotlight": { "rect": rect } }, "style": { "dim": 0.0 } });
     ed.run("object.add", &add).unwrap();
-    let id = ed.doc().unwrap().objects[0].id;
+    let id = ed.doc().unwrap().objects.first().unwrap().id;
     ed.select_only(id);
     rig.frames("selected");
     assert_eq!(shown(&mut rig).objects[0].style.dim, 0.0);
