@@ -44,6 +44,7 @@ pub fn size_allowed(w: u64, h: u64) -> bool {
 }
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Whole-image effects, applied after annotations are composited.
@@ -309,10 +310,13 @@ impl Document {
         id
     }
 
-    /// For a file just read: ids with no room after them are given anew, in
-    /// the objects' order. The next object's id overflowed, and was then one
-    /// already in use.
-    pub fn ids_into_range(&mut self) {
+    /// For a file just read: each object gets an id of its own, with room
+    /// for more after it. Ids with none are all given anew, in the objects'
+    /// order: the next object's id overflowed, and was then one already in
+    /// use. Of objects with the same id the first keeps it: a click on
+    /// another one selected, changed or deleted the first
+    /// (`objects_of_a_file_with_one_id_get_their_own` in `peekture-io`).
+    pub fn repair_ids(&mut self) {
         let max = self.objects.iter().map(|o| o.id).max().unwrap_or(0);
         if max.max(self.next_id) > MAX_ID {
             for (o, id) in self.objects.iter_mut().zip(1..) {
@@ -321,6 +325,22 @@ impl Document {
             self.next_id = self.objects.len() as u64 + 1;
             // It names objects by the ids they had.
             self.unknown = Arc::default();
+            return;
+        }
+        // Past every id: the new ones come from it.
+        self.next_id = self.next_id.max(max + 1);
+        let (mut seen, mut shared) = (HashSet::new(), HashSet::new());
+        for o in &mut self.objects {
+            if !seen.insert(o.id) {
+                shared.insert(o.id);
+                o.id = self.next_id;
+                self.next_id += 1;
+            }
+        }
+        if !shared.is_empty() {
+            // Which of them it belonged to is not known any more.
+            Arc::make_mut(&mut self.unknown)
+                .retain(|u| u.object.is_none_or(|id| !shared.contains(&id)));
         }
     }
 

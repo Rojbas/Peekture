@@ -556,12 +556,28 @@ pub fn style_into_range(s: &mut Style) {
 /// ([`style_numbers`]): what resizing scales, up to [`MAX_NUMBER`]. For an
 /// object of a document, and a Quick Style saved from one.
 pub fn saved_style_into_range(s: &mut Style) {
+    each_saved_style_number(s, &mut bring);
+}
+
+/// Calls `f` with each number of a saved style or document, the lowest and
+/// highest it may be, and its default.
+type EachNumber<'a> = &'a mut dyn FnMut(&mut f32, f32, f32, f32);
+
+fn bring(x: &mut f32, lo: f32, hi: f32, default: f32) {
+    *x = if x.is_finite() {
+        x.clamp(lo, hi)
+    } else {
+        default
+    };
+}
+
+fn each_saved_style_number(s: &mut Style, f: EachNumber) {
     let max = MAX_NUMBER as f32;
     let mut defaults = Style::default();
     let defaults = style_numbers(&mut defaults).map(|(d, ..)| *d);
     for ((x, lo, hi, scaled), d) in style_numbers(s).into_iter().zip(defaults) {
         let (lo, hi) = if scaled { (0.0, max) } else { (lo, hi) };
-        *x = if x.is_finite() { x.clamp(lo, hi) } else { d };
+        f(x, lo, hi, d);
     }
 }
 
@@ -582,49 +598,63 @@ pub const MAX_COORDINATE: f32 = 1000.0 * MAX_SIDE as f32;
 /// (`a_file_with_numbers_out_of_range_opens_and_saves_within_range` in
 /// `peekture-io`).
 pub fn numbers_into_range(doc: &mut Document) {
-    fn bring(x: &mut f32, lo: f32, hi: f32, default: f32) {
-        *x = if x.is_finite() {
-            x.clamp(lo, hi)
-        } else {
-            default
-        };
-    }
-    let coordinate = |p: &mut Pt| {
-        bring(&mut p.x, -MAX_COORDINATE, MAX_COORDINATE, 0.0);
-        bring(&mut p.y, -MAX_COORDINATE, MAX_COORDINATE, 0.0);
-    };
-    let max = MAX_NUMBER as f32;
-    let setting = |x: &mut f32| bring(x, -max, max, 0.0);
     for o in &mut doc.objects {
-        saved_style_into_range(&mut o.style);
-        o.for_each_point_mut(coordinate);
-        if let ObjectKind::Spotlight { corners, .. } = &mut o.kind {
-            corners.truncate(MAX_POINTS);
-            for c in corners {
-                bring(&mut c.x, 0.0, 1.0, 0.0);
-                bring(&mut c.y, 0.0, 1.0, 0.0);
-            }
+        match &mut o.kind {
+            ObjectKind::Spotlight { corners, .. } => corners.truncate(MAX_POINTS),
+            // The next step's number is one more.
+            ObjectKind::Step { number, .. } => *number = (*number).min(MAX_NUMBER as u32),
+            _ => {}
         }
-        // The next step's number is one more.
-        if let ObjectKind::Step {
-            number,
-            turn,
-            stretch,
-            ..
-        } = &mut o.kind
-        {
-            bring(turn, -360.0, 360.0, peekture_doc::Object::STEP_TURN);
-            if let Some(s) = stretch {
-                bring(&mut s.x, -1.0, 1.0, 1.0);
-                bring(&mut s.y, peekture_doc::Object::STEP_STRETCH, 1.0, 1.0);
+    }
+    each_number(doc, &mut bring);
+}
+
+/// Give each number of `doc` that is not finite its default, and leave every
+/// other as it is: for a document about to be saved
+/// (`a_document_with_numbers_that_are_not_finite_saves_a_file_that_opens` in
+/// `peekture-io`). Whether there was one.
+pub fn numbers_finite(doc: &mut Document) -> bool {
+    let mut any = false;
+    each_number(doc, &mut |x, _, _, default| {
+        if !x.is_finite() {
+            *x = default;
+            any = true;
+        }
+    });
+    any
+}
+
+fn each_number(doc: &mut Document, f: EachNumber) {
+    fn coordinate(p: &mut Pt, f: EachNumber) {
+        f(&mut p.x, -MAX_COORDINATE, MAX_COORDINATE, 0.0);
+        f(&mut p.y, -MAX_COORDINATE, MAX_COORDINATE, 0.0);
+    }
+    for o in &mut doc.objects {
+        each_saved_style_number(&mut o.style, f);
+        o.for_each_point_mut(|p| coordinate(p, f));
+        match &mut o.kind {
+            ObjectKind::Spotlight { corners, .. } => {
+                for c in corners {
+                    f(&mut c.x, 0.0, 1.0, 0.0);
+                    f(&mut c.y, 0.0, 1.0, 0.0);
+                }
             }
-            *number = (*number).min(MAX_NUMBER as u32);
+            ObjectKind::Step { turn, stretch, .. } => {
+                f(turn, -360.0, 360.0, Object::STEP_TURN);
+                if let Some(s) = stretch {
+                    f(&mut s.x, -1.0, 1.0, 1.0);
+                    f(&mut s.y, Object::STEP_STRETCH, 1.0, 1.0);
+                }
+            }
+            _ => {}
         }
     }
     if let Some(r) = &mut doc.original {
-        coordinate(&mut r.min);
-        coordinate(&mut r.max);
+        coordinate(&mut r.min, f);
+        coordinate(&mut r.max, f);
     }
+    let max = MAX_NUMBER as f32;
+    let mut setting = |x: &mut f32| f(x, -max, max, 0.0);
     setting(&mut doc.corner_radius);
     for e in &mut doc.effects {
         match e {

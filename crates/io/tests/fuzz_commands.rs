@@ -393,13 +393,78 @@ fn corrupt_files_are_errors() {
             bad[i] = r.next() as u8;
         }
         // Whatever loads must still save.
-        if let Ok(d) = peekture_io::from_bytes(&bad)
-            && commands::size_allowed(d.width().into(), d.height().into())
-        {
+        if let Ok(d) = peekture_io::from_bytes(&bad) {
+            assert!(commands::size_allowed(d.width().into(), d.height().into()));
             peekture_io::to_bytes(&d).unwrap();
         }
     }
     assert!(
         peekture_io::from_bytes(b"PEEKTURE\x01\0\0\0\xff\xff\xff\xff\xff\xff\xff\xff").is_err()
     );
+}
+
+/// `file` with another `doc.json`, its first entry.
+fn with_json(file: &[u8], json: &str) -> Vec<u8> {
+    let at = b"PEEKTURE".len() + 4 + 4 + 4 + "doc.json".len();
+    let (start, rest) = file.split_at(at);
+    let (len, rest) = rest.split_at(8);
+    let len = u64::from_le_bytes(len.try_into().unwrap()) as usize;
+    let new = (json.len() as u64).to_le_bytes();
+    [start, &new, json.as_bytes(), &rest[len..]].concat()
+}
+
+/// Every number of `v`.
+fn numbers<'a>(v: &'a mut Value, out: &mut Vec<&'a mut Value>) {
+    match v {
+        Value::Number(_) => out.push(v),
+        Value::Array(list) => list.iter_mut().for_each(|v| numbers(v, out)),
+        Value::Object(map) => map.values_mut().for_each(|v| numbers(v, out)),
+        _ => {}
+    }
+}
+
+/// Numbers no Peekture writes, and objects there twice, in a file with one of
+/// everything: it is refused, or opens with an id for each object and one free
+/// for the next, and what is saved from it opens as it was.
+#[test]
+fn extreme_values_in_a_file_are_refused_or_repaired() {
+    let good = include_bytes!("files/v1.peekture");
+    let text = serde_json::to_string(&peekture_io::from_bytes(good).unwrap()).unwrap();
+    let json: Value = serde_json::from_str(&text).unwrap();
+    let mut r = Rng(11);
+    let (mut opened, mut refused) = (0, 0);
+    for round in 0..300 {
+        let mut json = json.clone();
+        if r.below(2) == 0 {
+            let objects = json["objects"].as_array_mut().unwrap();
+            let twice = r.pick(objects).clone();
+            objects.push(twice);
+        }
+        let mut all = Vec::new();
+        numbers(&mut json, &mut all);
+        // Marked, then replaced in the text: a `Value` does not hold 1e39 as
+        // it is written.
+        let mut tokens = Vec::new();
+        for _ in 0..=r.below(3) {
+            let i = r.below(all.len() as u64) as usize;
+            *all[i] = json!(format!("#{}#", tokens.len()));
+            tokens.push(*r.pick(&["18446744073709551615", "-1", "1e39", "-0", "null"]));
+        }
+        let mut text = json.to_string();
+        for (i, token) in tokens.iter().enumerate() {
+            text = text.replace(&format!("\"#{i}#\""), token);
+        }
+        let Ok(mut doc) = peekture_io::from_bytes(&with_json(good, &text)) else {
+            refused += 1;
+            continue;
+        };
+        opened += 1;
+        let at = format!("round {round} {tokens:?}");
+        check(&doc, 11, round, false);
+        let pen = peekture_doc::ObjectKind::Pen { points: Vec::new() };
+        doc.add(pen, Default::default());
+        let ids: std::collections::HashSet<u64> = doc.objects.iter().map(|o| o.id).collect();
+        assert_eq!(ids.len(), doc.objects.len(), "{at}: an id twice");
+    }
+    assert!(opened > 50 && refused > 50, "{opened} {refused}");
 }

@@ -246,8 +246,23 @@ fn dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
         .into_dimensions()?)
 }
 
-/// Serialize a document to `.peekture` bytes.
+/// Serialize a document to `.peekture` bytes. A number that is not finite (a
+/// bug) is saved as its default: JSON has none, the `null` written for it did
+/// not read back, and the whole file was lost
+/// (`a_document_with_numbers_that_are_not_finite_saves_a_file_that_opens`).
+///
+/// A document whose file could not be opened again is refused, so that it is
+/// not taken for saved (`what_is_too_large_to_open_is_not_saved`).
 pub fn to_bytes(doc: &Document) -> Result<Vec<u8>> {
+    to_bytes_within(doc, MAX_FILE_PIXELS, MAX_FILE_BYTES)
+}
+
+fn to_bytes_within(doc: &Document, most_pixels: u64, most_bytes: u64) -> Result<Vec<u8>> {
+    let mut doc = doc.clone();
+    if peekture_engine::commands::numbers_finite(&mut doc) {
+        log::warn!("saving: numbers that are not finite were set to their defaults");
+    }
+    let doc = &doc;
     let images: Vec<_> = doc
         .objects
         .iter()
@@ -261,12 +276,19 @@ pub fn to_bytes(doc: &Document) -> Result<Vec<u8>> {
     out.write_all(&VERSION.to_le_bytes())?;
     out.write_all(&((2 + images.len()) as u32).to_le_bytes())?;
     // Each entry is encoded and appended in turn: all of them encoded first
-    // and then copied out held the file twice.
-    let mut entry = |name: &str, data: Vec<u8>| -> Result<()> {
+    // and then copied out held the file twice. Too long a file is given up
+    // before it takes the memory.
+    let start = |out: &mut Vec<u8>, name: &str, len: usize| -> Result<()> {
+        let more = 4 + name.len() + 8 + len;
+        if (out.len() as u64).saturating_add(more as u64) > most_bytes {
+            let most = most_bytes >> 20;
+            return Err(IoError::TooLarge(format!(
+                "its file would have more than {most} MB"
+            )));
+        }
         out.write_all(&(name.len() as u32).to_le_bytes())?;
         out.write_all(name.as_bytes())?;
-        out.write_all(&(data.len() as u64).to_le_bytes())?;
-        out.write_all(&data)?;
+        out.write_all(&(len as u64).to_le_bytes())?;
         Ok(())
     };
     let json = if doc.unknown.is_empty() {
@@ -274,12 +296,88 @@ pub fn to_bytes(doc: &Document) -> Result<Vec<u8>> {
     } else {
         serde_json::to_vec_pretty(&with_unknown(doc)?)?
     };
-    entry("doc.json", json)?;
-    entry("base.png", png_bytes(&doc.base)?)?;
+    for (name, data) in [("doc.json", json), ("base.png", png_bytes(&doc.base)?)] {
+        start(&mut out, name, data.len())?;
+        out.write_all(&data)?;
+    }
+    // Copies of a picture are encoded once: where in the file the first is.
+    let mut written: HashMap<_, std::ops::Range<usize>> = HashMap::new();
+    let mut total = pixels_of(doc.base.dimensions());
     for (name, pixels) in &images {
-        entry(name, png_bytes(pixels)?)?;
+        if let Some(at) = written.get(&Arc::as_ptr(pixels)) {
+            start(&mut out, name, at.len())?;
+            out.extend_from_within(at.clone());
+            continue;
+        }
+        let data = png_bytes(pixels)?;
+        start(&mut out, name, data.len())?;
+        written.insert(Arc::as_ptr(pixels), out.len()..out.len() + data.len());
+        out.write_all(&data)?;
+        total = total.saturating_add(pixels_of(pixels.dimensions()));
+    }
+    // Pictures pasted one by one may be equal too: counted as when opened.
+    if total > most_pixels {
+        let entries = entries(&out)?;
+        pixels_together(
+            doc.base.dimensions(),
+            &pictures(doc, &entries)?.different,
+            most_pixels,
+        )?;
     }
     Ok(out)
+}
+
+fn pixels_of((w, h): (u32, u32)) -> u64 {
+    u64::from(w) * u64::from(h)
+}
+
+/// The pictures of a file's Image objects.
+struct Pictures<'a> {
+    /// The different ones. Copies of one picture count, and are decoded,
+    /// once: they are one in memory, so any number of them can be made and
+    /// saved (`copies_of_a_picture_are_one_when_opened`).
+    different: Vec<&'a [u8]>,
+    /// Which of them an object with this id shows.
+    by_id: HashMap<u64, usize>,
+}
+
+fn pictures<'a>(doc: &Document, entries: &HashMap<String, &'a [u8]>) -> Result<Pictures<'a>> {
+    let mut different = Vec::new();
+    let mut by_id = HashMap::new();
+    let mut by_content = HashMap::new();
+    for o in &doc.objects {
+        // Each entry is looked at once, however many objects name it: a small
+        // file with a hundred thousand of them took hours
+        // (`many_objects_of_one_id_look_at_their_picture_once`).
+        if !matches!(o.kind, ObjectKind::Image { .. }) || by_id.contains_key(&o.id) {
+            continue;
+        }
+        let name = format!("img/{}.png", o.id);
+        let png = *entries.get(&name).ok_or(IoError::Missing(name))?;
+        let nth = *by_content.entry(png).or_insert_with(|| {
+            different.push(png);
+            different.len() - 1
+        });
+        by_id.insert(o.id, nth);
+    }
+    Ok(Pictures { different, by_id })
+}
+
+/// The pixels of a base of `base` and these pictures, by their headers,
+/// unless they are more than one file may have.
+fn pixels_together(base: (u32, u32), pictures: &[&[u8]], most: u64) -> Result<u64> {
+    let mut total = pixels_of(base);
+    for png in pictures {
+        total = total.saturating_add(pixels_of(dimensions(png)?));
+    }
+    if total > most {
+        return Err(IoError::TooLarge(format!(
+            "its images add up to {} megapixels; at most {} in one file",
+            total / 1_000_000,
+            most / 1_000_000
+        )));
+    }
+    Ok(total)
 }
 
 /// Read the start of a `.peekture` file: how many entries follow.
@@ -505,21 +603,9 @@ fn from_bytes_checked(bytes: &[u8], allow: impl Fn(u64) -> bool) -> Result<Docum
     // All its images together, from their headers before any is decoded:
     // each one alone may be as large as allowed, but many such would add up
     // to many gigabytes (`a_file_whose_images_add_up_too_large_is_refused`).
-    let (bw, bh) = dimensions(get("base.png")?)?;
-    let mut total = u64::from(bw) * u64::from(bh);
-    for o in &doc.objects {
-        if matches!(o.kind, ObjectKind::Image { .. }) {
-            let (w, h) = dimensions(get(&format!("img/{}.png", o.id))?)?;
-            total = total.saturating_add(u64::from(w) * u64::from(h));
-        }
-    }
-    if total > MAX_FILE_PIXELS {
-        return Err(IoError::TooLarge(format!(
-            "its images add up to {} megapixels; at most {} in one file",
-            total / 1_000_000,
-            MAX_FILE_PIXELS / 1_000_000
-        )));
-    }
+    let Pictures { different, by_id } = pictures(&doc, &entries)?;
+    let base = dimensions(get("base.png")?)?;
+    let total = pixels_together(base, &different, MAX_FILE_PIXELS)?;
     if !allow((bytes.len() as u64).saturating_add(total.saturating_mul(4))) {
         return Err(IoError::TooLarge(format!(
             "its images ({} megapixels) need more memory than is free",
@@ -528,15 +614,17 @@ fn from_bytes_checked(bytes: &[u8], allow: impl Fn(u64) -> bool) -> Result<Docum
     }
     doc.base = Arc::new(decode(get("base.png")?)?);
     doc.take_outlines_inside();
+    let decoded = different.into_iter().map(|png| decode(png).map(Arc::new));
+    let decoded = decoded.collect::<Result<Vec<_>>>()?;
     for o in &mut doc.objects {
-        let id = o.id;
         if let ObjectKind::Image { pixels, .. } = &mut o.kind {
-            let img = decode(get(&format!("img/{id}.png"))?)?;
-            *pixels = Arc::new(img);
+            let picture = by_id.get(&o.id).and_then(|nth| decoded.get(*nth));
+            let missing = || IoError::Missing(format!("img/{}.png", o.id));
+            *pixels = picture.cloned().ok_or_else(missing)?;
         }
     }
     // Last: its images are found by the ids it was saved with.
-    doc.ids_into_range();
+    doc.repair_ids();
     Ok(doc)
 }
 
@@ -945,11 +1033,14 @@ mod tests {
     /// add up to 1.2 G pixels: the file is refused before any is decoded.
     #[test]
     fn a_file_whose_images_add_up_too_large_is_refused() {
-        let mut big = png_bytes(&RgbaImage::new(1, 1)).unwrap();
-        big[16..20].copy_from_slice(&20_000u32.to_be_bytes());
-        big[20..24].copy_from_slice(&20_000u32.to_be_bytes());
-        let crc = crc32(&big[12..29]);
-        big[29..33].copy_from_slice(&crc.to_be_bytes());
+        let big = |width: u32| {
+            let mut big = png_bytes(&RgbaImage::new(1, 1)).unwrap();
+            big[16..20].copy_from_slice(&width.to_be_bytes());
+            big[20..24].copy_from_slice(&20_000u32.to_be_bytes());
+            let crc = crc32(&big[12..29]);
+            big[29..33].copy_from_slice(&crc.to_be_bytes());
+            big
+        };
         let mut doc = Document::new(RgbaImage::new(1, 1));
         let ids: Vec<u64> = (0..3)
             .map(|_| {
@@ -965,9 +1056,80 @@ mod tests {
                 png_bytes(&RgbaImage::new(1, 1)).unwrap(),
             ),
         ];
-        entries.extend(ids.iter().map(|id| (format!("img/{id}.png"), big.clone())));
+        let widths = 19_998..;
+        entries.extend(
+            ids.iter()
+                .zip(widths)
+                .map(|(id, w)| (format!("img/{id}.png"), big(w))),
+        );
         let err = from_bytes(&container(&entries)).unwrap_err().to_string();
         assert!(err.contains("add up"), "{err}");
+    }
+
+    /// Duplicates share their pixels, so nothing stops a user making many; each
+    /// counted in full, sixteen of a large photo saved a file that never opened.
+    #[test]
+    fn copies_of_a_picture_are_one_when_opened() {
+        let mut doc = Document::new(RgbaImage::new(4, 4));
+        let rect = Rect::from_xywh(0.0, 0.0, 1.0, 1.0);
+        let picture = |red| Arc::new(RgbaImage::from_pixel(10, 10, image::Rgba([red, 0, 0, 255])));
+        let (one, other) = (picture(1), picture(2));
+        for pixels in [&one, &one, &other, &one] {
+            let pixels = pixels.clone();
+            doc.add(ObjectKind::Image { rect, pixels }, Style::default());
+        }
+        let bytes = to_bytes_within(&doc, 16 + 200, u64::MAX).unwrap();
+        let back = from_bytes_checked(&bytes, |need| {
+            assert_eq!(need, bytes.len() as u64 + (16 + 200) * 4);
+            true
+        });
+        let back = back.unwrap();
+        assert_eq!(back.objects, doc.objects);
+        let pixels: Vec<_> = (back.objects.iter())
+            .filter_map(|o| match &o.kind {
+                ObjectKind::Image { pixels, .. } => Some(pixels),
+                _ => None,
+            })
+            .collect();
+        assert!(Arc::ptr_eq(pixels[0], pixels[1]) && Arc::ptr_eq(pixels[0], pixels[3]));
+        assert!(!Arc::ptr_eq(pixels[0], pixels[2]));
+    }
+
+    /// Neither too many pixels nor too long a file; equal pictures pasted one
+    /// by one count once, as when the file is opened.
+    #[test]
+    fn what_is_too_large_to_open_is_not_saved() {
+        let mut doc = Document::new(RgbaImage::new(4, 4));
+        let rect = Rect::from_xywh(0.0, 0.0, 1.0, 1.0);
+        for red in [1, 1, 2] {
+            let pixels = RgbaImage::from_pixel(10, 10, image::Rgba([red, 0, 0, 255]));
+            let pixels = Arc::new(pixels);
+            doc.add(ObjectKind::Image { rect, pixels }, Style::default());
+        }
+        let refused = |r: Result<Vec<u8>>| matches!(r, Err(IoError::TooLarge(_)));
+        let bytes = to_bytes_within(&doc, 216, u64::MAX).unwrap();
+        assert!(refused(to_bytes_within(&doc, 215, u64::MAX)));
+        let len = bytes.len() as u64;
+        assert!(to_bytes_within(&doc, 216, len).is_ok());
+        assert!(refused(to_bytes_within(&doc, 216, len - 1)));
+    }
+
+    /// Hashed for every object, a picture of a few megabytes and many objects
+    /// showing it kept the program busy for hours.
+    #[test]
+    fn many_objects_of_one_id_look_at_their_picture_once() {
+        let mut doc = Document::new(RgbaImage::new(1, 1));
+        let rect = Rect::from_xywh(0.0, 0.0, 1.0, 1.0);
+        let pixels = Arc::new(RgbaImage::new(1, 1));
+        let mut png = png_bytes(&pixels).unwrap();
+        doc.add(ObjectKind::Image { rect, pixels }, Style::default());
+        doc.objects[0].id = 7;
+        doc.objects = vec![doc.objects[0].clone(); 200_000];
+        // Without it this test does not end: 6 TB to hash.
+        png.resize(32 << 20, 0);
+        let entries = HashMap::from([("img/7.png".to_owned(), png.as_slice())]);
+        let found = pictures(&doc, &entries).unwrap();
+        assert_eq!((found.different.len(), found.by_id.len()), (1, 1));
     }
 
     /// The last ids and step numbers there are left none for the next object:
@@ -1016,6 +1178,150 @@ mod tests {
         });
         let first = steps.next().unwrap();
         assert_eq!(steps.collect::<Vec<_>>(), [first + 1, first + 2]);
+    }
+
+    /// Objects sharing an id: a click on one changed another. The first keeps
+    /// it, and each its own picture; what a newer version added stays with the
+    /// objects it surely belongs to.
+    #[test]
+    fn objects_of_a_file_with_one_id_get_their_own() {
+        let mut doc = Document::new(RgbaImage::new(4, 4));
+        let rect = Rect::from_xywh(0.0, 0.0, 1.0, 1.0);
+        for i in 0..4 {
+            let pixels = Arc::new(RgbaImage::from_pixel(1, 1, image::Rgba([i, 0, 0, 255])));
+            doc.add(ObjectKind::Image { rect, pixels }, Style::default());
+        }
+        let mut json = serde_json::to_value(&doc).unwrap();
+        for (i, id) in [7, 5, 7, 7].into_iter().enumerate() {
+            json["objects"][i]["id"] = id.into();
+            json["objects"][i]["glow"] = i.into();
+        }
+        json["glow"] = 9.into();
+        // Too low, as the ids are: the next object got one in use.
+        json["next_id"] = 5.into();
+        let mut entries = vec![
+            ("doc.json".to_owned(), serde_json::to_vec(&json).unwrap()),
+            ("base.png".to_owned(), png_bytes(&doc.base).unwrap()),
+        ];
+        for id in [5, 7] {
+            let picture = RgbaImage::from_pixel(1, 1, image::Rgba([id, 0, 0, 255]));
+            entries.push((format!("img/{id}.png"), png_bytes(&picture).unwrap()));
+        }
+        let mut opened = from_bytes(&container(&entries)).unwrap();
+        let ids = |d: &Document| d.objects.iter().map(|o| o.id).collect::<Vec<_>>();
+        assert_eq!(ids(&opened), [7, 5, 8, 9]);
+        let shown = opened.objects.iter().map(|o| match &o.kind {
+            ObjectKind::Image { pixels, .. } => pixels.get_pixel(0, 0).0[0],
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(shown.collect::<Vec<_>>(), [7, 5, 7, 7]);
+        let saved = with_unknown(&opened).unwrap();
+        assert_eq!(saved["glow"], 9);
+        assert_eq!(saved["objects"][1]["glow"], 1);
+        assert_eq!(saved.to_string().matches("glow").count(), 2);
+        let back = from_bytes(&to_bytes(&opened).unwrap()).unwrap();
+        assert_eq!(back.objects, opened.objects);
+        assert_eq!(opened.add(ObjectKind::Shape { rect }, Style::default()), 10);
+    }
+
+    #[test]
+    fn a_file_with_a_next_id_in_use_gives_out_new_ones() {
+        let mut doc = Document::new(RgbaImage::new(4, 4));
+        let rect = Rect::from_xywh(0.0, 0.0, 1.0, 1.0);
+        for _ in 0..2 {
+            doc.add(ObjectKind::Shape { rect }, Style::default());
+        }
+        let mut json = serde_json::to_value(&doc).unwrap();
+        json["next_id"] = 1.into();
+        let entries = [
+            ("doc.json".to_owned(), serde_json::to_vec(&json).unwrap()),
+            ("base.png".to_owned(), png_bytes(&doc.base).unwrap()),
+        ];
+        let opened = from_bytes(&container(&entries)).unwrap();
+        assert_eq!(serde_json::to_value(&opened).unwrap()["next_id"], 3);
+    }
+
+    /// Whatever number a bug makes infinite or NaN, the work is saved: it was
+    /// written as `null`, and the file did not open again. Every other number
+    /// is written as it is, also one outside the range of an opened file.
+    #[test]
+    fn a_document_with_numbers_that_are_not_finite_saves_a_file_that_opens() {
+        use peekture_doc::Color;
+        let file = include_bytes!("../tests/files/v1.peekture");
+        // One of each kind of object and effect.
+        let mut doc = from_bytes(file).unwrap();
+        doc.objects[0].style.width = 3e7;
+        let json = |d: &Document| -> Value {
+            serde_json::from_slice(entries(&to_bytes(d).unwrap()).unwrap()["doc.json"]).unwrap()
+        };
+        let as_it_is: Value = serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert_eq!(json(&doc), as_it_is);
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut doc = doc.clone();
+            for o in &mut doc.objects {
+                o.for_each_point_mut(|p| *p = Pt::new(bad, p.y));
+                let s = &mut o.style;
+                for x in [
+                    &mut s.width,
+                    &mut s.opacity,
+                    &mut s.font_size,
+                    &mut s.start_size,
+                    &mut s.end_size,
+                    &mut s.fold,
+                    &mut s.intensity,
+                    &mut s.dim,
+                    &mut s.zoom,
+                ] {
+                    *x = bad;
+                }
+                match &mut o.kind {
+                    ObjectKind::Step { turn, stretch, .. } => {
+                        *turn = bad;
+                        *stretch = Some(Pt::new(bad, bad));
+                    }
+                    ObjectKind::Spotlight { corners, .. } => corners.push(Pt::new(bad, bad)),
+                    _ => {}
+                }
+            }
+            doc.corner_radius = bad;
+            doc.original = Some(Rect::new(Pt::new(bad, 1.0), Pt::new(2.0, bad)));
+            let color = Color::BLACK;
+            doc.effects = vec![
+                Effect::Border { width: bad, color },
+                Effect::Shadow {
+                    offset: bad,
+                    blur: bad,
+                    color,
+                },
+                Effect::TornEdge {
+                    size: bad,
+                    top: true,
+                    right: true,
+                    bottom: true,
+                    left: true,
+                },
+                Effect::ColorAdjust {
+                    brightness: bad,
+                    contrast: bad,
+                    saturation: bad,
+                },
+                Effect::Watermark {
+                    text: "x".to_owned(),
+                    opacity: bad,
+                    diagonal: false,
+                },
+            ];
+            let back = from_bytes(&to_bytes(&doc).unwrap()).unwrap();
+            assert_eq!(back.objects.len(), doc.objects.len());
+            assert_eq!(back.effects.len(), doc.effects.len());
+            // What was fine beside them is kept.
+            assert_eq!(back.objects[0].style.stroke, doc.objects[0].style.stroke);
+            assert_eq!(
+                back.original,
+                Some(Rect::new(Pt::new(0.0, 1.0), Pt::new(2.0, 0.0)))
+            );
+        }
     }
 
     #[test]
@@ -1579,7 +1885,7 @@ mod tests {
         let far = json.replacen(r#""id":1"#, &format!(r#""id":{},"glow":1"#, u64::MAX), 1);
         let mut read = read_document(far.as_bytes()).unwrap();
         assert_eq!(read.unknown.len(), 1);
-        read.ids_into_range();
+        read.repair_ids();
         assert_eq!(read.unknown.len(), 0);
     }
 
