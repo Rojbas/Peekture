@@ -1773,7 +1773,9 @@ fn effects(ui: &mut Ui, ed: &mut Editor) {
                         .collect::<Vec<_>>()
                         .join("  ·  ");
                     if text.is_empty() {
-                        *text = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+                        *text = peekture_library::time::now()
+                            .strftime("%Y-%m-%d %H:%M")
+                            .to_string();
                     }
                 }
                 fx.push(e);

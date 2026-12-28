@@ -17,9 +17,6 @@ all-features = false
 yanked = "deny"
 unmaintained = "workspace"
 ignore = [
-    # chrono is unmaintained (no fixed release). The Library and the Editor use it
-    # for dates; replacing it is gap 43 in docs/gaps.md. Remove this entry then.
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; replacement tracked as gap 43" },
     # zbus (Linux only: screen readers, captures): another program can cut the app
     # off from D-Bus. Fixed in 6.9, but accesskit_unix and xcap still need 5. Remove
     # this entry once they take 6.

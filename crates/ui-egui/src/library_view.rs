@@ -230,7 +230,7 @@ impl LibraryView {
                         p.text(
                             pos2(rect.min.x + 8.0, rect.max.y - 26.0),
                             Align2::LEFT_CENTER,
-                            e.created.format("%b %d, %Y  %H:%M").to_string(),
+                            e.created.strftime("%b %d, %Y  %H:%M").to_string(),
                             FontId::proportional(12.0),
                             pal.text,
                         );

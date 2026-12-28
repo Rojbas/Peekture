@@ -1684,7 +1684,7 @@ impl PeektureApp {
     /// [`Self::new_from_image`] with objects on it.
     fn new_from_document(&mut self, mut doc: Document, source: Option<String>) -> Option<String> {
         doc.meta = peekture_doc::CaptureMeta {
-            captured_at: Some(chrono::Local::now().to_rfc3339()),
+            captured_at: Some(peekture_library::time::rfc3339(&peekture_library::time::now())),
             source,
             ..Default::default()
         };

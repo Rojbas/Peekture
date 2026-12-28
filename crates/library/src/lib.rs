@@ -6,7 +6,11 @@
 //! saved all the same: the index is written with the next change or on exit
 //! ([`Library::flush`]), and [`Library::open`] reads the files it does not list.
 
-use chrono::{DateTime, Local, NaiveDateTime};
+pub mod time;
+
+use jiff::Zoned;
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 use peekture_doc::Document;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -27,8 +31,10 @@ pub type Result<T> = std::result::Result<T, LibraryError>;
 pub struct Entry {
     /// File name inside the library folder.
     pub file: String,
-    pub created: DateTime<Local>,
-    pub modified: DateTime<Local>,
+    #[serde(with = "time")]
+    pub created: Zoned,
+    #[serde(with = "time")]
+    pub modified: Zoned,
     pub width: u32,
     pub height: u32,
     pub source: Option<String>,
@@ -92,7 +98,7 @@ impl Library {
             let Some(changed) = files.remove(&e.file) else {
                 return false;
             };
-            if DateTime::<Local>::from(changed) > e.modified {
+            if time::local(changed) > e.modified {
                 unread.push((e.file.clone(), changed));
             }
             true
@@ -124,7 +130,7 @@ impl Library {
         let start = Instant::now();
         while let Some((file, changed)) = self.unread.pop() {
             match peekture_io::summary(&self.dir.join(&file)) {
-                Ok(s) => self.take_in(file, changed.into(), s),
+                Ok(s) => self.take_in(file, time::local(changed), s),
                 Err(e) => log::warn!("Library: {file} is not listed: {e}"),
             }
             if start.elapsed() >= budget {
@@ -139,7 +145,7 @@ impl Library {
     }
 
     /// List `file` with what it says about itself.
-    fn take_in(&mut self, file: String, changed: DateTime<Local>, s: peekture_io::Summary) {
+    fn take_in(&mut self, file: String, changed: Zoned, s: peekture_io::Summary) {
         self.index_behind = true;
         if let Some(e) = self.entries.iter_mut().find(|e| e.file == file) {
             e.modified = changed;
@@ -148,11 +154,8 @@ impl Library {
             return;
         }
         let created = added_at(&file)
-            .or_else(|| {
-                let at = DateTime::parse_from_rfc3339(s.meta.captured_at.as_deref()?);
-                Some(at.ok()?.with_timezone(&Local))
-            })
-            .unwrap_or(changed);
+            .or_else(|| time::parse(s.meta.captured_at.as_deref()?))
+            .unwrap_or_else(|| changed.clone());
         let older = self.entries.iter().position(|e| e.created <= created);
         self.entries.insert(
             older.unwrap_or(self.entries.len()),
@@ -206,8 +209,8 @@ impl Library {
     /// Store a new capture; returns its path. An error means that its file is
     /// not written.
     pub fn add(&mut self, doc: &Document) -> Result<PathBuf> {
-        let now = Local::now();
-        let stem = now.format(NAME_FORMAT).to_string();
+        let now = time::now();
+        let stem = now.strftime(NAME_FORMAT).to_string();
         let mut file = format!("{stem}.{}", peekture_io::EXTENSION);
         let mut n = 1;
         while self.dir.join(&file).exists() {
@@ -223,7 +226,7 @@ impl Library {
                 created: now,
                 // After the file was written: an older one reads as out of
                 // date ([`Self::open`]).
-                modified: Local::now(),
+                modified: time::now(),
                 width: doc.width(),
                 height: doc.height(),
                 source: doc.meta.source.clone(),
@@ -243,7 +246,7 @@ impl Library {
             .iter_mut()
             .find(|e| self.dir.join(&e.file) == path)
         {
-            e.modified = Local::now();
+            e.modified = time::now();
             e.width = doc.width();
             e.height = doc.height();
             e.tags = doc.meta.tags.clone();
@@ -318,12 +321,12 @@ impl Library {
 }
 
 /// When a capture was added, from the name [`Library::add`] gave its file.
-fn added_at(file: &str) -> Option<DateTime<Local>> {
+fn added_at(file: &str) -> Option<Zoned> {
     // "2026-01-31 09.05.00.peekture", "2026-01-31 09.05.00 (2).peekture".
     let stem = Path::new(file).file_stem()?.to_str()?;
     let time = stem.split(" (").next()?;
-    let at = NaiveDateTime::parse_from_str(time, NAME_FORMAT).ok()?;
-    at.and_local_timezone(Local).earliest()
+    let at = DateTime::strptime(NAME_FORMAT, time).ok()?;
+    at.to_zoned(TimeZone::system()).ok()
 }
 
 #[cfg(test)]
@@ -382,7 +385,7 @@ mod tests {
             let (was, is) = (find(&lib), find(&again));
             assert_eq!((&is.tags, &is.source), (&was.tags, &was.source));
             assert_eq!((is.width, is.height), (was.width, was.height));
-            let apart = (is.created - was.created).num_seconds().abs();
+            let apart = is.created.duration_since(&was.created).as_secs().abs();
             assert!(apart <= 1, "{was:?} {is:?}");
         }
 
@@ -411,7 +414,7 @@ mod tests {
         let dir = folder("held-start");
         let mut lib = Library::open(&dir).unwrap();
         lib.add(&capture("Notepad", "one")).unwrap();
-        lib.entries[0].created -= chrono::Duration::days(400);
+        lib.entries[0].created -= jiff::SignedDuration::from_hours(400 * 24);
         lib.index_changed();
         let mut options = std::fs::OpenOptions::new();
         let held = options.read(true).share_mode(0).open(dir.join(INDEX));
@@ -479,7 +482,7 @@ mod tests {
             assert_eq!(found.len(), 2, "{found:?}");
             assert_eq!(lib.path_of(&found[0]), good, "the newest first");
             assert_eq!(found[1].tags, ["tag"]);
-            let created = found[1].created.format("%Y-%m-%d %H:%M").to_string();
+            let created = found[1].created.strftime("%Y-%m-%d %H:%M").to_string();
             assert_eq!(created, "2020-01-31 09:05");
         }
         let _ = std::fs::remove_dir_all(&dir);

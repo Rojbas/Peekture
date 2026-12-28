@@ -68,7 +68,9 @@ impl Meta {
             title: t.title(),
             stamp: t.stamp,
             path: t.path.clone(),
-            saved: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+            saved: peekture_library::time::now()
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string(),
         }
     }
 }

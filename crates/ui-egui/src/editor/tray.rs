@@ -114,8 +114,8 @@ fn details(tab: &super::Tab) -> String {
     if let Some(meta) = tab.path.as_ref().and_then(|p| std::fs::metadata(p).ok()) {
         s += &format!("\nSize: {:.2} KB", meta.len() as f64 / 1024.0);
         if let Ok(t) = meta.modified() {
-            let t: chrono::DateTime<chrono::Local> = t.into();
-            s += &format!("\nDate: {}", t.format("%x %X"));
+            let t = peekture_library::time::local(t);
+            s += &format!("\nDate: {}", t.strftime("%m/%d/%y %H:%M:%S"));
         }
     }
     s += &format!(

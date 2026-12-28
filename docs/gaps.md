@@ -35,7 +35,6 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 | 38 | Typed command parameters (serde structs, docs generated) | 8 |
 | 39 | The render cache hashes a `Debug` string of every object every frame | 2 |
 | 40 | A docs test: ui-parity statuses valid, its open rows listed here, gap numbers unique | 1 |
-| 43 | Replace `chrono` (unmaintained, RUSTSEC-2026-0543, ignored in `deny.toml`) with `time` or `jiff` in `library` and `ui-egui` | 3 |
 
 ## Milestones
 
