@@ -1163,8 +1163,11 @@ pub fn lift_everything(doc: &mut Document) -> Vec<u64> {
     flatten_objects(doc, &cut);
     let (pixels, objects) = (doc.base.clone(), std::mem::take(&mut doc.objects));
     clear(doc);
+    // Added with the others there, then put beneath them: its id was one of
+    // theirs when `next_id` was behind (`the_lifted_image_gets_an_id_of_its_own`).
+    doc.objects = objects;
     add_picture(doc, doc.bounds(), pixels);
-    doc.objects.extend(objects);
+    doc.objects.rotate_right(1);
     doc.objects.iter().map(|o| o.id).collect()
 }
 
@@ -1322,6 +1325,23 @@ mod tests {
         assert_eq!((d.width(), d.height()), (100, 1));
         expand_canvas(&mut d, 0, 0, i32::MAX, 0);
         assert_eq!((d.width(), d.height()), (100, 1));
+    }
+
+    /// A redaction added beneath an open text edit is put in without the
+    /// counter of ids: the picture got its id, and a click on one of them
+    /// changed the other.
+    #[test]
+    fn the_lifted_image_gets_an_id_of_its_own() {
+        let mut from = doc(10, 10);
+        let rect = Rect::from_xywh(1.0, 1.0, 3.0, 3.0);
+        for _ in 0..2 {
+            from.add(ObjectKind::Shape { rect }, Style::default());
+        }
+        let mut d = doc(10, 10);
+        d.objects.clone_from(&from.objects);
+        assert_eq!(lift_everything(&mut d), [3, 1, 2]);
+        assert!(matches!(d.objects[0].kind, ObjectKind::Image { .. }));
+        assert_eq!(d.objects[1..], from.objects);
     }
 
     fn doc(w: u32, h: u32) -> Document {
