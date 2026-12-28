@@ -333,6 +333,8 @@ pub struct Style {
     pub step_shape: ShapeKind,
     /// Eraser: a soft (anti-aliased) edge instead of a hard one.
     pub antialias: bool,
+    /// Highlighter: a drag draws a stroke, not a rectangle.
+    pub freehand: bool,
 }
 
 impl Default for Style {
@@ -369,6 +371,7 @@ impl Default for Style {
             step_label: StepLabel::Numbers,
             step_shape: ShapeKind::Ellipse,
             antialias: true,
+            freehand: false,
         }
     }
 }
@@ -428,6 +431,7 @@ impl Style {
             step_label,
             step_shape,
             antialias,
+            freehand,
         } = after;
         let mut out = self.clone();
         macro_rules! take {
@@ -466,7 +470,8 @@ impl Style {
             stamp,
             step_label,
             step_shape,
-            antialias
+            antialias,
+            freehand
         );
         // Dashed and dotted are one choice (the line style): solid, dashed
         // or dotted. Changing it takes both, or a dashed line picked as
@@ -551,6 +556,7 @@ mod tests {
     #[test]
     fn styles_saved_before_step_labels_load_as_circled_numbers() {
         let s: Style = serde_json::from_str(r#"{"font_size": 30.0}"#).unwrap();
+        assert!(!s.freehand);
         assert_eq!(s.step_label, StepLabel::Numbers);
         assert_eq!(s.step_shape, ShapeKind::Ellipse);
     }

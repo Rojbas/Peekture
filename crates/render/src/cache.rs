@@ -1065,6 +1065,12 @@ mod tests {
             }),
         );
         doc.add(
+            ObjectKind::HighlightArea {
+                rect: r(40.0, 8160.0, 90.0, 60.0),
+            },
+            style(&|s| (s.stroke, s.opacity) = (Color::GREEN, 0.75)),
+        );
+        doc.add(
             ObjectKind::Magnify {
                 rect: r(100.0, 8140.0, 110.0, 110.0),
                 source: None,

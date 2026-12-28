@@ -1134,7 +1134,7 @@ fn handle_pointer(
     if over_canvas && matches!(ed.drag, Drag::None) {
         let icon = match border::handle_at(ed, xf, resp.rect, pos) {
             Some(h) => resize_cursor(HandleId::Rect(h)),
-            None => hover_cursor(ed, p, pos, xf),
+            None => hover_cursor(ed, settings, p, pos, xf),
         };
         ctx.set_cursor_icon(icon);
     }
@@ -1313,19 +1313,28 @@ fn resize_cursor(h: HandleId) -> CursorIcon {
 /// The object that a press at `p` takes hold of, to select and move it: the
 /// cursor shows it, also over one just drawn
 /// (`an_object_just_drawn_shows_the_move_cursor_and_is_moved`).
-fn grabbed_at(ed: &Editor, p: Pt, tol: f32) -> Option<u64> {
-    if matches!(
-        ed.tool,
-        Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::Highlight | Tool::GrabText
-    ) {
+fn grabbed_at(ed: &Editor, settings: &Settings, p: Pt, tol: f32) -> Option<u64> {
+    let through = match ed.tool {
+        Tool::Fill | Tool::Eraser | Tool::CutOut | Tool::Pen | Tool::GrabText => true,
+        // A stroke may start on an object, as the pen's.
+        Tool::Highlight if settings.style_for(Tool::Highlight).freehand => true,
+        _ => false,
+    };
+    if through {
         return None;
     }
-    ed.doc()?
-        .hit_test(p, tol)
+    let doc = ed.doc()?;
+    doc.hit_test(p, tol)
         .filter(|id| !(ed.is_selected(*id) && selecting::beside_piece(ed, p)))
+        // A text or a pasted picture is there to be highlighted
+        // (`the_highlighter_marks_a_text_box`).
+        .filter(|id| {
+            let tool = || doc.get(*id).and_then(|o| super::tool_for_kind(&o.kind));
+            ed.tool != Tool::Highlight || ed.is_selected(*id) || tool() == Some(Tool::Highlight)
+        })
 }
 
-fn hover_cursor(ed: &Editor, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
+fn hover_cursor(ed: &Editor, settings: &Settings, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
     if ed.selecting.polygon_open() {
         return CursorIcon::Crosshair;
     }
@@ -1348,7 +1357,7 @@ fn hover_cursor(ed: &Editor, p: Pt, pos: Pos2, xf: Xf) -> CursorIcon {
             CursorIcon::Crosshair
         };
     }
-    if grabbed_at(ed, p, 4.0 / xf.scale).is_some() {
+    if grabbed_at(ed, settings, p, 4.0 / xf.scale).is_some() {
         return CursorIcon::Move;
     }
     match ed.tool {
@@ -1451,7 +1460,7 @@ fn on_press(
         return;
     }
 
-    if let Some(id) = grabbed_at(ed, p, tol) {
+    if let Some(id) = grabbed_at(ed, settings, p, tol) {
         let picks = mods.shift || mods.command;
         // Taken out of the selection only when let go in place: Ctrl may be
         // the start of a move in a straight line.
@@ -1515,6 +1524,11 @@ fn on_press(
                 ed.clear_selection();
             }
             ed.drag = Drag::SelectBox { start: p, cur: p };
+        }
+        Tool::Highlight if !style.freehand => {
+            let rect = Rect::new(p, p);
+            let kind = ObjectKind::HighlightArea { rect };
+            create(ed, before, kind, style, p, 4.0 / xf.scale);
         }
         Tool::Selection => selecting::press(ed, p),
         Tool::Spotlight if style.shape == peekture_doc::ShapeKind::Polygon => {
@@ -1771,6 +1785,7 @@ fn without_outline(p: Pt, fixed: Pt, outset: f32) -> Pt {
 fn snap_rect(o: &peekture_doc::Object) -> Option<Rect> {
     match &o.kind {
         ObjectKind::Shape { rect }
+        | ObjectKind::HighlightArea { rect }
         | ObjectKind::Blur { rect }
         | ObjectKind::Spotlight { rect, .. } => Some(rect.normalized()),
         ObjectKind::Magnify { .. } => o.frame(),
@@ -2048,6 +2063,7 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
                     }
                     ObjectKind::Shape { rect }
                     | ObjectKind::Text { rect, .. }
+                    | ObjectKind::HighlightArea { rect }
                     | ObjectKind::Blur { rect }
                     | ObjectKind::Spotlight { rect, .. }
                     | ObjectKind::Magnify { rect, .. } => {

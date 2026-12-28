@@ -2393,6 +2393,13 @@ mod tests {
                 json!({ "shape": "polygon", "points": [[1, 1], [9, 9], [20, 20]] }),
             ),
             ("object.add", json!({ "kind": "Arrow" })),
+            ("object.add", json!({ "kind": { "HighlightArea": {} } })),
+            (
+                "object.add",
+                json!({ "kind": { "HighlightArea": { "rect": {
+                    "min": { "x": 900000, "y": 900000 }, "max": { "x": 900009, "y": 900009 },
+                } } } }),
+            ),
             ("object.add", json!({ "kind": { "Pen": { "points": [] } } })),
             (
                 "object.add",

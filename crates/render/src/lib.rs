@@ -583,6 +583,7 @@ mod tests {
                 points: points.clone(),
             },
             ObjectKind::Highlight { points },
+            ObjectKind::HighlightArea { rect: r },
             ObjectKind::Blur { rect: r },
             ObjectKind::Spotlight {
                 rect: r,
@@ -710,6 +711,7 @@ mod tests {
             ObjectKind::Highlight {
                 points: vec![P::new(0.0, 100.0), P::new(150.0, 100.0)],
             },
+            ObjectKind::HighlightArea { rect: r },
             ObjectKind::Blur { rect: r },
             ObjectKind::Spotlight {
                 rect: r,

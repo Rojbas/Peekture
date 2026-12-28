@@ -590,8 +590,8 @@ fn demo_document() -> Document {
         tool(&T::Pen),
     );
     d.add(
-        K::Highlight {
-            points: vec![Pt::new(40.0, 460.0), Pt::new(400.0, 460.0)],
+        K::HighlightArea {
+            rect: Rect::from_xywh(28.0, 448.0, 384.0, 24.0),
         },
         tool(&T::Highlight),
     );

@@ -57,6 +57,7 @@ fn kind(r: &mut Rng) -> Value {
             json!({ "Step": { "center": pt(r), "number": r.num(0, 99), "turn": r.num(-400, 400),
                 "stretch": { "x": r.num(-11, 11) as f32 / 10.0, "y": r.num(0, 11) as f32 / 10.0 } } })
         }
+        6 if r.below(2) == 0 => json!({ "HighlightArea": { "rect": rect(r) } }),
         6 => json!({ "Pen": { "points": [pt(r), pt(r), pt(r)] } }),
         7 => json!({ "Blur": { "rect": rect(r) } }),
         8 => {
@@ -159,7 +160,7 @@ fn params(r: &mut Rng, id: &str, doc: &Document) -> Value {
             "style": {
                 "width": r.num(0, 40), "opacity": 0.5,
                 "callout": r.pick(&peekture_doc::CalloutShape::ALL), "callout_tails": r.num(1, 2),
-                "pointer": r.pick(&["Wedge", "Arrow"]), "fold": 0.3,
+                "pointer": r.pick(&["Wedge", "Arrow"]), "fold": 0.3, "freehand": r.below(2) == 0,
                 "step_label": r.pick(&["Numbers", "UpperLetters", "LowerLetters", "UpperRoman", "LowerRoman"]),
                 "step_shape": r.pick(&["Ellipse", "Rectangle", "RoundedRectangle", "Triangle", "Drop"]),
             },

@@ -22,7 +22,6 @@ Found in a code review on 2026-11-13 (16–19, reported 2026-10-30, are fixed).
 | # | Gap | Hours |
 |---|---|---|
 | 14 | Callout while typing: the reference app's square frame, handles and text toolbar | 4 |
-| 24 | Highlighter: a rectangle by default (as the reference app), a toggle for freehand; default opacity 75 % | 2 |
 
 ## Engineering
 

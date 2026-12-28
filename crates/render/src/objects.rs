@@ -287,6 +287,7 @@ fn draw_raster_kind(pm: &mut Pixmap, o: &Object) {
         ObjectKind::Spotlight { rect, corners } => draw_spotlight(pm, *rect, corners, &o.style),
         ObjectKind::Magnify { rect, .. } => draw_magnify(pm, *rect, o),
         ObjectKind::Highlight { points } => draw_highlight(pm, points, &o.style),
+        ObjectKind::HighlightArea { rect } => draw_highlight_area(pm, *rect, &o.style),
         _ => {}
     }
 }
@@ -300,6 +301,7 @@ pub fn is_layered(obj: &Object) -> bool {
             | ObjectKind::Spotlight { .. }
             | ObjectKind::Magnify { .. }
             | ObjectKind::Highlight { .. }
+            | ObjectKind::HighlightArea { .. }
     )
 }
 
@@ -541,6 +543,7 @@ fn draw_vector(pm: &mut Pixmap, obj: &Object, ts: Transform) {
         ObjectKind::Image { rect, pixels } => draw_image(pm, *rect, pixels, ts),
         // Raster-effect kinds are handled in `draw_object`.
         ObjectKind::Highlight { .. }
+        | ObjectKind::HighlightArea { .. }
         | ObjectKind::Blur { .. }
         | ObjectKind::Spotlight { .. }
         | ObjectKind::Magnify { .. } => {}
@@ -1254,12 +1257,34 @@ fn draw_image(pm: &mut Pixmap, rect: Rect, pixels: &image::RgbaImage, ts: Transf
 
 // ---------------------------------------------------------------- raster effects
 
+/// The highlighter's ink: it darkens what it lies on, so text stays readable.
+fn marker(s: &Style) -> Paint<'static> {
+    let mut c = s.stroke;
+    c.a = (c.a as f32 * s.opacity.clamp(0.0, 1.0)) as u8;
+    Paint {
+        blend_mode: BlendMode::Multiply,
+        ..paint(c)
+    }
+}
+
+fn draw_highlight_area(pm: &mut Pixmap, rect: Rect, s: &Style) {
+    let Some((x, y, w, h)) = rect.to_pixel_bounds(pm.width(), pm.height()) else {
+        return;
+    };
+    let [x, y, w, h] = [x, y, w, h].map(|v| v as f32);
+    if let Some(area) = tiny_skia::Rect::from_xywh(x, y, w, h) {
+        let ink = Paint {
+            anti_alias: false,
+            ..marker(s)
+        };
+        pm.fill_rect(area, &ink, Transform::identity(), None);
+    }
+}
+
 fn draw_highlight(pm: &mut Pixmap, points: &[Pt], s: &Style) {
     let Some(path) = smooth_polyline(points) else {
         return;
     };
-    let mut p = paint(s.stroke);
-    p.blend_mode = BlendMode::Multiply;
     let st = Stroke {
         width: s.width.max(1.0),
         line_cap: LineCap::Square,
@@ -1283,12 +1308,9 @@ fn draw_highlight(pm: &mut Pixmap, points: &[Pt], s: &Style) {
     )) else {
         return;
     };
-    let mut c = s.stroke;
-    c.a = (c.a as f32 * s.opacity.clamp(0.0, 1.0)) as u8;
-    p.set_color_rgba8(c.r, c.g, c.b, c.a);
     pm.fill_path(
         &full,
-        &p,
+        &marker(s),
         FillRule::Winding,
         Transform::identity(),
         Some(&mask),
@@ -2072,6 +2094,10 @@ mod tests {
                 ObjectKind::Magnify { rect, source: None },
                 style(&|s| s.zoom = 2.5),
             ));
+            kinds.push((
+                ObjectKind::HighlightArea { rect },
+                style(&|s| (s.stroke, s.opacity) = (Color::YELLOW, 0.75)),
+            ));
         }
         kinds.push((
             ObjectKind::Highlight {
@@ -2101,6 +2127,9 @@ mod tests {
                 }
                 ObjectKind::Magnify { rect, .. } => draw_magnify(&mut old, *rect, &obj),
                 ObjectKind::Highlight { points } => draw_highlight(&mut old, points, &obj.style),
+                ObjectKind::HighlightArea { rect } => {
+                    draw_highlight_area(&mut old, *rect, &obj.style)
+                }
                 _ => {}
             }
             let mut new = canvas.clone();
@@ -2120,6 +2149,53 @@ mod tests {
                 obj.kind
             );
         }
+    }
+
+    /// The ink of a stroke, on whole pixels: black text stays black, and the
+    /// opacity tells how much of the paper takes the colour.
+    #[test]
+    fn a_highlighted_area_is_tinted_and_its_text_stays() {
+        let mut canvas = Pixmap::new(40, 30).unwrap();
+        canvas.fill(tiny_skia::Color::WHITE);
+        canvas.data_mut()[(10 * 40 + 12) * 4..][..4].copy_from_slice(&[0, 0, 0, 255]);
+        let style = Style {
+            stroke: Color::YELLOW,
+            opacity: 0.75,
+            width: 20.0,
+            ..Style::default()
+        };
+        let at =
+            |pm: &Pixmap, x: u32, y: u32| pm.data()[((y * 40 + x) * 4) as usize..][..4].to_vec();
+        let mut area = canvas.clone();
+        draw_object(
+            &mut area,
+            &Object {
+                id: 1,
+                kind: ObjectKind::HighlightArea {
+                    rect: Rect::from_xywh(5.0, 5.0, 20.0, 10.0),
+                },
+                style: style.clone(),
+                cut: false,
+            },
+        );
+        for (x, y) in [(4, 10), (25, 10), (10, 4), (10, 15)] {
+            assert_eq!(at(&area, x, y), [255; 4], "{x} {y}");
+        }
+        assert_eq!(at(&area, 12, 10), [0, 0, 0, 255]);
+        let ink = at(&area, 5, 5);
+        assert_eq!(ink, at(&area, 24, 14));
+        let part = |c: u8| (f32::from(c) * 0.75 + 255.0 * 0.25).round() as u8;
+        let Color { r, g, b, .. } = Color::YELLOW;
+        for (got, want) in ink.iter().zip([part(r), part(g), part(b), 255]) {
+            assert!(got.abs_diff(want) <= 1, "{ink:?}");
+        }
+        let mut stroke = canvas.clone();
+        draw_highlight(
+            &mut stroke,
+            &[Pt::new(5.0, 10.0), Pt::new(25.0, 10.0)],
+            &style,
+        );
+        assert_eq!(at(&stroke, 15, 8), ink);
     }
 
     /// Lit within its corners only, and its outline lies inside its box.

@@ -107,10 +107,16 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         None => settings.style_for(tool),
     };
     without_size(tool, &mut style);
+    if tool == Tool::Highlight
+        && let Some(o) = ed.selected_object()
+    {
+        // What it is, whatever its style says (that of an old file nothing).
+        style.freehand = matches!(o.kind, ObjectKind::Highlight { .. });
+    }
     let orig = style.clone();
 
-    let saved =
-        tool.quick_styles().contains(&style) || custom_styles(settings, tool).contains(&style);
+    let saved = built_in_styles(tool, &style).contains(&style)
+        || custom_styles(settings, tool, &style).contains(&style);
     // The headers, the splitter room and the bands below it stack without
     // gaps (the headers touch all the way up); the content inside keeps the
     // normal spacing.
@@ -247,6 +253,10 @@ fn properties(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         if tool == Tool::Step {
             for_tool.font_size = settings.style_for(tool).font_size;
         }
+        if ed.selected.is_some() {
+            // A changed stroke is no wish to draw the next mark freehand.
+            for_tool.freehand = settings.style_for(tool).freehand;
+        }
         settings.tool_styles.insert(tool, for_tool);
         if ed.selected.is_some() {
             ed.begin_style_edit();
@@ -292,14 +302,19 @@ fn without_size(tool: Tool, style: &mut Style) {
     }
 }
 
-/// The Quick Styles the user added.
-fn custom_styles(settings: &Settings, tool: Tool) -> Vec<Style> {
+/// The Quick Styles the user added, as [`built_in_styles`].
+fn custom_styles(settings: &Settings, tool: Tool, now: &Style) -> Vec<Style> {
     let mut all = settings
         .custom_quick_styles
         .get(&tool)
         .cloned()
         .unwrap_or_default();
-    all.iter_mut().for_each(|s| without_size(tool, s));
+    for s in &mut all {
+        without_size(tool, s);
+        if tool == Tool::Highlight {
+            s.freehand = now.freehand;
+        }
+    }
     all
 }
 
@@ -525,6 +540,9 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
                 })
                 .collect(),
         },
+        Tool::Highlight if !s.freehand => ObjectKind::HighlightArea {
+            rect: Rect::from_xywh(w * 0.12, h * 0.15, w * 0.76, h * 0.7),
+        },
         Tool::Highlight => {
             s.width = style.width.min(h - 10.0);
             ObjectKind::Highlight {
@@ -662,6 +680,17 @@ fn splitter_room(stored: f32, avail: f32, band: f32) -> f32 {
     }
 }
 
+/// The built-in Quick Styles of `tool`. The highlighter's keep to a rectangle or
+/// a stroke, as `now`: they are colours
+/// (`a_colour_of_the_highlighter_keeps_how_it_draws`).
+fn built_in_styles(tool: Tool, now: &Style) -> Vec<Style> {
+    let mut styles = tool.quick_styles();
+    if tool == Tool::Highlight {
+        styles.iter_mut().for_each(|s| s.freehand = now.freehand);
+    }
+    styles
+}
+
 fn quick_styles(
     ui: &mut Ui,
     ed: &mut Editor,
@@ -671,8 +700,8 @@ fn quick_styles(
     room: f32,
     whole_rows: bool,
 ) {
-    let builtin = tool.quick_styles();
-    let custom = custom_styles(settings, tool);
+    let builtin = built_in_styles(tool, style);
+    let custom = custom_styles(settings, tool, style);
     let mut all: Vec<Style> = builtin.iter().chain(custom.iter()).cloned().collect();
     // A style that is not in the list yet is shown as a faded, temporary
     // swatch; its small "+" adds it permanently. So is a selected object's
@@ -1496,14 +1525,23 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::color_tile(ui, "Color", &mut s.stroke, Solid, false)
             });
             props::group_separator(ui);
-            props::slider_row(
-                ui,
-                "Width",
-                &mut s.width,
-                4.0..=width_max(80.0),
-                " pt",
-                true,
-            );
+            // How the next mark is drawn: one already there stays what it is.
+            if ed.selected.is_none() {
+                props::row(ui, "Freehand", |ui| {
+                    crate::theme::toggle_switch(ui, &mut s.freehand, true)
+                        .on_hover_text("Draw a stroke instead of a rectangle");
+                });
+            }
+            if s.freehand {
+                props::slider_row(
+                    ui,
+                    "Width",
+                    &mut s.width,
+                    4.0..=width_max(80.0),
+                    " pt",
+                    true,
+                );
+            }
             opacity_row(ui, s);
         }
         Tool::Blur => {
@@ -2003,6 +2041,28 @@ mod tests {
                 let size = o.style.font_size;
                 let fits = size <= side * 0.34 + 0.01 || tool == Tool::Step;
                 assert!(fits, "{tool:?} {side}: {size}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_colour_of_the_highlighter_keeps_how_it_draws() {
+        let mut now = Tool::Highlight.default_style();
+        let mut settings = Settings::default();
+        settings
+            .custom_quick_styles
+            .insert(Tool::Highlight, vec![now.clone()]);
+        for freehand in [false, true] {
+            now.freehand = freehand;
+            let own = custom_styles(&settings, Tool::Highlight, &now);
+            assert_eq!(own, [now.clone()]);
+            let styles = built_in_styles(Tool::Highlight, &now);
+            assert!(styles.contains(&now), "not shown as chosen");
+            for s in styles {
+                assert_eq!((s.freehand, s.opacity), (freehand, 0.75));
+                let kind = sample_object(Tool::Highlight, &s, 60.0, 60.0).unwrap().kind;
+                let stroke = matches!(kind, ObjectKind::Highlight { .. });
+                assert_eq!(stroke, freehand, "{kind:?}");
             }
         }
     }

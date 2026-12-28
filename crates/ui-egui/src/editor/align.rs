@@ -22,9 +22,10 @@ pub fn outline(o: &Object) -> Option<Rect> {
         | ObjectKind::Callout { rect, .. }
         | ObjectKind::Spotlight { rect, .. } => Some(rect.normalized().expand(o.outline_outset())),
         ObjectKind::Magnify { .. } => o.frame(),
-        ObjectKind::Blur { rect } | ObjectKind::Stamp { rect } | ObjectKind::Image { rect, .. } => {
-            Some(rect.normalized())
-        }
+        ObjectKind::Blur { rect }
+        | ObjectKind::HighlightArea { rect }
+        | ObjectKind::Stamp { rect }
+        | ObjectKind::Image { rect, .. } => Some(rect.normalized()),
         ObjectKind::Step { .. } => Some(o.outer_bounds()),
         ObjectKind::Arrow { .. }
         | ObjectKind::Line { .. }

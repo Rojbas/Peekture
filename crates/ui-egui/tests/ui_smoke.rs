@@ -2754,9 +2754,12 @@ fn dragging_a_blur_draws_only_what_changed() {
         (Tool::Blur, 1.0),
         (Tool::Spotlight, 1.0),
         (Tool::Highlight, 1.0),
+        (Tool::Highlight, 0.3),
         (Tool::Blur, 0.3),
         (Tool::Magnify, 0.3),
     ] {
+        // The highlighter: a rectangle at 100 %, a stroke zoomed out.
+        set_freehand(&mut rig, zoom < 1.0);
         let ed = rig.harness.state_mut().editor_mut();
         ed.tool = tool;
         // A fresh object each time, not a handle of the last one.
@@ -4812,6 +4815,153 @@ fn object_boxes(rig: &mut Rig) -> Vec<[f32; 4]> {
         .collect()
 }
 
+/// Whether the highlighter draws strokes.
+fn set_freehand(rig: &mut Rig, on: bool) {
+    let settings = rig.harness.state_mut().settings_mut();
+    let mut style = settings.style_for(Tool::Highlight);
+    style.freehand = on;
+    settings.tool_styles.insert(Tool::Highlight, style);
+}
+
+/// The highlighter marks a rectangle, drawn, snapped and resized as a blur's
+/// box is.
+#[test]
+fn the_highlighter_draws_a_rectangle() {
+    use peekture_doc::ObjectKind;
+    let mut rig = Rig::new("highlight-area", false, 1.0);
+    rig.harness
+        .state_mut()
+        .editor_mut()
+        .set_tool(Tool::Highlight);
+    rig.frames("highlighter");
+    drag_doc(&mut rig, (100.4, 100.0), (200.0, 160.3));
+    let ed = rig.harness.state_mut().editor_mut();
+    let o = &ed.doc().unwrap().objects[0];
+    assert!(matches!(o.kind, ObjectKind::HighlightArea { .. }), "{o:?}");
+    assert_eq!(o.style.opacity, 0.75);
+    assert_eq!(
+        ed.tab().unwrap().history.undo_label(),
+        Some("Add Highlight")
+    );
+    assert_eq!(object_boxes(&mut rig), [[100.0, 100.0, 200.0, 160.0]]);
+
+    // Pressed on, it is moved; and its handles resize it.
+    drag_doc(&mut rig, (150.0, 130.0), (170.0, 150.0));
+    assert_eq!(object_boxes(&mut rig), [[120.0, 120.0, 220.0, 180.0]]);
+    select_last(&mut rig);
+    // Close to the border of the image it goes there.
+    drag_doc(&mut rig, (220.0, 150.0), (397.0, 150.0));
+    assert_eq!(object_boxes(&mut rig), [[120.0, 120.0, 400.0, 180.0]]);
+    drag_doc(&mut rig, (400.0, 150.0), (250.0, 150.0));
+    assert_eq!(object_boxes(&mut rig), [[120.0, 120.0, 250.0, 180.0]]);
+
+    let (shift, ctrl) = (egui::Modifiers::SHIFT, egui::Modifiers::COMMAND);
+    for (mods, from, to, expected) in [
+        // To the border of the image, and in line with a box beside it.
+        (
+            egui::Modifiers::NONE,
+            (300.0, 118.0),
+            (397.0, 182.0),
+            [300.0, 120.0, 400.0, 180.0],
+        ),
+        (
+            shift,
+            (20.0, 220.0),
+            (60.0, 240.0),
+            [20.0, 220.0, 60.0, 260.0],
+        ),
+        (ctrl, (60.0, 60.0), (90.0, 80.0), [30.0, 40.0, 90.0, 80.0]),
+    ] {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.clear_selection();
+        ed.edit("Clear", |d| d.objects.truncate(1));
+        rig.frames("cleared");
+        drag_doc_holding(&mut rig, mods, from, to);
+        assert_eq!(object_boxes(&mut rig)[1..], [expected], "{mods:?}");
+    }
+}
+
+/// It took hold of the text, moved it and changed to the Text tool.
+#[test]
+fn the_highlighter_marks_a_text_box() {
+    use peekture_doc::{ObjectKind, Rect};
+    let mut rig = Rig::new("highlight-text", false, 1.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.set_tool(Tool::Highlight);
+    let text = ObjectKind::Text {
+        rect: Rect::from_xywh(100.0, 100.0, 120.0, 60.0),
+        text: "Hello".into(),
+    };
+    ed.edit("Text", |d| {
+        d.add(text, Tool::Text.default_style());
+    });
+    ed.clear_selection();
+    rig.frames("a text");
+    drag_doc(&mut rig, (110.0, 110.0), (180.0, 140.0));
+    let ed = rig.harness.state_mut().editor_mut();
+    assert_eq!(ed.tool, Tool::Highlight);
+    assert_eq!(
+        object_boxes(&mut rig),
+        [[100.0, 100.0, 220.0, 160.0], [110.0, 110.0, 180.0, 140.0]]
+    );
+}
+
+/// Freehand is a switch of the highlighter's panel. Its colours keep it, and a
+/// stroke of an old file, which knows of no switch, is still one with a width.
+#[test]
+fn the_highlighter_draws_strokes_with_freehand_on() {
+    use peekture_doc::{Color, ObjectKind, Pt};
+    let mut rig = Rig::new("freehand", false, 1.0);
+    let ctx = rig.harness.ctx.clone();
+    let app = rig.harness.state_mut();
+    app.editor_mut().set_tool(Tool::Highlight);
+    app.run(&ctx, "view.properties", &json!({})).unwrap();
+    rig.frames("highlighter");
+    let shown = |rig: &Rig, label| rig.harness.query_all_by_label(label).next().is_some();
+    let freehand = |rig: &mut Rig| {
+        let settings = rig.harness.state_mut().settings_mut();
+        settings.style_for(Tool::Highlight).freehand
+    };
+    assert!(shown(&rig, "Freehand") && !shown(&rig, "Width"));
+    drag_doc(&mut rig, (100.0, 100.0), (200.0, 160.0));
+    let label = rig.harness.get_by_label("Freehand").rect();
+    click_at(&mut rig, label.right_center() + egui::vec2(26.0, 0.0));
+    rig.frames("freehand");
+    assert!(freehand(&mut rig));
+    assert!(shown(&rig, "Width"));
+    // It may start on another mark.
+    drag_doc(&mut rig, (150.0, 130.0), (250.0, 140.0));
+    let ed = rig.harness.state_mut().editor_mut();
+    let kinds: Vec<_> = ed.doc().unwrap().objects.iter().map(|o| &o.kind).collect();
+    assert!(
+        matches!(
+            kinds[..],
+            [
+                ObjectKind::HighlightArea { .. },
+                ObjectKind::Highlight { .. }
+            ]
+        ),
+        "{kinds:?}"
+    );
+
+    set_freehand(&mut rig, false);
+    let ed = rig.harness.state_mut().editor_mut();
+    let mut id = 0;
+    let points = vec![Pt::new(50.0, 250.0), Pt::new(150.0, 250.0)];
+    let mut old = Tool::Highlight.default_style();
+    (old.freehand, old.width) = (false, 24.0);
+    ed.edit("Old", |d| id = d.add(ObjectKind::Highlight { points }, old));
+    ed.select_only(id);
+    rig.frames("an old stroke");
+    assert!(shown(&rig, "Width") && !shown(&rig, "Freehand"));
+    slider_to_the_end(&mut rig, "Width");
+    let ed = rig.harness.state_mut().editor_mut();
+    let o = ed.doc().unwrap().get(id).unwrap().clone();
+    assert!(matches!(o.kind, ObjectKind::Highlight { .. }));
+    assert_eq!((o.style.width, o.style.stroke), (80.0, Color::YELLOW));
+    assert!(!freehand(&mut rig), "the next mark");
+}
+
 /// Two boxes over one line of text: the second takes the first one's top and
 /// bottom when it is drawn, resized or moved close to them. Alt leaves it
 /// where the pointer is.
@@ -6787,6 +6937,7 @@ fn the_effect_and_highlighter_sliders_go_further_on_a_large_image() {
         (7680, [240.0, 200.0, 320.0]),
         (19_200, [400.0, 200.0, 400.0]),
     ] {
+        set_freehand(&mut rig, true);
         let image = json!({ "width": 100, "height": side });
         let app = rig.harness.state_mut();
         app.run(&ctx, "file.newImage", &image).unwrap();

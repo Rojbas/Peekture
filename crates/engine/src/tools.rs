@@ -316,7 +316,7 @@ impl Tool {
             Tool::Highlight => Style {
                 stroke: Color::YELLOW,
                 width: 24.0,
-                opacity: 1.0,
+                opacity: 0.75,
                 shadow: false,
                 ..base
             },
@@ -685,7 +685,7 @@ pub fn tool_for_kind(k: &ObjectKind) -> Option<Tool> {
         ObjectKind::Step { .. } => Tool::Step,
         ObjectKind::Stamp { .. } => Tool::Stamp,
         ObjectKind::Pen { .. } => Tool::Pen,
-        ObjectKind::Highlight { .. } => Tool::Highlight,
+        ObjectKind::Highlight { .. } | ObjectKind::HighlightArea { .. } => Tool::Highlight,
         ObjectKind::Blur { .. } => Tool::Blur,
         ObjectKind::Spotlight { .. } => Tool::Spotlight,
         ObjectKind::Magnify { .. } => Tool::Magnify,

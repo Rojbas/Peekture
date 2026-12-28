@@ -152,7 +152,7 @@ The layout, sizes and colours measured above still apply.
 
 | The reference app | Status |
 |---|---|
-| Arrow, Line, Text, Callout, Shape, Stamp, Fill, Move, Selection, Blur, Step, Magnify, Spotlight, Crop, Cut Out, Pen, Highlight, Eraser, Grab Text | done |
+| Arrow, Line, Text, Callout, Shape, Stamp, Fill, Move, Selection, Blur, Step, Magnify, Spotlight, Crop, Cut Out, Pen, Highlight (a rectangle, or a stroke with Freehand on), Eraser, Grab Text | done |
 | Crop look: blue handles, thirds grid, Crop/Cancel under the image | done |
 | Cut Out preview line and styles (straight, wave, saw) | done |
 | Corner rounding diamond, up to 50 % | done |

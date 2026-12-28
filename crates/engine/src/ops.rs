@@ -2317,6 +2317,9 @@ mod tests {
         let over = [Pt::new(60.0, 270.0), Pt::new(270.0, 60.0)];
         let stroke = |p: [Pt; 2]| ObjectKind::Pen { points: p.into() };
         let marked = |p: [Pt; 2]| ObjectKind::Highlight { points: p.into() };
+        let area = |x| ObjectKind::HighlightArea {
+            rect: Rect::from_xywh(x, 60.0, 100.0, 100.0),
+        };
         let arrow = |[a, b]: [Pt; 2]| ObjectKind::Arrow { a, b };
         let frame = ObjectKind::Shape {
             rect: Rect::from_xywh(50.0, 50.0, 300.0, 230.0),
@@ -2330,6 +2333,9 @@ mod tests {
         for (kind, fill, stays) in [
             (frame.clone(), Color::TRANSPARENT, false),
             (frame, Color::BLUE, true),
+            // Marked beside the box, and over its corner.
+            (area(50.0), Color::TRANSPARENT, false),
+            (area(60.0), Color::TRANSPARENT, true),
             (arrow(line), Color::TRANSPARENT, false),
             (arrow(over), Color::TRANSPARENT, true),
             (stroke(line), Color::TRANSPARENT, false),

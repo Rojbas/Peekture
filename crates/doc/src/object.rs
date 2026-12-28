@@ -65,8 +65,13 @@ pub enum ObjectKind {
     Pen {
         points: Vec<Pt>,
     },
+    /// A stroke of the highlighter.
     Highlight {
         points: Vec<Pt>,
+    },
+    /// A rectangle marked with the highlighter.
+    HighlightArea {
+        rect: Rect,
     },
     Blur {
         rect: Rect,
@@ -129,7 +134,7 @@ impl ObjectKind {
             ObjectKind::Step { .. } => "Step",
             ObjectKind::Stamp { .. } => "Stamp",
             ObjectKind::Pen { .. } => "Pen",
-            ObjectKind::Highlight { .. } => "Highlight",
+            ObjectKind::Highlight { .. } | ObjectKind::HighlightArea { .. } => "Highlight",
             ObjectKind::Blur { .. } => "Blur",
             ObjectKind::Spotlight { .. } => "Spotlight",
             ObjectKind::Magnify { .. } => "Magnify",
@@ -310,11 +315,12 @@ impl Object {
         ObjectKind::Spotlight { rect, corners }
     }
 
-    /// Put a box-shaped object's edges on whole pixels. Shapes and the
-    /// blur, spotlight and magnify boxes never sit between pixels: their
+    /// Put a box-shaped object's edges on whole pixels. Shapes and the blur,
+    /// highlight, spotlight and magnify boxes never sit between pixels: their
     /// straight edges would otherwise blend with the image below.
     pub fn align_to_pixels(&mut self) {
         if let ObjectKind::Shape { rect }
+        | ObjectKind::HighlightArea { rect }
         | ObjectKind::Blur { rect }
         | ObjectKind::Spotlight { rect, .. }
         | ObjectKind::Magnify { rect, .. } = &mut self.kind
@@ -436,6 +442,7 @@ impl Object {
             ObjectKind::Shape { rect }
             | ObjectKind::Text { rect, .. }
             | ObjectKind::Stamp { rect }
+            | ObjectKind::HighlightArea { rect }
             | ObjectKind::Blur { rect }
             | ObjectKind::Spotlight { rect, .. }
             | ObjectKind::Image { rect, .. } => rect.normalized(),
@@ -528,6 +535,7 @@ impl Object {
             ObjectKind::Shape { rect }
             | ObjectKind::Text { rect, .. }
             | ObjectKind::Stamp { rect }
+            | ObjectKind::HighlightArea { rect }
             | ObjectKind::Blur { rect }
             | ObjectKind::Spotlight { rect, .. }
             | ObjectKind::Image { rect, .. } => {
@@ -569,6 +577,7 @@ impl Object {
             ObjectKind::Shape { rect }
             | ObjectKind::Text { rect, .. }
             | ObjectKind::Stamp { rect }
+            | ObjectKind::HighlightArea { rect }
             | ObjectKind::Blur { rect }
             | ObjectKind::Spotlight { rect, .. }
             | ObjectKind::Image { rect, .. } => *rect = rect.translate(d),
@@ -606,6 +615,7 @@ impl Object {
             ObjectKind::Shape { rect }
             | ObjectKind::Text { rect, .. }
             | ObjectKind::Stamp { rect }
+            | ObjectKind::HighlightArea { rect }
             | ObjectKind::Blur { rect }
             | ObjectKind::Spotlight { rect, .. }
             | ObjectKind::Image { rect, .. } => *rect = rect.scale(sx, sy),
@@ -769,6 +779,7 @@ impl Object {
             | ObjectKind::Text { rect, .. }
             | ObjectKind::Callout { rect, .. }
             | ObjectKind::Stamp { rect }
+            | ObjectKind::HighlightArea { rect }
             | ObjectKind::Blur { rect }
             | ObjectKind::Spotlight { rect, .. }
             | ObjectKind::Magnify { rect, .. }
@@ -812,6 +823,7 @@ impl Object {
             | ObjectKind::Text { rect, .. }
             | ObjectKind::Callout { rect, .. }
             | ObjectKind::Stamp { rect }
+            | ObjectKind::HighlightArea { rect }
             | ObjectKind::Blur { rect }
             | ObjectKind::Magnify { rect, .. }
             | ObjectKind::Image { rect, .. } => *rect = to,
@@ -883,6 +895,7 @@ impl Object {
             | ObjectKind::Text { rect, .. }
             | ObjectKind::Callout { rect, .. }
             | ObjectKind::Stamp { rect }
+            | ObjectKind::HighlightArea { rect }
             | ObjectKind::Blur { rect }
             | ObjectKind::Spotlight { rect, .. }
             | ObjectKind::Magnify { rect, .. }
@@ -1135,6 +1148,12 @@ mod tests {
             panic!("not a shape")
         };
         assert_eq!(rect, Rect::new(Pt::new(10.0, 13.0), Pt::new(61.0, 53.0)));
+
+        shape.kind = ObjectKind::HighlightArea {
+            rect: Rect::from_xywh(10.4, 12.6, 50.3, 40.7),
+        };
+        shape.align_to_pixels();
+        assert_eq!(shape.bounds(), rect);
 
         let mut arrow = Object {
             id: 2,
