@@ -579,10 +579,6 @@ impl Stitcher {
         (self.canvas.len() / (self.width as usize * 4).max(1)) as u32
     }
 
-    pub fn direction(&self) -> Direction {
-        self.direction
-    }
-
     /// The maximum length has been reached; further frames are refused.
     pub fn is_full(&self) -> bool {
         self.full
@@ -1129,18 +1125,6 @@ fn main_colour(
     image::Rgba(best.map_or([255, 255, 255, 255], |(c, _)| c))
 }
 
-/// Stitch a finished sequence of frames. Frames that do not match are skipped.
-pub fn stitch(frames: &[RgbaImage], opts: StitchOptions) -> Option<RgbaImage> {
-    let (first, rest) = frames.split_first()?;
-    let mut s = Stitcher::new(first.clone(), opts);
-    for f in rest {
-        if s.push(f) == Push::Full {
-            break;
-        }
-    }
-    Some(s.finish())
-}
-
 /// Progress of an [`auto_scroll`] run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AutoProgress {
@@ -1220,13 +1204,12 @@ impl Default for AutoScrollOptions {
 }
 
 /// Automatic scrolling, one step at a time, on a [`Stitcher`] the caller
-/// owns: the caller can interleave its own (manual) frames or stop at any
-/// point and still keep the stitcher.
+/// owns: it can stop at any point and still keep the stitcher.
 ///
 /// All I/O goes through closures: `grab` captures the region (same size
 /// every time), `scroll(n)` sends `n` wheel notches (positive = down /
 /// right, negative = back) and returns at once, `sleep` waits.
-pub struct AutoScroller {
+struct AutoScroller {
     opts: AutoScrollOptions,
     /// Frame length along the scroll axis.
     frame_len: u32,
@@ -1242,7 +1225,7 @@ pub struct AutoScroller {
 
 impl AutoScroller {
     /// `first` is the frame the stitcher was started with.
-    pub fn new(first: &RgbaImage, opts: AutoScrollOptions) -> Self {
+    fn new(first: &RgbaImage, opts: AutoScrollOptions) -> Self {
         let frame_len = match opts.stitch.direction {
             Direction::Horizontal => first.width(),
             _ => first.height(),
@@ -1260,16 +1243,9 @@ impl AutoScroller {
         }
     }
 
-    /// The caller pushed a frame of its own (e.g. the user scrolled): later
-    /// steps compare against it.
-    pub fn saw(&mut self, frame: &RgbaImage) {
-        self.last = frame.clone();
-        self.dupes = 0;
-    }
-
     /// Scroll once, wait for the view to settle and push the frame.
     /// `Some(end)` means the capture is complete.
-    pub fn step<E>(
+    fn step<E>(
         &mut self,
         st: &mut Stitcher,
         grab: &mut impl FnMut() -> Result<RgbaImage, E>,
@@ -1284,7 +1260,7 @@ impl AutoScroller {
         }
         self.steps += 1;
         scroll(self.notches);
-        let f = self.settle(grab, sleep)?;
+        let f = settle_after(&self.last, &self.opts, grab, sleep)?;
         let pushed = st.push(&f);
         self.last = f;
         match pushed {
@@ -1326,22 +1302,11 @@ impl AutoScroller {
                 // Scrolled too far (or content changed): go back, take smaller steps.
                 scroll(-self.notches);
                 self.notches = (self.notches / 2).max(1);
-                self.last = self.settle(grab, sleep)?;
+                self.last = settle_after(&self.last, &self.opts, grab, sleep)?;
             }
             Push::Full => return Ok(Some(full(st).unwrap_or(AutoEnd::Full))),
         }
         Ok(full(st))
-    }
-
-    /// Grab until the view has finished moving: two identical grabs in a
-    /// row that differ from the view before the scroll. A view that does not
-    /// move at all (or keeps animating) is returned after `settle_polls`.
-    fn settle<E>(
-        &self,
-        grab: &mut impl FnMut() -> Result<RgbaImage, E>,
-        sleep: &mut impl FnMut(Duration),
-    ) -> Result<RgbaImage, E> {
-        settle_after(&self.last, &self.opts, grab, sleep)
     }
 }
 
@@ -1408,7 +1373,7 @@ fn nearly_same(a: &RgbaImage, b: &RgbaImage) -> bool {
     true
 }
 
-/// Drive a complete automatic scrolling capture (see [`AutoScroller`]).
+/// Drive a complete automatic scrolling capture (see `AutoScroller`).
 ///
 /// `progress` is told about every step and decides whether to go on:
 /// [`Control::Stop`] ends early with what was stitched so far,
@@ -1659,6 +1624,18 @@ mod tests {
     use super::*;
     use image::Rgba;
 
+    /// Stitch a finished sequence of frames. Frames that do not match are skipped.
+    fn stitch(frames: &[RgbaImage], opts: StitchOptions) -> Option<RgbaImage> {
+        let (first, rest) = frames.split_first()?;
+        let mut s = Stitcher::new(first.clone(), opts);
+        for f in rest {
+            if s.push(f) == Push::Full {
+                break;
+            }
+        }
+        Some(s.finish())
+    }
+
     /// A deterministic, non-repeating "document": text-like noise lines.
     fn page(w: u32, h: u32, seed: u32) -> RgbaImage {
         RgbaImage::from_fn(w, h, |x, y| {
@@ -1835,7 +1812,7 @@ mod tests {
         };
         let mut s = Stitcher::new(crop(&doc, 400, 0, 250, 150), opts);
         assert_eq!(s.push(&crop(&doc, 250, 0, 250, 150)), Push::Prepended(150));
-        assert_eq!(s.direction(), Direction::Horizontal);
+        assert_eq!(s.direction, Direction::Horizontal);
         assert_eq!(s.push(&crop(&doc, 100, 0, 250, 150)), Push::Prepended(150));
         assert_eq!(s.push(&crop(&doc, 450, 0, 250, 150)), Push::Appended(50));
         assert_eq!(s.finish(), crop(&doc, 100, 0, 600, 150));
@@ -1867,9 +1844,9 @@ mod tests {
         };
         let mut s = Stitcher::new(crop(&doc, 0, 0, 250, 150), opts);
         assert_eq!(s.push(&crop(&doc, 0, 0, 250, 150)), Push::Duplicate);
-        assert_eq!(s.direction(), Direction::Auto);
+        assert_eq!(s.direction, Direction::Auto);
         assert_eq!(s.push(&crop(&doc, 120, 0, 250, 150)), Push::Appended(120));
-        assert_eq!(s.direction(), Direction::Horizontal);
+        assert_eq!(s.direction, Direction::Horizontal);
         assert_eq!(s.push(&crop(&doc, 300, 0, 250, 150)), Push::Appended(180));
         assert_eq!(s.push(&crop(&doc, 450, 0, 250, 150)), Push::Appended(150));
         assert_eq!(s.size(), (700, 150));
@@ -1885,7 +1862,7 @@ mod tests {
         };
         let mut s = Stitcher::new(crop(&doc, 0, 0, 200, 250), opts);
         assert_eq!(s.push(&crop(&doc, 0, 90, 200, 250)), Push::Appended(90));
-        assert_eq!(s.direction(), Direction::Vertical);
+        assert_eq!(s.direction, Direction::Vertical);
         assert_eq!(s.finish(), crop(&doc, 0, 0, 200, 340));
     }
 
@@ -2556,43 +2533,6 @@ mod tests {
         assert_eq!(out, crop(&doc, 0, 0, 220, 400));
         // It gives up after a few attempts instead of polling forever.
         assert!(sim.borrow().grabs < 80, "{} grabs", sim.borrow().grabs);
-    }
-
-    #[test]
-    fn auto_scroller_steps_can_be_mixed_with_manual_frames() {
-        // Auto-scroll a bit, the user takes over (scrolls back up and down
-        // again), then auto-scroll resumes on the same stitcher.
-        let doc = page(220, 2400, 43);
-        let sim = std::cell::RefCell::new(AnimSim::new(doc.clone(), 400));
-        let first = sim.borrow_mut().grab();
-        let mut st = Stitcher::new(first.clone(), StitchOptions::default());
-        let mut auto = AutoScroller::new(&first, AutoScrollOptions::default());
-        let mut grab = || Ok::<_, ()>(sim.borrow_mut().grab());
-        let mut scroll = |n| sim.borrow_mut().scroll(n);
-        let mut sleep = |d| sim.borrow_mut().sleep(d);
-        for _ in 0..3 {
-            assert_eq!(
-                auto.step(&mut st, &mut grab, &mut scroll, &mut sleep),
-                Ok(None)
-            );
-        }
-        for o in [300, 150, 500, 700] {
-            let f = crop(&doc, 0, o, 220, 400);
-            st.push(&f);
-            auto.saw(&f);
-            let mut s = sim.borrow_mut();
-            (s.offset, s.target) = (o, o);
-        }
-        let end = loop {
-            if let Some(end) = auto
-                .step(&mut st, &mut grab, &mut scroll, &mut sleep)
-                .unwrap()
-            {
-                break end;
-            }
-        };
-        assert_eq!(end, AutoEnd::Reached);
-        assert_eq!(st.finish(), doc);
     }
 
     // ---- pages with parts that do not scroll with the content.

@@ -170,14 +170,12 @@ pub fn popup_height(ctx: &egui::Context) -> f32 {
 }
 
 /// Opens the colour popup under `resp` (a colour control) and returns true
-/// when `c` changed. `allow_none` offers "no colour"; `dropper` offers the
-/// eyedropper (not from a window of its own: it picks on the canvas).
+/// when `c` changed. `allow_none` offers "no colour".
 pub fn show_popup(
     resp: &Response,
     align: egui::RectAlign,
     c: &mut Color,
     allow_none: bool,
-    dropper: bool,
 ) -> bool {
     let pal = Palette::get(&resp.ctx);
     let frame = egui::Frame::new()
@@ -195,7 +193,7 @@ pub fn show_popup(
         .frame(frame)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            changed = popup(ui, c, allow_none, dropper.then_some(resp.id));
+            changed = popup(ui, c, allow_none, Some(resp.id));
             // The arrows moved the focus to controls behind it
             // (`arrow_keys_stay_in_the_colours`).
             crate::dropdown::move_keys(ui, resp, true);

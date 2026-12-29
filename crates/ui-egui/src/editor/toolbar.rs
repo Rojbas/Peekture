@@ -41,13 +41,8 @@ const RIGHT_BUTTONS_TOP: f32 = 29.0;
 /// between them and the tool strip.
 const RIGHT_BUTTONS_WIDTH: f32 = RIGHT_MARGIN + SHARE_WIDTH + COPY_ALL_WIDTH + 15.0 + 12.0;
 
-/// A flat "icon + label" button for the status bar.
-pub fn bar_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool) -> Response {
-    bar_button_ex(ui, icon, label, enabled, true)
-}
-
-/// [`bar_button`] with only its icon when `show_label` is off (narrow windows);
-/// the label stays its accessible name.
+/// A flat "icon + label" button for the status bar; only its icon when
+/// `show_label` is off (narrow windows): the label stays its accessible name.
 pub fn bar_button_ex(
     ui: &mut Ui,
     icon: Icon,
@@ -196,60 +191,6 @@ fn visible_tools(room: f32, widths: &[f32], reserve: f32) -> usize {
             used <= room
         })
         .count()
-}
-
-/// A big icon-over-label button with a fixed size (Capture Window tabs).
-pub fn big_button(
-    ui: &mut Ui,
-    icon: Icon,
-    label: &str,
-    selected: bool,
-    enabled: bool,
-    show_label: bool,
-) -> Response {
-    let pal = Palette::get(ui.ctx());
-    let size = if show_label {
-        vec2(56.0, 54.0)
-    } else {
-        vec2(40.0, 40.0)
-    };
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-    // Custom-painted, so name it for screen readers and UI snapshots.
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
-    let p = ui.painter();
-    if selected {
-        p.rect_filled(rect, 4, pal.selected);
-    } else if resp.hovered() && enabled {
-        p.rect_filled(rect, 4, pal.hover);
-    }
-    let color = if !enabled {
-        pal.text_dim.gamma_multiply(0.6)
-    } else if selected {
-        pal.accent
-    } else {
-        pal.icon
-    };
-    let icon_rect = if show_label {
-        egui::Rect::from_center_size(rect.center_top() + vec2(0.0, 18.0), vec2(24.0, 24.0))
-    } else {
-        egui::Rect::from_center_size(rect.center(), vec2(24.0, 24.0))
-    };
-    icons::paint(p, icon_rect, icon, color);
-    if show_label {
-        p.text(
-            rect.center_bottom() - vec2(0.0, 9.0),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(11.0),
-            if enabled { pal.text } else { pal.text_dim },
-        );
-    }
-    resp
 }
 
 /// Two kinds of toolbar buttons, like the reference app's: the larger ones at the left

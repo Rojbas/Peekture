@@ -583,80 +583,25 @@ impl Object {
     }
 
     pub fn translate(&mut self, d: Pt) {
-        match &mut self.kind {
-            ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => {
-                *a = *a + d;
-                *b = *b + d;
-            }
-            ObjectKind::Shape { rect }
-            | ObjectKind::Text { rect, .. }
-            | ObjectKind::Stamp { rect }
-            | ObjectKind::HighlightArea { rect }
-            | ObjectKind::Blur { rect }
-            | ObjectKind::Spotlight { rect, .. }
-            | ObjectKind::Image { rect, .. } => *rect = rect.translate(d),
-            ObjectKind::Magnify { rect, source } => {
-                *rect = rect.translate(d);
-                *source = source.map(|s| s.translate(d));
-            }
-            ObjectKind::Callout {
-                rect,
-                tail,
-                extra_tails,
-                ..
-            } => {
-                *rect = rect.translate(d);
-                *tail = *tail + d;
-                extra_tails.iter_mut().for_each(|t| *t = *t + d);
-            }
-            ObjectKind::Step { center, .. } => *center = *center + d,
-            ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
-                points.iter_mut().for_each(|p| *p = *p + d);
-            }
-        }
+        self.for_each_point_mut(|p| *p = *p + d);
     }
 
     /// Scale geometry about the origin (used when the image is resized),
     /// and the sizes in pixels (width, font size, a blur's strength) by
     /// [`resize_factor`].
     pub fn scale(&mut self, sx: f32, sy: f32) {
-        let sp = |p: &mut Pt| *p = Pt::new(p.x * sx, p.y * sy);
-        match &mut self.kind {
-            ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } => {
-                sp(a);
-                sp(b);
+        // An arrow keeps its direction when the image is stretched.
+        let way = match &self.kind {
+            ObjectKind::Callout { rect, tail, .. }
+                if self.style.callout.tail() == CalloutTail::Direction =>
+            {
+                Some(facing(*rect, *tail))
             }
-            ObjectKind::Shape { rect }
-            | ObjectKind::Text { rect, .. }
-            | ObjectKind::Stamp { rect }
-            | ObjectKind::HighlightArea { rect }
-            | ObjectKind::Blur { rect }
-            | ObjectKind::Spotlight { rect, .. }
-            | ObjectKind::Image { rect, .. } => *rect = rect.scale(sx, sy),
-            ObjectKind::Magnify { rect, source } => {
-                *rect = rect.scale(sx, sy);
-                *source = source.map(|s| s.scale(sx, sy));
-            }
-            ObjectKind::Callout {
-                rect,
-                tail,
-                extra_tails,
-                ..
-            } => {
-                // An arrow keeps its direction when the image is stretched.
-                let way = facing(*rect, *tail);
-                *rect = rect.scale(sx, sy);
-                if self.style.callout.tail() == CalloutTail::Direction {
-                    *tail = callout_tip(*rect, way);
-                } else {
-                    sp(tail);
-                }
-                extra_tails.iter_mut().for_each(sp);
-            }
-            ObjectKind::Step { center, .. } => sp(center),
-            ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
-                points.iter_mut().for_each(sp);
-            }
+            _ => None,
+        };
+        self.for_each_point_mut(|p| *p = Pt::new(p.x * sx, p.y * sy));
+        if let (ObjectKind::Callout { rect, tail, .. }, Some(way)) = (&mut self.kind, way) {
+            *tail = callout_tip(*rect, way);
         }
         let s = resize_factor(sx, sy);
         self.style.width *= s;

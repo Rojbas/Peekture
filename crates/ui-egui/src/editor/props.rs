@@ -357,7 +357,7 @@ pub fn color_tile(ui: &mut Ui, caption: &str, c: &mut Color, kind: ColorTile, al
             );
         }
     }
-    color_picker::show_popup(&resp, egui::RectAlign::BOTTOM, c, allow_none, true);
+    color_picker::show_popup(&resp, egui::RectAlign::BOTTOM, c, allow_none);
 }
 
 /// A small "[color ▾]" button opening the color popup (the reference app's compact
@@ -429,7 +429,7 @@ fn color_button_sized(
     ));
     dropper_highlight(ui, &resp);
     if dropper {
-        color_picker::show_popup(&resp, egui::RectAlign::BOTTOM_END, c, allow_none, true);
+        color_picker::show_popup(&resp, egui::RectAlign::BOTTOM_END, c, allow_none);
     } else {
         // In a dialog (no eyedropper there): a window that may leave it.
         color_picker::show_popup_window(&resp, c, allow_none);

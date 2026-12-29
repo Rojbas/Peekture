@@ -33,16 +33,8 @@ impl Color {
         Self { a, ..self }
     }
 
-    pub fn is_transparent(&self) -> bool {
-        self.a == 0
-    }
-
     pub fn to_array(self) -> [u8; 4] {
         [self.r, self.g, self.b, self.a]
-    }
-
-    pub fn from_array(c: [u8; 4]) -> Self {
-        Self::rgba(c[0], c[1], c[2], c[3])
     }
 
     /// `#RRGGBB` or `#RRGGBBAA`.
@@ -398,47 +390,21 @@ impl Style {
     /// selected objects thus changes only that property on each of them
     /// (`a_property_changes_only_that_property_on_every_selected_object`).
     pub fn with_changes(&self, before: &Style, after: &Style) -> Style {
-        // Destructured, so a new field cannot be forgotten here.
-        let Style {
-            stroke,
-            fill,
-            width,
-            opacity,
-            shadow,
-            shadow_dir,
-            dashed,
-            dotted,
-            text_color,
-            font_family,
-            font_size,
-            bold,
-            italic,
-            start_cap,
-            end_cap,
-            start_size,
-            end_size,
-            shape,
-            callout,
-            callout_tails,
-            pointer,
-            fold,
-            blur,
-            intensity,
-            dim,
-            zoom,
-            lens_apart,
-            stamp,
-            step_label,
-            step_shape,
-            antialias,
-            freehand,
-        } = after;
         let mut out = self.clone();
         macro_rules! take {
             ($($f:ident),*) => {
+                // Destructured, so a new field cannot be forgotten here.
+                let Style { dashed, dotted, $($f),* } = after;
                 $(if before.$f != *$f {
                     out.$f = $f.clone();
                 })*
+                // Dashed and dotted are one choice (the line style): solid, dashed
+                // or dotted. Changing it takes both, or a dashed line picked as
+                // dotted would end up both.
+                if (before.dashed, before.dotted) != (*dashed, *dotted) {
+                    out.dashed = *dashed;
+                    out.dotted = *dotted;
+                }
             };
         }
         take!(
@@ -473,13 +439,6 @@ impl Style {
             antialias,
             freehand
         );
-        // Dashed and dotted are one choice (the line style): solid, dashed
-        // or dotted. Changing it takes both, or a dashed line picked as
-        // dotted would end up both.
-        if (before.dashed, before.dotted) != (*dashed, *dotted) {
-            out.dashed = *dashed;
-            out.dotted = *dotted;
-        }
         out
     }
 }

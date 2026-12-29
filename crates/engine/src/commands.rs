@@ -126,6 +126,14 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// [`Self::edit`] with an `f` that cannot fail.
+    fn change(&mut self, label: &str, f: impl FnOnce(&mut Document)) -> Result<()> {
+        self.edit(label, |d| {
+            f(d);
+            Ok(())
+        })
+    }
+
     /// Run `f` on the document and record it as one undo step named `label`.
     /// On error, or when the result would be too large, the document is left
     /// as it was.
@@ -785,20 +793,18 @@ fn deselect_all(s: &mut Session, _: &Value) -> Result<Value> {
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     if s.whole && field(p, "ids").is_none() {
         s.room_for(s.image_bytes())?;
-        s.edit("Delete", |d| {
+        s.change("Delete", |d| {
             ops::clear(d);
-            Ok(())
         })?;
         s.whole = false;
         return Ok(json!({ "deleted": "everything" }));
     }
     let ids = target_ids(s, p)?;
     s.selection.retain(|id| !ids.contains(id));
-    s.edit("Delete", |d| {
+    s.change("Delete", |d| {
         for id in &ids {
             d.remove(*id);
         }
-        Ok(())
     })?;
     Ok(json!({ "deleted": ids }))
 }
@@ -843,27 +849,24 @@ fn flatten_all(s: &mut Session, _: &Value) -> Result<Value> {
     s.room_for(3 * s.image_bytes())?;
     s.selection.clear();
     let n = s.doc.objects.len();
-    s.edit("Flatten All", |d| {
+    s.change("Flatten All", |d| {
         ops::flatten(d);
-        Ok(())
     })?;
     Ok(json!({ "flattened": n }))
 }
 
 fn bring_to_front(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = target_ids(s, p)?;
-    s.edit("Bring to Front", |d| {
+    s.change("Bring to Front", |d| {
         ids.iter().for_each(|id| d.bring_to_front(*id));
-        Ok(())
     })?;
     Ok(Value::Null)
 }
 
 fn send_to_back(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = target_ids(s, p)?;
-    s.edit("Send to Back", |d| {
+    s.change("Send to Back", |d| {
         ids.iter().rev().for_each(|id| d.send_to_back(*id));
-        Ok(())
     })?;
     Ok(Value::Null)
 }
@@ -875,9 +878,8 @@ fn size_json(d: &Document) -> Value {
 fn trim(s: &mut Session, _: &Value) -> Result<Value> {
     s.room_for(2 * s.image_bytes())?;
     s.selection.clear();
-    s.edit("Trim", |d| {
+    s.change("Trim", |d| {
         ops::trim(d);
-        Ok(())
     })?;
     Ok(size_json(s.doc))
 }
@@ -948,9 +950,8 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
         need = need.saturating_add(s.image_bytes()).saturating_add(new);
     }
     s.room_for(between.saturating_add(need))?;
-    s.edit("Resize Image", |d| {
+    s.change("Resize Image", |d| {
         ops::resize(d, w, h);
-        Ok(())
     })?;
     Ok(size_json(s.doc))
 }
@@ -973,9 +974,8 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The new image and its render.
     s.room_for(2 * crate::memory::image_bytes(w as u64, h as u64))?;
-    s.edit("Canvas Size", |d| {
+    s.change("Canvas Size", |d| {
         ops::expand_canvas(d, l as i32, t as i32, r as i32, b as i32);
-        Ok(())
     })?;
     // Objects outside a smaller canvas are gone
     // (`a_smaller_canvas_deselects_what_it_takes`).
@@ -992,31 +992,25 @@ fn rotate(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.room_for(2 * s.image_bytes())?;
     s.selection.clear();
-    s.edit(label, |d| {
+    s.change(label, |d| {
         ops::rotate(d, r);
-        Ok(())
     })?;
     Ok(size_json(s.doc))
 }
 
 fn flip_horizontal(s: &mut Session, _: &Value) -> Result<Value> {
-    // The flipped image and its render.
-    s.room_for(2 * s.image_bytes())?;
-    s.selection.clear();
-    s.edit("Flip Horizontal", |d| {
-        ops::flip(d, true);
-        Ok(())
-    })?;
-    Ok(Value::Null)
+    flip(s, "Flip Horizontal", true)
 }
 
 fn flip_vertical(s: &mut Session, _: &Value) -> Result<Value> {
+    flip(s, "Flip Vertical", false)
+}
+
+fn flip(s: &mut Session, label: &str, horizontal: bool) -> Result<Value> {
+    // The flipped image and its render.
     s.room_for(2 * s.image_bytes())?;
     s.selection.clear();
-    s.edit("Flip Vertical", |d| {
-        ops::flip(d, false);
-        Ok(())
-    })?;
+    s.change(label, |d| ops::flip(d, horizontal))?;
     Ok(Value::Null)
 }
 
@@ -1169,7 +1163,7 @@ fn set_style(s: &mut Session, p: &Value) -> Result<Value> {
         let base = s.doc.get(*id).map(|o| o.style.clone()).unwrap_or_default();
         styles.push(style_param(p, &base)?.unwrap_or(base));
     }
-    s.edit("Change Style", |d| {
+    s.change("Change Style", |d| {
         let image = d.bounds();
         for (id, st) in ids.iter().zip(styles) {
             if let Some(o) = d.get_mut(*id) {
@@ -1179,7 +1173,6 @@ fn set_style(s: &mut Session, p: &Value) -> Result<Value> {
                 o.settle_lens(Some(&old), image);
             }
         }
-        Ok(())
     })?;
     Ok(json!({ "changed": ids }))
 }
@@ -1190,7 +1183,7 @@ fn move_objects(s: &mut Session, p: &Value) -> Result<Value> {
         num(p, "dx")?.unwrap_or(0.0) as f32,
         num(p, "dy")?.unwrap_or(0.0) as f32,
     );
-    s.edit("Move", |doc| {
+    s.change("Move", |doc| {
         for id in &ids {
             if let Some(o) = doc.get_mut(*id) {
                 o.translate(d);
@@ -1198,7 +1191,6 @@ fn move_objects(s: &mut Session, p: &Value) -> Result<Value> {
                 o.cut &= d == Pt::ZERO;
             }
         }
-        Ok(())
     })?;
     Ok(json!({ "moved": ids }))
 }
@@ -1217,9 +1209,8 @@ fn add_effect(s: &mut Session, p: &Value) -> Result<Value> {
     );
     s.room_for(2 * crate::memory::image_bytes(ew, eh))?;
     let label = format!("Add {}", e.name());
-    s.edit(&label, |d| {
+    s.change(&label, |d| {
         d.effects.push(e);
-        Ok(())
     })?;
     Ok(json!({ "index": s.doc.effects.len() - 1 }))
 }
@@ -1231,9 +1222,8 @@ fn remove_effect(s: &mut Session, p: &Value) -> Result<Value> {
     if i >= s.doc.effects.len() {
         return Err(bad("the image has no effects"));
     }
-    s.edit("Remove Effect", |d| {
+    s.change("Remove Effect", |d| {
         d.effects.remove(i);
-        Ok(())
     })?;
     Ok(Value::Null)
 }
@@ -1242,9 +1232,8 @@ fn clear_effects(s: &mut Session, _: &Value) -> Result<Value> {
     if s.doc.effects.is_empty() {
         return Ok(Value::Null);
     }
-    s.edit("Remove All Effects", |d| {
+    s.change("Remove All Effects", |d| {
         d.effects.clear();
-        Ok(())
     })?;
     Ok(Value::Null)
 }

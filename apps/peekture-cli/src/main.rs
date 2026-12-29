@@ -28,6 +28,31 @@ fn usage() -> ! {
     std::process::exit(2)
 }
 
+/// Wait as long as `--delay` says.
+fn delay(secs: Option<&String>) -> Result<()> {
+    if let Some(d) = secs {
+        let secs: f64 = d.parse().context("--delay expects seconds")?;
+        std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+    }
+    Ok(())
+}
+
+fn region(r: &str) -> Result<PxRect> {
+    let v: Vec<i64> = r
+        .split(',')
+        .map(|s| s.trim().parse())
+        .collect::<Result<_, _>>()?;
+    let [x, y, w, h] = v[..] else {
+        bail!("--region expects X,Y,W,H")
+    };
+    Ok(PxRect {
+        x: x as i32,
+        y: y as i32,
+        width: w as u32,
+        height: h as u32,
+    })
+}
+
 fn main() -> Result<()> {
     peekture_capture::init_dpi_awareness();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -41,26 +66,11 @@ fn main() -> Result<()> {
 
     match cmd.as_str() {
         "capture" => {
-            if let Some(d) = opt("--delay") {
-                let secs: f64 = d.parse().context("--delay expects seconds")?;
-                std::thread::sleep(std::time::Duration::from_secs_f64(secs));
-            }
+            delay(opt("--delay"))?;
             let shot = peekture_capture::capture_desktop(None)?;
             let img = if let Some(r) = opt("--region") {
-                let v: Vec<i64> = r
-                    .split(',')
-                    .map(|s| s.trim().parse())
-                    .collect::<Result<_, _>>()?;
-                let [x, y, w, h] = v[..] else {
-                    bail!("--region expects X,Y,W,H")
-                };
-                shot.crop(PxRect {
-                    x: x as i32,
-                    y: y as i32,
-                    width: w as u32,
-                    height: h as u32,
-                })
-                .context("region is outside the desktop")?
+                shot.crop(region(r)?)
+                    .context("region is outside the desktop")?
             } else if let Some(n) = opt("--monitor") {
                 let n: usize = n.parse()?;
                 let m = shot.monitors.get(n).context("no such monitor")?;
@@ -85,24 +95,9 @@ fn main() -> Result<()> {
         "scroll" => {
             // Automatic scrolling capture of a region (default: the window
             // under the cursor). The cursor is moved to the region centre.
-            if let Some(d) = opt("--delay") {
-                let secs: f64 = d.parse().context("--delay expects seconds")?;
-                std::thread::sleep(std::time::Duration::from_secs_f64(secs));
-            }
+            delay(opt("--delay"))?;
             let rect = if let Some(r) = opt("--region") {
-                let v: Vec<i64> = r
-                    .split(',')
-                    .map(|s| s.trim().parse())
-                    .collect::<Result<_, _>>()?;
-                let [x, y, w, h] = v[..] else {
-                    bail!("--region expects X,Y,W,H")
-                };
-                PxRect {
-                    x: x as i32,
-                    y: y as i32,
-                    width: w as u32,
-                    height: h as u32,
-                }
+                region(r)?
             } else {
                 let (cx, cy) = peekture_capture::cursor_position().context("no cursor position")?;
                 let w = peekture_capture::windows(None)
