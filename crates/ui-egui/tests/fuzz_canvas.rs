@@ -17,37 +17,22 @@
 //! runs that many sequences instead of the few of `ci`, `PEEKTURE_FUZZ_FROM=7`
 //! starts at that seed.
 
+mod fuzz;
+
 use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use fuzz::{Rng, States, differs, same, sort_of};
 use peekture_doc::{Document, Pt, RgbaImage, ShapeKind};
 use peekture_engine::Tool;
 use peekture_ui::editor::{Drag, Editor};
 use peekture_ui::{Paths, PeektureApp};
 use serde_json::json;
-use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-/// xorshift64*: deterministic, so a failure names a seed that reproduces it.
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 16) as usize % n.max(1)
-    }
-    fn one_in(&mut self, n: usize) -> bool {
-        self.below(n) == 0
-    }
-    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
-        items[self.below(items.len())]
-    }
-    /// A place on the image, or a little outside.
-    fn place(&mut self) -> Place {
-        Place::At(self.below(460) as f32 - 30.0, self.below(360) as f32 - 30.0)
-    }
+/// A place on the image, or a little outside.
+fn place(r: &mut Rng) -> Place {
+    Place::At(r.below(460) as f32 - 30.0, r.below(360) as f32 - 30.0)
 }
 
 /// Where the pointer goes, in the document.
@@ -154,7 +139,7 @@ fn wheel(r: &mut Rng) -> (Modifiers, f32) {
 
 fn from_again(r: &mut Rng) -> Place {
     if r.one_in(2) {
-        r.place()
+        place(r)
     } else {
         Place::On(r.below(8), 0.5, 0.0)
     }
@@ -165,7 +150,7 @@ fn act(r: &mut Rng) -> Act {
         let share = |r: &mut Rng| r.pick(&[0.0, 0.0, 0.5, 1.0, 1.0, 0.3]);
         Place::On(r.below(8), share(r), share(r))
     };
-    let from = |r: &mut Rng| if r.one_in(3) { r.place() } else { on(r) };
+    let from = |r: &mut Rng| if r.one_in(3) { place(r) } else { on(r) };
     match r.below(20) {
         0..=3 => Act::Tool(r.pick(TOOLS)),
         4..=10 => {
@@ -173,7 +158,7 @@ fn act(r: &mut Rng) -> Act {
             let to = (0..=r.below(4))
                 .map(|_| {
                     if r.one_in(3) {
-                        r.place()
+                        place(r)
                     } else {
                         let by = |r: &mut Rng| r.pick(&[0.0, 1.0, -3.0, 20.0, -20.0, 75.0, -90.0]);
                         Place::By(by(r), by(r))
@@ -237,7 +222,7 @@ struct Rig {
     /// Before a drag there and back with the Move tool.
     was: Option<(u64, Document)>,
     /// The document in each state its history named.
-    states: HashMap<(u64, u64), Document>,
+    states: States,
     /// Draws what the canvas should show.
     renderer: peekture_render::RenderCache,
 }
@@ -246,33 +231,6 @@ impl Drop for Rig {
     fn drop(&mut self) {
         std::fs::remove_dir_all(&self.data).ok();
     }
-}
-
-/// The same to the user: the pixels, and what is drawn over them.
-fn same(a: &Document, b: &Document) -> bool {
-    (std::sync::Arc::ptr_eq(&a.base, &b.base) || a.base == b.base)
-        && a.objects == b.objects
-        && a.effects == b.effects
-        && a.corner_radius == b.corner_radius
-        && a.canvas_color == b.canvas_color
-        // The image within a canvas that grew: where it shrinks back to.
-        && a.original == b.original
-}
-
-fn differs(a: &Document, b: &Document) -> String {
-    if a.base.dimensions() != b.base.dimensions() {
-        return format!("size {:?} / {:?}", a.base.dimensions(), b.base.dimensions());
-    }
-    if a.objects != b.objects {
-        for (x, y) in a.objects.iter().zip(&b.objects) {
-            if x != y {
-                let style = if x.style == y.style { "" } else { ", style" };
-                return format!("{:?} / {:?}{style}", x.kind, y.kind);
-            }
-        }
-        return format!("{} / {} objects", a.objects.len(), b.objects.len());
-    }
-    "pixels, effects or colours".into()
 }
 
 impl Rig {
@@ -304,7 +262,7 @@ impl Rig {
             harness,
             data,
             was: None,
-            states: HashMap::new(),
+            states: States::new(),
             renderer: peekture_render::RenderCache::new(),
         };
         rig.steps(3);
@@ -594,48 +552,9 @@ impl Rig {
         let tab = ed.tab().unwrap();
         let (id, end) = (tab.id, tab.doc.clone());
 
-        let bytes = peekture_io::to_bytes(&end).map_err(|e| format!("save: {e}"))?;
-        let back = peekture_io::from_bytes(&bytes).map_err(|e| format!("reopen: {e}"))?;
-        if !same(&back, &end) {
-            return Err(format!("saved as another: {}", differs(&end, &back)));
-        }
-
-        let (mut history, mut doc) = (tab.history.clone(), end.clone());
-        let mut n = 0;
-        while let Some(label) = history.undo(&mut doc)? {
-            n += 1;
-            let after = if n == 1 {
-                &end
-            } else {
-                &back_to(&history, &doc)?
-            };
-            if same(after, &doc) {
-                return Err(format!("a step that changes nothing: “{label}”"));
-            }
-            if let Some(was) = self.states.get(&(id, history.state()))
-                && !same(was, &doc)
-            {
-                return Err(format!(
-                    "undoing “{label}” gives another state: {}",
-                    differs(was, &doc)
-                ));
-            }
-        }
-        for _ in 0..n {
-            history.redo(&mut doc)?;
-        }
-        if !same(&end, &doc) {
-            return Err(format!("redone to another: {}", differs(&end, &doc)));
-        }
-        Ok(())
+        let history = tab.history.clone();
+        fuzz::check_history(id, &end, &history, &self.states)
     }
-}
-
-/// The state a step just undone led to.
-fn back_to(history: &peekture_engine::History, doc: &Document) -> Result<Document, String> {
-    let (mut history, mut doc) = (history.clone(), doc.clone());
-    history.redo(&mut doc)?;
-    Ok(doc)
 }
 
 /// Why the inputs fail, if they do, and after how many.
@@ -659,32 +578,9 @@ fn run(name: &str, acts: &[Act]) -> Option<(usize, String)> {
     }
 }
 
-/// The kind of failure: what stays the same while inputs are left out.
-fn sort_of(e: &str) -> &str {
-    e.split([':', '“']).next().unwrap_or(e)
-}
-
 /// Leaves out inputs as long as it still fails the same way.
 fn fewest(name: &str, mut acts: Vec<Act>, mut why: String) -> (Vec<Act>, String) {
-    let mut size = acts.len().div_ceil(2);
-    loop {
-        let mut i = 0;
-        while i < acts.len() {
-            let mut fewer = acts.clone();
-            fewer.drain(i..(i + size).min(acts.len()));
-            match run(name, &fewer) {
-                Some((n, e)) if sort_of(&e) == sort_of(&why) => {
-                    fewer.truncate(n);
-                    (acts, why) = (fewer, e);
-                }
-                _ => i += size,
-            }
-        }
-        if size == 1 {
-            break;
-        }
-        size = size.div_ceil(2);
-    }
+    (acts, why) = fuzz::fewest(acts, why, |acts: &[Act]| run(name, acts));
     // And points of the drags left, and keys held.
     for i in 0..acts.len() {
         let mut k = 0usize;
@@ -724,33 +620,12 @@ fn fewest(name: &str, mut acts: Vec<Act>, mut why: String) -> (Vec<Act>, String)
 
 #[test]
 fn random_input_on_the_canvas_keeps_its_invariants() {
-    let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
-    let count = number("PEEKTURE_FUZZ").unwrap_or(8);
-    let from = number("PEEKTURE_FUZZ_FROM").unwrap_or(1);
-    let next = std::sync::atomic::AtomicU64::new(from);
-    let failures = std::sync::Mutex::new(Vec::new());
-    std::thread::scope(|s| {
-        for _ in 0..4 {
-            s.spawn(|| {
-                loop {
-                    let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if seed >= from + count {
-                        return;
-                    }
-                    let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-                    let mut acts: Vec<Act> = (0..60).map(|_| act(&mut r)).collect();
-                    let name = seed.to_string();
-                    if let Some((n, why)) = run(&name, &acts) {
-                        acts.truncate(n);
-                        let (acts, why) = fewest(&name, acts, why);
-                        let mut found = failures.lock().unwrap();
-                        let acts: Vec<String> = acts.iter().map(|a| format!("  {a:?}")).collect();
-                        found.push(format!("seed {seed}: {why}\n{}", acts.join("\n")));
-                    }
-                }
-            });
-        }
+    fuzz::each_seed(8, |seed, r| {
+        let mut acts: Vec<Act> = (0..60).map(|_| act(r)).collect();
+        let name = seed.to_string();
+        let (n, why) = run(&name, &acts)?;
+        acts.truncate(n);
+        let (acts, why) = fewest(&name, acts, why);
+        Some(fuzz::report(&acts, &why))
     });
-    let failures = failures.into_inner().unwrap();
-    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

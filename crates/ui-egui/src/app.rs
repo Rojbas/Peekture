@@ -981,6 +981,18 @@ impl PeektureApp {
         }
     }
 
+    /// Move `path` to the Recycle Bin. Tests, which never fill the user's,
+    /// delete the file instead, and only one of their own.
+    fn recycle_file(&self, path: &Path) -> Result<(), String> {
+        if cfg!(test) || !self.native_ui {
+            if !path.starts_with(&self.paths.root) {
+                return Err("The file is not in the data folder.".into());
+            }
+            return std::fs::remove_file(path).map_err(|e| e.to_string());
+        }
+        trash::delete(path).map_err(|e| e.to_string())
+    }
+
     /// Move the active document's file to the recycle bin and close it.
     fn move_to_recycle_bin(&mut self) -> Result<(), String> {
         let i = self.editor.active.ok_or("No image is open.")?;
@@ -988,7 +1000,7 @@ impl PeektureApp {
         let path = tab.path.clone().ok_or("The capture has no file.")?;
         let title = tab.title();
         self.guard_path(&path)?;
-        recycle_file(&path)
+        self.recycle_file(&path)
             .map_err(|e| format!("Could not move “{title}” to the Recycle Bin:\n{e}"))?;
         if self.is_library_path(&path) {
             if let Some(lib) = &mut self.library {
@@ -2014,7 +2026,9 @@ impl PeektureApp {
         }
         // egui drops Ctrl+V entirely when the clipboard holds only an image,
         // so also watch the physical key chord.
-        let chord = ctx.input(|i| i.focused) && peekture_capture::paste_chord_down();
+        // The real keyboard: not in tests, which run while the user types.
+        let chord =
+            self.native_ui && ctx.input(|i| i.focused) && peekture_capture::paste_chord_down();
         let paste = paste || (chord && !self.paste_chord_down);
         self.paste_chord_down = chord;
         if paste {
@@ -3537,18 +3551,6 @@ fn panel_shadow(ctx: &Context, panel: egui::Rect, edge: egui::Color32) {
         panel.y_range(),
         egui::Stroke::new(1.0, edge),
     );
-}
-
-/// Move `path` to the Recycle Bin.
-#[cfg(not(test))]
-fn recycle_file(path: &Path) -> Result<(), String> {
-    trash::delete(path).map_err(|e| e.to_string())
-}
-
-/// Tests delete the file instead: they never fill the user's Recycle Bin.
-#[cfg(test)]
-fn recycle_file(path: &Path) -> Result<(), String> {
-    std::fs::remove_file(path).map_err(|e| e.to_string())
 }
 
 fn open_in_file_manager(path: &Path) {

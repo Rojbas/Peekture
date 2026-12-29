@@ -920,6 +920,7 @@ pub(crate) fn hiding(style: &Style, height: f32) -> Style {
 pub const MAX_BLUR: f32 = 60.0;
 
 fn result_window(ctx: &Context, ed: &mut Editor) {
+    let tests = ed.ocr.held_back;
     let Some(text) = &mut ed.ocr.result else {
         return;
     };
@@ -966,7 +967,12 @@ fn result_window(ctx: &Context, ed: &mut Editor) {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.button("Copy").clicked() {
-                copied = Some(arboard::Clipboard::new().and_then(|mut c| c.set_text(text.clone())));
+                // Tests leave the user's clipboard alone.
+                copied = Some(if tests {
+                    Ok(())
+                } else {
+                    arboard::Clipboard::new().and_then(|mut c| c.set_text(text.clone()))
+                });
                 close = true;
             }
             if ui.button("Close").clicked() {
