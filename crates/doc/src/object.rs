@@ -153,6 +153,20 @@ pub fn resize_factor(sx: f32, sy: f32) -> f32 {
     (sx * sy).abs().sqrt()
 }
 
+/// Where `v`, between the ends `from` of a stroke's points, comes to be in the
+/// box side `to`, which may be turned over. The stroke is `half` wide on each
+/// side of its points at every size: stretched along with them, it ended
+/// beside the box (`a_stroke_fills_the_box_it_is_resized_to`).
+fn stretched(v: f32, from: (f32, f32), to: (f32, f32), half: f32) -> f32 {
+    let long = to.1 - to.0;
+    // In a box narrower than the stroke a little of its form is left, to be
+    // made larger again.
+    let edge = half.min(long.abs() * 0.49).copysign(long);
+    let len = from.1 - from.0;
+    let t = if len > 0.0 { (v - from.0) / len } else { 0.5 };
+    to.0 + edge + t * (long - 2.0 * edge)
+}
+
 impl Object {
     /// Most pointers a callout can have.
     pub const MAX_POINTERS: usize = 5;
@@ -798,7 +812,6 @@ impl Object {
             return;
         }
         self.store_pointers();
-        let from = self.bounds();
         match &mut self.kind {
             ObjectKind::Callout { rect, tail, .. }
                 if self.style.callout.tail() == CalloutTail::Direction =>
@@ -828,11 +841,13 @@ impl Object {
             | ObjectKind::Magnify { rect, .. }
             | ObjectKind::Image { rect, .. } => *rect = to,
             ObjectKind::Pen { points } | ObjectKind::Highlight { points } => {
-                let (w, h) = (from.width().max(1.0), from.height().max(1.0));
+                let from = bounds_of(points);
+                let half = self.style.width * 0.5;
                 for q in points.iter_mut() {
-                    let tx = (q.x - from.min.x) / w;
-                    let ty = (q.y - from.min.y) / h;
-                    *q = Pt::new(to.min.x + tx * to.width(), to.min.y + ty * to.height());
+                    *q = Pt::new(
+                        stretched(q.x, (from.min.x, from.max.x), (to.min.x, to.max.x), half),
+                        stretched(q.y, (from.min.y, from.max.y), (to.min.y, to.max.y), half),
+                    );
                 }
             }
             ObjectKind::Step { .. } => self.resize_step(to),
@@ -1050,6 +1065,57 @@ pub(crate) fn in_polygon(p: Pt, points: &[Pt], tol: f32) -> bool {
 mod tests {
     use super::*;
     use crate::style::{CalloutShape, PointerStyle};
+
+    /// The room for its width was stretched with it: the box of a wide one
+    /// ended pixels away from the pointer.
+    #[test]
+    fn a_stroke_fills_the_box_it_is_resized_to() {
+        let mut o = Object {
+            id: 1,
+            cut: false,
+            kind: ObjectKind::Pen {
+                points: vec![Pt::new(20.0, 30.0), Pt::new(60.0, 50.0)],
+            },
+            style: Style {
+                width: 20.0,
+                ..Style::default()
+            },
+        };
+        let was = o.clone();
+        let drawn = o.bounds();
+        let boxes = [
+            Rect::from_xywh(10.0, 20.0, 160.0, 140.0),
+            Rect::from_xywh(10.0, 20.0, 30.0, 25.0),
+            // Turned over.
+            Rect {
+                min: Pt::new(10.0, 20.0),
+                max: Pt::new(-90.0, 80.0),
+            },
+        ];
+        for to in boxes {
+            o.set_frame(to);
+            let (got, want) = (o.bounds(), to.normalized());
+            assert!(got.min.distance(want.min) < 0.01, "{got:?} for {want:?}");
+            assert!(got.max.distance(want.max) < 0.01, "{got:?} for {want:?}");
+        }
+        // Narrower than it is wide, and back.
+        let mut o = was.clone();
+        o.set_frame(Rect::from_xywh(10.0, 20.0, 5.0, 0.5));
+        o.set_frame(drawn);
+        let (ObjectKind::Pen { points }, ObjectKind::Pen { points: first }) = (&o.kind, &was.kind)
+        else {
+            panic!("{:?}", o.kind);
+        };
+        for (p, q) in points.iter().zip(first) {
+            assert!(p.distance(*q) < 0.1, "{points:?}");
+        }
+        // A level line has no height to stretch.
+        o.kind = ObjectKind::Pen {
+            points: vec![Pt::new(20.0, 30.0), Pt::new(60.0, 30.0)],
+        };
+        o.set_frame(Rect::from_xywh(10.0, 20.0, 100.0, 20.0));
+        assert_eq!(o.bounds(), Rect::from_xywh(10.0, 20.0, 100.0, 20.0));
+    }
 
     /// Its box was, so a press off the curve in a corner took hold of it.
     #[test]
