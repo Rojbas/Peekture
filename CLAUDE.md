@@ -33,6 +33,8 @@ engine first, thin egui UI.
   bug. `no_command_panics_on_junk`, `crates/io/tests/fuzz_commands.rs` (random
   sequences: save/reload, render, undo/redo) and `every_command_survives_junk` must
   stay green: extend their parameter generators when a command gains a parameter.
+  `crates/ui-egui/tests/fuzz_canvas.rs` does the same with mouse and keys on the canvas;
+  after a change to a drag run it longer (`PEEKTURE_FUZZ=200`).
   UI code is guarded too: `Editor::guarded_ui` (canvas, side panel) and
   `PeektureApp::guarded` (menus, toolbar, tray, status bar, dialogs, Library);
   new top-level UI goes inside one of them.

@@ -18,8 +18,6 @@ names are as of 2026-11-13.
 | # | Gap | Hours |
 |---|---|---|
 | 34 | A `ci` check that UI handlers change the document only through commands | 12 |
-| 12 | Kittest tests for canvas drawing (create, move, resize, text editing per tool) | 8 |
-| 13 | Fuzz canvas interactions (random drags and keys), not only commands | 4 |
 | 35 | Fuzz files and commands in a child process with a timeout | 6 |
 | 36 | Test depth: shared test crate, property tests, golden render images, render-cache counters | 16 |
 | 37 | Canvas gestures end in document commands, so they can be replayed and fuzzed | 24 |
@@ -115,7 +113,7 @@ several days of work. Their menu entries and toolbar buttons are already in plac
   `Editor::commit` a `before` snapshot.
   - Scripts (`peekture-cli run`, control `app.execute`) can't create or move annotations
     the way a user does.
-  - The kittests (12) and canvas fuzzing (13) have to synthesise mouse input.
+  - `crates/ui-egui/tests/ui_smoke.rs` and `fuzz_canvas.rs` have to synthesise mouse input.
 - **Plan.**
   - Keep the live preview. On release, turn the finished gesture into a document command
     with JSON params and run it through `Editor::run` on the `before` document. The undo
@@ -127,7 +125,7 @@ several days of work. Their menu entries and toolbar buttons are already in plac
     - a pen or eraser stroke with its points
   - Add a control method `ui.pointer {"events": [{"down": [x, y]}, {"move": …}, {"up": …}]}`
     in document coordinates.
-  - Builds on 34; makes 12 and 13 simpler.
+  - Builds on 34; makes those tests simpler.
 
 ### 38 Typed command parameters
 

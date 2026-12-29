@@ -218,6 +218,16 @@ pub struct GuardPoint {
     selection: (Option<u64>, Vec<u64>),
 }
 
+/// Where a handle was pressed, seldom right in its middle: it moved there at
+/// once, so a click on it changed the box, and dragged back it was not where
+/// it had been (`a_handle_keeps_its_distance_from_the_pointer`).
+#[derive(Clone, Copy, Default)]
+pub struct Grab {
+    pub at: Pt,
+    /// From there to the middle of the handle.
+    pub off: Pt,
+}
+
 /// An interaction in progress on the canvas.
 pub enum Drag {
     None,
@@ -253,6 +263,7 @@ pub enum Drag {
         before: Document,
         id: u64,
         handle: HandleId,
+        grab: Grab,
     },
     /// Pressed on the whole image, selected, with the Selection tool: it is
     /// lifted once dragged, a [`Self::Move`] from then on.
@@ -287,6 +298,7 @@ pub enum Drag {
         /// The crop box when the drag began: the edges the handle does not
         /// move stay where they were.
         start: Rect,
+        grab: Grab,
     },
     CutOut {
         start: Pt,
@@ -533,6 +545,9 @@ pub struct Editor {
     /// it moved. A nudge that follows with nothing in between joins its undo
     /// step (see [`Editor::nudge`]).
     pub last_nudge: Option<(u64, peekture_engine::history::Mark, Vec<u64>)>,
+    /// Clicks of a frame that held more than one, for the next, and the
+    /// number of their frame.
+    later_clicks: Option<(u64, Vec<canvas::Click>)>,
     /// The Number box while it is typed in or dragged.
     number_edit: Option<NumberEdit>,
     /// Makes the tray's and the Library's thumbnails, started on first use
@@ -626,6 +641,7 @@ impl Default for Editor {
             pressed: None,
             covered: false,
             last_nudge: None,
+            later_clicks: None,
             number_edit: None,
             thumbnailer: None,
             thumbnailer_tried: false,

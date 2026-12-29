@@ -7550,6 +7550,320 @@ fn a_drag_goes_to_where_it_is_let_go() {
     assert_eq!(object_boxes(&mut rig), [[50.0, 50.0, 150.0, 120.0]]);
 }
 
+/// Every tool that places something: drawn, typed in, moved, resized, and all
+/// of it undone and redone.
+#[test]
+fn every_tool_draws_what_can_be_moved_and_resized() {
+    use peekture_doc::{Handle, HandleId, ObjectKind, Pt};
+    // Where the object can be taken hold of once drawn from (50, 50) to
+    // (150, 120), and the name of its undo step.
+    let tools = [
+        (Tool::Arrow, (100.0, 85.0), "Add Arrow"),
+        (Tool::Line, (100.0, 85.0), "Add Line"),
+        (Tool::Shape, (50.0, 85.0), "Add Shape"),
+        (Tool::Text, (70.0, 60.0), "Add Text"),
+        (Tool::Callout, (130.0, 105.0), "Add Callout"),
+        (Tool::Stamp, (85.0, 85.0), "Add Stamp"),
+        (Tool::Step, (50.0, 50.0), "Add Step"),
+        (Tool::Pen, (100.0, 85.0), "Draw Pen"),
+        (Tool::Highlight, (100.0, 85.0), "Add Highlight"),
+        (Tool::Blur, (100.0, 85.0), "Add Blur"),
+        (Tool::Magnify, (100.0, 85.0), "Add Magnify"),
+        (Tool::Spotlight, (50.0, 85.0), "Add Spotlight"),
+    ];
+    let mut rig = Rig::new("every-tool", false, 1.0);
+    for (tool, hold, label) in tools {
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.open(
+            peekture_doc::Document::new(image::RgbaImage::new(400, 300)),
+            None,
+        );
+        ed.set_tool(tool);
+        rig.frames("tool");
+        if tool == Tool::Step {
+            click_doc(&mut rig, 50.0, 50.0);
+        } else {
+            drag_doc(&mut rig, (50.0, 50.0), (150.0, 120.0));
+        }
+        let last_step = |rig: &mut Rig| {
+            let tab = rig.harness.state_mut().editor_mut().tab().unwrap();
+            tab.history.undo_label().map(str::to_owned)
+        };
+        assert_eq!(last_step(&mut rig).as_deref(), Some(label));
+        let typed = matches!(tool, Tool::Text | Tool::Callout);
+        if typed {
+            rig.harness.event(egui::Event::Text("Hi".into()));
+            rig.frames("typed");
+            rig.escape();
+            rig.frames("typing ended");
+        }
+        let doc = shown(&mut rig);
+        let [o] = &doc.objects[..] else {
+            panic!("{tool:?}: {:?}", doc.objects);
+        };
+        assert_eq!(o.text(), typed.then_some("Hi"), "{tool:?}");
+        assert_eq!(peekture_ui::editor::tool_for_kind(&o.kind), Some(tool));
+        let (id, drawn) = (o.id, o.bounds());
+
+        let ed = rig.harness.state_mut().editor_mut();
+        ed.set_tool(Tool::Move);
+        ed.clear_selection();
+        rig.frames("move");
+        drag_doc(&mut rig, hold, (hold.0 + 30.0, hold.1 + 20.0));
+        assert_eq!(last_step(&mut rig).as_deref(), Some("Move"), "{tool:?}");
+        let moved = shown(&mut rig).get(id).unwrap().bounds();
+        let by = Pt::new(30.0, 20.0);
+        let near_to = |a: Pt, b: Pt| near(a.x, b.x) && near(a.y, b.y);
+        assert!(
+            near_to(moved.min, drawn.min + by) && near_to(moved.max, drawn.max + by),
+            "{tool:?}: {drawn:?} to {moved:?}"
+        );
+
+        // By its last corner or its end.
+        rig.harness.state_mut().editor_mut().select_only(id);
+        rig.frames("selected");
+        let doc = shown(&mut rig);
+        let o = doc.get(id).unwrap();
+        let handle = o
+            .handles()
+            .into_iter()
+            .find(|(h, _)| matches!(h, HandleId::Rect(Handle::BottomRight) | HandleId::End));
+        let (_, at) = handle.unwrap();
+        drag_doc(&mut rig, (at.x, at.y), (at.x + 40.0, at.y + 40.0));
+        assert_eq!(last_step(&mut rig).as_deref(), Some("Resize"), "{tool:?}");
+        let doc = shown(&mut rig);
+        let o = doc.get(id).unwrap();
+        if let ObjectKind::Arrow { a, b } | ObjectKind::Line { a, b } = o.kind {
+            assert_eq!((a, b), (Pt::new(80.0, 70.0), Pt::new(220.0, 180.0)));
+        } else {
+            let larger = o.bounds();
+            assert!(near_to(larger.min, moved.min), "{tool:?}: {larger:?}");
+            let grown = larger.max - moved.max;
+            assert!(near_to(grown, Pt::new(40.0, 40.0)), "{tool:?}: {grown:?}");
+        }
+
+        let end = shown(&mut rig).objects;
+        let steps = undo_steps(&mut rig);
+        let ed = rig.harness.state_mut().editor_mut();
+        (0..steps).for_each(|_| ed.undo());
+        assert!(ed.doc().unwrap().objects.is_empty(), "{tool:?}: undone");
+        (0..steps).for_each(|_| ed.redo());
+        assert_eq!(ed.doc().unwrap().objects, end, "{tool:?}: redone");
+    }
+}
+
+/// The press and the first move in one frame: the tool drew a shape as well.
+#[test]
+fn a_drag_of_the_corner_diamond_draws_nothing() {
+    let mut rig = Rig::new("diamond-drag", false, 1.0);
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Shape);
+    rig.frames("tool");
+    let (a, b, ..) = span(&rig, "Corner radius").unwrap();
+    let y = screen_at(&mut rig, 400.0, 0.0).y;
+    let at = egui::pos2(((a + b) / 2.0) as f32, y + 2.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let left = |x: f32| at + egui::vec2(-x, x);
+    rig.harness.hover_at(at);
+    rig.harness.step();
+    rig.harness
+        .input_mut()
+        .events
+        .extend([button(at, true), egui::Event::PointerMoved(left(3.0))]);
+    rig.harness.step();
+    rig.harness.hover_at(left(60.0));
+    rig.harness.event(button(left(60.0), false));
+    rig.frames("let go");
+    assert!(object_boxes(&mut rig).is_empty(), "drawn");
+    assert!(shown(&mut rig).corner_radius > 10.0);
+}
+
+/// The blue dot of a callout adds a pointer at once: dragged back to the dot
+/// it was gone, and a further move of the same drag did not bring it back.
+#[test]
+fn a_pointer_dragged_back_is_still_added() {
+    use peekture_doc::{ObjectKind, Pt, Rect, Style};
+    let mut rig = Rig::new("pointer-back", false, 1.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    let kind = ObjectKind::Callout {
+        rect: Rect::from_xywh(100.0, 100.0, 100.0, 60.0),
+        tail: Pt::new(120.0, 220.0),
+        text: String::new(),
+        extra_tails: Vec::new(),
+    };
+    let mut id = 0;
+    ed.edit("Callout", |d| id = d.add(kind, Style::default()));
+    ed.set_tool(Tool::Move);
+    ed.select_only(id);
+    rig.frames("selected");
+    let steps = undo_steps(&mut rig);
+    let scale = screen_at(&mut rig, 1.0, 0.0).x - screen_at(&mut rig, 0.0, 0.0).x;
+    let dot = (120.0 - 20.0 / scale, 220.0);
+    drag_through(&mut rig, &[dot, (dot.0 - 40.0, 240.0), dot]);
+    let doc = shown(&mut rig);
+    let ObjectKind::Callout { extra_tails, .. } = &doc.get(id).unwrap().kind else {
+        panic!("{:?}", doc.objects);
+    };
+    assert_eq!(extra_tails.len(), 1);
+    assert_eq!(undo_steps(&mut rig), steps + 1);
+}
+
+/// Pressed beside its middle, a handle jumped to the pointer: a click on one
+/// of the crop box moved its side, and an arrow's end pulled back to where it
+/// was pressed was an undo step.
+#[test]
+fn a_handle_keeps_its_distance_from_the_pointer() {
+    use peekture_doc::{ObjectKind, Pt, Rect, Style};
+    let mut rig = Rig::new("grab", false, 1.0);
+    let ed = rig.harness.state_mut().editor_mut();
+    let mut ids = Vec::new();
+    ed.edit("Two", |d| {
+        let (a, b) = (Pt::new(50.0, 50.0), Pt::new(150.0, 90.0));
+        ids.push(d.add(ObjectKind::Arrow { a, b }, Style::default()));
+        let rect = Rect::from_xywh(200.0, 100.0, 100.0, 60.0);
+        ids.push(d.add(ObjectKind::Shape { rect }, Style::default()));
+    });
+    ed.set_tool(Tool::Move);
+    let steps = undo_steps(&mut rig);
+    let kinds = |rig: &mut Rig| -> Vec<ObjectKind> {
+        let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+        doc.objects.iter().map(|o| o.kind.clone()).collect()
+    };
+    let was = kinds(&mut rig);
+    for (i, x, y) in [(0, 153.0, 92.0), (1, 303.0, 162.0)] {
+        rig.harness.state_mut().editor_mut().select_only(ids[i]);
+        rig.frames("selected");
+        drag_through(&mut rig, &[(x, y), (x + 40.0, y + 20.0), (x, y)]);
+        assert_eq!(kinds(&mut rig), was, "there and back");
+        assert_eq!(undo_steps(&mut rig), steps);
+    }
+    drag_doc(&mut rig, (303.0, 162.0), (323.0, 182.0));
+    let rect = Rect::from_xywh(200.0, 100.0, 120.0, 80.0);
+    assert_eq!(kinds(&mut rig)[1], ObjectKind::Shape { rect });
+
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.set_tool(Tool::Crop);
+    let crop = Rect::from_xywh(100.0, 80.0, 200.0, 140.0);
+    ed.crop = Some(crop);
+    rig.frames("crop");
+    click_doc(&mut rig, 303.0, 223.0);
+    assert_eq!(rig.harness.state_mut().editor_mut().crop, Some(crop));
+    drag_doc(&mut rig, (303.0, 223.0), (313.0, 233.0));
+    let larger = Rect::from_xywh(100.0, 80.0, 210.0, 150.0);
+    assert_eq!(rig.harness.state_mut().editor_mut().crop, Some(larger));
+}
+
+/// It panned instead, and what was drawn so far had no undo step.
+#[test]
+fn a_drag_goes_on_while_the_middle_button_is_down() {
+    let mut rig = Rig::new("middle", false, 1.0);
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Shape);
+    zoom_to(&mut rig, 4.0);
+    let view = |rig: &mut Rig| {
+        let v = rig
+            .harness
+            .state_mut()
+            .editor_mut()
+            .tab()
+            .unwrap()
+            .view
+            .visible;
+        v.unwrap()
+    };
+    let shown = view(&mut rig);
+    let steps = undo_steps(&mut rig);
+    let at = |x: f32, y: f32| (shown.min.x + x, shown.min.y + y);
+    let [a, b, c] =
+        [at(40.0, 40.0), at(80.0, 60.0), at(100.0, 90.0)].map(|(x, y)| screen_at(&mut rig, x, y));
+    let button = |pos, button, pressed| egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let (left, middle) = (egui::PointerButton::Primary, egui::PointerButton::Middle);
+    rig.harness.hover_at(a);
+    rig.harness.event(button(a, left, true));
+    rig.harness.hover_at(b);
+    rig.harness.event(button(b, middle, true));
+    rig.harness.hover_at(c);
+    rig.harness.event(button(c, middle, false));
+    rig.harness.event(button(c, left, false));
+    rig.frames("drawn");
+    assert_eq!(object_boxes(&mut rig).len(), 1);
+    assert_eq!(undo_steps(&mut rig), steps + 1);
+    assert_eq!(view(&mut rig), shown, "panned");
+
+    // The view goes along to where the button is let go.
+    rig.harness.hover_at(c);
+    rig.harness.event(button(c, middle, true));
+    rig.frames("held");
+    let to = c - egui::vec2(40.0, 20.0);
+    rig.harness
+        .input_mut()
+        .events
+        .extend([egui::Event::PointerMoved(to), button(to, middle, false)]);
+    rig.frames("panned");
+    let moved = view(&mut rig).min - shown.min;
+    let want = (40.0 / 4.0, 20.0 / 4.0);
+    assert!(near(moved.x, want.0) && near(moved.y, want.1), "{moved:?}");
+}
+
+/// In one frame, as on a large image: the first shape had no undo step, and
+/// the second began where the pointer was at the end of the frame.
+#[test]
+fn a_drag_that_starts_as_the_last_one_ends_loses_nothing() {
+    let mut rig = Rig::new("drag-drag", false, 1.0);
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Shape);
+    rig.frames("tool");
+    let steps = undo_steps(&mut rig);
+    let [a, b, c, d] = [(50.0, 50.0), (150.0, 120.0), (200.0, 150.0), (300.0, 250.0)]
+        .map(|(x, y)| screen_at(&mut rig, x, y));
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let moved = egui::Event::PointerMoved;
+    rig.harness.hover_at(a);
+    rig.harness.step();
+    rig.harness.event(button(a, true));
+    rig.harness.step();
+    rig.harness.input_mut().events.extend([
+        moved(b),
+        button(b, false),
+        moved(c),
+        button(c, true),
+        moved(c + (d - c) * 0.5),
+    ]);
+    rig.frames("both");
+    rig.harness
+        .input_mut()
+        .events
+        .extend([moved(d), button(d, false)]);
+    rig.frames("let go");
+    let both = [[50.0, 50.0, 150.0, 120.0], [200.0, 150.0, 300.0, 250.0]];
+    assert_eq!(object_boxes(&mut rig), both);
+    assert_eq!(undo_steps(&mut rig), steps + 2);
+
+    // A whole drag within a frame.
+    rig.harness.state_mut().editor_mut().undo();
+    rig.harness.input_mut().events.extend([
+        moved(c),
+        button(c, true),
+        moved(d),
+        button(d, false),
+        moved(a),
+    ]);
+    rig.frames("at once");
+    assert_eq!(object_boxes(&mut rig), both);
+}
+
 /// A press inside a magnifier takes hold of it: no other one is drawn in it.
 /// Its outline comes before its shape.
 #[test]

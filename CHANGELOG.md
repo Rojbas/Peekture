@@ -8,6 +8,8 @@ What changed for the people who use Peekture. A release shows the section of its
 - Dates and times look as the regional settings of your computer say, or as you choose in the Editor Settings
 - A blur can start on a text box or a picture you added, to cover it; it moved the text
 - A step's number typed or dragged in the side panel is undone at once, not digit by digit
+- What you draw can always be undone: a new drag right after the last one, or the middle mouse button or Space while drawing, could leave it without an undo step
+- A click on a handle no longer moves it, also on the crop box, and a handle dragged back to where it was changes nothing
 - A pen or highlighter stroke follows its handles when it is resized
 
 ## 0.1.0

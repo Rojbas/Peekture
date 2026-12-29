@@ -2,7 +2,9 @@
 //! input into tool actions.
 
 use super::canvas_keys::CanvasKeys;
-use super::{CanvasTile, Drag, Editor, align, border, default_rect, grow_text_box, selecting};
+use super::{
+    CanvasTile, Drag, Editor, Grab, align, border, default_rect, grow_text_box, selecting,
+};
 use crate::settings::Settings;
 use crate::theme::Palette;
 use egui::{
@@ -1065,6 +1067,79 @@ fn cancel_drag(ed: &mut Editor) {
 
 // ------------------------------------------------------------------ pointer
 
+/// The primary button went down or up.
+pub struct Click {
+    at: Pos2,
+    pressed: bool,
+    mods: Modifiers,
+    /// On the canvas, not on something above it; not known yet at first.
+    over: Option<bool>,
+    /// Let go for the second time in a row.
+    double: bool,
+}
+
+/// The next press and release, in the order they came, and what is for the
+/// next frame. One frame, a long one on a large image, can hold the end of a
+/// drag and the start of the next: the press took the place of the drag,
+/// and what was drawn stayed without an undo step
+/// (`a_drag_that_starts_as_the_last_one_ends_loses_nothing`). The next frame
+/// also knows where the image is now, which a drag may have moved.
+fn next_click(
+    ctx: &egui::Context,
+    resp: &egui::Response,
+    ed: &mut Editor,
+    buttons: &[ERect],
+    pointer: Option<Pos2>,
+    diamond: egui::Id,
+) -> (Option<Click>, Option<Click>, Vec<Click>) {
+    let waited = ed.later_clicks.take();
+    let waited = waited.filter(|(frame, _)| frame + 1 >= ctx.cumulative_frame_nr());
+    let mut clicks = waited.map(|(_, c)| c).unwrap_or_default();
+    let double = ctx.input(|i| {
+        clicks.extend(i.events.iter().filter_map(|e| match e {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            } => Some(Click {
+                at: *pos,
+                pressed: *pressed,
+                mods: *modifiers,
+                over: None,
+                double: false,
+            }),
+            _ => None,
+        }));
+        i.pointer
+            .button_double_clicked(egui::PointerButton::Primary)
+    });
+    if double && let Some(b) = clicks.iter_mut().rev().find(|b| !b.pressed) {
+        b.double = true;
+    }
+    // On the same layer as the canvas: the tool drew while the corners were
+    // rounded (`a_drag_of_the_corner_diamond_draws_nothing`).
+    let diamond = ctx
+        .read_response(diamond)
+        .filter(|r| r.sense.senses_drag())
+        .map(|r| r.rect);
+    for b in clicks.iter_mut().filter(|b| b.pressed && b.over.is_none()) {
+        // What the pointer is over is known for where it is now only.
+        let on_top = if pointer == Some(b.at) {
+            resp.hovered()
+        } else {
+            resp.rect.contains(b.at)
+                && ctx.layer_id_at(b.at) == Some(resp.layer_id)
+                && !diamond.is_some_and(|r| r.contains(b.at))
+        };
+        b.over = Some(on_top && !buttons.iter().any(|r| r.contains(b.at)));
+    }
+    let mut rest = clicks.into_iter().peekable();
+    let press = rest.next_if(|b| b.pressed);
+    let release = rest.next_if(|b| !b.pressed);
+    (press, release, rest.collect())
+}
+
 fn handle_pointer(
     ui: &Ui,
     resp: &egui::Response,
@@ -1080,41 +1155,32 @@ fn handle_pointer(
     // while its input lock is held deadlocks (typing a space used to freeze).
     let typing = ctx.egui_wants_keyboard_input() || ed.text_edit.is_some();
     let space = space_down && !typing;
-    let (pressed, down, released, pos, mods, double, middle_down) = ctx.input(|i| {
+    let (down, pos, mods, middle_down) = ctx.input(|i| {
         (
-            i.pointer.primary_pressed(),
             i.pointer.primary_down(),
-            i.pointer.primary_released(),
             i.pointer.interact_pos().or(i.pointer.hover_pos()),
             i.modifiers,
-            i.pointer
-                .button_double_clicked(egui::PointerButton::Primary),
             i.pointer.middle_down(),
         )
     });
+    let (press, release, later) = next_click(ctx, resp, ed, buttons, pos, diamond_id(ui));
     // A drag ends where and as the button is let go: the pointer may have
     // moved on, or a key come up, within the same frame.
-    let let_go = ctx.input(|i| {
-        i.events.iter().rev().find_map(|e| match e {
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers,
-            } => Some((*pos, *modifiers)),
-            _ => None,
-        })
-    });
-    let (pos, mods) = match let_go {
-        Some((at, held)) if released => (Some(at), held),
-        _ => (pos, mods),
+    let (pos, mods) = match &release {
+        Some(b) => (Some(b.at), b.mods),
+        None => (pos, mods),
     };
     let Some(pos) = pos else { return };
     let p = xf.to_doc(pos);
     let over_canvas = resp.hovered() && !buttons.iter().any(|r| r.contains(pos));
+    let double = release.as_ref().is_some_and(|b| b.double);
 
     // Middle mouse or Space+drag pans.
-    if (middle_down || (space && down)) && resp.hovered() || matches!(ed.drag, Drag::Pan) {
+    // Not in the middle of a drag: it ended without its undo step
+    // (`a_drag_goes_on_while_the_middle_button_is_down`).
+    let panning = matches!(ed.drag, Drag::Pan);
+    let pans = (middle_down || (space && down)) && matches!(ed.drag, Drag::None);
+    if pans && resp.hovered() || panning {
         if middle_down || (space && down) {
             if pan_room == Vec2::ZERO {
                 // The whole image is in view: there is nowhere to pan to.
@@ -1127,6 +1193,13 @@ fn handle_pointer(
             }
             ctx.set_cursor_icon(CursorIcon::Grabbing);
             return;
+        }
+        // As far as the pointer went in the frame the button was let go in.
+        let delta = ctx.input(|i| i.pointer.delta());
+        if pan_room != Vec2::ZERO
+            && let Some(t) = ed.tab_mut()
+        {
+            t.view.pan += delta;
         }
         ed.drag = Drag::None;
     }
@@ -1154,13 +1227,19 @@ fn handle_pointer(
         return;
     }
 
-    if pressed && over_canvas {
+    if !later.is_empty() {
+        ed.later_clicks = Some((ctx.cumulative_frame_nr(), later));
+        ctx.request_repaint();
+    }
+    if let Some(b) = press.as_ref().filter(|b| b.over == Some(true)) {
         ed.guides.clear();
-        if !border::press(ed, xf, resp.rect, pos) {
+        if !border::press(ed, xf, resp.rect, b.at) {
             let now = ctx.input(|i| i.time);
-            on_press(ed, settings, p, pos, xf, mods, now);
+            on_press(ed, settings, xf.to_doc(b.at), b.at, xf, b.mods, now);
         }
-    } else if (down || released) && !matches!(ed.drag, Drag::None) {
+    }
+    let released = release.is_some();
+    if (released || down && press.is_none()) && !matches!(ed.drag, Drag::None) {
         // Also where it is let go: the pointer may have moved since the last
         // frame, and a fast stroke ended short
         // (`a_drag_goes_to_where_it_is_let_go`).
@@ -1265,12 +1344,11 @@ pub fn crop_rect(ed: &Editor) -> Option<Rect> {
         .or_else(|| (ed.tool == Tool::Crop).then(|| ed.doc().map(|d| d.bounds()))?)
 }
 
-fn crop_handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<Handle> {
+fn crop_handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(Handle, Pt)> {
     let r = crop_rect(ed)?;
     r.handles()
         .into_iter()
         .find(|(_, hp)| xf.to_screen(*hp).distance(pos) <= HANDLE_RADIUS + 4.0)
-        .map(|(h, _)| h)
 }
 
 /// The cursor over handle `h` of `obj`, which may be turned.
@@ -1345,7 +1423,7 @@ fn hover_cursor(ed: &Editor, settings: &Settings, p: Pt, pos: Pos2, xf: Xf) -> C
         return handle_cursor(o, h);
     }
     if ed.tool == Tool::Crop {
-        if let Some(h) = crop_handle_at(ed, pos, xf) {
+        if let Some((h, _)) = crop_handle_at(ed, pos, xf) {
             return resize_cursor(HandleId::Rect(h));
         }
         return CursorIcon::Crosshair;
@@ -1438,19 +1516,40 @@ fn on_press(
                 before,
                 id,
                 handle: new_handle,
+                grab: Grab {
+                    at: p,
+                    off: Pt::ZERO,
+                },
             }
         } else {
-            Drag::Handle { before, id, handle }
+            let middle = before.get(id).and_then(|o| {
+                let at = o.handles().into_iter().find(|(h, _)| *h == handle);
+                at.map(|(h, hp)| xf.to_doc(handle_screen_pos(o, h, hp, xf)))
+            });
+            let grab = Grab {
+                at: p,
+                off: middle.map_or(Pt::ZERO, |m| m - p),
+            };
+            Drag::Handle {
+                before,
+                id,
+                handle,
+                grab,
+            }
         };
         return;
     }
     if ed.tool == Tool::Crop {
-        if let Some(h) = crop_handle_at(ed, pos, xf) {
+        if let Some((h, middle)) = crop_handle_at(ed, pos, xf) {
             ed.crop = crop_rect(ed);
             if let Some(start) = ed.crop {
                 ed.drag = Drag::CropHandle {
                     handle: h,
                     start: start.normalized(),
+                    grab: Grab {
+                        at: p,
+                        off: middle - p,
+                    },
                 };
             }
         } else {
@@ -2152,7 +2251,30 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
             }
             *last = *last + d;
         }
-        Drag::Handle { before, id, handle } => {
+        // Back where it was pressed, with nothing left of the way. A pointer
+        // added by the press stays (`a_pointer_dragged_back_is_still_added`).
+        Drag::Handle {
+            before,
+            id,
+            handle,
+            grab,
+        } if p == grab.at
+            && before
+                .get(*id)
+                .is_some_and(|o| o.handles().iter().any(|(h, _)| h == handle)) =>
+        {
+            if let (Some(o), Some(was)) = (tab.doc.get_mut(*id), before.get(*id)) {
+                *o = was.clone();
+                tab.version += 1;
+            }
+        }
+        Drag::Handle {
+            before,
+            id,
+            handle,
+            grab,
+        } => {
+            let p = p + grab.off;
             if let Some(o) = tab.doc.get_mut(*id) {
                 let rect_handle = matches!(handle, HandleId::Rect(_));
                 let was = before.get(*id).and_then(|o| o.frame());
@@ -2266,8 +2388,17 @@ fn on_drag(ed: &mut Editor, p: Pt, mods: Modifiers, snap: f32) {
         // it does not move, the box grows the other way. Normalized every
         // frame, the moved edge became the fixed one and the box jumped
         // (`a_box_resized_past_its_other_edge_turns_over`).
-        Drag::CropHandle { handle, start } => {
-            ed.crop = Some(on_pixels(start.drag_handle(*handle, p), &tab.doc));
+        Drag::CropHandle {
+            handle,
+            start,
+            grab,
+        } => {
+            let to = if p == grab.at {
+                *start
+            } else {
+                start.drag_handle(*handle, p + grab.off)
+            };
+            ed.crop = Some(on_pixels(to, &tab.doc));
         }
         // The cut snaps to the image border when the cursor goes past it.
         Drag::CutOut { cur, .. } => *cur = snap_cut(p, &tab.doc),
@@ -2406,13 +2537,16 @@ fn on_release(ed: &mut Editor, settings: &mut Settings) {
             } else if moved {
                 // A step just placed, as any object just drawn.
                 let placed = before.get(id).is_none();
-                ed.commit_drag("Move", before);
+                let label = if placed { "Add Step" } else { "Move" };
+                ed.commit_drag(label, before);
                 if placed {
                     ed.clear_selection();
                 }
             }
         }
-        Drag::Handle { before, id, handle } => {
+        Drag::Handle {
+            before, id, handle, ..
+        } => {
             let mut label = "Resize";
             if let Some(o) = ed.tab_mut().and_then(|t| t.doc.get_mut(id)) {
                 if handle == HandleId::Turn {
@@ -3196,6 +3330,10 @@ fn document_font(ctx: &egui::Context, style: &peekture_doc::Style) -> egui::Font
 /// diamond to stay on the corner.
 const LEAST_WAY: f32 = 40.0;
 
+fn diamond_id(ui: &Ui) -> egui::Id {
+    ui.id().with("corner-radius")
+}
+
 /// The yellow diamond on the image's top-right corner: drag it inward along
 /// the top edge to round the image's corners (the document's corner radius),
 /// up to half the shorter side, like the reference app's.
@@ -3240,7 +3378,7 @@ fn corner_handle(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect) {
     let mut cursor = CursorIcon::ResizeHorizontal;
     // While dragged it follows the pointer between the corner and the
     // largest radius, and stops at either end.
-    let id = ui.id().with("corner-radius");
+    let id = diamond_id(ui);
     if ui.ctx().is_being_dragged(id) {
         if let Some(p) = ui.ctx().pointer_interact_pos() {
             at.x = p.x.clamp(corner.x - max * scale, corner.x);
