@@ -368,6 +368,29 @@ impl History {
         true
     }
 
+    /// Drops the last step (one more reason besides a full history that a
+    /// step from before a [`Mark`] may be gone) when what followed took it back: `now` is as it
+    /// was before that step, and is in that state again. Whether it was so.
+    pub fn drop_step_taken_back(&mut self, now: &mut Document) -> bool {
+        let Some(e) = self.undo.last() else {
+            return false;
+        };
+        let Some(base) = e.kept.live() else {
+            return false;
+        };
+        let mut was = Document::clone(&e.doc);
+        // The pixels last: a canvas that grew and shrank again has a copy.
+        was.base = now.base.clone();
+        if !now.same_as(&was) || (!Arc::ptr_eq(base, &now.base) && *base != now.base) {
+            return false;
+        }
+        now.base = base.clone();
+        self.state = e.state;
+        self.undo.pop();
+        self.pushes = self.pushes.saturating_sub(1);
+        true
+    }
+
     fn stack(&self, side: Side) -> &Vec<Entry> {
         match side {
             Side::Undo => &self.undo,

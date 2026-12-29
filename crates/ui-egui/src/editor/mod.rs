@@ -1088,6 +1088,13 @@ impl Editor {
                 t.previewed();
             }
             self.auto_fit_canvas();
+            // Back where it was: a step that undid nothing stayed.
+            if let Some(t) = self.tab_mut()
+                && t.history.drop_step_taken_back(&mut t.doc)
+            {
+                self.last_nudge = None;
+                return;
+            }
         } else if !self.edit_placing("Nudge", move_all) {
             return;
         }
@@ -2746,6 +2753,43 @@ mod tests {
         assert!(ed.number_edit.is_some());
         ed.close(0);
         assert!(ed.number_edit.is_none());
+    }
+
+    /// The step stayed, and undo seemed to do nothing. Also when the canvas
+    /// grew for it and shrank again.
+    #[test]
+    fn a_nudge_taken_back_is_no_step() {
+        let mut ed = Editor {
+            memory: || None,
+            ..Editor::default()
+        };
+        ed.open(Document::new(image::RgbaImage::new(400, 300)), None);
+        for x in [100.0, 360.0] {
+            let rect = Rect::from_xywh(x, 100.0, 40.0, 40.0);
+            ed.edit("Shape", |d| {
+                d.add(ObjectKind::Shape { rect }, Style::default());
+            });
+            ed.selected = ed.doc().unwrap().objects.last().map(|o| o.id);
+            let (was, state) = {
+                let t = ed.tab().unwrap();
+                (t.doc.clone(), t.history.state())
+            };
+            for d in [1.0, 10.0, -1.0, -10.0] {
+                ed.nudge(Pt::new(d, 0.0));
+                let grown = ed.doc().unwrap().width() > was.width();
+                assert_eq!(grown, x > 300.0 && d != -10.0);
+            }
+            let t = ed.tab().unwrap();
+            assert_eq!(t.history.undo_label(), Some("Shape"));
+            assert_eq!(t.history.state(), state);
+            assert!(t.doc.same_as(&was));
+
+            // Saved in between, its file holds something else.
+            ed.nudge(Pt::new(1.0, 0.0));
+            ed.tab_mut().unwrap().mark_saved();
+            ed.nudge(Pt::new(-1.0, 0.0));
+            assert!(ed.tab().unwrap().unsaved());
+        }
     }
 
     /// Arrow presses in a row are one undo step; another edit, an undo or
