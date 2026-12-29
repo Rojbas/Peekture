@@ -938,113 +938,18 @@ impl PeektureApp {
         }
     }
 
-    /// Delete Library captures: the files and their index entries go, and
-    /// their open tabs close without asking. One that cannot be deleted
-    /// (another program holds it) stays, open if it was, and is named in the
-    /// status bar.
-    fn delete_from_library(&mut self, paths: &[PathBuf]) {
-        let mut failed = Vec::new();
-        for p in paths {
-            if let Some(lib) = &mut self.library
-                && let Err(e) = lib.delete(p)
-            {
-                log::warn!("deleting {}: {e}", p.display());
-                let name = p.file_stem().unwrap_or_default().to_string_lossy();
-                failed.push(format!("“{name}” ({e})"));
-                continue;
-            }
-            if let Some(i) = self
-                .editor
-                .tabs
-                .iter()
-                .position(|t| t.path.as_ref() == Some(p))
-            {
-                if let Some(t) = self.editor.tabs.get_mut(i) {
-                    t.mark_saved();
-                }
-                self.editor.close(i);
-            }
-            self.library_view.invalidate(p);
-        }
-        let deleted = paths.len() - failed.len();
-        let s = if deleted == 1 { "" } else { "s" };
-        let done = format!("Deleted {deleted} capture{s} from the Library");
-        if !failed.is_empty() {
-            let why = format!("Could not delete {}", failed.join(", "));
-            self.editor.set_status(if deleted > 0 {
-                format!("{why}. {done}")
-            } else {
-                why
-            });
-        } else if paths.len() > 1 {
-            self.editor.set_status(done);
-        }
-    }
-
-    /// Move `path` to the Recycle Bin. Tests, which never fill the user's,
-    /// delete the file instead, and only one of their own.
-    fn recycle_file(&self, path: &Path) -> Result<(), String> {
-        if cfg!(test) || !self.native_ui {
-            if !path.starts_with(&self.paths.root) {
-                return Err("The file is not in the data folder.".into());
-            }
-            return std::fs::remove_file(path).map_err(|e| e.to_string());
-        }
-        trash::delete(path).map_err(|e| e.to_string())
-    }
-
-    /// Move the active document's file to the recycle bin and close it.
-    fn move_to_recycle_bin(&mut self) -> Result<(), String> {
-        let i = self.editor.active.ok_or("No image is open.")?;
-        let tab = self.editor.tabs.get(i).ok_or("No image is open.")?;
-        let path = tab.path.clone().ok_or("The capture has no file.")?;
-        let title = tab.title();
-        self.guard_path(&path)?;
-        self.recycle_file(&path)
-            .map_err(|e| format!("Could not move “{title}” to the Recycle Bin:\n{e}"))?;
-        if self.is_library_path(&path) {
-            if let Some(lib) = &mut self.library {
-                lib.forget(&path);
-            }
-            self.library_view.invalidate(&path);
-        }
-        self.settings.recent_files.retain(|p| p != &path);
-        // The file is gone; close without asking to save it.
-        self.editor.close(i);
-        self.editor
-            .set_status(format!("Moved “{title}” to the Recycle Bin"));
-        Ok(())
-    }
-
-    /// Tray ▸ Delete N Captures: move the files of captures `many` to the
-    /// Recycle Bin. The capture shown before stays shown when it was not
-    /// among them, and captures without a file (nothing to delete) are named
-    /// in the status, not skipped without a word
+    /// Move the captures in `paths` to the Recycle Bin (see
+    /// [`Self::recycle`]) and say so; one that cannot be moved (another
+    /// program holds it) stays, open if it was, and is named in a message.
+    /// `no_file` more have none to delete, and are named too, not skipped
+    /// without a word
     /// (`deleting_several_captures_keeps_the_shown_one_and_names_the_skipped`).
-    fn delete_many(&mut self, mut many: Vec<usize>) {
-        many.sort_unstable();
-        many.dedup();
-        let shown = self.editor.tab().map(|t| t.id);
-        let mut failed = Vec::new();
-        let (mut moved, mut no_file) = (0, 0);
-        for i in many.into_iter().rev() {
-            match self.editor.tabs.get(i) {
-                None => continue,
-                Some(t) if t.path.is_none() => {
-                    no_file += 1;
-                    continue;
-                }
-                Some(_) => {}
-            }
-            self.editor.activate(i);
-            match self.move_to_recycle_bin() {
-                Ok(()) => moved += 1,
-                Err(e) => failed.push(e),
-            }
-        }
-        self.show_again(shown);
-        let s = |n: usize| if n == 1 { "" } else { "s" };
-        let mut status = format!("Moved {moved} capture{} to the Recycle Bin", s(moved));
+    fn delete_files(&mut self, paths: &[PathBuf], no_file: usize) {
+        let mut failed: Vec<String> = Vec::new();
+        failed.extend(paths.iter().filter_map(|p| self.recycle(p).err()));
+        let moved = paths.len() - failed.len();
+        let s = if moved == 1 { "" } else { "s" };
+        let mut status = format!("Moved {moved} capture{s} to the Recycle Bin");
         if no_file > 0 {
             let (verb, them) = if no_file == 1 {
                 ("is", "it stays")
@@ -1059,8 +964,93 @@ impl PeektureApp {
             self.editor.set_status(status);
         } else {
             failed.push(format!("{status}."));
-            self.dialog = Some(Dialog::Message(failed.join("\n\n")));
+            self.say(&failed.join("\n\n"));
         }
+    }
+
+    /// Move the capture in `path` to the Recycle Bin, with the changes made
+    /// where it is open
+    /// (`a_capture_deleted_in_the_library_is_in_the_recycle_bin`), and close
+    /// it there. One already gone only leaves the lists.
+    fn recycle(&mut self, path: &Path) -> Result<(), String> {
+        // The last first: closing one moves those after it.
+        let mut open = Vec::new();
+        for (i, t) in self.editor.tabs.iter().enumerate().rev() {
+            if t.path.as_deref() == Some(path) {
+                open.push(i);
+            }
+        }
+        let in_words = |e: String| {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            format!("Could not move “{name}” to the Recycle Bin:\n{e}")
+        };
+        self.guard_path(path)?;
+        for i in &open {
+            // Not saved, not deleted: the changes would be gone.
+            let elsewhere = !self.is_library_path(path) && peekture_io::is_peekture(path);
+            if elsewhere && self.editor.tabs.get(*i).is_some_and(|t| t.unsaved()) {
+                self.save_to(*i, path).map_err(in_words)?;
+            } else {
+                self.save_to_library(*i).map_err(in_words)?;
+            }
+        }
+        if path.try_exists().map_err(|e| in_words(e.to_string()))? {
+            self.recycle_file(path).map_err(in_words)?;
+        }
+        if self.is_library_path(path)
+            && let Some(lib) = &mut self.library
+        {
+            lib.forget(path);
+            self.library_view.invalidate(path);
+        }
+        self.settings.recent_files.retain(|p| p != path);
+        for i in open {
+            self.editor.close(i);
+        }
+        Ok(())
+    }
+
+    /// Move `path` to the Recycle Bin. Tests, which never fill the user's,
+    /// have a folder for it, and move only files of their own.
+    fn recycle_file(&self, path: &Path) -> Result<(), String> {
+        if cfg!(test) || !self.native_ui {
+            if !path.starts_with(&self.paths.root) {
+                return Err("The file is not in the data folder.".into());
+            }
+            let bin = self.paths.root.join("recycled");
+            // Copied, which refuses a folder: a file that cannot be moved.
+            return std::fs::create_dir_all(&bin)
+                .and_then(|()| std::fs::copy(path, bin.join(path.file_name().unwrap_or_default())))
+                .and_then(|_| std::fs::remove_file(path))
+                .map_err(|e| e.to_string());
+        }
+        trash::delete(path).map_err(|e| e.to_string())
+    }
+
+    /// Move the active document's file to the recycle bin and close it.
+    fn move_to_recycle_bin(&mut self) -> Result<(), String> {
+        let tab = self.editor.tab().ok_or("No image is open.")?;
+        let path = tab.path.clone().ok_or("The capture has no file.")?;
+        let title = tab.title();
+        self.recycle(&path)?;
+        self.editor
+            .set_status(format!("Moved “{title}” to the Recycle Bin"));
+        Ok(())
+    }
+
+    /// Tray ▸ Delete N Captures: the capture shown before stays shown when it
+    /// was not among them.
+    fn delete_many(&mut self, mut many: Vec<usize>) {
+        many.sort_unstable();
+        many.dedup();
+        let tabs = many.iter().filter_map(|i| self.editor.tabs.get(*i));
+        let (with, without): (Vec<_>, Vec<_>) =
+            tabs.map(|t| t.path.clone()).partition(Option::is_some);
+        let mut paths: Vec<PathBuf> = with.into_iter().flatten().collect();
+        // One open twice is one file.
+        paths.sort_unstable();
+        paths.dedup();
+        self.delete_files(&paths, without.len());
     }
 
     /// What the Recent Captures tray asked for, under the tray's panic guard:
@@ -1103,11 +1093,11 @@ impl PeektureApp {
                 }
             }
             LibraryAction::Copy(path) => app.copy_from_library(&path),
-            // One goes at once, as before; several are confirmed.
+            // One goes at once; several are confirmed.
             LibraryAction::Delete(paths) if paths.len() > 1 => {
                 app.dialog = Some(Dialog::ConfirmDelete(paths));
             }
-            LibraryAction::Delete(paths) => app.delete_from_library(&paths),
+            LibraryAction::Delete(paths) => app.delete_files(&paths, 0),
             LibraryAction::RevealFolder => {
                 app.reveal_folder(&app.paths.library_dir());
             }
@@ -2698,12 +2688,12 @@ impl PeektureApp {
                 Dialog::ConfirmDelete(paths) => {
                     ui.heading(format!("Delete {} Captures?", paths.len()));
                     ui.add_space(6.0);
-                    ui.label("They are deleted from the Library and from disk.");
+                    ui.label("They are moved to the Recycle Bin.");
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button("Delete").clicked() {
                             let paths = std::mem::take(paths);
-                            apply = Some(Box::new(move |app| app.delete_from_library(&paths)));
+                            apply = Some(Box::new(move |app| app.delete_files(&paths, 0)));
                             close = true;
                         }
                         if ui.button("Cancel").clicked() {
@@ -4346,8 +4336,51 @@ mod tests {
         std::fs::remove_dir_all(&data).ok();
     }
 
+    /// Deleting in the Library removed the file for good, one without asking;
+    /// deleting anywhere lost the changes since it was last saved.
+    #[test]
+    fn a_capture_deleted_in_the_library_is_in_the_recycle_bin() {
+        let (data, mut harness) = copy_rig("delete-recycles");
+        let app = harness.state_mut();
+        let doc = Document::new(RgbaImage::new(20, 10));
+        let [a, b] = [0, 1].map(|_| app.library.as_mut().unwrap().add(&doc).unwrap());
+        // Open twice, and changed; the other deleted by hand meanwhile.
+        app.editor.open(doc.clone(), Some(a.clone()));
+        app.editor.open(doc, Some(a.clone()));
+        app.editor.edit("Corners", |d| d.corner_radius = 4.0);
+        app.settings.push_recent(a.clone());
+        std::fs::remove_file(&b).unwrap();
+        app.delete_files(&[a.clone(), b.clone()], 0);
+        let recycled = app.paths.root.join("recycled");
+        let kept = peekture_io::open(&recycled.join(a.file_name().unwrap())).unwrap();
+        assert_eq!(kept.corner_radius, 4.0);
+        assert!(!a.exists() && !app.settings.recent_files.contains(&a));
+        assert!(app.editor.tabs.iter().all(|t| t.path.is_none()));
+        let lib = app.library.as_ref().unwrap();
+        assert!(!lib.contains(&a) && !lib.contains(&b));
+
+        // From the tray, elsewhere than in the Library, and open twice with
+        // another between: one file.
+        let [c, d] = ["c", "d"].map(|n| app.paths.root.join(format!("{n}.peekture")));
+        let doc = Document::new(RgbaImage::new(20, 10));
+        let first = app.editor.tabs.len();
+        for p in [&c, &d, &c] {
+            peekture_io::save(&doc, p).unwrap();
+            app.editor.open(doc.clone(), Some(p.clone()));
+        }
+        app.editor.edit("Corners", |d| d.corner_radius = 4.0);
+        app.delete_many(vec![first, first + 1, first + 2]);
+        let kept = peekture_io::open(&recycled.join("c.peekture")).unwrap();
+        assert_eq!(kept.corner_radius, 4.0);
+        let (said, _) = app.editor.status.take().unwrap();
+        assert_eq!(said, "Moved 2 captures to the Recycle Bin");
+        assert_eq!(app.editor.tabs.len(), first);
+        drop(harness);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
     /// A Library capture that cannot be deleted stays in the Library, and open
-    /// with its changes; the status bar names it. The others go.
+    /// with its changes; a message names it. The others go.
     #[test]
     fn a_capture_that_cannot_be_deleted_stays_and_is_named() {
         let (data, mut harness) = copy_rig("delete-fails");
@@ -4365,14 +4398,17 @@ mod tests {
         std::fs::create_dir(&files[1]).unwrap();
         let name = files[1].file_stem().unwrap().to_string_lossy().into_owned();
         for (paths, others) in [(&files[..], true), (&files[1..2], false)] {
-            app.delete_from_library(paths);
+            app.dialog = None;
+            app.delete_files(paths, 0);
             let open: Vec<_> = app.editor.tabs.iter().map(|t| t.path.as_ref()).collect();
             assert_eq!(open, [None, Some(&files[1])]);
             let lib = app.library.as_ref().unwrap();
             assert_eq!(files.iter().filter(|f| lib.contains(f)).count(), 1);
-            let (said, _) = app.editor.status.take().unwrap();
-            assert!(said.contains("Could not delete") && said.contains(&name));
-            assert_eq!(said.contains("Deleted 2 captures"), others, "{said}");
+            let Some(Dialog::Message(said)) = &app.dialog else {
+                panic!("no word of it");
+            };
+            assert!(said.contains("Could not move") && said.contains(name.as_str()));
+            assert_eq!(said.contains("Moved 2 captures"), others, "{said}");
         }
         drop(harness);
         std::fs::remove_dir_all(&data).ok();

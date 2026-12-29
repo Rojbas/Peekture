@@ -39,9 +39,9 @@ pub enum LibraryAction {
 const CARD: f32 = 168.0;
 
 impl LibraryView {
-    pub fn invalidate(&mut self, p: &PathBuf) {
+    pub fn invalidate(&mut self, p: &Path) {
         self.thumbs.remove(p);
-        *self.generation.entry(p.clone()).or_default() += 1;
+        *self.generation.entry(p.to_path_buf()).or_default() += 1;
     }
 
     /// How many cards show a thumbnail.

@@ -6607,7 +6607,10 @@ fn library_keys_under_a_card_menu_leave_the_picks_alone() {
     let menu = |rig: &Rig| span(rig, "Open 2 in Editor").is_some();
     assert!(menu(&rig));
     press(&mut rig, Key::Delete);
-    assert!(span(&rig, "from disk").is_none(), "Delete under the menu");
+    assert!(
+        span(&rig, "moved to the Recycle Bin").is_none(),
+        "Delete under the menu"
+    );
     press(&mut rig, Key::Enter);
     assert_eq!(open(&mut rig), tabs, "Enter under the menu");
     press(&mut rig, Key::Escape);
@@ -6616,13 +6619,19 @@ fn library_keys_under_a_card_menu_leave_the_picks_alone() {
 
     // Enter on Cancel cancels, on a button it is the button's.
     press(&mut rig, Key::Delete);
-    assert!(span(&rig, "from disk").is_some(), "not asked");
+    assert!(
+        span(&rig, "moved to the Recycle Bin").is_some(),
+        "not asked"
+    );
     rig.harness
         .get_by_role_and_label(Role::Button, "Cancel")
         .focus();
     rig.frames("on Cancel");
     press(&mut rig, Key::Enter);
-    assert!(span(&rig, "from disk").is_none(), "still asking");
+    assert!(
+        span(&rig, "moved to the Recycle Bin").is_none(),
+        "still asking"
+    );
     assert_eq!(cards(&rig).len(), names.len());
     assert_eq!(open(&mut rig), tabs, "Enter on Cancel");
     rig.harness.get_by_label("Open Library Folder").focus();
@@ -6633,7 +6642,7 @@ fn library_keys_under_a_card_menu_leave_the_picks_alone() {
     rig.frames("on the search box");
     press(&mut rig, Key::Delete);
     assert!(
-        span(&rig, "from disk").is_none(),
+        span(&rig, "moved to the Recycle Bin").is_none(),
         "Delete in the search box"
     );
     press(&mut rig, Key::Enter);

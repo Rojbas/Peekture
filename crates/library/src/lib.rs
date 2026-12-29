@@ -259,16 +259,8 @@ impl Library {
         self.entries.iter().any(|e| self.dir.join(&e.file) == path)
     }
 
-    pub fn delete(&mut self, path: &Path) -> Result<()> {
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
-        self.forget(path);
-        Ok(())
-    }
-
-    /// Drop `path` from the index without touching the file (it was moved
-    /// elsewhere, e.g. to the recycle bin).
+    /// Drop `path` from the index without touching the file (it is in the
+    /// Recycle Bin).
     pub fn forget(&mut self, path: &Path) {
         self.entries.retain(|e| self.dir.join(&e.file) != path);
         self.index_changed();
@@ -438,7 +430,8 @@ mod tests {
         let mut lib = Library::open(&dir).unwrap();
         let paths = [0, 1, 2].map(|_| lib.add(&Document::default()).unwrap());
         lock(&dir);
-        lib.delete(&paths[0]).unwrap();
+        std::fs::remove_file(&paths[0]).unwrap();
+        lib.forget(&paths[0]);
         assert_eq!(lib.entries().len(), 2);
         std::fs::remove_file(&paths[1]).unwrap();
         free(&dir);
@@ -528,7 +521,8 @@ mod tests {
         assert_eq!(lib.search("notepad").len(), 2);
         let lib2 = Library::open(&dir).unwrap();
         assert_eq!(lib2.entries().len(), 2);
-        lib.delete(&p1).unwrap();
+        std::fs::remove_file(&p1).unwrap();
+        lib.forget(&p1);
         assert_eq!(lib.entries().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
