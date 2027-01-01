@@ -16,12 +16,6 @@ all-features = false
 # Known vulnerabilities, unmaintained and yanked crates (RustSec database).
 yanked = "deny"
 unmaintained = "workspace"
-ignore = [
-    # zbus (Linux only: screen readers, captures): another program can cut the app
-    # off from D-Bus. Fixed in 6.9, but accesskit_unix and xcap still need 5. Remove
-    # this entry once they take 6.
-    { id = "RUSTSEC-2026-0724", reason = "no fixed zbus 5; waits for accesskit_unix and xcap" },
-]
 
 [licenses]
 # Permissive licences only: the app is MIT OR Apache-2.0 and ships as one binary.
