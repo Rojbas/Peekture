@@ -561,17 +561,21 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
                 rect: Rect::from_xywh(w * 0.12, h * 0.15, w * 0.76, h * 0.7),
             }
         }
-        Tool::Spotlight => ObjectKind::Spotlight {
-            rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), w * 0.24, h * 0.26),
-            corners: Vec::new(),
-        },
+        Tool::Spotlight => {
+            s.width = on_scene(style, h);
+            ObjectKind::Spotlight {
+                rect: Rect::from_center(Pt::new(w * 0.5, h * 0.5), w * 0.3, h * 0.3),
+                corners: Vec::new(),
+            }
+        }
         Tool::Magnify => {
-            let side = h * 0.42;
+            s.width = on_scene(style, h);
+            let side = h * 0.36;
             if s.lens_apart {
-                let lens = h * 0.3;
+                let (part, lens) = (Pt::new(w * 0.24, h * 0.24), h * 0.29);
                 ObjectKind::Magnify {
-                    rect: Rect::from_center(Pt::new(w * 0.64, h * 0.64), lens, lens),
-                    source: Some(Rect::from_center(Pt::new(w * 0.16, h * 0.16), 1.0, 1.0)),
+                    rect: Rect::from_center(Pt::new(w * 0.67, h * 0.67), lens, lens),
+                    source: Some(Rect::from_center(part, 1.0, 1.0)),
                 }
             } else {
                 ObjectKind::Magnify {
@@ -589,6 +593,12 @@ fn sample_object(tool: Tool, style: &Style, w: f32, h: f32) -> Option<Object> {
         kind,
         style: s,
     })
+}
+
+/// An outline's width on a picture `h` high, thin enough to leave the scene to
+/// be seen.
+fn on_scene(style: &Style, h: f32) -> f32 {
+    (style.width / 4.0).min(2.0) * h * 0.045
 }
 
 /// The style draws in white only, so its swatch needs a dark backdrop.
@@ -737,10 +747,25 @@ fn quick_styles(
             .map(|(i, s)| {
                 // Callouts are drawn at twice the size and shown smaller: their
                 // fixed text padding would leave no room for the "A" otherwise.
-                let k = if tool == Tool::Callout { 2.0 } else { 1.0 };
+                // The scene is drawn larger still and made smaller: smooth edges.
+                let scene = matches!(tool, Tool::Spotlight | Tool::Magnify);
+                let k = match tool {
+                    Tool::Callout => 2.0,
+                    _ if scene => 4.0,
+                    _ => 1.0,
+                };
                 let o = sample_object(tool, s, inner * ppp * k, inner * ppp * k)?;
                 let (pw, ph) = ((inner * ppp * k) as u32, (inner * ppp * k) as u32);
-                let img = if matches!(tool, Tool::Blur | Tool::Spotlight | Tool::Magnify) {
+                let img = if scene {
+                    let below = if tool == Tool::Spotlight {
+                        demo_scene(pw, ph)
+                    } else {
+                        demo_page(pw, ph, &o)
+                    };
+                    let large = peekture_render::render_style_swatch_on(&o, &below);
+                    let side = ((inner * ppp) as u32).max(1);
+                    image::imageops::thumbnail(&large, side, side)
+                } else if tool == Tool::Blur {
                     peekture_render::render_style_swatch_on(&o, &demo_backdrop(pw, ph))
                 } else {
                     peekture_render::render_style_swatch(&o, pw, ph)
@@ -852,14 +877,16 @@ fn quick_styles(
                             };
                             match textures.get(i) {
                                 Some(t) => {
-                                    p.image(
-                                        t.id(),
-                                        rect.shrink((w - inner) / 2.0),
-                                        egui::Rect::from_min_max(
-                                            egui::pos2(0.0, 0.0),
-                                            egui::pos2(1.0, 1.0),
-                                        ),
-                                        tint,
+                                    let at = rect.shrink((w - inner) / 2.0);
+                                    let all = egui::Rect::from_min_max(
+                                        egui::pos2(0.0, 0.0),
+                                        egui::pos2(1.0, 1.0),
+                                    );
+                                    let scene = matches!(tool, Tool::Spotlight | Tool::Magnify);
+                                    let round = if scene { 4 } else { 0 };
+                                    p.add(
+                                        egui::epaint::RectShape::filled(at, round, tint)
+                                            .with_texture(t.id(), all),
                                     );
                                 }
                                 None if tool == Tool::Eraser => {
@@ -1984,8 +2011,84 @@ fn effect_row(
     (open, resp)
 }
 
-/// A tiny fake screenshot (text lines and a picture) to preview blur,
-/// spotlight and magnify styles on.
+/// A mountain with snow on its top, a smaller one, the sun and a meadow: a
+/// bright subject in the middle to put a spotlight on.
+fn demo_scene(w: u32, h: u32) -> image::RgbaImage {
+    image::RgbaImage::from_fn(w.max(1), h.max(1), |x, y| {
+        let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+        // How far below the slopes of a mountain.
+        let under = |top: (f32, f32), steep: f32| v - top.1 - (u - top.0).abs() * steep;
+        let peak = under((0.5, 0.3), 1.25);
+        // The snow ends in three teeth.
+        let snow = 0.15 + 0.05 * (((u - 0.5) * 9.0 + 0.5).rem_euclid(1.0) * 2.0 - 1.0).abs();
+        let [r, g, b] = if v > 0.8 {
+            [104, 184, 96]
+        } else if peak > 0.0 && v - 0.3 < snow {
+            [255, 255, 255]
+        } else if peak > 0.0 {
+            if u < 0.5 {
+                [92, 118, 168]
+            } else {
+                [66, 88, 136]
+            }
+        } else if under((0.84, 0.48), 1.0) > 0.0 {
+            [134, 160, 200]
+        } else if (u - 0.24).hypot(v - 0.25) < 0.11 {
+            [255, 190, 30]
+        } else {
+            [150, 208, 250]
+        };
+        image::Rgba([r, g, b, 255])
+    })
+}
+
+/// A page of text with one small letter to be read, where magnifier `o`
+/// enlarges it: how large it gets tells one zoom from another.
+fn demo_page(w: u32, h: u32, o: &Object) -> image::RgbaImage {
+    let (wf, hf) = (w as f32, h as f32);
+    let at = match &o.kind {
+        ObjectKind::Magnify {
+            source: Some(part), ..
+        } => part.center(),
+        _ => Pt::new(wf * 0.5, hf * 0.5),
+    };
+    let page = image::RgbaImage::from_fn(w.max(1), h.max(1), |x, y| {
+        let (x, y) = (x as f32, y as f32);
+        let (u, v) = (x / wf, y / hf);
+        let letter = (x - at.x).abs() < wf * 0.17 && (y - at.y).abs() < hf * 0.15;
+        let line = (v - 0.1).rem_euclid(0.19) < 0.075 && v < 0.95 && u > 0.08 && u < 0.92;
+        image::Rgba(if line && !letter {
+            [150, 168, 196, 255]
+        } else {
+            [226, 236, 248, 255]
+        })
+    });
+    let size = hf * 0.24;
+    let letter = Object {
+        id: 0,
+        cut: false,
+        // A step without a badge: its number is centred on a point.
+        kind: ObjectKind::Step {
+            center: at,
+            number: 1,
+            turn: Object::STEP_TURN,
+            stretch: None,
+        },
+        style: Style {
+            step_label: StepLabel::UpperLetters,
+            text_color: Color::rgb(20, 60, 140),
+            fill: Color::TRANSPARENT,
+            stroke: Color::TRANSPARENT,
+            font_size: size,
+            shadow: false,
+            ..Tool::Step.default_style()
+        },
+    };
+    peekture_render::render_style_swatch_on(&letter, &page)
+}
+
+/// A tiny fake screenshot (text lines and a picture) to preview blur
+/// styles on.
 fn demo_backdrop(w: u32, h: u32) -> image::RgbaImage {
     let mut img =
         image::RgbaImage::from_pixel(w.max(1), h.max(1), image::Rgba([250, 250, 252, 255]));
