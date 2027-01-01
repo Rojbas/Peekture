@@ -95,33 +95,52 @@ pub struct Tab {
     on_corner: Vec<u64>,
     /// Name given with File ▸ Rename to a document without a file.
     pub name: Option<String>,
-    /// Steps count from this number, set while none was selected; the ids of
-    /// those placed since.
+    /// Steps count on from a number typed into the last one: that number, the
+    /// id of that step and of those placed since.
     steps_from: Option<(u32, Vec<u64>)>,
 }
 
 impl Tab {
-    /// The number of the next step: one more than the highest, of those
-    /// placed since a number was set. Read from the document, so an undone
-    /// step gives its number back.
-    pub fn next_step_number(&self) -> u32 {
-        let Some((first, placed)) = &self.steps_from else {
-            return self.doc.next_step_number();
-        };
-        // Not a copy of an older one, nor one a redo brings back.
-        let placed = self.doc.objects.iter().filter(|o| placed.contains(&o.id));
-        placed
-            .filter_map(|o| match o.kind {
-                ObjectKind::Step { number, .. } => Some(number.saturating_add(1)),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(*first)
+    fn step_numbers(&self) -> impl Iterator<Item = (u64, u32)> {
+        self.doc.objects.iter().filter_map(|o| match o.kind {
+            ObjectKind::Step { number, .. } => Some((o.id, number)),
+            _ => None,
+        })
     }
 
-    /// Count steps from `number`.
-    pub fn set_next_step_number(&mut self, number: u32) {
-        self.steps_from = Some((number, Vec::new()));
+    /// Whether a step other than `id` has `number` too.
+    fn step_number_taken(&self, id: u64, number: u32) -> bool {
+        self.step_numbers().any(|(i, n)| i != id && n == number)
+    }
+
+    /// The number of the next step: one more than the highest. A second row of
+    /// steps begins where the last one got a number another step has too:
+    /// then it is the highest from that one on. Read from the document, so an
+    /// undone step gives its number back, and an undone number ends the row
+    /// (`a_second_row_of_steps_counts_on_from_its_first`).
+    pub fn next_step_number(&self) -> u32 {
+        let row = self.steps_from.as_ref().filter(|(number, row)| {
+            row.first().is_some_and(|first| {
+                // Deleted, the others go on.
+                let now = self.step_numbers().find(|(id, _)| id == first);
+                now.is_none_or(|(_, n)| n == *number && self.step_number_taken(*first, n))
+            })
+        });
+        row.and_then(|(_, row)| {
+            let placed = self.step_numbers().filter(|(id, _)| row.contains(id));
+            placed.map(|(_, n)| n.saturating_add(1)).max()
+        })
+        .unwrap_or_else(|| self.doc.next_step_number())
+    }
+
+    /// The step `id` was given `number`: the last one begins a second row with
+    /// a number there is already. Typed into an older one, it corrects only
+    /// that.
+    fn step_number_typed(&mut self, id: u64, number: u32) {
+        let last = self.step_numbers().map(|(id, _)| id).max();
+        if last == Some(id) && self.step_number_taken(id, number) {
+            self.steps_from = Some((number, vec![id]));
+        }
     }
 
     /// A step was placed with the tool.
@@ -336,6 +355,27 @@ pub struct TextEditState {
     pub before: Document,
     pub buffer: String,
     pub focus_requested: bool,
+    /// Begin with all of it selected, so typing replaces it.
+    pub select_all: bool,
+    /// The kind of label the number of a step is typed as.
+    pub labels: peekture_doc::StepLabel,
+}
+
+pub fn is_step(o: &Object) -> bool {
+    matches!(o.kind, ObjectKind::Step { .. })
+}
+
+pub fn can_be_typed_in(o: &Object) -> bool {
+    is_step(o) || o.text().is_some()
+}
+
+/// What is typed in `o` on the canvas: the text of a text box or callout, the
+/// number of a step as it shows.
+pub fn typed_text(o: &Object) -> Option<String> {
+    match &o.kind {
+        ObjectKind::Step { number, .. } => Some(o.style.step_label.format(*number)),
+        _ => o.text().map(str::to_owned),
+    }
 }
 
 /// One uploaded piece of the canvas image.
@@ -461,17 +501,6 @@ pub struct CanvasCache {
     pub renderer: peekture_render::RenderCache,
 }
 
-/// See [`Editor::set_step_number`].
-struct NumberEdit {
-    tab: u64,
-    id: u64,
-    /// The history and the document before the first change.
-    from: peekture_engine::history::Mark,
-    before: Document,
-    /// The history after the last one.
-    now: peekture_engine::history::Mark,
-}
-
 pub struct Editor {
     pub tabs: Vec<Tab>,
     /// Commands stop to ask before work that may slow the computer down
@@ -548,8 +577,6 @@ pub struct Editor {
     /// Clicks of a frame that held more than one, for the next, and the
     /// number of their frame.
     later_clicks: Option<(u64, Vec<canvas::Click>)>,
-    /// The Number box while it is typed in or dragged.
-    number_edit: Option<NumberEdit>,
     /// Makes the tray's and the Library's thumbnails, started on first use
     /// ([`Editor::thumbnailer`]).
     thumbnailer: Option<crate::thumbs::Thumbnailer>,
@@ -642,7 +669,6 @@ impl Default for Editor {
             covered: false,
             last_nudge: None,
             later_clicks: None,
-            number_edit: None,
             thumbnailer: None,
             thumbnailer_tried: false,
         }
@@ -1101,43 +1127,6 @@ impl Editor {
         self.last_nudge = self.tab().map(|t| (t.id, t.history.mark(), ids.clone()));
     }
 
-    /// Give the step `id` the number `n`. Until [`Self::end_number_edit`] the
-    /// changes of one step are one undo step, and none when it has its old
-    /// number again: each digit and each tick of a drag was its own
-    /// (`a_number_typed_or_dragged_is_one_undo_step`).
-    fn set_step_number(&mut self, id: u64, n: u32) {
-        let last = self.number_edit.take();
-        let Some(t) = self.tab_mut() else { return };
-        let (from, before) = match last {
-            Some(e) if (e.tab, e.id, e.now) == (t.id, id, t.history.mark()) => {
-                t.history.roll_back_to(e.from);
-                t.doc = e.before.clone();
-                // Also when it ends here, with no step to say so.
-                t.version += 1;
-                (e.from, e.before)
-            }
-            _ => (t.history.mark(), t.doc.clone()),
-        };
-        let tab = t.id;
-        self.edit("Step Number", |d| {
-            if let Some(ObjectKind::Step { number, .. }) = d.get_mut(id).map(|o| &mut o.kind) {
-                *number = n;
-            }
-        });
-        self.number_edit = self.tab().map(|t| NumberEdit {
-            tab,
-            id,
-            from,
-            before,
-            now: t.history.mark(),
-        });
-    }
-
-    /// The Number box was left: its next change is a new undo step.
-    fn end_number_edit(&mut self) {
-        self.number_edit = None;
-    }
-
     /// The first nudge of the whole image, with the Selection tool only,
     /// lifts it, as a drag does; the next ones move what it lifted.
     fn nudge_everything(&mut self, d: Pt) {
@@ -1438,7 +1427,6 @@ impl Editor {
     /// as its step goes beneath an open text box), typing, a drag.
     pub fn finish_interactions(&mut self) {
         self.end_style_edit();
-        self.end_number_edit();
         self.commit_text_edit();
         self.selecting.drop_polygon();
         let drawn = match self.drag {
@@ -1477,18 +1465,30 @@ impl Editor {
     pub fn begin_text_edit(&mut self, id: u64) {
         self.commit_text_edit();
         let Some(t) = self.tab() else { return };
-        let Some(text) = t.doc.get(id).and_then(|o| o.text()).map(str::to_owned) else {
-            return;
-        };
+        let Some(o) = t.doc.get(id) else { return };
+        let Some(text) = typed_text(o) else { return };
+        let labels = o.style.step_label;
         let before = t.doc.clone();
         self.select_only(id);
         self.text_edit = Some(TextEditState {
+            labels,
             id,
             before,
             buffer: text,
             focus_requested: false,
+            select_all: false,
         });
         self.touch();
+    }
+
+    /// Begin typing in `id` as the user asked for: in a step, the first digit
+    /// replaces its number.
+    pub fn open_text_edit(&mut self, id: u64) {
+        self.begin_text_edit(id);
+        let step = self.doc().and_then(|d| d.get(id)).is_some_and(is_step);
+        if let Some(te) = &mut self.text_edit {
+            te.select_all = step;
+        }
     }
 
     pub fn commit_text_edit(&mut self) {
@@ -1499,6 +1499,17 @@ impl Editor {
         let Some(obj) = tab.doc.get_mut(te.id) else {
             return;
         };
+        if let ObjectKind::Step { number, .. } = obj.kind {
+            // Set while it was typed.
+            let was = te.before.get(te.id).map(|o| &o.kind);
+            if !matches!(was, Some(ObjectKind::Step { number: n, .. }) if *n == number) {
+                tab.step_number_typed(te.id, number);
+                self.commit("Step Number", te.before);
+            } else {
+                self.touch();
+            }
+            return;
+        }
         let changed = te.before.get(te.id).and_then(|o| o.text()) != Some(te.buffer.as_str());
         if let Some(t) = obj.text_mut() {
             *t = te.buffer.clone();
@@ -2731,28 +2742,6 @@ mod tests {
             d.width(),
             d.height()
         );
-    }
-
-    /// The state before it holds the picture: with no capture left, nothing
-    /// drew the Number box, and it was kept for good.
-    #[test]
-    fn a_number_edit_ends_with_its_capture() {
-        let mut ed = Editor::default();
-        ed.open(Document::new(image::RgbaImage::new(100, 100)), None);
-        let mut id = 0;
-        ed.edit("Step", |d| {
-            let kind = ObjectKind::Step {
-                center: Pt::new(50.0, 50.0),
-                number: 1,
-                turn: peekture_doc::Object::STEP_TURN,
-                stretch: None,
-            };
-            id = d.add(kind, Style::default());
-        });
-        ed.set_step_number(id, 2);
-        assert!(ed.number_edit.is_some());
-        ed.close(0);
-        assert!(ed.number_edit.is_none());
     }
 
     /// The step stayed, and undo seemed to do nothing. Also when the canvas

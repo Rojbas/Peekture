@@ -271,8 +271,12 @@ fn ensure_render(ctx: &egui::Context, ed: &mut Editor) {
     let out = if let Some(id) = editing {
         // Hide the text being edited; the live TextEdit shows it instead.
         let mut d = tab.doc.clone();
-        if let Some(t) = d.get_mut(id).and_then(|o| o.text_mut()) {
-            t.clear();
+        if let Some(o) = d.get_mut(id) {
+            if super::is_step(o) {
+                o.style.text_color = peekture_doc::Color::TRANSPARENT;
+            } else if let Some(t) = o.text_mut() {
+                t.clear();
+            }
         }
         renderer.render_display(&d, &RenderOptions::default())
     } else {
@@ -767,8 +771,10 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
     // ---- input
     // While a colour control waits for the eyedropper, a click picks a
     // colour instead of using the tool.
+    let mut enter = false;
     if !eyedropper(ui, &resp, ed, xf, rect) {
         let keys = CanvasKeys::read(ui.ctx(), ed.covered);
+        enter = keys.pressed(Key::Enter);
         handle_keys(ui, ed, &keys);
         // The crop buttons sit over the canvas, which also senses drags: a
         // press on them must not start a new crop box.
@@ -798,7 +804,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, settings: &mut Settings) {
         ed.ocr.keep_clear = buttons.into_iter().chain(handles).collect();
     }
     crop_buttons(ui, ed, xf, rect, &pal);
-    text_edit_area(ui, ed, xf, rect);
+    text_edit_area(ui, ed, xf, rect, enter);
 }
 
 /// Transparency in `shown`, a part of `image` (on screen): checks about 8
@@ -1212,18 +1218,19 @@ fn handle_pointer(
         ctx.set_cursor_icon(icon);
     }
 
+    // Two quick dabs of a tool that paints stay dabs.
     if double
         && over_canvas
+        && !matches!(ed.tool, Tool::Eraser | Tool::Fill)
         && !ed.selecting.polygon_open()
         && let Some(id) = ed.doc().and_then(|d| d.hit_test(p, 4.0 / xf.scale))
         && ed
             .doc()
             .and_then(|d| d.get(id))
-            .and_then(|o| o.text())
-            .is_some()
+            .is_some_and(super::can_be_typed_in)
     {
         cancel_drag(ed);
-        ed.begin_text_edit(id);
+        ed.open_text_edit(id);
         return;
     }
 
@@ -1312,7 +1319,8 @@ pub(super) fn handle_at(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(u64, HandleId
 /// The handle at `pos` and how far from it its middle is.
 pub(super) fn near_handle(ed: &Editor, pos: Pos2, xf: Xf) -> Option<(f32, u64, HandleId)> {
     let obj = ed.selected_object()?;
-    if selecting::is_in_place(ed) {
+    // A step shows none while its number is typed.
+    if selecting::is_in_place(ed) || (ed.text_edit.is_some() && super::is_step(obj)) {
         return None;
     }
     // The middle of a step stays free to move it: at a low zoom the handles
@@ -1472,7 +1480,12 @@ fn on_press(
         if inside && handle_at(ed, pos, xf).is_none() {
             return;
         }
+        let step = ed.selected_object().is_some_and(super::is_step);
         ed.commit_text_edit();
+        if step {
+            // Its handles were not to be seen: the press is not for them.
+            ed.clear_selection();
+        }
     }
     if selecting::polygon_press(ed, p, xf.scale, now) {
         return;
@@ -2831,7 +2844,8 @@ fn draw_overlays(
 
     // Selection outline + handles.
     if let Some(o) = ed.selected_object()
-        && (ed.text_edit.is_none() || !matches!(o.kind, ObjectKind::Text { .. }))
+        && (ed.text_edit.is_none()
+            || !(super::is_step(o) || matches!(o.kind, ObjectKind::Text { .. })))
         && !selecting::is_in_place(ed)
     {
         // Lines and callouts show only their handles, no selection border.
@@ -3149,15 +3163,34 @@ fn max_overlay_font(ctx: &egui::Context) -> f32 {
     (side / 16.0).clamp(16.0, 512.0) / ctx.pixels_per_point()
 }
 
-fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect) {
+/// `enter`: pressed in this frame, which ends the number of a step.
+fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect, enter: bool) {
     let Some(id) = ed.text_edit.as_ref().map(|t| t.id) else {
         return;
     };
-    let Some(obj) = ed.doc().and_then(|d| d.get(id)).cloned() else {
+    let Some(mut obj) = ed.doc().and_then(|d| d.get(id)).cloned() else {
         ed.text_edit = None;
         return;
     };
+    let step = super::is_step(&obj);
+    if let (ObjectKind::Step { number, .. }, Some(te)) = (&obj.kind, &mut ed.text_edit) {
+        // Another kind of label was picked meanwhile.
+        let labels = obj.style.step_label;
+        if te.labels != labels {
+            te.labels = labels;
+            te.buffer = labels.format(*number);
+        }
+    }
     let (r, centered) = match &obj.kind {
+        ObjectKind::Step { .. } => {
+            let (Some(badge), Some(te)) = (obj.badge(), &ed.text_edit) else {
+                return;
+            };
+            let (center, style) = peekture_render::step_label(&badge, &te.buffer, &obj.style);
+            obj.style = style;
+            // As large as its label, see below.
+            (Rect::from_center(center, 0.0, 0.0), true)
+        }
         // The renderer's padding, so the text sits where it will be drawn.
         ObjectKind::Text { rect, .. } => (peekture_doc::Object::text_area(rect, &obj.style), false),
         ObjectKind::Callout {
@@ -3195,7 +3228,9 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect) {
     let color = Color32::from_rgb(c.r, c.g, c.b);
     // Laid out as the renderer lays it out: its font and line height,
     // centred in a callout.
+    // A number stays on one line, however the fonts round.
     let layout = move |text: &str, wrap: f32| {
+        let wrap = if step { f32::INFINITY } else { wrap };
         let mut job = egui::text::LayoutJob::single_section(
             text.to_owned(),
             egui::TextFormat {
@@ -3215,22 +3250,32 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect) {
         return;
     };
     let mut changed = false;
+    let mut ends = false;
     let ctx = ui.ctx().clone();
     // A callout centres its text vertically (from the top once it overflows).
-    let text_h = ctx
+    let text = ctx
         .fonts_mut(|f| f.layout_job(layout(&te.buffer, sr.width())))
-        .size()
-        .y;
+        .size();
+    let lead = (line_height - natural) / 2.0;
+    // No larger than the label and its cursor: a press beside a flat badge is
+    // for the canvas (`a_press_beside_a_flat_step_ends_its_number`).
+    let sr = if step {
+        let room = vec2(text.x + size / 2.0, text.y + 2.0 * lead.abs());
+        ERect::from_center_size(sr.center(), room)
+    } else {
+        sr
+    };
     let drop = if centered {
-        ((sr.height() - text_h) / 2.0).max(0.0)
+        ((sr.height() - text.y) / 2.0).max(0.0)
     } else {
         0.0
     };
-    let lead = (line_height - natural) / 2.0;
     let top = (sr.min.y + drop + lead).min(sr.max.y - 1.0);
     let sr_text = ERect::from_min_max(pos2(sr.min.x, top), sr.max);
     let area = Id::new(("peekture-text-edit", id));
     ctx.set_transform_layer(egui::LayerId::new(Order::Foreground, area), to_screen);
+    let text_id = area.with("text");
+    let was = (te.buffer.clone(), egui::TextEdit::load_state(&ctx, text_id));
     egui::Area::new(area)
         .order(Order::Foreground)
         .fixed_pos(sr_text.min)
@@ -3240,12 +3285,17 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect) {
         .constrain(false)
         .show(&ctx, |ui| {
             ui.visuals_mut().text_cursor.stroke.width /= grow;
+            if step {
+                // The badge may have the colour of the cursor.
+                ui.visuals_mut().text_cursor.stroke.color = color;
+            }
             ui.set_min_size(sr_text.size());
             let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
                 ui.ctx()
                     .fonts_mut(|f| f.layout_job(layout(buf.as_str(), wrap)))
             };
             let mut edit = egui::TextEdit::multiline(&mut te.buffer)
+                .id(text_id)
                 .layouter(&mut layouter)
                 .desired_width(sr.width())
                 .desired_rows(1)
@@ -3253,6 +3303,9 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect) {
                 .frame(egui::Frame::NONE);
             if centered {
                 edit = edit.horizontal_align(egui::Align::Center);
+            }
+            if step {
+                edit = edit.return_key(None);
             }
             // Callouts keep their size: the editor scrolls inside the box instead
             // of growing over the resize handles.
@@ -3268,20 +3321,44 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect) {
                 ui.add(edit)
             };
             changed = out.changed();
-            dashed_rect(
-                ui.painter(),
-                sr.expand(3.0 / grow),
-                1.0 / grow,
-                Color32::from_rgb(0, 112, 224),
-                Color32::WHITE,
-            );
+            ends = step && enter && out.has_focus();
+            // The badge is frame enough for its number.
+            if !step {
+                dashed_rect(
+                    ui.painter(),
+                    sr.expand(3.0 / grow),
+                    1.0 / grow,
+                    Color32::from_rgb(0, 112, 224),
+                    Color32::WHITE,
+                );
+            }
             if !te.focus_requested {
                 out.request_focus();
                 te.focus_requested = true;
+                if std::mem::take(&mut te.select_all) {
+                    let mut state = egui::text_edit::TextEditState::default();
+                    let end = egui::text::CCursor::new(te.buffer.chars().count());
+                    let all = egui::text::CCursorRange::two(egui::text::CCursor::default(), end);
+                    state.cursor.set_char_range(Some(all));
+                    state.store(ui.ctx(), out.id);
+                }
             }
         });
     // Grow the box live while typing (the renderer hides the edited text).
-    if changed {
+    if step {
+        // What is no label of the step cannot be typed: the cursor stays too.
+        if changed && !number_typed(ed, id) {
+            if let Some(te) = &mut ed.text_edit {
+                te.buffer = was.0;
+            }
+            if let Some(state) = was.1 {
+                state.store(&ctx, text_id);
+            }
+        }
+        if ends {
+            ed.commit_text_edit();
+        }
+    } else if changed {
         let buffer = te.buffer.clone();
         if let Some(obj) = ed.tab_mut().and_then(|t| t.doc.get_mut(id)) {
             if let Some(t) = obj.text_mut() {
@@ -3291,6 +3368,35 @@ fn text_edit_area(ui: &mut Ui, ed: &mut Editor, xf: Xf, canvas: ERect) {
         }
         ed.touch();
     }
+}
+
+/// The label of step `id` was typed in: the step has that number at once, its
+/// old one while there is none. False when it is no label.
+fn number_typed(ed: &mut Editor, id: u64) -> bool {
+    let (Some(te), Some(t)) = (
+        &mut ed.text_edit,
+        ed.active.and_then(|i| ed.tabs.get_mut(i)),
+    ) else {
+        return false;
+    };
+    te.buffer.retain(|c| !c.is_whitespace());
+    let (Some(before), Some(now)) = (te.before.get(id), t.doc.get_mut(id)) else {
+        return false;
+    };
+    let typed = match &before.kind {
+        ObjectKind::Step { number, .. } if te.buffer.is_empty() => Some(*number),
+        _ => now.style.step_label.parse(&te.buffer),
+    };
+    let (Some(n), ObjectKind::Step { number, .. }) = (typed, &mut now.kind) else {
+        return false;
+    };
+    *number = n;
+    // "c" shows as the C it will be.
+    if te.buffer.starts_with(|c: char| !c.is_ascii_digit()) {
+        te.buffer = now.style.step_label.format(n);
+    }
+    ed.touch();
+    true
 }
 
 /// The egui font family for the document font of `style`: the face the
@@ -3480,14 +3586,16 @@ fn context_menu(resp: &egui::Response, ed: &mut Editor, xf: Xf) {
                 .clicked()
         };
         if let [id] = sel[..]
-            && ed
-                .doc()
-                .and_then(|d| d.get(id))
-                .and_then(|o| o.text())
-                .is_some()
-            && ui.button("Edit Text").clicked()
+            && let Some(o) = ed.doc().and_then(|d| d.get(id))
+            && super::can_be_typed_in(o)
         {
-            ed.begin_text_edit(id);
+            let step = super::is_step(o);
+            if ui
+                .button(if step { "Edit Number" } else { "Edit Text" })
+                .clicked()
+            {
+                ed.open_text_edit(id);
+            }
         }
         // The clipboard is the app's: these are its commands.
         if n > 0 || whole {

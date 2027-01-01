@@ -1002,19 +1002,14 @@ fn drop_path(b: &Badge) -> Option<Path> {
 
 fn draw_step(pm: &mut Pixmap, b: &Badge, number: u32, s: &Style, ts: Transform) {
     let bg = if s.fill.a > 0 { s.fill } else { s.stroke };
-    // `room`: how much of the badge the label may take.
-    let (path, room) = match b.shape {
-        ShapeKind::Rectangle => (rect_path(b.frame()), 1.53),
+    let path = match b.shape {
+        ShapeKind::Rectangle => rect_path(b.frame()),
         ShapeKind::RoundedRectangle => {
             let r = b.frame();
-            let corner = r.width().min(r.height()) * 0.175;
-            (rounded_rect_path(r, corner), 1.44)
+            rounded_rect_path(r, r.width().min(r.height()) * 0.175)
         }
-        ShapeKind::Drop => (drop_path(b), 1.5),
-        _ => (
-            ellipse_path(Rect::from_center(b.center, b.half.x, b.half.y)),
-            1.5,
-        ),
+        ShapeKind::Drop => drop_path(b),
+        _ => ellipse_path(Rect::from_center(b.center, b.half.x, b.half.y)),
     };
     let path = if b.angle == 0.0 {
         path
@@ -1040,6 +1035,27 @@ fn draw_step(pm: &mut Pixmap, b: &Badge, number: u32, s: &Style, ts: Transform) 
         }
     }
     let label = s.step_label.format(number);
+    let (center, label_style) = step_label(b, &label, s);
+    let r = b.half.x.max(b.half.y);
+    draw_text(
+        pm,
+        &label,
+        Rect::from_center(center, r * 1.5, r),
+        &label_style,
+        TextAlign::Center,
+        ts,
+    );
+}
+
+/// Where the middle of `label` goes on badge `b` of a step with style `s`, and
+/// the style it is drawn in there. Also for typing it on the canvas.
+pub fn step_label(b: &Badge, label: &str, s: &Style) -> (Pt, Style) {
+    // How much of the badge it may take.
+    let room = match b.shape {
+        ShapeKind::Rectangle => 1.53,
+        ShapeKind::RoundedRectangle => 1.44,
+        _ => 1.5,
+    };
     let mut label_style = Style {
         bold: true,
         opacity: 1.0,
@@ -1047,7 +1063,7 @@ fn draw_step(pm: &mut Pixmap, b: &Badge, number: u32, s: &Style, ts: Transform) 
     };
     // Long labels ("XVIII", "AB", "100") shrink to fit across the badge, and
     // all of them in a flat one. Capitals and digits are 0.72 of the size.
-    let (w, _) = crate::text::measure_text(&label, &label_style, None);
+    let (w, _) = crate::text::measure_text(label, &label_style, None);
     let fits = b.chord() * room;
     let k = (fits.x / w.max(1.0)).min(fits.y / (label_style.font_size * 0.72));
     label_style.font_size *= k.min(1.0);
@@ -1060,14 +1076,7 @@ fn draw_step(pm: &mut Pixmap, b: &Badge, number: u32, s: &Style, ts: Transform) 
     } else {
         b.center
     };
-    draw_text(
-        pm,
-        &label,
-        Rect::from_center(center, r * 1.5, r),
-        &label_style,
-        TextAlign::Center,
-        ts,
-    );
+    (center, label_style)
 }
 
 // ---------------------------------------------------------------- stamps

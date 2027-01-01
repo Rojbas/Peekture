@@ -4663,230 +4663,256 @@ fn the_tray_and_the_library_make_thumbnails_off_the_ui_thread() {
     assert_eq!(tab.thumb.as_ref().map(|(v, _)| *v), Some(first + 1));
 }
 
-/// The box shows the next step's number while none is selected, and stays
-/// after a press. Typed over, the steps count on from there; an undone one
-/// gives its number back.
-#[test]
-fn the_number_box_stays_and_sets_the_next_step() {
+/// The numbers of the steps, in the order they were placed.
+fn step_numbers(rig: &mut Rig) -> Vec<u32> {
     use peekture_doc::ObjectKind;
-    let numbers = |rig: &mut Rig| -> Vec<u32> {
-        let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
-        let number = |o: &peekture_doc::Object| match o.kind {
-            ObjectKind::Step { number, .. } => Some(number),
-            _ => None,
-        };
-        doc.objects.iter().filter_map(number).collect()
+    let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
+    let number = |o: &peekture_doc::Object| match o.kind {
+        ObjectKind::Step { number, .. } => Some(number),
+        _ => None,
     };
-    // The box right of its label, with the number it shows.
-    let number_box = |rig: &Rig| {
-        let label = rig.harness.get_by_label("Number").rect();
-        let boxes = rig
-            .harness
-            .query_all_by_role(egui::accesskit::Role::SpinButton);
-        let b = boxes
-            .filter(|n| (n.rect().center().y - label.center().y).abs() < 6.0)
-            .find(|n| n.rect().left() >= label.right() - 1.0)
-            .expect("a box beside the label");
-        (b.rect().center(), b.value().unwrap_or_default())
-    };
-    let mut rig = Rig::new("next-step", false, 1.0);
-    // High enough to show the whole panel.
-    rig.harness.set_size(egui::vec2(1360.0, 960.0));
-    rig.harness.state_mut().editor_mut().set_tool(Tool::Step);
-    rig.frames("tool");
-    assert_eq!(number_box(&rig).1, "1");
-    click_doc(&mut rig, 60.0, 60.0);
-    click_doc(&mut rig, 110.0, 60.0);
-    assert_eq!(numbers(&mut rig), [1, 2]);
-    let (at, shown) = number_box(&rig);
-    assert_eq!(shown, "3");
-
-    let steps = undo_steps(&mut rig);
-    click_at(&mut rig, at);
-    rig.harness.event(egui::Event::Text("7".into()));
-    rig.frames("typed");
-    assert_eq!(undo_steps(&mut rig), steps, "nothing changed yet");
-    click_doc(&mut rig, 160.0, 60.0);
-    click_doc(&mut rig, 60.0, 110.0);
-    assert_eq!(numbers(&mut rig), [1, 2, 7, 8]);
-    assert_eq!(number_box(&rig).1, "9");
-    // Down to before the number was set, and on.
-    for next in ["8", "7", "7"] {
-        rig.harness.state_mut().editor_mut().undo();
-        rig.frames("undo");
-        assert_eq!(number_box(&rig).1, next);
-    }
-    click_doc(&mut rig, 110.0, 110.0);
-    click_doc(&mut rig, 160.0, 110.0);
-    assert_eq!(numbers(&mut rig), [1, 7, 8]);
-
-    // A step a redo brings back, or a copy of an older one, is not counted.
-    rig.harness.state_mut().editor_mut().undo();
-    let tab = rig.harness.state_mut().editor_mut().tab_mut().unwrap();
-    tab.set_next_step_number(20);
-    let ed = rig.harness.state_mut().editor_mut();
-    ed.redo();
-    let first = ed.doc().unwrap().objects.iter();
-    let first = first
-        .filter(|o| matches!(o.kind, ObjectKind::Step { .. }))
-        .map(|o| o.id)
-        .next();
-    let first = first.unwrap();
-    ed.select_only(first);
-    ed.run("edit.duplicate", &json!({ "ids": [first] }))
-        .unwrap();
-    assert_eq!(numbers(&mut rig), [1, 7, 8, 1]);
-    assert_eq!(ed_next(&mut rig), 20);
+    doc.objects.iter().filter_map(number).collect()
 }
 
-/// Each digit and each tick of a drag was an undo step.
-#[test]
-fn a_number_typed_or_dragged_is_one_undo_step() {
-    use peekture_doc::{ObjectKind, Pt};
-    let mut rig = Rig::new("step-number-undo", false, 1.0);
-    rig.harness.set_size(egui::vec2(1360.0, 960.0));
-    let ed = rig.harness.state_mut().editor_mut();
-    ed.set_tool(Tool::Step);
-    let mut ids = Vec::new();
-    ed.edit("Steps", |d| {
-        for (x, number) in [(60.0, 5), (160.0, 6)] {
-            let kind = ObjectKind::Step {
-                center: Pt::new(x, 60.0),
-                number,
-                turn: peekture_doc::Object::STEP_TURN,
-                stretch: None,
-            };
-            ids.push(d.add(kind, Tool::Step.default_style()));
-        }
-    });
-    ed.tab_mut().unwrap().mark_saved();
-    ed.select_only(ids[0]);
-    rig.frames("selected");
-    let label = rig.harness.get_by_label("Number").rect();
-    let at = label.right_center() + egui::vec2(20.0, 0.0);
-    let number = |rig: &mut Rig, i: usize| {
-        let doc = rig.harness.state_mut().editor_mut().doc().unwrap();
-        match doc.objects[i].kind {
-            ObjectKind::Step { number, .. } => number,
-            _ => panic!("no step"),
-        }
-    };
-    let start = undo_steps(&mut rig);
-    let type_in = |rig: &mut Rig, digits: &str| {
-        click_at(rig, at);
-        for c in digits.chars() {
-            rig.harness.event(egui::Event::Text(c.into()));
-            rig.frames("typed");
-        }
-    };
-    let enter = |rig: &mut Rig| {
-        rig.harness.key_press(egui::Key::Enter);
-        rig.frames("enter");
-    };
-
-    // Its old number typed again is no step, and the capture stays saved.
-    type_in(&mut rig, "52");
-    press(&mut rig, egui::Key::Backspace);
-    assert_eq!(number(&mut rig, 0), 5);
-    enter(&mut rig);
-    assert_eq!(undo_steps(&mut rig), start);
-    type_in(&mut rig, "12");
-    assert_eq!(number(&mut rig, 0), 12, "while typing");
-    assert_eq!(undo_steps(&mut rig), start + 1);
-    enter(&mut rig);
-    // Typed once more: a step of its own.
-    type_in(&mut rig, "34");
-    // Not lost by a press that selects the other one.
-    click_doc(&mut rig, 160.0, 60.0);
-    assert_eq!((number(&mut rig, 0), number(&mut rig, 1)), (34, 6));
-    assert_eq!(undo_steps(&mut rig), start + 2);
-    type_in(&mut rig, "78");
-    enter(&mut rig);
-    assert_eq!(number(&mut rig, 1), 78);
-    assert_eq!(undo_steps(&mut rig), start + 3);
-    for want in [(34, 6), (12, 6), (5, 6)] {
-        rig.harness.state_mut().editor_mut().undo();
-        assert_eq!((number(&mut rig, 0), number(&mut rig, 1)), want);
+/// Steps are placed at `places`; then the tool is ready for the next.
+fn rig_with_steps(name: &str, places: &[(f32, f32)]) -> Rig {
+    let mut rig = Rig::new(name, false, 1.0);
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Step);
+    rig.frames("tool");
+    for (x, y) in places {
+        click_doc(&mut rig, *x, *y);
     }
-    let unsaved = |rig: &mut Rig| {
-        let ed = rig.harness.state_mut().editor_mut();
-        ed.tab().unwrap().unsaved()
-    };
-    assert!(!unsaved(&mut rig));
+    rig
+}
 
-    // Dragged there, and dragged there and back.
-    rig.harness.state_mut().editor_mut().select_only(ids[0]);
-    rig.frames("selected again");
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    let drag = |rig: &mut Rig, way: &[f32]| {
-        rig.harness.event(egui::Event::PointerMoved(at));
-        rig.harness.event(button(at, true));
-        rig.frames("pressed");
-        for dx in way {
-            let to = at + egui::vec2(*dx, 0.0);
-            rig.harness.event(egui::Event::PointerMoved(to));
-            rig.frames("dragged");
-        }
-        let end = at + egui::vec2(way[way.len() - 1], 0.0);
-        rig.harness.event(button(end, false));
-        rig.frames("released");
-    };
-    drag(&mut rig, &[20.0, 40.0, 60.0, 80.0]);
-    assert!(number(&mut rig, 0) > 10, "{}", number(&mut rig, 0));
+fn double_click(rig: &mut Rig, x: f32, y: f32) {
+    let pos = screen_at(rig, x, y);
+    rig.harness.hover_at(pos);
+    rig.harness.step();
+    // In one frame: the frames here are too far apart for a double-click.
+    for pressed in [true, false, true, false] {
+        rig.harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+    }
+    rig.frames("double-click");
+}
+
+/// A double-click that opens what is there for typing.
+fn double_click_doc(rig: &mut Rig, x: f32, y: f32) {
+    double_click(rig, x, y);
+    let typing = &rig.harness.state().editor().text_edit;
+    assert!(typing.is_some(), "nothing to type in");
+}
+
+fn type_keys(rig: &mut Rig, text: &str) {
+    for c in text.chars() {
+        rig.harness.event(egui::Event::Text(c.into()));
+        rig.frames("typed");
+    }
+}
+
+/// A double-click on a step opens its number: what is typed replaces it, is
+/// one undo step, and its old number again is none. The side panel has no box
+/// for it.
+#[test]
+fn a_double_click_on_a_step_edits_its_number() {
+    let mut rig = rig_with_steps("step-number", &[(60.0, 60.0), (160.0, 60.0)]);
+    assert!(rig.harness.query_by_label("Number").is_none());
+    rig.harness
+        .state_mut()
+        .editor_mut()
+        .tab_mut()
+        .unwrap()
+        .mark_saved();
+    let start = undo_steps(&mut rig);
+    let typing = |rig: &Rig| rig.harness.state().editor().text_edit.is_some();
+
+    double_click_doc(&mut rig, 60.0, 60.0);
+    type_keys(&mut rig, "12");
+    assert_eq!(step_numbers(&mut rig), [12, 2], "while typing");
+    press(&mut rig, egui::Key::Enter);
+    assert!(!typing(&rig));
+    assert_eq!(step_numbers(&mut rig), [12, 2]);
     assert_eq!(undo_steps(&mut rig), start + 1);
-    rig.harness.state_mut().editor_mut().undo();
-    assert_eq!(number(&mut rig, 0), 5);
-    drag(&mut rig, &[20.0, 40.0, 20.0, 0.0]);
-    assert_eq!(number(&mut rig, 0), 5);
-    assert_eq!(undo_steps(&mut rig), start);
-    assert!(!unsaved(&mut rig));
+
+    // A press elsewhere ends it too, and nothing is lost. No letters, and
+    // nothing at all is its old number.
+    double_click_doc(&mut rig, 160.0, 60.0);
+    type_keys(&mut rig, "x3x4");
+    click_doc(&mut rig, 60.0, 60.0);
+    assert!(!typing(&rig));
+    assert_eq!(step_numbers(&mut rig), [12, 34]);
+    double_click_doc(&mut rig, 60.0, 60.0);
+    press(&mut rig, egui::Key::Backspace);
+    press(&mut rig, egui::Key::Enter);
+    double_click_doc(&mut rig, 60.0, 60.0);
+    type_keys(&mut rig, "12");
+    press(&mut rig, egui::Key::Escape);
+    assert_eq!(step_numbers(&mut rig), [12, 34]);
+    assert_eq!(undo_steps(&mut rig), start + 2);
+
+    for want in [[12, 2], [1, 2]] {
+        rig.harness.state_mut().editor_mut().undo();
+        assert_eq!(step_numbers(&mut rig), want);
+    }
+    let tab = rig.harness.state().editor().tab().unwrap();
+    assert!(!tab.unsaved());
+}
+
+/// Two quick dabs of the eraser on a step are two dabs; two quick clicks on an
+/// empty place put a step there and open its number.
+#[test]
+fn a_quick_second_click_does_what_the_tool_does() {
+    let mut rig = rig_with_steps("steps-quick", &[(60.0, 60.0)]);
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Eraser);
+    double_click(&mut rig, 60.0, 60.0);
+    assert!(rig.harness.state().editor().text_edit.is_none());
+    rig.harness.state_mut().editor_mut().set_tool(Tool::Step);
+    double_click_doc(&mut rig, 160.0, 160.0);
+    type_keys(&mut rig, "7");
+    assert_eq!(step_numbers(&mut rig), [1, 7]);
+}
+
+/// A flat step is typed in like any other, and a press just below it ends that
+/// and places the next step.
+#[test]
+fn a_press_beside_a_flat_step_ends_its_number() {
+    let mut rig = rig_with_steps("step-flat", &[(200.0, 150.0)]);
+    let ed = rig.harness.state_mut().editor_mut();
+    let o = &mut ed.tab_mut().unwrap().doc.objects[0];
+    o.style.font_size = 100.0;
+    let peekture_doc::ObjectKind::Step { stretch, .. } = &mut o.kind else {
+        panic!("no step");
+    };
+    *stretch = Some(peekture_doc::Pt::new(1.0, 0.35));
+    let half = o.badge().unwrap().half;
+    assert!(half.y < half.x / 2.0, "{half:?}");
+    double_click_doc(&mut rig, 200.0, 150.0);
+    type_keys(&mut rig, "4");
+    click_doc(&mut rig, 200.0, 150.0 + half.y + 12.0);
+    assert!(rig.harness.state().editor().text_edit.is_none());
+    assert_eq!(step_numbers(&mut rig), [4, 5]);
+}
+
+/// Another kind of label picked while the number is typed shows at once, and
+/// ending it is no step for a number that stayed. Nor is it when the image
+/// grew meanwhile, which moved the step.
+#[test]
+fn a_style_picked_while_a_number_is_typed_is_its_own_step() {
+    use peekture_doc::StepLabel;
+    let mut rig = rig_with_steps("step-style", &[(60.0, 60.0)]);
+    double_click_doc(&mut rig, 60.0, 60.0);
+    let start = undo_steps(&mut rig);
+    let ed = rig.harness.state_mut().editor_mut();
+    ed.begin_style_edit();
+    let o = &mut ed.tab_mut().unwrap().doc.objects[0];
+    o.style.step_label = StepLabel::UpperRoman;
+    o.style.font_size = 200.0;
+    ed.end_style_edit();
+    rig.frames("restyled");
+    let ed = rig.harness.state().editor();
+    assert!(ed.doc().unwrap().width() > 400 || ed.doc().unwrap().height() > 300);
+    assert_eq!(ed.text_edit.as_ref().unwrap().buffer, "I");
+    press(&mut rig, egui::Key::Escape);
+    assert_eq!(undo_steps(&mut rig), start + 1);
+}
+
+/// The badge keeps showing its number as it will be drawn: a letter is typed
+/// as a letter.
+#[test]
+fn the_number_of_a_step_is_typed_as_its_label() {
+    use peekture_doc::StepLabel;
+    let mut rig = rig_with_steps("step-letter", &[(60.0, 60.0)]);
+    rig.harness.state_mut().editor_mut().edit("Labels", |d| {
+        d.objects[0].style.step_label = StepLabel::UpperLetters;
+    });
+    rig.frames("letters");
+    let shown = |rig: &Rig| {
+        let typed = rig.harness.state().editor().text_edit.as_ref();
+        typed.unwrap().buffer.clone()
+    };
+    double_click_doc(&mut rig, 60.0, 60.0);
+    assert_eq!(shown(&rig), "A");
+    type_keys(&mut rig, "ab");
+    assert_eq!(shown(&rig), "AB");
+    press(&mut rig, egui::Key::Enter);
+    assert_eq!(step_numbers(&mut rig), [28]);
+}
+
+/// With the number box gone, this is how a second row begins: the last step
+/// gets a number there is already. Not when two numbers were swapped.
+#[test]
+fn a_second_row_of_steps_counts_on_from_its_first() {
+    let row = [(60.0, 60.0), (110.0, 60.0), (160.0, 60.0)];
+    let mut rig = rig_with_steps("step-row", &row);
+    let set = |rig: &mut Rig, x: f32, number: &str| {
+        double_click_doc(rig, x, 60.0);
+        type_keys(rig, number);
+        press(rig, egui::Key::Enter);
+    };
+    set(&mut rig, 160.0, "1");
+    click_doc(&mut rig, 60.0, 110.0);
+    click_doc(&mut rig, 110.0, 110.0);
+    assert_eq!(step_numbers(&mut rig), [1, 2, 1, 2, 3]);
+    // Undone, the steps count as before.
+    for _ in 0..3 {
+        rig.harness.state_mut().editor_mut().undo();
+    }
+    rig.frames("undone");
+    assert_eq!(step_numbers(&mut rig), [1, 2, 3]);
+    assert_eq!(next_step(&rig), 4);
+
+    for (first, second) in [((160.0, "2"), (110.0, "3")), ((110.0, "3"), (160.0, "2"))] {
+        set(&mut rig, first.0, first.1);
+        set(&mut rig, second.0, second.1);
+        assert_eq!(step_numbers(&mut rig), [1, 3, 2]);
+        assert_eq!(next_step(&rig), 4);
+        for _ in 0..2 {
+            rig.harness.state_mut().editor_mut().undo();
+        }
+        rig.frames("undone");
+    }
+    // A higher one goes on from there.
+    set(&mut rig, 160.0, "20");
+    assert_eq!(next_step(&rig), 21);
 }
 
 /// The number the next step gets.
-fn ed_next(rig: &mut Rig) -> u32 {
-    let ed = rig.harness.state_mut().editor_mut();
+fn next_step(rig: &Rig) -> u32 {
+    let ed = rig.harness.state().editor();
     ed.tab().unwrap().next_step_number()
 }
 
-/// A step numbered beyond the Number box's range (the next after 999, or
-/// one from a file) keeps its number when it is selected and the box shows
-/// it: the box pulled it into its range, renumbering the step with an undo
-/// step of its own.
+/// The labels ended at different places, and so did the rows.
 #[test]
-fn a_step_number_beyond_the_box_survives_being_shown() {
-    use peekture_doc::{ObjectKind, Pt, Style};
-    let mut rig = Rig::new("step-number", false, 1.0);
-    rig.harness.state_mut().editor_mut().edit("Add Step", |d| {
-        d.add(
-            ObjectKind::Step {
-                center: Pt::new(100.0, 100.0),
-                number: 5000,
-                turn: peekture_doc::Object::STEP_TURN,
-                stretch: None,
-            },
-            Style::default(),
-        );
-    });
-    let app = rig.harness.state_mut();
-    select_objects(app);
-    app.editor_mut().tool = Tool::Step;
-    rig.frames("the step selected");
+fn the_rows_of_a_step_line_up() {
+    use egui::accesskit::Role;
+    let rig = rig_with_steps("step-rows", &[]);
+    let label = |text: &str| rig.harness.get_by_label(text).rect();
+    let (labels, opacity) = (label("Labels"), rig.harness.query_all_by_label("Opacity"));
+    let opacity: Vec<egui::Rect> = opacity.map(|n| n.rect()).collect();
+    let text = opacity.iter().min_by(|a, b| a.left().total_cmp(&b.left()));
+    let slider = opacity.iter().max_by(|a, b| a.left().total_cmp(&b.left()));
+    let (text, slider) = (text.unwrap(), slider.unwrap());
+    assert!((labels.right() - text.right()).abs() < 1.0);
+    let list = rig
+        .harness
+        .query_all_by_role(Role::ComboBox)
+        .map(|n| n.rect())
+        .find(|r| (r.center().y - labels.center().y).abs() < 3.0)
+        .unwrap();
+    assert!((list.left() - slider.left()).abs() < 1.0, "{list} {slider}");
     assert!(
-        rig.harness.query_all_by_label("Number").next().is_some(),
-        "the box shown"
+        (list.right() - slider.right()).abs() < 1.0,
+        "{list} {slider}"
     );
-    let ed = rig.harness.state_mut().editor_mut();
-    let number = ed.doc().unwrap().objects.iter().find_map(|o| match o.kind {
-        ObjectKind::Step { number, .. } => Some(number),
-        _ => None,
-    });
-    assert_eq!(number, Some(5000));
-    assert_eq!(ed.tab().unwrap().history.undo_label(), Some("Add Step"));
 }
 
 /// `drag_doc` with modifier keys held down.

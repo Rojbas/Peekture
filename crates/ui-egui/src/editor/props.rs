@@ -363,7 +363,8 @@ pub fn color_tile(ui: &mut Ui, caption: &str, c: &mut Color, kind: ColorTile, al
 /// A small "[color ▾]" button opening the color popup (the reference app's compact
 /// color pickers next to the font or the pointer).
 pub fn color_button(ui: &mut Ui, id: &str, c: &mut Color, allow_none: bool) {
-    color_button_sized(ui, id, c, allow_none, vec2(46.0, 22.0), false, true);
+    let size = vec2(VALUE_W, ROW_HEIGHT);
+    color_button_sized(ui, id, c, allow_none, size, false, true);
 }
 
 /// The larger, raised colour button of the reference app's dialogs (New Image's
@@ -882,12 +883,18 @@ pub fn slider_row(
         row(ui, label, |ui| {
             // Fill exactly the space left in the row (never more, or the side
             // panel would grow every frame).
-            let gap = ui.spacing().item_spacing.x;
-            let w = (ui.available_width() - VALUE_W - gap - 1.0).max(30.0);
+            let w = middle_width(ui);
             rail_slider(ui, label, v, &range, step, w);
             value_box(ui, v, &range, step, suffix);
         });
     });
+}
+
+/// The width of the middle one of a row's three: what the label before it and
+/// a number box or colour button after it leave, so all rows line up
+/// (`the_rows_of_a_step_line_up`).
+pub fn middle_width(ui: &Ui) -> f32 {
+    (ui.available_width() - VALUE_W - ui.spacing().item_spacing.x - 1.0).max(30.0)
 }
 
 /// The slider of a `slider_row` (also the status bar's zoom slider).
@@ -1083,10 +1090,12 @@ fn labelled(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
         egui::TextStyle::Body,
     );
     let w = label_column(ui, galley.size().x.ceil());
-    ui.add_sized(
-        vec2(w, ROW_HEIGHT),
-        egui::Label::new(text).halign(egui::Align::RIGHT),
-    );
+    // Not `add_sized`: it centres the label.
+    let right = egui::Layout::right_to_left(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(w, ROW_HEIGHT), right, |ui| {
+        ui.set_min_width(w);
+        ui.label(text);
+    });
     ui.add_space(6.0);
     add(ui);
 }

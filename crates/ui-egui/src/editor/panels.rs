@@ -1275,10 +1275,8 @@ fn font_controls(ui: &mut Ui, ed: &mut Editor, s: &mut Style) {
     }
     // "Font [family ▾] [text color ▾]", then the size (the reference app's order).
     props::row(ui, "Font", |ui| {
-        let gap = ui.spacing().item_spacing.x;
-        let width = (ui.available_width() - 46.0 - 2.0 * gap - 8.0).clamp(60.0, 200.0);
         let current = s.font_family.clone();
-        dropdown(ui, "font-family", &current, width, |ui| {
+        dropdown(ui, "font-family", &current, props::middle_width(ui), |ui| {
             for f in &ed.font_families {
                 ui.selectable_value(&mut s.font_family, f.clone(), f);
             }
@@ -1505,10 +1503,8 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             props::group_separator(ui);
             // "Labels [A, B, C ▾] [text color ▾]", like the Font row.
             props::row(ui, "Labels", |ui| {
-                let gap = ui.spacing().item_spacing.x;
-                let width = (ui.available_width() - 46.0 - 2.0 * gap - 8.0).clamp(60.0, 200.0);
                 let current = s.step_label.name();
-                dropdown(ui, "step-labels", current, width, |ui| {
+                dropdown(ui, "step-labels", current, props::middle_width(ui), |ui| {
                     for l in StepLabel::ALL {
                         ui.selectable_value(&mut s.step_label, l, l.name());
                     }
@@ -1516,7 +1512,6 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
                 props::color_button(ui, "step-text-color", &mut s.text_color, false);
             });
             opacity_row(ui, s);
-            step_number(ui, ed);
         }
         Tool::Stamp => {
             ui.horizontal_wrapped(|ui| {
@@ -1671,44 +1666,6 @@ fn tool_properties(ui: &mut Ui, ed: &mut Editor, tool: Tool, s: &mut Style) {
             }
         }
     }
-}
-
-/// The number of the selected step, or of the next one: a step just placed is
-/// not selected, and the box vanished with every press
-/// (`the_number_box_stays_and_sets_the_next_step`).
-fn step_number(ui: &mut Ui, ed: &mut Editor) {
-    let selected = ed.selected;
-    let number = match ed.selected_object().map(|o| &o.kind) {
-        Some(ObjectKind::Step { number, .. }) => *number,
-        Some(_) => return,
-        None => match ed.tab() {
-            Some(t) => t.next_step_number(),
-            None => return,
-        },
-    };
-    let mut n = number;
-    // A box of its own for each: one being typed in when another step is
-    // selected would hand its text on to that one.
-    ui.push_id(("step-number", selected), |ui| {
-        ui.horizontal(|ui| {
-            ui.add_sized(vec2(70.0, 20.0), egui::Label::new("Number"));
-            // Roman numerals go to 3999; a step numbered beyond the box (the
-            // next after 999, or from a file) keeps its number until changed.
-            // Set while typing, not on Enter: a press that selects another
-            // step takes this box away, and what was typed with it.
-            let r = ui.add(crate::theme::drag_value(&mut n, 0..=3999));
-            if r.changed() && n != number {
-                if let Some(id) = selected {
-                    ed.set_step_number(id, n);
-                } else if let Some(t) = ed.tab_mut() {
-                    t.set_next_step_number(n);
-                }
-            }
-            if !r.has_focus() && !r.dragged() {
-                ed.end_number_edit();
-            }
-        });
-    });
 }
 
 // ----------------------------------------------------------- effects

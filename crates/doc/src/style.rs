@@ -187,6 +187,31 @@ impl StepLabel {
                 .unwrap_or_else(|| n.to_string()),
         }
     }
+
+    /// The number of a step labelled `text` in this style, the other way
+    /// round of [`Self::format`]; digits are a number in every style, capitals
+    /// and small letters are alike. `None` for anything else, and from a
+    /// million on.
+    pub fn parse(&self, text: &str) -> Option<u32> {
+        let n = if text.bytes().all(|b| b.is_ascii_digit()) {
+            text.parse().ok()?
+        } else {
+            let upper = text.to_ascii_uppercase();
+            match self {
+                StepLabel::Numbers => return None,
+                StepLabel::UpperLetters | StepLabel::LowerLetters => {
+                    upper.bytes().try_fold(0u32, |n, b| {
+                        let digit = b.is_ascii_uppercase().then(|| u32::from(b - b'A') + 1)?;
+                        n.checked_mul(26)?.checked_add(digit)
+                    })?
+                }
+                StepLabel::UpperRoman | StepLabel::LowerRoman => {
+                    (1..=3999).find(|n| roman(*n).as_ref() == Some(&upper))?
+                }
+            }
+        };
+        (n < 1_000_000).then_some(n)
+    }
 }
 
 /// 1 → A, 26 → Z, 27 → AA; None for 0.
@@ -510,6 +535,22 @@ mod tests {
         assert_eq!(StepLabel::UpperRoman.format(0), "0");
         assert_eq!(StepLabel::UpperRoman.format(4000), "4000");
         assert_eq!(StepLabel::UpperRoman.format(3999), "MMMCMXCIX");
+    }
+
+    #[test]
+    fn a_label_is_read_back_as_its_number() {
+        for style in StepLabel::ALL {
+            for n in [0, 1, 4, 26, 27, 703, 3999, 4000, 999_999] {
+                assert_eq!(style.parse(&style.format(n)), Some(n), "{style:?} {n}");
+            }
+            for text in ["", "-1", "1a", "é", "1000000", "99999999999", "ZZZZZZZZZZ"] {
+                assert_eq!(style.parse(text), None, "{style:?} {text}");
+            }
+        }
+        assert_eq!(StepLabel::UpperLetters.parse("c"), Some(3));
+        assert_eq!(StepLabel::LowerRoman.parse("XIV"), Some(14));
+        assert_eq!(StepLabel::UpperRoman.parse("IIII"), None);
+        assert_eq!(StepLabel::Numbers.parse("c"), None);
     }
 
     #[test]

@@ -21,6 +21,7 @@
 //!
 //! * `--click-label TEXT`  click the first widget labelled TEXT (a menu, button or tab)
 //! * `--click X,Y`, `--right-click X,Y`, `--hover X,Y`   pointer input at a point
+//! * `--double-click X,Y`  two clicks at a point (on a text or a step: type in it)
 //! * `--ctrl-click X,Y`, `--shift-click X,Y`   a click holding Ctrl or Shift
 //! * `--drag X1,Y1:X2,Y2`  press at the first point, move to the second, release
 //! * `--hold X1,Y1:X2,Y2`  the same without releasing (the picture shows the drag)
@@ -63,6 +64,7 @@ enum Step {
     ClickLabel(String),
     Click(Pos2),
     RightClick(Pos2),
+    DoubleClick(Pos2),
     /// A click holding Ctrl or Shift.
     ModClick(Pos2, Modifiers),
     Hover(Pos2),
@@ -189,6 +191,7 @@ fn parse_args() -> Result<Args> {
             }
             "--click-label" => a.steps.push(Step::ClickLabel(value)),
             "--click" => a.steps.push(Step::Click(point(&value)?)),
+            "--double-click" => a.steps.push(Step::DoubleClick(point(&value)?)),
             "--ctrl-click" => a
                 .steps
                 .push(Step::ModClick(point(&value)?, Modifiers::COMMAND)),
@@ -341,6 +344,19 @@ fn run_step(harness: &mut Harness<'_, PeektureApp>, step: &Step) -> Result<()> {
         }
         Step::Click(p) => click(harness, *p, PointerButton::Primary),
         Step::RightClick(p) => click(harness, *p, PointerButton::Secondary),
+        Step::DoubleClick(pos) => {
+            let pos = *pos;
+            harness.event(Event::PointerMoved(pos));
+            harness.step();
+            for pressed in [true, false, true, false] {
+                harness.input_mut().events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+        }
         Step::ModClick(p, m) => click_with(harness, *p, PointerButton::Primary, *m),
         Step::Key(key) => harness.key_press(*key),
         Step::Type(text) => harness.event(Event::Text(text.clone())),
